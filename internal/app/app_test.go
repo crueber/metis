@@ -39,6 +39,9 @@ func TestStandaloneAppInProcessZeroPort(t *testing.T) {
 	if application.OwnerWorkspace() == nil || application.OwnerWorkspace().Slug != "local" {
 		t.Fatalf("expected bootstrapped local workspace, got %+v", application.OwnerWorkspace())
 	}
+	if got := application.DefaultHomePath(); got != "/w/local/home" {
+		t.Fatalf("DefaultHomePath() = %q, want /w/local/home", got)
+	}
 
 	h := application.Handler()
 

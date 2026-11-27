@@ -35,18 +35,19 @@ type Options struct {
 
 // App owns the initialized runtime services for either standalone desktop or sharing server mode.
 type App struct {
-	cfg            config.Config
-	store          *store.Store
-	auth           *auth.Service
-	audit          *audit.Service
-	mailer         mailer.Mailer
-	jobs           *jobs.Runner
-	view           *view.Renderer
-	server         *server.Server
-	metrics        *metrics.Registry
-	logger         *slog.Logger
-	ownerPrincipal *auth.Principal
-	ownerWorkspace *store.Workspace
+	cfg             config.Config
+	store           *store.Store
+	auth            *auth.Service
+	audit           *audit.Service
+	mailer          mailer.Mailer
+	jobs            *jobs.Runner
+	view            *view.Renderer
+	server          *server.Server
+	metrics         *metrics.Registry
+	logger          *slog.Logger
+	ownerPrincipal  *auth.Principal
+	ownerWorkspace  *store.Workspace
+	defaultHomePath string
 
 	jobsCancel context.CancelFunc
 	closeOnce  sync.Once
@@ -156,6 +157,7 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 
 	var standaloneOwner *auth.Principal
 	var ownerWS *store.Workspace
+	defaultHomePath := "/"
 	if standalone {
 		ownerUser, ws, err := st.EnsureStandaloneOwner(ctx, "local@metis.local", "", "Local Owner")
 		if err != nil {
@@ -164,6 +166,9 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		p := auth.StandalonePrincipal(ownerUser.ID, ownerUser.Email, ownerUser.DisplayName, ws.ID)
 		standaloneOwner = &p
 		ownerWS = &ws
+		if ws.Slug != "" {
+			defaultHomePath = "/w/" + ws.Slug + "/home"
+		}
 	}
 
 	srv, err := server.New(server.Deps{
@@ -189,19 +194,20 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 
 	cleanup = false
 	return &App{
-		cfg:            cfg,
-		store:          st,
-		auth:           authSvc,
-		audit:          auditSvc,
-		mailer:         m,
-		jobs:           runner,
-		view:           renderer,
-		server:         srv,
-		metrics:        reg,
-		logger:         logger,
-		ownerPrincipal: standaloneOwner,
-		ownerWorkspace: ownerWS,
-		jobsCancel:     jobsCancel,
+		cfg:             cfg,
+		store:           st,
+		auth:            authSvc,
+		audit:           auditSvc,
+		mailer:          m,
+		jobs:            runner,
+		view:            renderer,
+		server:          srv,
+		metrics:         reg,
+		logger:          logger,
+		ownerPrincipal:  standaloneOwner,
+		ownerWorkspace:  ownerWS,
+		defaultHomePath: defaultHomePath,
+		jobsCancel:      jobsCancel,
 	}, nil
 }
 
@@ -217,6 +223,21 @@ func (a *App) AdminHandler() http.Handler       { return a.server.AdminHandler()
 func (a *App) Hub() *realtime.Hub               { return a.server.Hub() }
 func (a *App) OwnerPrincipal() *auth.Principal  { return a.ownerPrincipal }
 func (a *App) OwnerWorkspace() *store.Workspace { return a.ownerWorkspace }
+
+// DefaultHomePath returns the default workspace home route populated for standalone mode
+// (e.g. "/w/<slug>/home"), or "/" when no standalone workspace is bootstrapped.
+func (a *App) DefaultHomePath() string {
+	if a == nil {
+		return "/"
+	}
+	if a.ownerWorkspace != nil && a.ownerWorkspace.Slug != "" {
+		return "/w/" + a.ownerWorkspace.Slug + "/home"
+	}
+	if a.defaultHomePath != "" {
+		return a.defaultHomePath
+	}
+	return "/"
+}
 
 // RegisterLocalRealtimeSink attaches an in-process event callback (e.g. Wails v3 app.Event.Emit)
 // delivering all realtime frames on the "metis:realtime" event channel with zero TCP ports.

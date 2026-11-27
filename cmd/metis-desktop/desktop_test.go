@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -91,8 +93,12 @@ func TestDesktopZeroPortInProcessAssetHandler(t *testing.T) {
 		t.Fatal("expected Wails AssetOptions.Handler to be wired")
 	}
 
-	winOpts := mainWindowOptions()
-	if winOpts.Title != "Metis" || winOpts.Width != 1280 || winOpts.Height != 800 || winOpts.MinWidth != 360 || winOpts.MinHeight != 540 || winOpts.URL != "/" {
+	homePath := standaloneApp.DefaultHomePath()
+	if homePath != "/w/"+standaloneApp.OwnerWorkspace().Slug+"/home" {
+		t.Fatalf("DefaultHomePath() = %q, want /w/%s/home", homePath, standaloneApp.OwnerWorkspace().Slug)
+	}
+	winOpts := mainWindowOptions(homePath)
+	if winOpts.Title != "Metis" || winOpts.Width != 1280 || winOpts.Height != 800 || winOpts.MinWidth != 360 || winOpts.MinHeight != 540 || winOpts.URL != homePath {
 		t.Fatalf("unexpected window options: %+v", winOpts)
 	}
 
@@ -107,12 +113,15 @@ func TestDesktopZeroPortInProcessAssetHandler(t *testing.T) {
 		t.Fatalf("GET /healthz body = %q, want ok", healthRec.Body.String())
 	}
 
-	// Verify GET / succeeds in-process as the bootstrapped local Owner without login/cookies
+	// Verify GET / resolves through wailsRedirectHandler directly to 200 OK HTML (never 303 "See Other.")
 	rootReq := httptest.NewRequest(http.MethodGet, "wails://wails/", nil)
 	rootRec := httptest.NewRecorder()
 	opts.Assets.Handler.ServeHTTP(rootRec, rootReq)
-	if rootRec.Code >= http.StatusBadRequest {
-		t.Fatalf("GET / status = %d, want < 400 (body=%q)", rootRec.Code, rootRec.Body.String())
+	if rootRec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200 (body=%q)", rootRec.Code, rootRec.Body.String())
+	}
+	if strings.Contains(rootRec.Body.String(), "See Other") {
+		t.Fatalf("GET / returned redirect fallback HTML instead of resolved page")
 	}
 
 	// Verify in-process op mutation emits "metis:realtime" to the local Wails sink with zero TCP ports
@@ -177,4 +186,145 @@ func TestDesktopZeroPortInProcessAssetHandler(t *testing.T) {
 	if !foundRealtime {
 		t.Fatalf("expected metis:realtime inv frame for page:%s, got events: %+v", pageID, events)
 	}
+}
+
+func TestWailsRedirectHandlerFollowsRedirectsAndPreservesCookies(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	standaloneApp, err := newDesktopStandaloneApp(ctx, dataDir, "test-ver", "test-sha")
+	if err != nil {
+		t.Fatalf("newDesktopStandaloneApp: %v", err)
+	}
+	defer func() {
+		if err := standaloneApp.Close(ctx); err != nil {
+			t.Fatalf("standaloneApp.Close: %v", err)
+		}
+	}()
+
+	h := newDesktopHandler(standaloneApp)
+	ws := standaloneApp.OwnerWorkspace()
+	owner := standaloneApp.OwnerPrincipal()
+	pages, err := standaloneApp.Store().ListSidebarPages(ctx, ws.ID, owner.UserID)
+	if err != nil || len(pages) == 0 {
+		t.Fatalf("expected bootstrapped page, got %d err=%v", len(pages), err)
+	}
+	pg := pages[0]
+
+	// 1. GET / -> 303 -> /w/{ws}/home -> 200 OK HTML
+	recRoot := httptest.NewRecorder()
+	reqRoot := httptest.NewRequest(http.MethodGet, "wails://wails.localhost/", nil)
+	reqRoot.Header.Set("Accept", "text/html,application/xhtml+xml")
+	h.ServeHTTP(recRoot, reqRoot)
+	if recRoot.Code != http.StatusOK || !strings.Contains(recRoot.Body.String(), "<html") {
+		t.Fatalf("GET / expected 200 HTML, got %d (%q)", recRoot.Code, recRoot.Body.String())
+	}
+
+	// 2. GET /w/{ws}/settings -> 302 -> /w/{ws}/settings/account -> 200 OK HTML
+	recSettings := httptest.NewRecorder()
+	reqSettings := httptest.NewRequest(http.MethodGet, "wails://wails.localhost/w/"+ws.Slug+"/settings", nil)
+	reqSettings.Header.Set("Accept", "text/html")
+	h.ServeHTTP(recSettings, reqSettings)
+	if recSettings.Code != http.StatusOK || !strings.Contains(recSettings.Body.String(), "Account") {
+		t.Fatalf("GET /w/%s/settings expected 200 Account HTML, got %d", ws.Slug, recSettings.Code)
+	}
+
+	// 3. GET /p/{slug} -> 303 -> /w/{ws}/p/{id} -> 200 OK HTML
+	recLegacyPage := httptest.NewRecorder()
+	reqLegacyPage := httptest.NewRequest(http.MethodGet, "wails://wails.localhost/p/"+pg.Slug, nil)
+	h.ServeHTTP(recLegacyPage, reqLegacyPage)
+	if recLegacyPage.Code != http.StatusOK || !strings.Contains(recLegacyPage.Body.String(), "<html") {
+		t.Fatalf("GET /p/%s expected 200 HTML, got %d", pg.Slug, recLegacyPage.Code)
+	}
+
+	// 4. Form POST /w/{ws}/settings/account -> 303 -> GET /w/{ws}/settings/account?notice=profile_saved -> 200 OK HTML
+	form := url.Values{"action": {"profile"}, "display_name": {"Desktop Owner"}, "timezone": {"UTC"}}
+	reqPost := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/w/"+ws.Slug+"/settings/account", strings.NewReader(form.Encode()))
+	reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqPost.Header.Set("Origin", "wails://wails.localhost")
+	recPost := httptest.NewRecorder()
+	h.ServeHTTP(recPost, reqPost)
+	if recPost.Code != http.StatusOK || !strings.Contains(recPost.Body.String(), "Desktop Owner") {
+		t.Fatalf("POST /settings/account expected 200 HTML with updated display name, got %d (%q)", recPost.Code, recPost.Body.String())
+	}
+
+	// 5. Unit checks on hop semantics: Set-Cookie preservation, 307 method/body preservation, max 5 hops, JSON & external bypass
+	t.Run("cookie_307_cap_and_bypasses", func(t *testing.T) {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/hop1", func(w http.ResponseWriter, r *http.Request) {
+			http.SetCookie(w, &http.Cookie{Name: "step", Value: "one", Path: "/"})
+			http.Redirect(w, r, "/hop2?ok=1", http.StatusSeeOther)
+		})
+		mux.HandleFunc("/hop2", func(w http.ResponseWriter, r *http.Request) {
+			http.SetCookie(w, &http.Cookie{Name: "step2", Value: "two", Path: "/"})
+			c, _ := r.Cookie("step")
+			val := ""
+			if c != nil {
+				val = c.Value
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("method=" + r.Method + " query=" + r.URL.RawQuery + " cookie=" + val))
+		})
+		mux.HandleFunc("/preserve307", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/echo307", http.StatusTemporaryRedirect)
+		})
+		mux.HandleFunc("/echo307", func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			_, _ = w.Write([]byte(r.Method + ":" + string(b)))
+		})
+		mux.HandleFunc("/loop", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		})
+		mux.HandleFunc("/external", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://example.com/out", http.StatusFound)
+		})
+		mux.HandleFunc("/api/v1/redirect", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/hop2", http.StatusSeeOther)
+		})
+
+		wrapped := wailsRedirectHandler(mux)
+
+		// POST -> 303 -> 200 preserves cookies across hops and converts POST to GET
+		r1 := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/hop1", strings.NewReader("ignored=body"))
+		w1 := httptest.NewRecorder()
+		wrapped.ServeHTTP(w1, r1)
+		if w1.Code != http.StatusOK || w1.Body.String() != "method=GET query=ok=1 cookie=one" {
+			t.Fatalf("hop1 result = %d %q", w1.Code, w1.Body.String())
+		}
+		if len(w1.Result().Cookies()) != 2 {
+			t.Fatalf("expected 2 Set-Cookie headers preserved, got %d", len(w1.Result().Cookies()))
+		}
+
+		// 307 preserves method & body
+		r307 := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/preserve307", strings.NewReader("payload=keep"))
+		w307 := httptest.NewRecorder()
+		wrapped.ServeHTTP(w307, r307)
+		if w307.Code != http.StatusOK || w307.Body.String() != "POST:payload=keep" {
+			t.Fatalf("307 result = %d %q", w307.Code, w307.Body.String())
+		}
+
+		// Max 5 hops stops loop cleanly
+		rLoop := httptest.NewRequest(http.MethodGet, "wails://wails.localhost/loop", nil)
+		wLoop := httptest.NewRecorder()
+		wrapped.ServeHTTP(wLoop, rLoop)
+		if wLoop.Code != http.StatusFound {
+			t.Fatalf("loop result = %d, want 302 after max hops", wLoop.Code)
+		}
+
+		// External Location is never followed in-process
+		rExt := httptest.NewRequest(http.MethodGet, "wails://wails.localhost/external", nil)
+		wExt := httptest.NewRecorder()
+		wrapped.ServeHTTP(wExt, rExt)
+		if wExt.Code != http.StatusFound || wExt.Header().Get("Location") != "https://example.com/out" {
+			t.Fatalf("external result = %d loc=%q", wExt.Code, wExt.Header().Get("Location"))
+		}
+
+		// /api/ requests bypass redirect interception
+		rAPI := httptest.NewRequest(http.MethodGet, "wails://wails.localhost/api/v1/redirect", nil)
+		wAPI := httptest.NewRecorder()
+		wrapped.ServeHTTP(wAPI, rAPI)
+		if wAPI.Code != http.StatusSeeOther {
+			t.Fatalf("/api bypass result = %d, want 303", wAPI.Code)
+		}
+	})
 }
