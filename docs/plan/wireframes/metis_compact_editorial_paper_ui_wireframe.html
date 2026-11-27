@@ -1,0 +1,3813 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-density="compact">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Metis — Editorial Paper UI Wireframe</title>
+  <!-- Google Fonts: Newsreader (serif), Inter (sans), JetBrains Mono (mono) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+  <style>
+    /* =========================================================================
+       METIS DESIGN TOKENS — Editorial Paper (Light) & Evening Study (Warm Dark)
+       Pure CSS custom properties for direct reuse in web/static/app.css
+       ========================================================================= */
+    :root {
+      /* Typography families */
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-serif: 'Newsreader', Georgia, 'Times New Roman', serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+      /* Compact desktop density scale (default) */
+      --fs-chrome: 12.5px;
+      --lh-chrome: 1.25;
+      --fs-body: 14px;
+      --lh-body: 1.48;
+      --fs-h1: 25px;
+      --lh-h1: 1.2;
+      --fs-h2: 17px;
+      --lh-h2: 1.25;
+      --fs-mono: 11.5px;
+      --fs-micro: 10px;
+
+      /* Layout dimensions */
+      --header-h: 38px;
+      --sidebar-w: 224px;
+      --drawer-w: 272px;
+      --nav-row-h: 26px;
+      --nav-gap: 2px;
+      --table-row-h: 30px;
+      --pill-h: 19px;
+      --btn-h: 25px;
+      --block-gap: 8px;
+
+      /* Radii */
+      --r-sm: 4px;
+      --r-md: 6px;
+      --r-lg: 8px;
+      --r-pill: 999px;
+
+      /* Editorial Paper — Light Palette */
+      --bg-canvas: #FAF8F5;
+      --bg-sidebar: #F2EFEA;
+      --bg-elevated: #FFFFFF;
+      --bg-card: #FCFBF9;
+      --bg-hover: #E9E4DC;
+      --bg-active: #E4DDD3;
+      --bg-code: #F4F1EC;
+      --bg-callout: #F7F1EB;
+      --border: #E4DFD7;
+      --border-strong: #D5CEC3;
+
+      --ink-primary: #1F1E1C;
+      --ink-secondary: #6B665E;
+      --ink-muted: #969086;
+
+      --accent: #C25934;
+      --accent-hover: #A84A28;
+      --accent-tint: #F6E6DF;
+      --accent-border: #E7C3B5;
+
+      --sage: #3F6E56;
+      --sage-tint: #E5EFE9;
+      --slate: #5B6068;
+      --slate-tint: #EAECEF;
+      --amber: #8C6226;
+      --amber-tint: #F5ECE0;
+
+      /* Syntax highlighting (warm editorial) */
+      --syn-kw: #A84A28;
+      --syn-type: #2E6455;
+      --syn-str: #6D5D2E;
+      --syn-tag: #7A5477;
+      --syn-muted: #8C867C;
+
+      /* Shadows */
+      --shadow-popover: 0 6px 20px rgba(31, 30, 28, 0.08), 0 1px 3px rgba(31, 30, 28, 0.05);
+      --shadow-dialog: 0 18px 48px rgba(31, 30, 28, 0.16), 0 2px 6px rgba(31, 30, 28, 0.06);
+      --backdrop: rgba(31, 30, 28, 0.32);
+    }
+
+    /* Evening Study — Warm Dark Theme */
+    [data-theme="dark"] {
+      --bg-canvas: #191816;
+      --bg-sidebar: #201E1B;
+      --bg-elevated: #24221F;
+      --bg-card: #22201D;
+      --bg-hover: #2C2925;
+      --bg-active: #34302B;
+      --bg-code: #211F1C;
+      --bg-callout: #26211D;
+      --border: #322F2A;
+      --border-strong: #433E37;
+
+      --ink-primary: #EDE8E0;
+      --ink-secondary: #A39D93;
+      --ink-muted: #767067;
+
+      --accent: #D46A43;
+      --accent-hover: #E17C56;
+      --accent-tint: #35231C;
+      --accent-border: #5C3729;
+
+      --sage: #6EA889;
+      --sage-tint: #1E2E26;
+      --slate: #9CA3AF;
+      --slate-tint: #272A30;
+      --amber: #D2A35B;
+      --amber-tint: #31281B;
+
+      --syn-kw: #E08260;
+      --syn-type: #78B79B;
+      --syn-str: #D3B878;
+      --syn-tag: #B794C0;
+      --syn-muted: #7C766D;
+
+      --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.28);
+      --shadow-dialog: 0 20px 56px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
+      --backdrop: rgba(10, 9, 8, 0.58);
+    }
+
+    /* Optional "Tight" density preview mode */
+    [data-density="tight"] {
+      --fs-chrome: 12px;
+      --fs-body: 13.25px;
+      --lh-body: 1.42;
+      --fs-h1: 23px;
+      --fs-h2: 15.5px;
+      --header-h: 34px;
+      --sidebar-w: 212px;
+      --drawer-w: 256px;
+      --nav-row-h: 24px;
+      --table-row-h: 27px;
+      --btn-h: 23px;
+      --block-gap: 6px;
+    }
+
+    /* =========================================================================
+       RESET & BASE
+       ========================================================================= */
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: var(--fs-chrome);
+      line-height: var(--lh-chrome);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      overflow: hidden;
+    }
+
+    button, input, select, textarea {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    button {
+      background: none;
+      border: none;
+      padding: 0;
+      cursor: pointer;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    svg {
+      display: block;
+      flex-shrink: 0;
+    }
+
+    /* Scrollbars — ultra-slim editorial */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--border-strong);
+      border-radius: 3px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--ink-muted);
+    }
+
+    /* =========================================================================
+       APP SHELL LAYOUT
+       ========================================================================= */
+    .app-shell {
+      display: flex;
+      height: 100vh;
+      width: 100vw;
+      overflow: hidden;
+    }
+
+    /* LEFT SIDEBAR (224px) */
+    .sidebar {
+      width: var(--sidebar-w);
+      min-width: var(--sidebar-w);
+      height: 100%;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      user-select: none;
+      transition: transform 0.16s ease;
+      z-index: 30;
+    }
+
+    .sidebar-brand {
+      height: var(--header-h);
+      padding: 0 10px 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid transparent;
+    }
+
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+      font-size: 13px;
+      letter-spacing: -0.01em;
+      color: var(--ink-primary);
+    }
+
+    .brand-mark {
+      width: 19px;
+      height: 19px;
+      border-radius: 4px;
+      background: var(--ink-primary);
+      color: var(--bg-canvas);
+      display: grid;
+      place-items: center;
+      font-family: var(--font-serif);
+      font-weight: 600;
+      font-size: 12px;
+      line-height: 1;
+    }
+
+    .sidebar-quickfind {
+      padding: 4px 10px 6px;
+    }
+
+    .quickfind-trigger {
+      width: 100%;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: var(--r-sm);
+      background: var(--bg-canvas);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--ink-secondary);
+      font-size: 12px;
+      transition: border-color 0.12s, background 0.12s;
+    }
+
+    .quickfind-trigger:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+    }
+
+    .quickfind-trigger-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .kbd {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      line-height: 1;
+      padding: 2px 4px;
+      border-radius: 3px;
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      color: var(--ink-muted);
+    }
+
+    .sidebar-scroll {
+      flex: 1;
+      overflow-y: auto;
+      padding: 2px 8px 12px;
+    }
+
+    .nav-group {
+      margin-bottom: 10px;
+    }
+
+    .nav-section-header {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px 3px;
+      font-size: var(--fs-micro);
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+      border-radius: var(--r-sm);
+    }
+
+    .nav-section-header:hover {
+      color: var(--ink-secondary);
+    }
+
+    .nav-section-header .chevron {
+      transition: transform 0.12s ease;
+    }
+    .nav-group.collapsed .nav-section-header .chevron {
+      transform: rotate(-90deg);
+    }
+    .nav-group.collapsed .nav-list {
+      display: none;
+    }
+
+    .nav-list {
+      display: flex;
+      flex-direction: column;
+      gap: var(--nav-gap);
+    }
+
+    .nav-item {
+      width: 100%;
+      height: var(--nav-row-h);
+      padding: 0 7px;
+      border-radius: var(--r-sm);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      color: var(--ink-secondary);
+      font-size: var(--fs-chrome);
+      text-align: left;
+      transition: background 0.1s, color 0.1s;
+    }
+
+    .nav-item:hover {
+      background: var(--bg-hover);
+      color: var(--ink-primary);
+    }
+
+    .nav-item.active {
+      background: var(--bg-active);
+      color: var(--ink-primary);
+      font-weight: 500;
+    }
+
+    .nav-item-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .nav-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-nested {
+      padding-left: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: var(--nav-gap);
+    }
+
+    .nav-nested.collapsed {
+      display: none;
+    }
+
+    .nav-caret {
+      width: 14px;
+      height: 14px;
+      display: grid;
+      place-items: center;
+      color: var(--ink-muted);
+      transition: transform 0.12s ease;
+    }
+
+    .nav-item.is-collapsed .nav-caret {
+      transform: rotate(-90deg);
+    }
+
+    .badge-count {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 500;
+      line-height: 1;
+      min-width: 16px;
+      height: 15px;
+      padding: 0 4px;
+      border-radius: var(--r-pill);
+      background: var(--accent);
+      color: #FFFFFF;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .badge-count.hidden {
+      display: none;
+    }
+
+    .team-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+
+    /* SIDEBAR FOOTER — Workspace Switcher + Theme/Density Toggles */
+    .sidebar-footer {
+      border-top: 1px solid var(--border);
+      padding: 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      background: var(--bg-sidebar);
+    }
+
+    .workspace-switcher {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 6px;
+      border-radius: var(--r-sm);
+      cursor: pointer;
+    }
+
+    .workspace-switcher:hover {
+      background: var(--bg-hover);
+    }
+
+    .ws-info {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .ws-avatar {
+      width: 20px;
+      height: 20px;
+      border-radius: 4px;
+      background: var(--accent-tint);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      font-size: 10.5px;
+      font-weight: 600;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .ws-name {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .ws-plan {
+      font-size: 10px;
+      color: var(--ink-muted);
+    }
+
+    .preview-controls {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 2px;
+    }
+
+    .micro-toggle {
+      flex: 1;
+      height: 22px;
+      padding: 0 6px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-canvas);
+      color: var(--ink-secondary);
+      font-size: 10.5px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      transition: background 0.1s, border-color 0.1s, color 0.1s;
+    }
+
+    .micro-toggle:hover {
+      border-color: var(--border-strong);
+      color: var(--ink-primary);
+    }
+
+    /* =========================================================================
+       MAIN WORKSPACE COLUMN (Header + Content)
+       ========================================================================= */
+    .main-column {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-canvas);
+    }
+
+    /* TOP HEADER BAR (38px) */
+    .topbar {
+      height: var(--header-h);
+      min-height: var(--header-h);
+      padding: 0 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--bg-canvas);
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .mobile-menu-btn {
+      display: none;
+      width: 26px;
+      height: 26px;
+      border-radius: var(--r-sm);
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-secondary);
+    }
+    .mobile-menu-btn:hover {
+      background: var(--bg-hover);
+      color: var(--ink-primary);
+    }
+
+    .breadcrumbs {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .crumb-sep {
+      color: var(--ink-muted);
+      font-size: 11px;
+    }
+
+    .crumb-current {
+      color: var(--ink-primary);
+      font-weight: 500;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .avatar-stack {
+      display: flex;
+      align-items: center;
+      margin-right: 2px;
+    }
+
+    .avatar-dot {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      border: 1.5px solid var(--bg-canvas);
+      margin-left: -5px;
+      font-size: 10px;
+      font-weight: 600;
+      color: #FFFFFF;
+      display: grid;
+      place-items: center;
+      cursor: default;
+    }
+
+    .avatar-dot:first-child {
+      margin-left: 0;
+    }
+
+    .av-l { background: #B85D3B; }
+    .av-e { background: #5E6B8A; }
+    .av-h { background: #4B755F; }
+    .av-m { background: #8B5E73; }
+
+    /* Compact Buttons (24px–26px height) */
+    .btn {
+      height: var(--btn-h);
+      padding: 0 9px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+      font-size: 12px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background 0.1s, border-color 0.1s, color 0.1s;
+    }
+
+    .btn:hover {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--ink-secondary);
+    }
+
+    .btn-ghost:hover {
+      background: var(--bg-hover);
+      border-color: transparent;
+      color: var(--ink-primary);
+    }
+
+    .btn-ghost.active {
+      background: var(--bg-active);
+      color: var(--ink-primary);
+    }
+
+    .btn-accent {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFFFF;
+    }
+
+    .btn-accent:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+      color: #FFFFFF;
+    }
+
+    .btn-xs {
+      height: 22px;
+      padding: 0 7px;
+      font-size: 11.5px;
+    }
+
+    /* =========================================================================
+       WORKSPACE BODY & SCREEN SWITCHING
+       ========================================================================= */
+    .workspace-body {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .screen {
+      display: none;
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .screen.active {
+      display: flex;
+    }
+
+    /* =========================================================================
+       SCREEN 1: PAGE EDITOR
+       ========================================================================= */
+    .page-canvas-wrap {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      overflow-y: auto;
+      padding: 24px 36px 56px;
+    }
+
+    .page-canvas {
+      max-width: 720px;
+      margin: 0 auto;
+    }
+
+    .page-header {
+      margin-bottom: 14px;
+    }
+
+    .page-title-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-bottom: 4px;
+    }
+
+    .page-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: var(--r-sm);
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      color: var(--ink-secondary);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .page-h1 {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-size: var(--fs-h1);
+      font-weight: 500;
+      line-height: var(--lh-h1);
+      letter-spacing: -0.02em;
+      color: var(--ink-primary);
+      outline: none;
+      border-radius: 3px;
+    }
+
+    .page-h1:focus {
+      background: var(--bg-hover);
+    }
+
+    .page-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--ink-muted);
+      padding-left: 33px;
+    }
+
+    .meta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: var(--r-pill);
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      color: var(--ink-secondary);
+      font-size: 11px;
+    }
+
+    /* Document Blocks */
+    .block-stack {
+      display: flex;
+      flex-direction: column;
+      gap: var(--block-gap);
+      font-size: var(--fs-body);
+      line-height: var(--lh-body);
+    }
+
+    .doc-callout {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      padding: 9px 12px;
+      background: var(--bg-callout);
+      border: 1px solid var(--border);
+      border-left: 2.5px solid var(--accent);
+      border-radius: var(--r-md);
+      font-size: 13px;
+      line-height: 1.44;
+      color: var(--ink-primary);
+    }
+
+    .callout-icon {
+      color: var(--accent);
+      margin-top: 2px;
+    }
+
+    /* To-Do Checklist */
+    .todo-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 2px 0;
+    }
+
+    .todo-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 2px 4px;
+      border-radius: var(--r-sm);
+      cursor: pointer;
+      font-size: var(--fs-body);
+      line-height: 1.4;
+    }
+
+    .todo-item:hover {
+      background: var(--bg-sidebar);
+    }
+
+    .todo-item input[type="checkbox"] {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 14px;
+      height: 14px;
+      margin: 0;
+      border: 1.25px solid var(--border-strong);
+      border-radius: 3px;
+      background: var(--bg-elevated);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.1s, border-color 0.1s;
+    }
+
+    .todo-item input[type="checkbox"]:checked {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .todo-item input[type="checkbox"]:checked::after {
+      content: "";
+      width: 7px;
+      height: 4px;
+      border-left: 1.6px solid #FFFFFF;
+      border-bottom: 1.6px solid #FFFFFF;
+      transform: rotate(-45deg) translate(0.5px, -0.5px);
+    }
+
+    .todo-item.done .todo-text {
+      text-decoration: line-through;
+      color: var(--ink-muted);
+    }
+
+    /* Paragraph & Inline Region Lease */
+    .doc-paragraph {
+      margin: 2px 0;
+      font-size: var(--fs-body);
+      line-height: var(--lh-body);
+      color: var(--ink-primary);
+      outline: none;
+    }
+
+    .lease-range {
+      position: relative;
+      background: var(--accent-tint);
+      border-bottom: 1.5px solid var(--accent);
+      border-radius: 2px;
+      padding: 0 2px;
+    }
+
+    .lease-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      vertical-align: middle;
+      margin-left: 3px;
+      padding: 1px 6px;
+      height: 17px;
+      border-radius: var(--r-pill);
+      background: var(--accent);
+      color: #FFFFFF;
+      font-family: var(--font-sans);
+      font-size: 10px;
+      font-weight: 500;
+      line-height: 1;
+      letter-spacing: 0.01em;
+      user-select: none;
+    }
+
+    .lease-dot {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      opacity: 0.9;
+    }
+
+    /* Code Block */
+    .code-block {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      overflow: hidden;
+      margin: 2px 0;
+    }
+
+    .code-header {
+      height: 26px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    .code-pre {
+      margin: 0;
+      padding: 9px 12px;
+      font-family: var(--font-mono);
+      font-size: var(--fs-mono);
+      line-height: 1.5;
+      overflow-x: auto;
+      color: var(--ink-primary);
+    }
+
+    .syn-kw { color: var(--syn-kw); font-weight: 500; }
+    .syn-type { color: var(--syn-type); }
+    .syn-str { color: var(--syn-str); }
+    .syn-tag { color: var(--syn-tag); }
+    .syn-muted { color: var(--syn-muted); }
+
+    /* =========================================================================
+       EMBEDDED DATABASE (Table / Board / List)
+       ========================================================================= */
+    .db-section {
+      margin-top: 8px;
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+    }
+
+    .db-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+
+    .db-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .doc-h2 {
+      margin: 0;
+      font-family: var(--font-serif);
+      font-size: var(--fs-h2);
+      font-weight: 500;
+      line-height: var(--lh-h2);
+      color: var(--ink-primary);
+    }
+
+    .view-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px;
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+    }
+
+    .view-tab {
+      height: 20px;
+      padding: 0 7px;
+      border-radius: 3px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .view-tab:hover {
+      color: var(--ink-primary);
+    }
+
+    .view-tab.active {
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+    }
+
+    .db-tools {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    /* Table View */
+    .db-table-wrap {
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      background: var(--bg-elevated);
+      overflow-x: auto;
+    }
+
+    .db-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      text-align: left;
+    }
+
+    .db-table th {
+      height: 28px;
+      padding: 0 10px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      background: var(--bg-card);
+      border-bottom: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .db-table th:last-child,
+    .db-table td:last-child {
+      border-right: none;
+    }
+
+    .db-table td {
+      height: var(--table-row-h);
+      padding: 0 10px;
+      border-bottom: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      color: var(--ink-primary);
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+
+    .db-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .db-table tbody tr:hover td {
+      background: var(--bg-card);
+    }
+
+    .task-id {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    .task-title-cell {
+      font-weight: 500;
+      max-width: 260px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Compact Status & Priority Pills (19px tall) */
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: var(--pill-h);
+      padding: 0 7px;
+      border-radius: var(--r-pill);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1;
+    }
+
+    .status-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+    }
+
+    .st-progress {
+      background: var(--accent-tint);
+      color: var(--accent);
+    }
+    .st-progress .status-dot { background: var(--accent); }
+
+    .st-done {
+      background: var(--sage-tint);
+      color: var(--sage);
+    }
+    .st-done .status-dot { background: var(--sage); }
+
+    .st-todo {
+      background: var(--slate-tint);
+      color: var(--slate);
+    }
+    .st-todo .status-dot { background: var(--slate); }
+
+    .prio-tag {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--bg-canvas);
+      color: var(--ink-secondary);
+    }
+
+    .prio-p0 {
+      border-color: var(--accent-border);
+      background: var(--accent-tint);
+      color: var(--accent);
+    }
+
+    .owner-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+    }
+
+    .owner-mini {
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      font-size: 9px;
+      font-weight: 600;
+      color: #FFFFFF;
+      display: grid;
+      place-items: center;
+    }
+
+    /* Board View (Compact 3-Column Kanban) */
+    .db-board {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .board-col {
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 7px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .board-col-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 1px 2px 3px;
+    }
+
+    .board-count {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    .board-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.1s;
+    }
+
+    .board-card:hover {
+      border-color: var(--border-strong);
+    }
+
+    .board-card-title {
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.3;
+      color: var(--ink-primary);
+    }
+
+    .board-card-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* List View */
+    .db-list {
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      background: var(--bg-elevated);
+      overflow: hidden;
+    }
+
+    .db-list-row {
+      height: 30px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+
+    .db-list-row:last-child {
+      border-bottom: none;
+    }
+
+    .db-list-row:hover {
+      background: var(--bg-card);
+    }
+
+    .db-list-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .db-list-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Slash Command Trigger & Popover */
+    .add-block-wrap {
+      position: relative;
+      margin-top: 10px;
+    }
+
+    .add-block-btn {
+      height: 26px;
+      padding: 0 8px;
+      border-radius: var(--r-sm);
+      color: var(--ink-muted);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .add-block-btn:hover {
+      background: var(--bg-sidebar);
+      color: var(--ink-primary);
+    }
+
+    .slash-popover {
+      position: absolute;
+      left: 0;
+      bottom: calc(100% + 4px);
+      width: 220px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-md);
+      box-shadow: var(--shadow-popover);
+      padding: 4px;
+      display: none;
+      z-index: 40;
+    }
+
+    .slash-popover.open {
+      display: block;
+    }
+
+    .slash-header {
+      padding: 4px 7px 3px;
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+    }
+
+    .slash-item {
+      width: 100%;
+      height: 27px;
+      padding: 0 7px;
+      border-radius: var(--r-sm);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--ink-primary);
+    }
+
+    .slash-item:hover {
+      background: var(--bg-hover);
+    }
+
+    .slash-item-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .slash-icon {
+      width: 18px;
+      height: 18px;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: var(--bg-canvas);
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 10px;
+      display: grid;
+      place-items: center;
+    }
+
+    /* =========================================================================
+       RIGHT DRAWER (272px — Comments & Backlinks)
+       ========================================================================= */
+    .right-drawer {
+      width: var(--drawer-w);
+      min-width: var(--drawer-w);
+      height: 100%;
+      border-left: 1px solid var(--border);
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+
+    .right-drawer.hidden {
+      display: none;
+    }
+
+    .drawer-header {
+      height: 36px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .drawer-tabs {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 100%;
+    }
+
+    .drawer-tab {
+      height: 100%;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      border-bottom: 1.5px solid transparent;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .drawer-tab:hover {
+      color: var(--ink-primary);
+    }
+
+    .drawer-tab.active {
+      color: var(--ink-primary);
+      border-bottom-color: var(--accent);
+    }
+
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 12px;
+    }
+
+    .anchor-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: var(--r-sm);
+      background: var(--bg-sidebar);
+      border: 1px solid var(--border);
+      margin-bottom: 10px;
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+    }
+
+    .anchor-code {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--ink-primary);
+    }
+
+    .comment-thread {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .comment-card {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding-bottom: 9px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .comment-card:last-child {
+      border-bottom: none;
+    }
+
+    .comment-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .comment-author {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      font-size: 12px;
+    }
+
+    .comment-time {
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    .comment-text {
+      padding-left: 23px;
+      color: var(--ink-secondary);
+      font-size: 12.5px;
+      line-height: 1.4;
+    }
+
+    .drawer-footer {
+      padding: 8px 10px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-canvas);
+    }
+
+    .reply-form {
+      display: flex;
+      gap: 5px;
+    }
+
+    .input-compact {
+      flex: 1;
+      min-width: 0;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+      font-size: 12px;
+      outline: none;
+    }
+
+    .input-compact:focus {
+      border-color: var(--accent);
+    }
+
+    .backlink-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .backlink-card {
+      padding: 8px 9px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      cursor: pointer;
+      transition: border-color 0.1s;
+    }
+
+    .backlink-card:hover {
+      border-color: var(--border-strong);
+    }
+
+    .backlink-title {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-primary);
+      margin-bottom: 2px;
+    }
+
+    .backlink-path {
+      font-size: 11px;
+      color: var(--ink-muted);
+      margin-bottom: 4px;
+    }
+
+    .backlink-snippet {
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      line-height: 1.35;
+    }
+
+    /* =========================================================================
+       SCREEN 2: HOME DASHBOARD
+       ========================================================================= */
+    .home-wrap {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px 36px 48px;
+    }
+
+    .home-inner {
+      max-width: 900px;
+      margin: 0 auto;
+    }
+
+    .home-greeting {
+      margin-bottom: 18px;
+    }
+
+    .home-date {
+      font-size: 12px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    .section-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .section-kicker {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+    }
+
+    .recent-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 9px;
+      margin-bottom: 22px;
+    }
+
+    .recent-card {
+      padding: 10px 11px;
+      border-radius: var(--r-md);
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      transition: border-color 0.1s, background 0.1s;
+    }
+
+    .recent-card:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-card);
+    }
+
+    .recent-card-top {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--ink-primary);
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+
+    .recent-card-meta {
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    .home-two-col {
+      display: grid;
+      grid-template-columns: minmax(0, 1.85fr) minmax(220px, 1fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    .home-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .fav-links-card {
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      background: var(--bg-elevated);
+      overflow: hidden;
+    }
+
+    .fav-link-row {
+      width: 100%;
+      height: 30px;
+      padding: 0 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      color: var(--ink-primary);
+    }
+
+    .fav-link-row:last-child {
+      border-bottom: none;
+    }
+
+    .fav-link-row:hover {
+      background: var(--bg-card);
+    }
+
+    .fav-link-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    /* =========================================================================
+       SCREEN 3: INBOX & NOTIFICATIONS (Two-Pane)
+       ========================================================================= */
+    .inbox-list-pane {
+      width: 310px;
+      min-width: 310px;
+      height: 100%;
+      border-right: 1px solid var(--border);
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .inbox-pane-header {
+      padding: 12px 12px 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-canvas);
+    }
+
+    .inbox-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .inbox-filter-tabs {
+      display: flex;
+      gap: 14px;
+    }
+
+    .inbox-tab {
+      padding-bottom: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      border-bottom: 1.5px solid transparent;
+    }
+
+    .inbox-tab.active {
+      color: var(--ink-primary);
+      border-bottom-color: var(--accent);
+    }
+
+    .inbox-items {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .notif-item {
+      padding: 9px 10px;
+      border-radius: var(--r-md);
+      border: 1px solid transparent;
+      background: transparent;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      transition: background 0.1s, border-color 0.1s;
+    }
+
+    .notif-item:hover {
+      background: var(--bg-hover);
+    }
+
+    .notif-item.selected {
+      background: var(--bg-elevated);
+      border-color: var(--border-strong);
+    }
+
+    .notif-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .notif-actor-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .unread-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .notif-item.is-read .unread-dot {
+      background: transparent;
+      border: 1px solid var(--border-strong);
+    }
+
+    .notif-headline {
+      font-size: 12px;
+      color: var(--ink-primary);
+      line-height: 1.3;
+    }
+
+    .notif-headline strong {
+      font-weight: 600;
+    }
+
+    .notif-time {
+      font-size: 10.5px;
+      color: var(--ink-muted);
+      flex-shrink: 0;
+    }
+
+    .notif-sub {
+      padding-left: 12px;
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      line-height: 1.35;
+    }
+
+    .notif-actions {
+      padding-left: 12px;
+      padding-top: 3px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .inbox-preview-pane {
+      flex: 1;
+      min-width: 0;
+      height: 100%;
+      overflow-y: auto;
+      padding: 18px 28px;
+      background: var(--bg-canvas);
+    }
+
+    .preview-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 12px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .preview-card {
+      max-width: 620px;
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      background: var(--bg-elevated);
+      padding: 16px 18px;
+      margin-bottom: 14px;
+    }
+
+    .preview-thread-card {
+      max-width: 620px;
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      background: var(--bg-card);
+      padding: 12px 14px;
+    }
+
+    /* =========================================================================
+       NATIVE HTML <dialog> MODALS (Quick Find & Share)
+       ========================================================================= */
+    dialog.modal {
+      padding: 0;
+      border: 1px solid var(--border-strong);
+      border-radius: var(--r-lg);
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+      box-shadow: var(--shadow-dialog);
+      overflow: hidden;
+      max-width: calc(100vw - 24px);
+    }
+
+    dialog.modal::backdrop {
+      background: var(--backdrop);
+      backdrop-filter: blur(1.5px);
+    }
+
+    /* Quick Find Modal (520px) */
+    dialog#quickfind-modal {
+      width: 520px;
+      margin-top: 11vh;
+    }
+
+    .qf-input-row {
+      height: 40px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .qf-input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      font-size: 13.5px;
+      color: var(--ink-primary);
+      outline: none;
+    }
+
+    .qf-chips {
+      padding: 7px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-card);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .filter-chip {
+      height: 21px;
+      padding: 0 7px;
+      border-radius: var(--r-pill);
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--ink-secondary);
+      font-size: 11px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .filter-chip:hover {
+      border-color: var(--border-strong);
+      color: var(--ink-primary);
+    }
+
+    .filter-chip.active {
+      background: var(--accent-tint);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .qf-body {
+      max-height: 310px;
+      overflow-y: auto;
+      padding: 6px;
+    }
+
+    .qf-group-label {
+      padding: 4px 8px 3px;
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+    }
+
+    .qf-result {
+      width: 100%;
+      padding: 6px 8px;
+      border-radius: var(--r-sm);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      text-align: left;
+    }
+
+    .qf-result:hover,
+    .qf-result.focused {
+      background: var(--bg-hover);
+    }
+
+    .qf-result-title {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .qf-result-path {
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    .qf-result-snippet {
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+
+    mark.kw {
+      background: var(--accent-tint);
+      color: var(--accent);
+      padding: 0 2px;
+      border-radius: 2px;
+      font-weight: 500;
+    }
+
+    .qf-footer {
+      height: 28px;
+      padding: 0 12px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 10.5px;
+      color: var(--ink-muted);
+    }
+
+    .qf-hints {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Share & Permissions Modal (440px) */
+    dialog#share-modal {
+      width: 440px;
+      margin-top: 13vh;
+    }
+
+    .modal-head {
+      padding: 11px 14px 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-card);
+    }
+
+    .modal-head-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 8px;
+    }
+
+    .modal-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    .modal-tabs {
+      display: flex;
+      gap: 16px;
+    }
+
+    .modal-tab {
+      padding-bottom: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink-muted);
+      border-bottom: 1.5px solid transparent;
+    }
+
+    .modal-tab.active {
+      color: var(--ink-primary);
+      border-bottom-color: var(--accent);
+    }
+
+    .modal-content {
+      padding: 12px 14px;
+    }
+
+    .invite-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .access-section-label {
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+      margin-bottom: 6px;
+    }
+
+    .access-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-bottom: 12px;
+    }
+
+    .access-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .access-person {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .access-name {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-primary);
+    }
+
+    .access-sub {
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    .access-sub.inherited {
+      color: var(--accent);
+    }
+
+    .select-compact {
+      height: 24px;
+      padding: 0 6px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+
+    .general-access-box {
+      padding: 8px 10px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .modal-footer {
+      padding: 9px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Switch toggle for Publish tab */
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .toggle-row:last-of-type {
+      border-bottom: none;
+    }
+
+    .switch {
+      position: relative;
+      width: 30px;
+      height: 17px;
+      border-radius: var(--r-pill);
+      background: var(--border-strong);
+      transition: background 0.14s;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      transition: transform 0.14s;
+    }
+
+    .switch[aria-checked="true"] {
+      background: var(--accent);
+    }
+
+    .switch[aria-checked="true"]::after {
+      transform: translateX(13px);
+    }
+
+    .pub-url-box {
+      margin-top: 10px;
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .pub-url-field {
+      flex: 1;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-code);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-secondary);
+      display: flex;
+      align-items: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Toast feedback */
+    .toast {
+      position: fixed;
+      bottom: 14px;
+      right: 16px;
+      padding: 6px 11px;
+      border-radius: var(--r-sm);
+      background: var(--ink-primary);
+      color: var(--bg-canvas);
+      font-size: 11.5px;
+      font-weight: 500;
+      box-shadow: var(--shadow-popover);
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+      transition: opacity 0.14s, transform 0.14s;
+      z-index: 90;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Responsive adjustments */
+    @media (max-width: 1080px) {
+      .right-drawer {
+        position: absolute;
+        right: 0;
+        top: 0;
+        bottom: 0;
+        z-index: 25;
+        box-shadow: var(--shadow-popover);
+      }
+      .recent-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .home-two-col {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 820px) {
+      .mobile-menu-btn {
+        display: inline-flex;
+      }
+      .sidebar {
+        position: fixed;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        transform: translateX(-100%);
+        box-shadow: var(--shadow-dialog);
+      }
+      .sidebar.mobile-open {
+        transform: translateX(0);
+      }
+      .page-canvas-wrap, .home-wrap {
+        padding: 18px 16px 48px;
+      }
+      .db-board {
+        grid-template-columns: 1fr;
+      }
+      .inbox-list-pane {
+        width: 100%;
+        min-width: 0;
+        border-right: none;
+      }
+      .inbox-preview-pane {
+        display: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- =====================================================================
+         LEFT SIDEBAR (224px)
+         ===================================================================== -->
+    <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+      <div class="sidebar-brand">
+        <div class="brand-lockup">
+          <span class="brand-mark" aria-hidden="true">M</span>
+          <span>Metis</span>
+        </div>
+        <button class="btn-ghost btn-xs" id="btn-new-page" title="New page" aria-label="Create new page">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-quickfind">
+        <button class="quickfind-trigger" id="open-quickfind" type="button">
+          <span class="quickfind-trigger-left">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+            <span>Quick Find</span>
+          </span>
+          <span class="kbd">⌘K</span>
+        </button>
+      </div>
+
+      <nav class="sidebar-scroll">
+        <!-- Core workspace entries -->
+        <div class="nav-group">
+          <div class="nav-list">
+            <button class="nav-item" data-screen="inbox" type="button">
+              <span class="nav-item-left">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M2.5 9.5V4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5m-11 0V12A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V9.5m-11 0h3l1 1.75h3l1-1.75h3"/></svg>
+                <span class="nav-label">Inbox</span>
+              </span>
+              <span class="badge-count" id="sidebar-inbox-badge">3</span>
+            </button>
+
+            <button class="nav-item" data-screen="home" type="button">
+              <span class="nav-item-left">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M2.5 7.25 8 2.5l5.5 4.75V13a.75.75 0 0 1-.75.75h-3.25V10h-3v3.75H3.25A.75.75 0 0 1 2.5 13V7.25Z"/></svg>
+                <span class="nav-label">Home</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Favorites -->
+        <div class="nav-group" data-collapsible>
+          <button class="nav-section-header" type="button">
+            <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg>
+            <span>Favorites</span>
+          </button>
+          <div class="nav-list">
+            <button class="nav-item" data-screen="page" data-page="roadmap" type="button">
+              <span class="nav-item-left">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+                <span class="nav-label">Product Roadmap</span>
+              </span>
+            </button>
+            <button class="nav-item active" data-screen="page" data-page="spec" type="button">
+              <span class="nav-item-left">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+                <span class="nav-label">Q4 Architecture Spec</span>
+              </span>
+            </button>
+            <button class="nav-item" data-screen="page" data-page="sync" type="button">
+              <span class="nav-item-left">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+                <span class="nav-label">Sync Protocol Notes</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Teamspaces -->
+        <div class="nav-group" data-collapsible>
+          <button class="nav-section-header" type="button">
+            <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg>
+            <span>Teamspaces</span>
+          </button>
+          <div class="nav-list">
+            <button class="nav-item" data-tree-toggle="tree-eng" type="button">
+              <span class="nav-item-left">
+                <span class="nav-caret"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
+                <span class="team-dot" style="background: var(--accent);"></span>
+                <span class="nav-label">Engineering</span>
+              </span>
+            </button>
+            <div class="nav-nested" id="tree-eng">
+              <button class="nav-item active" data-screen="page" data-page="spec" type="button">
+                <span class="nav-item-left">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                  <span class="nav-label">Q4 Architecture Spec</span>
+                </span>
+              </button>
+              <button class="nav-item" data-screen="page" data-page="sync" type="button">
+                <span class="nav-item-left">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                  <span class="nav-label">Sync &amp; Offline</span>
+                </span>
+              </button>
+              <button class="nav-item" data-screen="page" data-page="go-arch" type="button">
+                <span class="nav-item-left">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                  <span class="nav-label">Go Architecture</span>
+                </span>
+              </button>
+            </div>
+
+            <button class="nav-item is-collapsed" data-tree-toggle="tree-design" type="button">
+              <span class="nav-item-left">
+                <span class="nav-caret"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
+                <span class="team-dot" style="background: var(--sage);"></span>
+                <span class="nav-label">Design</span>
+              </span>
+            </button>
+            <div class="nav-nested collapsed" id="tree-design">
+              <button class="nav-item" data-screen="page" data-page="spec" type="button">
+                <span class="nav-item-left">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                  <span class="nav-label">Editorial Tokens</span>
+                </span>
+              </button>
+            </div>
+
+            <button class="nav-item is-collapsed" data-tree-toggle="tree-product" type="button">
+              <span class="nav-item-left">
+                <span class="nav-caret"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
+                <span class="team-dot" style="background: #6D6294;"></span>
+                <span class="nav-label">Product</span>
+              </span>
+            </button>
+            <div class="nav-nested collapsed" id="tree-product">
+              <button class="nav-item" data-screen="page" data-page="roadmap" type="button">
+                <span class="nav-item-left">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                  <span class="nav-label">Product Roadmap</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Private -->
+        <div class="nav-group" data-collapsible>
+          <button class="nav-section-header" type="button">
+            <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg>
+            <span>Private</span>
+          </button>
+          <div class="nav-list">
+            <button class="nav-item" data-tree-toggle="tree-private" type="button">
+              <span class="nav-item-left">
+                <span class="nav-caret"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z"/></svg>
+                <span class="nav-label">My Docs</span>
+              </span>
+            </button>
+            <div class="nav-nested" id="tree-private">
+              <button class="nav-item" data-screen="page" data-page="spec" type="button">
+                <span class="nav-item-left">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                  <span class="nav-label">Scratchpad</span>
+                </span>
+              </button>
+              <button class="nav-item" data-screen="page" data-page="spec" type="button">
+                <span class="nav-item-left">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                  <span class="nav-label">SQLite Benchmarks</span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </nav>
+
+      <!-- Workspace Switcher & Theme/Density Controls -->
+      <div class="sidebar-footer">
+        <div class="workspace-switcher" id="ws-switcher" title="Switch workspace">
+          <div class="ws-info">
+            <span class="ws-avatar">AM</span>
+            <div>
+              <div class="ws-name">Acme Metis</div>
+              <div class="ws-plan">Single-node Go · WAL</div>
+            </div>
+          </div>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg>
+        </div>
+
+        <div class="preview-controls">
+          <button class="micro-toggle" id="toggle-theme" type="button" title="Toggle Light Paper / Warm Dark">
+            <span id="theme-label">Warm Dark</span>
+          </button>
+          <button class="micro-toggle" id="toggle-density" type="button" title="Toggle Compact / Tight density">
+            <span id="density-label">Compact</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- =====================================================================
+         MAIN COLUMN (38px Top Bar + Active Screen)
+         ===================================================================== -->
+    <div class="main-column">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Toggle sidebar">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg>
+          </button>
+          <div class="breadcrumbs" id="breadcrumbs">
+            <span>Engineering</span>
+            <span class="crumb-sep">/</span>
+            <span>Docs</span>
+            <span class="crumb-sep">/</span>
+            <span class="crumb-current">Q4 Architecture Spec</span>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="avatar-stack" title="Active in workspace: Leo, Elena, Hannah, Maya">
+            <span class="avatar-dot av-l">L</span>
+            <span class="avatar-dot av-e">E</span>
+            <span class="avatar-dot av-h">H</span>
+            <span class="avatar-dot av-m">M</span>
+          </div>
+
+          <button class="btn" id="open-share" type="button">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 10.5 10.5 6M7 6h3.5v3.5"/><path d="M13 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></svg>
+            <span>Share</span>
+          </button>
+
+          <button class="btn btn-ghost active" id="toggle-drawer" type="button">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M3 3.5h10a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.5L3.5 14v-2.25H3a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/></svg>
+            <span>Comments (<span id="topbar-comment-count">2</span>)</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="workspace-body">
+        <!-- =================================================================
+             SCREEN 1: PAGE EDITOR (Default)
+             ================================================================= -->
+        <section class="screen active" id="screen-page" aria-label="Page editor">
+          <div class="page-canvas-wrap">
+            <article class="page-canvas">
+              <div class="page-header">
+                <div class="page-title-row">
+                  <span class="page-icon" aria-hidden="true">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+                  </span>
+                  <h1 class="page-h1" contenteditable="plaintext-only" spellcheck="false">Q4 Architecture Spec</h1>
+                </div>
+                <div class="page-meta">
+                  <span>Updated 12m ago</span>
+                  <span>·</span>
+                  <span>Engineering Teamspace</span>
+                  <span class="meta-pill">v14 · synced</span>
+                </div>
+              </div>
+
+              <div class="block-stack" id="page-blocks">
+                <!-- Callout Block -->
+                <aside class="doc-callout" role="note">
+                  <span class="callout-icon" aria-hidden="true">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 7.25v3.5M8 5.25h.01"/></svg>
+                  </span>
+                  <div>
+                    <strong>Clean-room Go + SQLite architecture:</strong> v1 ships as a single binary with server-rendered <code>html/template</code> views, WAL-mode SQLite, an in-process WebSocket invalidation hub, and vanilla JS islands for text regions and optimistic transaction batching.
+                  </div>
+                </aside>
+
+                <!-- Interactive To-Do Checklist -->
+                <div class="todo-list" id="page-todos">
+                  <label class="todo-item done">
+                    <input type="checkbox" checked />
+                    <span class="todo-text">Finalize database schema and SQLite dialect translation</span>
+                  </label>
+                  <label class="todo-item">
+                    <input type="checkbox" />
+                    <span class="todo-text">Implement idempotent transaction queue with rollback map</span>
+                  </label>
+                  <label class="todo-item">
+                    <input type="checkbox" />
+                    <span class="todo-text">Verify ACL inheritance evaluation order and escalation guard</span>
+                  </label>
+                  <label class="todo-item">
+                    <input type="checkbox" />
+                    <span class="todo-text">Benchmark SQLite FTS5 quick find under 30ms p95</span>
+                  </label>
+                </div>
+
+                <!-- Body Paragraph with Region Lease Indicator -->
+                <p class="doc-paragraph" contenteditable="plaintext-only" spellcheck="false">
+                  Ordering is stored per child as a base-62 fractional <code style="font-family:var(--font-mono);font-size:12px;">order_key</code> rather than rewriting a parent array on every move. To prevent silent text conflicts before v2 CRDT support, <span class="lease-range">concurrent edits on a single text region acquire a 15-second single-writer lease<span class="lease-pill" contenteditable="false"><span class="lease-dot"></span>Maya is editing</span></span> while structural operations remain declarative and server-ordered.
+                </p>
+
+                <!-- Syntax-Highlighted Go Code Block -->
+                <div class="code-block">
+                  <div class="code-header">
+                    <span>internal/block/model.go · go</span>
+                    <button class="btn btn-xs" id="copy-code-btn" type="button">Copy</button>
+                  </div>
+                  <pre class="code-pre" id="go-code-sample"><span class="syn-kw">type</span> <span class="syn-type">Block</span> <span class="syn-kw">struct</span> {
+    ID          <span class="syn-type">uuid.UUID</span>       <span class="syn-tag">`json:"id"`</span>
+    WorkspaceID <span class="syn-type">uuid.UUID</span>       <span class="syn-tag">`json:"workspace_id"`</span>
+    ParentID    *<span class="syn-type">uuid.UUID</span>      <span class="syn-tag">`json:"parent_id,omitempty"`</span>
+    OrderKey    <span class="syn-type">string</span>          <span class="syn-tag">`json:"order_key"`</span>
+    Type        <span class="syn-type">string</span>          <span class="syn-tag">`json:"type"`</span>
+    Props       <span class="syn-type">json.RawMessage</span> <span class="syn-tag">`json:"props"`</span>
+    Version     <span class="syn-type">int64</span>           <span class="syn-tag">`json:"version"`</span>
+}</pre>
+                </div>
+              </div>
+
+              <!-- Embedded Database: Task Tracker -->
+              <section class="db-section" aria-label="Task Tracker database">
+                <div class="db-header">
+                  <div class="db-title-group">
+                    <h2 class="doc-h2">Task Tracker</h2>
+                    <div class="view-tabs" role="tablist" aria-label="Database views">
+                      <button class="view-tab active" data-db-view="table" role="tab" aria-selected="true" type="button">Table</button>
+                      <button class="view-tab" data-db-view="board" role="tab" aria-selected="false" type="button">Board</button>
+                      <button class="view-tab" data-db-view="list" role="tab" aria-selected="false" type="button">List</button>
+                    </div>
+                  </div>
+                  <div class="db-tools">
+                    <button class="btn btn-xs" id="db-filter-btn" type="button">Filter: All</button>
+                    <button class="btn btn-xs" id="db-sort-btn" type="button">Sort: ID</button>
+                  </div>
+                </div>
+
+                <!-- Dynamic container rendered by vanilla JS -->
+                <div id="db-view-container"></div>
+              </section>
+
+              <!-- Add Block / Slash Command Trigger -->
+              <div class="add-block-wrap">
+                <button class="add-block-btn" id="slash-trigger" type="button">
+                  <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
+                  <span>Add block or press <span class="kbd">/</span></span>
+                </button>
+
+                <div class="slash-popover" id="slash-popover" role="menu">
+                  <div class="slash-header">Basic Blocks</div>
+                  <button class="slash-item" data-insert="text" role="menuitem" type="button">
+                    <span class="slash-item-left"><span class="slash-icon">T</span><span>Text</span></span>
+                    <span class="kbd">⌘⌥0</span>
+                  </button>
+                  <button class="slash-item" data-insert="h1" role="menuitem" type="button">
+                    <span class="slash-item-left"><span class="slash-icon">H1</span><span>Heading 1</span></span>
+                    <span class="kbd">#</span>
+                  </button>
+                  <button class="slash-item" data-insert="todo" role="menuitem" type="button">
+                    <span class="slash-item-left"><span class="slash-icon">☐</span><span>To-do list</span></span>
+                    <span class="kbd">[]</span>
+                  </button>
+                  <button class="slash-item" data-insert="callout" role="menuitem" type="button">
+                    <span class="slash-item-left"><span class="slash-icon">i</span><span>Callout</span></span>
+                    <span class="kbd">/cal</span>
+                  </button>
+                  <button class="slash-item" data-insert="code" role="menuitem" type="button">
+                    <span class="slash-item-left"><span class="slash-icon">&lt;/&gt;</span><span>Code block</span></span>
+                    <span class="kbd">```</span>
+                  </button>
+                  <button class="slash-item" data-insert="table" role="menuitem" type="button">
+                    <span class="slash-item-left"><span class="slash-icon">⊞</span><span>Table</span></span>
+                    <span class="kbd">/tbl</span>
+                  </button>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <!-- Right Drawer: Comments & Backlinks (272px) -->
+          <aside class="right-drawer" id="right-drawer" aria-label="Page inspector">
+            <div class="drawer-header">
+              <div class="drawer-tabs">
+                <button class="drawer-tab active" data-drawer-tab="comments" type="button">Comments</button>
+                <button class="drawer-tab" data-drawer-tab="backlinks" type="button">Backlinks (3)</button>
+              </div>
+              <button class="btn-ghost btn-xs" id="close-drawer" aria-label="Close panel" type="button">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+              </button>
+            </div>
+
+            <!-- Comments Tab Panel -->
+            <div class="drawer-body" id="drawer-panel-comments">
+              <div class="anchor-banner">
+                <span>Anchored on <span class="anchor-code">block b1</span></span>
+                <button class="btn btn-xs" id="resolve-thread-btn" type="button">Resolve</button>
+              </div>
+
+              <div class="comment-thread" id="comment-thread-list">
+                <div class="comment-card">
+                  <div class="comment-meta">
+                    <span class="comment-author">
+                      <span class="owner-mini av-l">L</span>
+                      <span>Leo</span>
+                    </span>
+                    <span class="comment-time">2h ago</span>
+                  </div>
+                  <div class="comment-text">
+                    Keeping <code>order_key</code> per child avoids hot-row contention on concurrent moves. Let's rebalance once key length passes 48 bytes.
+                  </div>
+                </div>
+
+                <div class="comment-card">
+                  <div class="comment-meta">
+                    <span class="comment-author">
+                      <span class="owner-mini av-m">M</span>
+                      <span>Maya</span>
+                    </span>
+                    <span class="comment-time">42m ago</span>
+                  </div>
+                  <div class="comment-text">
+                    Agreed. I added the 15s region lease note to the paragraph so v1 text edits never silently overwrite each other.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Backlinks Tab Panel -->
+            <div class="drawer-body" id="drawer-panel-backlinks" style="display: none;">
+              <div class="backlink-list">
+                <div class="backlink-card" data-jump-page="spec">
+                  <div class="backlink-title">Go Architecture</div>
+                  <div class="backlink-path">Engineering / Go Architecture</div>
+                  <div class="backlink-snippet">“See <mark class="kw">Q4 Architecture Spec</mark> for SQLite-to-Postgres cutover triggers and WAL backup cadence.”</div>
+                </div>
+                <div class="backlink-card" data-jump-page="spec">
+                  <div class="backlink-title">Sync &amp; Offline</div>
+                  <div class="backlink-path">Engineering / Sync &amp; Offline</div>
+                  <div class="backlink-snippet">“Region lease TTLs and invalidation frames follow the contract in <mark class="kw">Q4 Architecture Spec</mark>.”</div>
+                </div>
+                <div class="backlink-card" data-jump-page="spec">
+                  <div class="backlink-title">Product Roadmap</div>
+                  <div class="backlink-path">Product / Product Roadmap</div>
+                  <div class="backlink-snippet">“Milestone M2 depends on <mark class="kw">Q4 Architecture Spec</mark> schema sign-off.”</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="drawer-footer" id="drawer-reply-footer">
+              <form class="reply-form" id="comment-reply-form">
+                <input class="input-compact" id="comment-reply-input" type="text" placeholder="Reply to thread..." autocomplete="off" />
+                <button class="btn btn-accent btn-xs" type="submit">Send</button>
+              </form>
+            </div>
+          </aside>
+        </section>
+
+        <!-- =================================================================
+             SCREEN 2: HOME DASHBOARD
+             ================================================================= -->
+        <section class="screen" id="screen-home" aria-label="Home dashboard">
+          <div class="home-wrap">
+            <div class="home-inner">
+              <div class="home-greeting">
+                <h1 class="page-h1" style="font-size: 23px;">Good morning, Maya</h1>
+                <div class="home-date">Friday, November 27, 2026 · Acme Metis</div>
+              </div>
+
+              <!-- Recently Visited (4 slim horizontal cards) -->
+              <div class="section-label-row">
+                <span class="section-kicker">Recently Visited</span>
+              </div>
+              <div class="recent-grid">
+                <button class="recent-card" data-open-spec type="button">
+                  <div class="recent-card-top">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/></svg>
+                    <span>Q4 Architecture Spec</span>
+                  </div>
+                  <div class="recent-card-meta">Engineering · Edited 12m ago</div>
+                </button>
+
+                <button class="recent-card" data-open-spec type="button">
+                  <div class="recent-card-top">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/></svg>
+                    <span>Product Roadmap</span>
+                  </div>
+                  <div class="recent-card-meta">Product · Opened 3h ago</div>
+                </button>
+
+                <button class="recent-card" data-open-spec type="button">
+                  <div class="recent-card-top">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/></svg>
+                    <span>Sync &amp; Offline</span>
+                  </div>
+                  <div class="recent-card-meta">Engineering · Opened yesterday</div>
+                </button>
+
+                <button class="recent-card" data-open-spec type="button">
+                  <div class="recent-card-top">
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/></svg>
+                    <span>Workspace Setup</span>
+                  </div>
+                  <div class="recent-card-meta">Private · Opened Nov 24</div>
+                </button>
+              </div>
+
+              <!-- Lower Two-Column Grid -->
+              <div class="home-two-col">
+                <div class="home-panel">
+                  <div class="section-label-row">
+                    <span class="section-kicker">My Tasks</span>
+                    <button class="btn-ghost btn-xs" data-open-spec type="button">Open Task Tracker →</button>
+                  </div>
+
+                  <div class="todo-list" style="background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--r-md); padding: 6px 8px;">
+                    <label class="todo-item done">
+                      <input type="checkbox" checked />
+                      <span class="todo-text">Review clean-room Go SQLite DDL translation</span>
+                    </label>
+                    <label class="todo-item">
+                      <input type="checkbox" />
+                      <span class="todo-text">Sign off on ACL evaluation order test matrix</span>
+                    </label>
+                    <label class="todo-item">
+                      <input type="checkbox" />
+                      <span class="todo-text">Verify Wails single-instance deep link handoff</span>
+                    </label>
+                  </div>
+
+                  <div class="db-table-wrap">
+                    <table class="db-table">
+                      <thead>
+                        <tr>
+                          <th>ID</th>
+                          <th>Task</th>
+                          <th>Status</th>
+                          <th>Due</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td class="task-id">MET-101</td>
+                          <td class="task-title-cell">Idempotent tx queue &amp; rollback map</td>
+                          <td><span class="status-pill st-progress"><span class="status-dot"></span>In Progress</span></td>
+                          <td style="color: var(--ink-muted);">Nov 28</td>
+                        </tr>
+                        <tr>
+                          <td class="task-id">MET-102</td>
+                          <td class="task-title-cell">FTS5 quick find index consumer</td>
+                          <td><span class="status-pill st-todo"><span class="status-dot"></span>To Do</span></td>
+                          <td style="color: var(--ink-muted);">Nov 30</td>
+                        </tr>
+                        <tr>
+                          <td class="task-id">MET-103</td>
+                          <td class="task-title-cell">Editorial Paper CSS tokens</td>
+                          <td><span class="status-pill st-done"><span class="status-dot"></span>Done</span></td>
+                          <td style="color: var(--ink-muted);">Nov 26</td>
+                        </tr>
+                        <tr>
+                          <td class="task-id">MET-104</td>
+                          <td class="task-title-cell">Share link token hashing &amp; expiry</td>
+                          <td><span class="status-pill st-progress"><span class="status-dot"></span>In Progress</span></td>
+                          <td style="color: var(--ink-muted);">Dec 02</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="home-panel">
+                  <div class="section-label-row">
+                    <span class="section-kicker">Favorites</span>
+                  </div>
+                  <div class="fav-links-card">
+                    <button class="fav-link-row" data-open-spec type="button">
+                      <span class="fav-link-left">
+                        <span class="team-dot" style="background: var(--accent);"></span>
+                        <span>Engineering Teamspace</span>
+                      </span>
+                      <span style="color: var(--ink-muted);">→</span>
+                    </button>
+                    <button class="fav-link-row" data-open-spec type="button">
+                      <span class="fav-link-left">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                        <span>Q4 Architecture Spec</span>
+                      </span>
+                      <span style="color: var(--ink-muted);">→</span>
+                    </button>
+                    <button class="fav-link-row" data-open-spec type="button">
+                      <span class="fav-link-left">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                        <span>Sync Protocol Notes</span>
+                      </span>
+                      <span style="color: var(--ink-muted);">→</span>
+                    </button>
+                    <button class="fav-link-row" data-open-spec type="button">
+                      <span class="fav-link-left">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+                        <span>SQLite Benchmarks</span>
+                      </span>
+                      <span style="color: var(--ink-muted);">→</span>
+                    </button>
+                  </div>
+
+                  <aside class="doc-callout" style="margin-top: 2px;">
+                    <span class="callout-icon" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2.5v11M2.5 8h11"/></svg>
+                    </span>
+                    <div style="font-size: 12px;">
+                      <strong>Release M1 reminder:</strong> SQLite backups run via <code>VACUUM INTO</code> every 15 minutes; restore drills must pair DB and blob snapshots.
+                    </div>
+                  </aside>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- =================================================================
+             SCREEN 3: INBOX (Two-Pane)
+             ================================================================= -->
+        <section class="screen" id="screen-inbox" aria-label="Inbox notifications">
+          <div class="inbox-list-pane">
+            <div class="inbox-pane-header">
+              <div class="inbox-title-row">
+                <h2 class="doc-h2" style="font-size: 18px;">Inbox</h2>
+                <button class="btn-ghost btn-xs" id="mark-all-read-btn" type="button">Mark all read</button>
+              </div>
+              <div class="inbox-filter-tabs" role="tablist">
+                <button class="inbox-tab active" data-inbox-filter="all" type="button">All</button>
+                <button class="inbox-tab" data-inbox-filter="unread" type="button">Unread</button>
+                <button class="inbox-tab" data-inbox-filter="mentions" type="button">Mentions</button>
+              </div>
+            </div>
+
+            <div class="inbox-items" id="inbox-list"></div>
+          </div>
+
+          <div class="inbox-preview-pane" id="inbox-preview"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- =======================================================================
+       MODAL 1: QUICK FIND (⌘K / Ctrl+K)
+       ======================================================================= -->
+  <dialog class="modal" id="quickfind-modal" aria-label="Quick Find">
+    <div class="qf-input-row">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" style="color: var(--ink-muted);"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+      <input class="qf-input" id="qf-input" type="text" value="architecture" placeholder="Search pages, blocks, or people..." autocomplete="off" />
+      <span class="kbd">Esc</span>
+    </div>
+
+    <div class="qf-chips" id="qf-chips">
+      <button class="filter-chip" data-chip="title" type="button">Title only</button>
+      <button class="filter-chip active" data-chip="eng" type="button">In: Engineering</button>
+      <button class="filter-chip" data-chip="maya" type="button">By: Maya</button>
+      <button class="filter-chip" data-chip="recent" type="button">Last 30 Days</button>
+    </div>
+
+    <div class="qf-body" id="qf-results"></div>
+
+    <div class="qf-footer">
+      <div class="qf-hints">
+        <span><span class="kbd">↑↓</span> Navigate</span>
+        <span><span class="kbd">↵</span> Open</span>
+        <span><span class="kbd">Esc</span> Close</span>
+      </div>
+      <span>SQLite FTS5 · 14ms</span>
+    </div>
+  </dialog>
+
+  <!-- =======================================================================
+       MODAL 2: SHARE & PERMISSIONS
+       ======================================================================= -->
+  <dialog class="modal" id="share-modal" aria-label="Share and Permissions">
+    <div class="modal-head">
+      <div class="modal-head-top">
+        <span class="modal-title">Share &ldquo;Q4 Architecture Spec&rdquo;</span>
+        <button class="btn-ghost btn-xs" id="close-share" aria-label="Close share dialog" type="button">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-tabs" role="tablist">
+        <button class="modal-tab active" data-share-tab="share" type="button">Share</button>
+        <button class="modal-tab" data-share-tab="publish" type="button">Publish</button>
+      </div>
+    </div>
+
+    <!-- Share Tab -->
+    <div class="modal-content" id="share-tab-share">
+      <form class="invite-row" id="invite-form">
+        <input class="input-compact" id="invite-email" type="text" placeholder="Invite people, groups, or emails..." autocomplete="off" />
+        <button class="btn btn-accent" type="submit">Invite</button>
+      </form>
+
+      <div class="access-section-label">People with access</div>
+      <div class="access-list" id="access-list">
+        <div class="access-row">
+          <div class="access-person">
+            <span class="owner-mini av-l" style="width: 24px; height: 24px; font-size: 10.5px;">L</span>
+            <div>
+              <div class="access-name">Leo (You)</div>
+              <div class="access-sub">leo@acme-metis.dev</div>
+            </div>
+          </div>
+          <select class="select-compact" aria-label="Leo access level">
+            <option selected>Full access</option>
+            <option>Can edit</option>
+            <option>Can comment</option>
+            <option>Can view</option>
+          </select>
+        </div>
+
+        <div class="access-row">
+          <div class="access-person">
+            <span class="ws-avatar" style="width: 24px; height: 24px;">EN</span>
+            <div>
+              <div class="access-name">Engineering Teamspace · Inherited</div>
+              <div class="access-sub inherited">Inherited from Engineering Teamspace</div>
+            </div>
+          </div>
+          <select class="select-compact" aria-label="Engineering Teamspace access level">
+            <option>Full access</option>
+            <option selected>Can edit</option>
+            <option>Can comment</option>
+            <option>Can view</option>
+          </select>
+        </div>
+
+        <div class="access-row">
+          <div class="access-person">
+            <span class="owner-mini av-m" style="width: 24px; height: 24px; font-size: 10.5px;">M</span>
+            <div>
+              <div class="access-name">Maya</div>
+              <div class="access-sub">maya@acme-metis.dev</div>
+            </div>
+          </div>
+          <select class="select-compact" aria-label="Maya access level">
+            <option>Full access</option>
+            <option>Can edit</option>
+            <option selected>Can comment</option>
+            <option>Can view</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="access-section-label">General access</div>
+      <div class="general-access-box">
+        <div class="access-person">
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" style="color: var(--ink-secondary);"><circle cx="8" cy="8" r="6"/><path d="M2.5 8h11M8 2a9.5 9.5 0 0 1 0 12M8 2a9.5 9.5 0 0 0 0 12"/></svg>
+          <div>
+            <div class="access-name">Everyone at Acme Metis</div>
+            <div class="access-sub">Workspace members can find and open</div>
+          </div>
+        </div>
+        <select class="select-compact" aria-label="General access level">
+          <option>Only invited</option>
+          <option selected>Can view</option>
+          <option>Can comment</option>
+          <option>Can edit</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Publish Tab -->
+    <div class="modal-content" id="share-tab-publish" style="display: none;">
+      <div class="toggle-row">
+        <div>
+          <div class="access-name">Publish read-only page</div>
+          <div class="access-sub">Public view strips workspace chrome and metadata</div>
+        </div>
+        <button class="switch" id="pub-toggle" role="switch" aria-checked="true" type="button"></button>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <div class="access-name">Allow search-engine indexing</div>
+          <div class="access-sub">Adds <code>robots</code> index directive on public route</div>
+        </div>
+        <button class="switch" id="index-toggle" role="switch" aria-checked="false" type="button"></button>
+      </div>
+
+      <div class="pub-url-box" id="pub-url-box">
+        <div class="pub-url-field">https://metis.acme.dev/pub/metis-q4-spec</div>
+        <button class="btn btn-xs" id="copy-pub-url" type="button">Copy URL</button>
+      </div>
+    </div>
+
+    <div class="modal-footer">
+      <button class="btn" id="copy-share-link" type="button">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M6.5 9.5 9.5 6.5M7 5l1.5-1.5a2.5 2.5 0 0 1 3.5 3.5L10.5 8.5M9 11l-1.5 1.5A2.5 2.5 0 0 1 4 9l1.5-1.5"/></svg>
+        <span id="copy-share-label">Copy link</span>
+      </button>
+      <button class="btn btn-accent" id="done-share" type="button">Done</button>
+    </div>
+  </dialog>
+
+  <!-- Non-blocking toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    /* =========================================================================
+       METIS VANILLA JS INTERACTION LAYER
+       Zero dependencies — mirrors the 6 small JS islands in Go architecture.
+       ========================================================================= */
+    (function () {
+      'use strict';
+
+      // --- State ---
+      const tasks = [
+        { id: 'MET-101', title: 'Idempotent tx queue & rollback map', status: 'In Progress', owner: 'Leo', initials: 'L', av: 'av-l', priority: 'P0' },
+        { id: 'MET-102', title: 'FTS5 quick find index consumer', status: 'To Do', owner: 'Maya', initials: 'M', av: 'av-m', priority: 'P0' },
+        { id: 'MET-103', title: 'Editorial Paper CSS custom properties', status: 'Done', owner: 'Elena', initials: 'E', av: 'av-e', priority: 'P1' },
+        { id: 'MET-104', title: 'Share link token hashing & expiry', status: 'In Progress', owner: 'Hannah', initials: 'H', av: 'av-h', priority: 'P0' },
+        { id: 'MET-105', title: 'Wails single-instance deep link bridge', status: 'To Do', owner: 'Leo', initials: 'L', av: 'av-l', priority: 'P1' }
+      ];
+
+      const notifications = [
+        {
+          id: 'n1',
+          type: 'access_request',
+          unread: true,
+          mention: false,
+          actor: 'Sam Patel',
+          initials: 'S',
+          av: 'av-e',
+          time: '10m',
+          headline: '<strong>Sam Patel</strong> is requesting <strong>Can edit</strong>',
+          page: 'Q4 Architecture Spec',
+          breadcrumb: 'Engineering / Docs / Q4 Architecture Spec',
+          snippet: 'Needs edit access to update the SQLite WAL checkpoint metrics table.',
+          status: 'pending',
+          blockPreview: 'v1 ships as a single binary with server-rendered html/template views, WAL-mode SQLite, and an in-process WebSocket invalidation hub.'
+        },
+        {
+          id: 'n2',
+          type: 'mention',
+          unread: true,
+          mention: true,
+          actor: 'Leo',
+          initials: 'L',
+          av: 'av-l',
+          time: '1h',
+          headline: '<strong>Leo</strong> mentioned you in <strong>Q4 Architecture Spec</strong>',
+          page: 'Q4 Architecture Spec',
+          breadcrumb: 'Engineering / Docs / Q4 Architecture Spec',
+          snippet: '“@Maya could you confirm the 15s region lease TTL before we lock M1?”',
+          blockPreview: 'Concurrent edits on a single text region acquire a 15-second single-writer lease while structural operations remain declarative and server-ordered.'
+        },
+        {
+          id: 'n3',
+          type: 'reply',
+          unread: true,
+          mention: true,
+          actor: 'Maya',
+          initials: 'M',
+          av: 'av-m',
+          time: '2h',
+          headline: '<strong>Maya</strong> replied in <strong>Product Roadmap</strong>',
+          page: 'Product Roadmap',
+          breadcrumb: 'Product / Product Roadmap',
+          snippet: '“Offline write queueing stays desktop-only for v1; browser SSR degrades to read-only.”',
+          blockPreview: 'Milestone M2 focuses on Wails desktop packaging, local SQLite mirror sync, and paced offline outbox draining.'
+        },
+        {
+          id: 'n4',
+          type: 'system',
+          unread: false,
+          mention: false,
+          actor: 'Engineering Teamspace',
+          initials: 'EN',
+          av: 'av-h',
+          time: 'Yesterday',
+          headline: '<strong>Engineering Teamspace</strong> permissions updated',
+          page: 'Engineering Teamspace',
+          breadcrumb: 'Teamspaces / Engineering',
+          snippet: 'Default access changed to Workspace · Can view (acl_epoch bumped to 42).',
+          blockPreview: 'All pages under Engineering inherit Can edit for teamspace members and Can view for general workspace members.'
+        }
+      ];
+
+      const searchCorpus = [
+        { title: 'Q4 Architecture Spec', path: 'Engineering / Docs / Q4 Architecture Spec', space: 'eng', author: 'maya', recent: true, snippet: 'Clean-room Go + SQLite architecture with server-rendered templates and region leases.' },
+        { title: 'Go Architecture', path: 'Engineering / Go Architecture', space: 'eng', author: 'leo', recent: true, snippet: 'Stack decisions, Postgres-to-SQLite dialect rules, and the 6-dependency architecture cap.' },
+        { title: 'Sync & Offline Protocol', path: 'Engineering / Sync & Offline', space: 'eng', author: 'maya', recent: true, snippet: 'Version invalidation architecture over WebSockets plus idempotent HTTP transaction batches.' },
+        { title: 'Product Roadmap', path: 'Product / Product Roadmap', space: 'prod', author: 'elena', recent: true, snippet: 'Quarterly milestones from single-node Go web host to Wails desktop shell.' },
+        { title: 'SQLite Benchmarks', path: 'Private / My Docs / SQLite Benchmarks', space: 'priv', author: 'maya', recent: false, snippet: 'WAL throughput and FTS5 quick-find latency measurements at 50k blocks.' }
+      ];
+
+      let currentDbView = 'table';
+      let currentDbFilter = 'All'; // All | Active | Done
+      let currentDbSort = 'ID';    // ID | Status | Priority
+      let currentInboxFilter = 'all';
+      let selectedNotifId = 'n1';
+      let threadResolved = false;
+      let commentCount = 2;
+      let qfFocusedIdx = 0;
+
+      // --- Helpers ---
+      const $ = (sel, root = document) => root.querySelector(sel);
+      const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+      let toastTimer;
+      function showToast(msg) {
+        const el = $('#toast');
+        el.textContent = msg;
+        el.classList.add('show');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.classList.remove('show'), 1900);
+      }
+
+      function copyText(text, successMsg) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          showToast(successMsg);
+        } catch (err) {
+          showToast('Unable to copy');
+        }
+      }
+
+      function statusClass(st) {
+        if (st === 'In Progress') return 'st-progress';
+        if (st === 'Done') return 'st-done';
+        return 'st-todo';
+      }
+
+      // --- Screen Navigation ---
+      function setScreen(name) {
+        $$('.screen').forEach(s => s.classList.remove('active'));
+        const target = $('#screen-' + name);
+        if (target) target.classList.add('active');
+
+        // Update sidebar active state
+        $$('.sidebar .nav-item[data-screen]').forEach(btn => {
+          const match = btn.dataset.screen === name && (name !== 'page' || btn.dataset.page === 'spec');
+          btn.classList.toggle('active', match);
+        });
+
+        // Update topbar breadcrumbs
+        const bc = $('#breadcrumbs');
+        if (name === 'page') {
+          bc.innerHTML = '<span>Engineering</span><span class="crumb-sep">/</span><span>Docs</span><span class="crumb-sep">/</span><span class="crumb-current">Q4 Architecture Spec</span>';
+          $('#toggle-drawer').style.display = 'inline-flex';
+        } else if (name === 'home') {
+          bc.innerHTML = '<span>Acme Metis</span><span class="crumb-sep">/</span><span class="crumb-current">Home</span>';
+          $('#toggle-drawer').style.display = 'none';
+        } else if (name === 'inbox') {
+          bc.innerHTML = '<span>Acme Metis</span><span class="crumb-sep">/</span><span class="crumb-current">Inbox</span>';
+          $('#toggle-drawer').style.display = 'none';
+        }
+
+        // Close mobile sidebar if open
+        $('#sidebar').classList.remove('mobile-open');
+      }
+
+      $$('.sidebar .nav-item[data-screen]').forEach(btn => {
+        btn.addEventListener('click', () => setScreen(btn.dataset.screen));
+      });
+
+      $$('[data-open-spec]').forEach(btn => {
+        btn.addEventListener('click', () => setScreen('page'));
+      });
+
+      // Sidebar collapsible sections
+      $$('[data-collapsible] .nav-section-header').forEach(btn => {
+        btn.addEventListener('click', () => {
+          btn.closest('[data-collapsible]').classList.toggle('collapsed');
+        });
+      });
+
+      // Sidebar nested trees
+      $$('[data-tree-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const list = $('#' + btn.dataset.treeToggle);
+          if (!list) return;
+          const isCollapsed = list.classList.toggle('collapsed');
+          btn.classList.toggle('is-collapsed', isCollapsed);
+        });
+      });
+
+      // Mobile sidebar toggle
+      $('#mobile-menu-btn').addEventListener('click', () => {
+        $('#sidebar').classList.toggle('mobile-open');
+      });
+
+      // Theme & Density Toggles
+      $('#toggle-theme').addEventListener('click', () => {
+        const html = document.documentElement;
+        const next = html.dataset.theme === 'light' ? 'dark' : 'light';
+        html.dataset.theme = next;
+        $('#theme-label').textContent = next === 'dark' ? 'Light Paper' : 'Warm Dark';
+      });
+
+      $('#toggle-density').addEventListener('click', () => {
+        const html = document.documentElement;
+        const next = html.dataset.density === 'compact' ? 'tight' : 'compact';
+        html.dataset.density = next;
+        $('#density-label').textContent = next === 'tight' ? 'Tight' : 'Compact';
+      });
+
+      $('#btn-new-page').addEventListener('click', () => {
+        setScreen('page');
+        showToast('Created untitled draft in Engineering');
+      });
+
+      // --- Interactive Checklists ---
+      document.addEventListener('change', (e) => {
+        if (e.target.matches('.todo-item input[type="checkbox"]')) {
+          e.target.closest('.todo-item').classList.toggle('done', e.target.checked);
+        }
+      });
+
+      // --- Copy Go Code Block ---
+      $('#copy-code-btn').addEventListener('click', () => {
+        copyText($('#go-code-sample').textContent, 'Copied Go struct to clipboard');
+      });
+
+      // --- Embedded Database Rendering (Table / Board / List) ---
+      function getFilteredSortedTasks() {
+        let list = tasks.slice();
+        if (currentDbFilter === 'Active') {
+          list = list.filter(t => t.status !== 'Done');
+        } else if (currentDbFilter === 'Done') {
+          list = list.filter(t => t.status === 'Done');
+        }
+        if (currentDbSort === 'Status') {
+          const order = { 'To Do': 0, 'In Progress': 1, 'Done': 2 };
+          list.sort((a, b) => order[a.status] - order[b.status]);
+        } else if (currentDbSort === 'Priority') {
+          list.sort((a, b) => a.priority.localeCompare(b.priority));
+        } else {
+          list.sort((a, b) => a.id.localeCompare(b.id));
+        }
+        return list;
+      }
+
+      function renderDbView() {
+        const container = $('#db-view-container');
+        const rows = getFilteredSortedTasks();
+
+        if (currentDbView === 'table') {
+          container.innerHTML = `
+            <div class="db-table-wrap">
+              <table class="db-table">
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Task Name</th>
+                    <th>Status</th>
+                    <th>Owner</th>
+                    <th>Priority</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rows.map(r => `
+                    <tr>
+                      <td class="task-id">${r.id}</td>
+                      <td class="task-title-cell">${r.title}</td>
+                      <td><span class="status-pill ${statusClass(r.status)}"><span class="status-dot"></span>${r.status}</span></td>
+                      <td>
+                        <span class="owner-chip">
+                          <span class="owner-mini ${r.av}">${r.initials}</span>
+                          <span>${r.owner}</span>
+                        </span>
+                      </td>
+                      <td><span class="prio-tag ${r.priority === 'P0' ? 'prio-p0' : ''}">${r.priority}</span></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          `;
+        } else if (currentDbView === 'board') {
+          const cols = ['To Do', 'In Progress', 'Done'];
+          container.innerHTML = `
+            <div class="db-board">
+              ${cols.map(col => {
+                const items = rows.filter(r => r.status === col);
+                return `
+                  <div class="board-col">
+                    <div class="board-col-header">
+                      <span class="status-pill ${statusClass(col)}"><span class="status-dot"></span>${col}</span>
+                      <span class="board-count">${items.length}</span>
+                    </div>
+                    ${items.map(r => `
+                      <div class="board-card">
+                        <div class="board-card-title">${r.title}</div>
+                        <div class="board-card-foot">
+                          <span class="task-id">${r.id}</span>
+                          <div style="display:flex;align-items:center;gap:5px;">
+                            <span class="prio-tag ${r.priority === 'P0' ? 'prio-p0' : ''}">${r.priority}</span>
+                            <span class="owner-mini ${r.av}" title="${r.owner}">${r.initials}</span>
+                          </div>
+                        </div>
+                      </div>
+                    `).join('') || '<div style="font-size:11px;color:var(--ink-muted);padding:6px 4px;">No items</div>'}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `;
+        } else {
+          container.innerHTML = `
+            <div class="db-list">
+              ${rows.map(r => `
+                <div class="db-list-row">
+                  <div class="db-list-left">
+                    <span class="task-id">${r.id}</span>
+                    <span class="task-title-cell">${r.title}</span>
+                  </div>
+                  <div class="db-list-right">
+                    <span class="prio-tag ${r.priority === 'P0' ? 'prio-p0' : ''}">${r.priority}</span>
+                    <span class="status-pill ${statusClass(r.status)}"><span class="status-dot"></span>${r.status}</span>
+                    <span class="owner-mini ${r.av}" title="${r.owner}">${r.initials}</span>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `;
+        }
+      }
+
+      $$('.view-tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          currentDbView = tab.dataset.dbView;
+          $$('.view-tab').forEach(t => {
+            const active = t === tab;
+            t.classList.toggle('active', active);
+            t.setAttribute('aria-selected', String(active));
+          });
+          renderDbView();
+        });
+      });
+
+      $('#db-filter-btn').addEventListener('click', () => {
+        const cycle = ['All', 'Active', 'Done'];
+        currentDbFilter = cycle[(cycle.indexOf(currentDbFilter) + 1) % cycle.length];
+        $('#db-filter-btn').textContent = 'Filter: ' + currentDbFilter;
+        renderDbView();
+      });
+
+      $('#db-sort-btn').addEventListener('click', () => {
+        const cycle = ['ID', 'Status', 'Priority'];
+        currentDbSort = cycle[(cycle.indexOf(currentDbSort) + 1) % cycle.length];
+        $('#db-sort-btn').textContent = 'Sort: ' + currentDbSort;
+        renderDbView();
+      });
+
+      renderDbView();
+
+      // --- Slash Command Popover ---
+      const slashTrigger = $('#slash-trigger');
+      const slashPopover = $('#slash-popover');
+
+      slashTrigger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        slashPopover.classList.toggle('open');
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!slashPopover.contains(e.target) && e.target !== slashTrigger) {
+          slashPopover.classList.remove('open');
+        }
+      });
+
+      $$('.slash-item').forEach(item => {
+        item.addEventListener('click', () => {
+          const kind = item.dataset.insert;
+          const stack = $('#page-blocks');
+          let node;
+          if (kind === 'text') {
+            node = document.createElement('p');
+            node.className = 'doc-paragraph';
+            node.setAttribute('contenteditable', 'plaintext-only');
+            node.textContent = 'New paragraph block — click to edit...';
+          } else if (kind === 'h1') {
+            node = document.createElement('h2');
+            node.className = 'doc-h2';
+            node.setAttribute('contenteditable', 'plaintext-only');
+            node.textContent = 'New Section Heading';
+          } else if (kind === 'todo') {
+            node = document.createElement('label');
+            node.className = 'todo-item';
+            node.innerHTML = '<input type="checkbox" /><span class="todo-text" contenteditable="plaintext-only">New action item</span>';
+          } else if (kind === 'callout') {
+            node = document.createElement('aside');
+            node.className = 'doc-callout';
+            node.innerHTML = '<span class="callout-icon">•</span><div contenteditable="plaintext-only">Note: add architectural decision context here.</div>';
+          } else if (kind === 'code') {
+            node = document.createElement('div');
+            node.className = 'code-block';
+            node.innerHTML = '<div class="code-header"><span>snippet.go · go</span></div><pre class="code-pre" contenteditable="plaintext-only">func Apply(tx Tx) error { return nil }</pre>';
+          } else {
+            node = document.createElement('div');
+            node.className = 'db-table-wrap';
+            node.innerHTML = '<table class="db-table"><thead><tr><th>Column A</th><th>Column B</th></tr></thead><tbody><tr><td contenteditable="plaintext-only">Value 1</td><td contenteditable="plaintext-only">Value 2</td></tr></tbody></table>';
+          }
+          stack.appendChild(node);
+          slashPopover.classList.remove('open');
+          showToast('Inserted ' + item.querySelector('.slash-item-left span:last-child').textContent + ' block');
+        });
+      });
+
+      // --- Right Drawer (Comments & Backlinks) ---
+      const drawer = $('#right-drawer');
+      const toggleDrawerBtn = $('#toggle-drawer');
+
+      function setDrawerOpen(open) {
+        drawer.classList.toggle('hidden', !open);
+        toggleDrawerBtn.classList.toggle('active', open);
+      }
+
+      toggleDrawerBtn.addEventListener('click', () => {
+        setDrawerOpen(drawer.classList.contains('hidden'));
+      });
+
+      $('#close-drawer').addEventListener('click', () => setDrawerOpen(false));
+
+      $$('.drawer-tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          $$('.drawer-tab').forEach(t => t.classList.remove('active'));
+          tab.classList.add('active');
+          const isComments = tab.dataset.drawerTab === 'comments';
+          $('#drawer-panel-comments').style.display = isComments ? 'block' : 'none';
+          $('#drawer-reply-footer').style.display = isComments ? 'block' : 'none';
+          $('#drawer-panel-backlinks').style.display = isComments ? 'none' : 'block';
+        });
+      });
+
+      $('#resolve-thread-btn').addEventListener('click', () => {
+        threadResolved = !threadResolved;
+        const btn = $('#resolve-thread-btn');
+        btn.textContent = threadResolved ? 'Reopen' : 'Resolve';
+        btn.classList.toggle('btn-accent', threadResolved);
+        $('#comment-thread-list').style.opacity = threadResolved ? '0.52' : '1';
+        showToast(threadResolved ? 'Discussion resolved' : 'Discussion reopened');
+      });
+
+      $('#comment-reply-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const input = $('#comment-reply-input');
+        const text = input.value.trim();
+        if (!text) return;
+
+        const card = document.createElement('div');
+        card.className = 'comment-card';
+        card.innerHTML = `
+          <div class="comment-meta">
+            <span class="comment-author"><span class="owner-mini av-m">M</span><span>Maya</span></span>
+            <span class="comment-time">Just now</span>
+          </div>
+          <div class="comment-text"></div>
+        `;
+        card.querySelector('.comment-text').textContent = text;
+        $('#comment-thread-list').appendChild(card);
+        input.value = '';
+        commentCount += 1;
+        $('#topbar-comment-count').textContent = String(commentCount);
+      });
+
+      // --- Inbox Rendering & Interactions ---
+      function updateInboxBadge() {
+        const unread = notifications.filter(n => n.unread).length;
+        const badge = $('#sidebar-inbox-badge');
+        badge.textContent = String(unread);
+        badge.classList.toggle('hidden', unread === 0);
+      }
+
+      function renderInbox() {
+        const listEl = $('#inbox-list');
+        let items = notifications.slice();
+        if (currentInboxFilter === 'unread') items = items.filter(n => n.unread);
+        if (currentInboxFilter === 'mentions') items = items.filter(n => n.mention);
+
+        listEl.innerHTML = items.map(n => `
+          <div class="notif-item ${n.unread ? '' : 'is-read'} ${n.id === selectedNotifId ? 'selected' : ''}" data-notif-id="${n.id}">
+            <div class="notif-top">
+              <div class="notif-actor-row">
+                <span class="unread-dot"></span>
+                <div class="notif-headline">${n.headline}</div>
+              </div>
+              <span class="notif-time">${n.time}</span>
+            </div>
+            <div class="notif-sub">${n.snippet}</div>
+            ${n.type === 'access_request' ? `
+              <div class="notif-actions">
+                ${n.status === 'pending' ? `
+                  <button class="btn btn-accent btn-xs" data-req-action="approve" data-id="${n.id}" type="button">Approve</button>
+                  <button class="btn btn-xs" data-req-action="decline" data-id="${n.id}" type="button">Decline</button>
+                ` : `
+                  <span class="status-pill ${n.status === 'approved' ? 'st-done' : 'st-todo'}">${n.status === 'approved' ? 'Approved · Can edit' : 'Declined'}</span>
+                `}
+              </div>
+            ` : ''}
+          </div>
+        `).join('') || '<div style="padding:18px 12px;color:var(--ink-muted);font-size:12px;">No notifications in this view.</div>';
+
+        renderInboxPreview();
+        updateInboxBadge();
+      }
+
+      function renderInboxPreview() {
+        const n = notifications.find(x => x.id === selectedNotifId) || notifications[0];
+        if (!n) return;
+        $('#inbox-preview').innerHTML = `
+          <div class="preview-toolbar">
+            <div class="breadcrumbs">
+              <span>${n.breadcrumb}</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn btn-xs" id="preview-mark-read" type="button">${n.unread ? 'Mark as read' : 'Mark unread'}</button>
+              <button class="btn btn-accent btn-xs" id="preview-open-page" type="button">Open page ↗</button>
+            </div>
+          </div>
+
+          <div class="preview-card">
+            <div style="font-size:11px;color:var(--ink-muted);margin-bottom:4px;">Referenced block</div>
+            <h2 class="doc-h2" style="margin-bottom:8px;">${n.page}</h2>
+            <div class="doc-callout" style="margin-bottom:0;">
+              <div>${n.blockPreview}</div>
+            </div>
+          </div>
+
+          <div class="preview-thread-card">
+            <div style="font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-muted);margin-bottom:8px;">Activity Detail</div>
+            <div class="comment-card" style="padding-bottom:0;border-bottom:none;">
+              <div class="comment-meta">
+                <span class="comment-author">
+                  <span class="owner-mini ${n.av}">${n.initials}</span>
+                  <span>${n.actor}</span>
+                </span>
+                <span class="comment-time">${n.time}</span>
+              </div>
+              <div class="comment-text">${n.snippet}</div>
+            </div>
+          </div>
+        `;
+
+        $('#preview-open-page').addEventListener('click', () => setScreen('page'));
+        $('#preview-mark-read').addEventListener('click', () => {
+          n.unread = !n.unread;
+          renderInbox();
+        });
+      }
+
+      $('#inbox-list').addEventListener('click', (e) => {
+        const reqBtn = e.target.closest('[data-req-action]');
+        if (reqBtn) {
+          e.stopPropagation();
+          const n = notifications.find(x => x.id === reqBtn.dataset.id);
+          if (n) {
+            n.status = reqBtn.dataset.reqAction === 'approve' ? 'approved' : 'declined';
+            n.unread = false;
+            showToast(n.status === 'approved' ? 'Granted Sam Patel Can edit access' : 'Declined access request');
+            renderInbox();
+          }
+          return;
+        }
+        const row = e.target.closest('[data-notif-id]');
+        if (row) {
+          selectedNotifId = row.dataset.notifId;
+          renderInbox();
+        }
+      });
+
+      $$('.inbox-tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          currentInboxFilter = tab.dataset.inboxFilter;
+          $$('.inbox-tab').forEach(t => t.classList.toggle('active', t === tab));
+          renderInbox();
+        });
+      });
+
+      $('#mark-all-read-btn').addEventListener('click', () => {
+        notifications.forEach(n => { n.unread = false; });
+        renderInbox();
+        showToast('Marked all notifications as read');
+      });
+
+      renderInbox();
+
+      // --- Quick Find Modal (<dialog>) ---
+      const qfModal = $('#quickfind-modal');
+      const qfInput = $('#qf-input');
+
+      function highlightTerm(text, query) {
+        if (!query) return text;
+        const safe = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return text.replace(new RegExp('(' + safe + ')', 'ig'), '<mark class="kw">$1</mark>');
+      }
+
+      function renderQuickFind() {
+        const q = qfInput.value.trim().toLowerCase();
+        const activeChips = $$('.filter-chip.active').map(c => c.dataset.chip);
+
+        const matches = searchCorpus.filter(item => {
+          if (activeChips.includes('eng') && item.space !== 'eng') return false;
+          if (activeChips.includes('maya') && item.author !== 'maya') return false;
+          if (activeChips.includes('recent') && !item.recent) return false;
+          if (!q) return true;
+          if (activeChips.includes('title')) return item.title.toLowerCase().includes(q);
+          return item.title.toLowerCase().includes(q) || item.snippet.toLowerCase().includes(q) || item.path.toLowerCase().includes(q);
+        });
+
+        qfFocusedIdx = Math.min(qfFocusedIdx, Math.max(0, matches.length - 1));
+
+        const resultsHtml = matches.length
+          ? matches.map((m, i) => `
+              <button class="qf-result ${i === qfFocusedIdx ? 'focused' : ''}" data-qf-open type="button">
+                <div style="min-width:0;">
+                  <div class="qf-result-title">${highlightTerm(m.title, qfInput.value.trim())}</div>
+                  <div class="qf-result-path">${m.path}</div>
+                  <div class="qf-result-snippet">${highlightTerm(m.snippet, qfInput.value.trim())}</div>
+                </div>
+                <span class="kbd">↵</span>
+              </button>
+            `).join('')
+          : '<div style="padding:14px 10px;color:var(--ink-muted);font-size:12px;">No matching blocks found.</div>';
+
+        $('#qf-results').innerHTML = `
+          <div class="qf-group-label">Results (${matches.length})</div>
+          ${resultsHtml}
+          <div class="qf-group-label" style="margin-top:6px;">Recent</div>
+          <button class="qf-result" data-qf-open type="button">
+            <div>
+              <div class="qf-result-title">Product Roadmap</div>
+              <div class="qf-result-path">Product / Product Roadmap</div>
+            </div>
+            <span style="font-size:11px;color:var(--ink-muted);">3h ago</span>
+          </button>
+        `;
+
+        $$('[data-qf-open]', $('#qf-results')).forEach(btn => {
+          btn.addEventListener('click', () => {
+            qfModal.close();
+            setScreen('page');
+          });
+        });
+      }
+
+      function openQuickFind() {
+        if (!qfModal.open) qfModal.showModal();
+        renderQuickFind();
+        qfInput.focus();
+        qfInput.select();
+      }
+
+      $('#open-quickfind').addEventListener('click', openQuickFind);
+      qfInput.addEventListener('input', () => { qfFocusedIdx = 0; renderQuickFind(); });
+
+      $$('.filter-chip').forEach(chip => {
+        chip.addEventListener('click', () => {
+          chip.classList.toggle('active');
+          renderQuickFind();
+        });
+      });
+
+      qfModal.addEventListener('click', (e) => {
+        if (e.target === qfModal) qfModal.close();
+      });
+
+      qfModal.addEventListener('keydown', (e) => {
+        const items = $$('#qf-results .qf-result');
+        if (!items.length) return;
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          qfFocusedIdx = (qfFocusedIdx + 1) % items.length;
+          items.forEach((el, i) => el.classList.toggle('focused', i === qfFocusedIdx));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          qfFocusedIdx = (qfFocusedIdx - 1 + items.length) % items.length;
+          items.forEach((el, i) => el.classList.toggle('focused', i === qfFocusedIdx));
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          qfModal.close();
+          setScreen('page');
+        }
+      });
+
+      // Global Cmd+K / Ctrl+K shortcut
+      document.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          if (qfModal.open) qfModal.close();
+          else openQuickFind();
+        }
+      });
+
+      // --- Share & Permissions Modal (<dialog>) ---
+      const shareModal = $('#share-modal');
+
+      $('#open-share').addEventListener('click', () => shareModal.showModal());
+      $('#close-share').addEventListener('click', () => shareModal.close());
+      $('#done-share').addEventListener('click', () => shareModal.close());
+      shareModal.addEventListener('click', (e) => {
+        if (e.target === shareModal) shareModal.close();
+      });
+
+      $$('.modal-tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          $$('.modal-tab').forEach(t => t.classList.remove('active'));
+          tab.classList.add('active');
+          const isShare = tab.dataset.shareTab === 'share';
+          $('#share-tab-share').style.display = isShare ? 'block' : 'none';
+          $('#share-tab-publish').style.display = isShare ? 'none' : 'block';
+        });
+      });
+
+      $('#invite-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const input = $('#invite-email');
+        const val = input.value.trim();
+        if (!val) return;
+        const initial = val[0].toUpperCase();
+        const row = document.createElement('div');
+        row.className = 'access-row';
+        row.innerHTML = `
+          <div class="access-person">
+            <span class="owner-mini av-h" style="width:24px;height:24px;font-size:10.5px;">${initial}</span>
+            <div>
+              <div class="access-name"></div>
+              <div class="access-sub">Invited just now</div>
+            </div>
+          </div>
+          <select class="select-compact">
+            <option>Full access</option>
+            <option selected>Can edit</option>
+            <option>Can comment</option>
+            <option>Can view</option>
+          </select>
+        `;
+        row.querySelector('.access-name').textContent = val;
+        $('#access-list').appendChild(row);
+        input.value = '';
+        showToast('Invited ' + val);
+      });
+
+      $('#copy-share-link').addEventListener('click', () => {
+        copyText('https://metis.acme.dev/p/acme-q4-architecture-spec', 'Page link copied');
+        $('#copy-share-label').textContent = 'Copied!';
+        setTimeout(() => { $('#copy-share-label').textContent = 'Copy link'; }, 1500);
+      });
+
+      $('#copy-pub-url').addEventListener('click', () => {
+        copyText('https://metis.acme.dev/pub/metis-q4-spec', 'Public URL copied');
+      });
+
+      [$('#pub-toggle'), $('#index-toggle')].forEach(sw => {
+        sw.addEventListener('click', () => {
+          const next = sw.getAttribute('aria-checked') !== 'true';
+          sw.setAttribute('aria-checked', String(next));
+          if (sw.id === 'pub-toggle') {
+            $('#pub-url-box').style.opacity = next ? '1' : '0.45';
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
