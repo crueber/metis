@@ -817,6 +817,10 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
+	if strings.EqualFold(strings.TrimSpace(q.Get("type")), "person") {
+		s.servePersonSearch(w, r, ws.ID, queryText, limit)
+		return
+	}
 	sinceDays, sinceTime := parseSinceParam(q.Get("since"))
 	canView := s.makeCanViewFunc(r.Context(), ws, mem, nil)
 
@@ -881,5 +885,44 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"results": out,
 		"took_ms": res.TookMS,
+	})
+}
+
+func (s *Server) servePersonSearch(w http.ResponseWriter, r *http.Request, wsID, queryText string, limit int) {
+	members, err := s.deps.Store.ListWorkspaceMembers(r.Context(), wsID)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list workspace members.", true, nil)
+		return
+	}
+	needle := strings.ToLower(strings.TrimSpace(queryText))
+	type personHitOut struct {
+		UserID      string `json:"user_id"`
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Title       string `json:"title"`
+		Email       string `json:"email"`
+		AvatarColor string `json:"avatar_color"`
+	}
+	out := make([]personHitOut, 0, len(members))
+	for _, m := range members {
+		if needle != "" &&
+			!strings.Contains(strings.ToLower(m.DisplayName), needle) &&
+			!strings.Contains(strings.ToLower(m.Email), needle) {
+			continue
+		}
+		out = append(out, personHitOut{
+			UserID:      m.UserID,
+			ID:          m.UserID,
+			Name:        m.DisplayName,
+			Title:       m.DisplayName,
+			Email:       m.Email,
+			AvatarColor: m.AvatarColor,
+		})
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results": out,
 	})
 }

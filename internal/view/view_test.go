@@ -914,6 +914,7 @@ func TestD6RealtimeUIContracts(t *testing.T) {
 
 	for _, jsPath := range []string{
 		"static/js/realtime.js",
+		"static/js/spans.js",
 		"static/islands/chrome.js",
 		"static/islands/editor.js",
 		"static/islands/inbox.js",

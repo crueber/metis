@@ -14,13 +14,14 @@ import (
 )
 
 type dbTestEnv struct {
-	store  *store.Store
-	svc    *Service
-	wsID   string
-	userID string
-	coll   store.Collection
-	props  map[string]store.Property
-	views  map[string]store.View
+	store    *store.Store
+	svc      *Service
+	wsID     string
+	userID   string
+	coll     store.Collection
+	collSlug string
+	props    map[string]store.Property
+	views    map[string]store.View
 }
 
 func newDBTestEnv(t *testing.T) *dbTestEnv {
@@ -43,7 +44,7 @@ func newDBTestEnv(t *testing.T) *dbTestEnv {
 	}
 
 	svc := NewService(st)
-	coll, _, err := svc.CreateCollection(ctx, store.CreateCollectionInput{
+	coll, hostPage, err := svc.CreateCollection(ctx, store.CreateCollectionInput{
 		WorkspaceID: ws.ID,
 		Name:        "Task Tracker",
 		RowIDPrefix: "MET",
@@ -72,13 +73,14 @@ func newDBTestEnv(t *testing.T) *dbTestEnv {
 	}
 
 	return &dbTestEnv{
-		store:  st,
-		svc:    svc,
-		wsID:   ws.ID,
-		userID: u.ID,
-		coll:   coll,
-		props:  propsMap,
-		views:  viewsMap,
+		store:    st,
+		svc:      svc,
+		wsID:     ws.ID,
+		userID:   u.ID,
+		coll:     coll,
+		collSlug: hostPage.Slug,
+		props:    propsMap,
+		views:    viewsMap,
 	}
 }
 
@@ -421,7 +423,7 @@ func TestPropertyTypeChangeLossyWarningAndViewConfig(t *testing.T) {
 	if c2, err := env.svc.GetCollectionByPageID(ctx, env.wsID, env.coll.PageID); err != nil || c2.ID != env.coll.ID {
 		t.Fatalf("GetCollectionByPageID failed: %v", err)
 	}
-	if c3, _, err := env.svc.GetCollectionBySlug(ctx, env.wsID, "task-tracker"); err != nil || c3.ID != env.coll.ID {
+	if c3, _, err := env.svc.GetCollectionBySlug(ctx, env.wsID, env.collSlug); err != nil || c3.ID != env.coll.ID {
 		t.Fatalf("GetCollectionBySlug failed: %v", err)
 	}
 

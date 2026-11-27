@@ -122,6 +122,18 @@ func canonicalOrigin(rawURL string) (string, error) {
 	return scheme + "://" + host, nil
 }
 
+func isLoopbackRequestOrBase(r *http.Request, baseURL string) bool {
+	if r != nil && IsLoopbackHost(r.Host) {
+		return true
+	}
+	if baseURL != "" {
+		if u, err := url.Parse(baseURL); err == nil && strings.EqualFold(u.Scheme, "http") && IsLoopbackHost(u.Host) {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateCSRF checks Origin/Referer and double-submit __Host-metis_csrf cookie against
 // X-CSRF-Token header (or csrf_token form field for HTML form posts), plus HMAC session binding.
 func ValidateCSRF(r *http.Request, secretKey []byte, sessionID, baseURL string) error {
@@ -134,6 +146,9 @@ func ValidateCSRF(r *http.Request, secretKey []byte, sessionID, baseURL string) 
 	}
 
 	cookie, err := r.Cookie(CSRFCookieName)
+	if (err != nil || cookie.Value == "") && isLoopbackRequestOrBase(r, baseURL) {
+		cookie, err = r.Cookie(DevCSRFCookieName)
+	}
 	if err != nil || cookie.Value == "" {
 		return ErrCSRFMissing
 	}

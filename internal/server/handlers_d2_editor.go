@@ -299,7 +299,20 @@ func (s *Server) handleAPILeaseAcquire(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lease, err := s.pageSvc.Leases().AcquireOrRenew(r.Context(), ws.ID, pg.ID, strings.TrimSpace(body.BlockID), strings.TrimSpace(body.Field), p.UserID, p.DisplayName, strings.TrimSpace(body.ConnID))
+	blockID := strings.TrimSpace(body.BlockID)
+	if blockID != "" {
+		blocks, berr := s.deps.Store.GetBlocksByIDs(r.Context(), pg.ID, []string{blockID})
+		if berr != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to verify block.", true, nil)
+			return
+		}
+		if len(blocks) == 0 {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Block not found on this page.", false, nil)
+			return
+		}
+	}
+
+	lease, err := s.pageSvc.Leases().AcquireOrRenew(r.Context(), ws.ID, pg.ID, blockID, strings.TrimSpace(body.Field), p.UserID, p.DisplayName, strings.TrimSpace(body.ConnID))
 	if err != nil {
 		switch {
 		case errors.Is(err, page.ErrLeaseHeld):
@@ -307,6 +320,8 @@ func (s *Server) handleAPILeaseAcquire(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, r, http.StatusConflict, "lease_held", "Lease Held", err.Error(), true, nil)
 		case errors.Is(err, page.ErrValidation):
 			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, nil)
+		case errors.Is(err, store.ErrNotFound), strings.Contains(strings.ToLower(err.Error()), "foreign key"):
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Block not found on this page.", false, nil)
 		default:
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to acquire lease.", true, nil)
 		}

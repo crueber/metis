@@ -1,14 +1,14 @@
 // Metis D2 Block Editor Island
 // Single delegated event surface on [data-island="editor"], zero innerHTML for user content.
 
-import { ApiError, del, get, post } from '../js/api.js';
+import { ApiError, del, get, getCSRFToken, post, uuidv7 } from '../js/api.js';
 import { $, $$, clearChildren, el, focusElement, readBootstrap } from '../js/dom.js';
 import { loadRetryOps, onRealtimeStatus, renderConflictCard, savePageDraft, saveRetryOps, subscribeRealtime } from '../js/realtime.js';
+import { ALLOWED_SCHEMES, applyMarkToRange, normalizePasteText, parseHTMLToSpans, readSpansFromDOM, renderSpansToElement, spansLength, splitSpansAt } from '../js/spans.js';
 import { showToast } from '../js/toast.js';
 
 const MAX_UNDO = 200;
 const MAX_DEPTH = 4;
-const MAX_PASTE_BYTES = 256 * 1024;
 const BATCH_IDLE_MS = 250;
 const BATCH_CEILING_MS = 2000;
 const MAX_OPS_PER_BATCH = 100;
@@ -16,27 +16,6 @@ const LEASE_HEARTBEAT_MS = 5000;
 const LEASE_IDLE_MS = 10000;
 const TOOLBAR_DELAY_MS = 200;
 const OFFLINE_RETRY_TTL_MS = 5 * 60 * 1000;
-const ALLOWED_SCHEMES = /^(https:\/\/|mailto:|\/w\/)/i;
-
-function uuidv7() {
-  const bytes = new Uint8Array(16);
-  if (globalThis.crypto && crypto.getRandomValues) {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
-  }
-  const now = BigInt(Date.now());
-  bytes[0] = Number((now >> 40n) & 0xffn);
-  bytes[1] = Number((now >> 32n) & 0xffn);
-  bytes[2] = Number((now >> 24n) & 0xffn);
-  bytes[3] = Number((now >> 16n) & 0xffn);
-  bytes[4] = Number((now >> 8n) & 0xffn);
-  bytes[5] = Number(now & 0xffn);
-  bytes[6] = (bytes[6] & 0x0f) | 0x70;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
 
 const graphemeSeg = typeof Intl !== 'undefined' && Intl.Segmenter
   ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
@@ -136,140 +115,6 @@ function setCaretOffset(root, startOffset, endOffset = startOffset) {
   }
 }
 
-function readSpansFromDOM(root) {
-  const spans = [];
-  const walk = (node, marks) => {
-    for (const child of node.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) {
-        if (child.nodeValue) {
-          spans.push(marks.length ? { t: 'text', v: child.nodeValue, m: [...marks] } : { t: 'text', v: child.nodeValue });
-        }
-        continue;
-      }
-      if (child.nodeType !== Node.ELEMENT_NODE) continue;
-      const tag = child.tagName.toLowerCase();
-      if (child.hasAttribute('data-mention')) {
-        const id = child.dataset.userId || '';
-        const v = child.textContent || '@user';
-        if (id) spans.push({ t: 'mention', id, v });
-        else spans.push({ t: 'text', v });
-      } else if (tag === 'code') {
-        if (child.textContent) spans.push({ t: 'code', v: child.textContent });
-      } else if (tag === 'a') {
-        const href = child.getAttribute('href') || '';
-        const v = child.textContent || '';
-        if (v && ALLOWED_SCHEMES.test(href)) {
-          spans.push(marks.length ? { t: 'link', href, v, m: [...marks] } : { t: 'link', href, v });
-        } else if (v) {
-          spans.push({ t: 'text', v });
-        }
-      } else if (tag === 'b' || tag === 'strong') {
-        walk(child, [...marks, 'b']);
-      } else if (tag === 'i' || tag === 'em') {
-        walk(child, [...marks, 'i']);
-      } else if (tag === 's' || tag === 'del') {
-        walk(child, [...marks, 's']);
-      } else if (tag === 'u') {
-        walk(child, [...marks, 'u']);
-      } else if (tag === 'br') {
-        spans.push({ t: 'text', v: '\n' });
-      } else {
-        walk(child, marks);
-      }
-    }
-  };
-  walk(root, []);
-  return spans;
-}
-
-function renderSpansToElement(target, spans) {
-  clearChildren(target);
-  for (const s of spans || []) {
-    if (!s || !s.v) continue;
-    if (s.t === 'code') {
-      target.appendChild(el('code', { textContent: s.v }));
-      continue;
-    }
-    if (s.t === 'mention') {
-      target.appendChild(el('span', { 'data-mention': '', 'data-user-id': s.id || '', contenteditable: 'false', textContent: s.v }));
-      continue;
-    }
-    let node = document.createTextNode(s.v);
-    for (const m of [...(s.m || [])].reverse()) {
-      if (m === 'b' || m === 'i' || m === 's' || m === 'u') {
-        node = el(m, null, node);
-      }
-    }
-    if (s.t === 'link' && s.href && ALLOWED_SCHEMES.test(s.href)) {
-      node = el('a', { href: s.href, rel: 'noopener noreferrer nofollow ugc' }, node);
-    }
-    target.appendChild(node);
-  }
-}
-
-function spansLength(spans) {
-  let len = 0;
-  for (const s of spans || []) {
-    len += s.t === 'mention' ? 1 : (s.v ? s.v.length : 0);
-  }
-  return len;
-}
-
-function splitSpansAt(spans, offset) {
-  const left = [];
-  const right = [];
-  let pos = 0;
-  for (const s of spans || []) {
-    const slen = s.t === 'mention' ? 1 : (s.v ? s.v.length : 0);
-    if (pos + slen <= offset) {
-      left.push(s);
-    } else if (pos >= offset) {
-      right.push(s);
-    } else if (s.t === 'text' || s.t === 'code' || s.t === 'link') {
-      const cut = offset - pos;
-      const a = s.v.slice(0, cut);
-      const b = s.v.slice(cut);
-      if (a) left.push({ ...s, v: a });
-      if (b) right.push({ ...s, v: b });
-    } else {
-      left.push(s);
-    }
-    pos += slen;
-  }
-  return [left, right];
-}
-
-function applyMarkToRange(spans, start, end, mark) {
-  if (end <= start) return spans;
-  const [before, rest] = splitSpansAt(spans, start);
-  const [mid, after] = splitSpansAt(rest, end - start);
-  const allHave = mid.length > 0 && mid.every((s) => s.t === 'text' && (s.m || []).includes(mark));
-  const nextMid = mid.map((s) => {
-    if (s.t !== 'text' && s.t !== 'link') return s;
-    const set = new Set(s.m || []);
-    if (allHave) set.delete(mark); else set.add(mark);
-    const m = ['b', 'i', 's', 'u'].filter((x) => set.has(x));
-    return m.length ? { ...s, m } : { t: s.t, v: s.v, ...(s.href ? { href: s.href } : {}) };
-  });
-  return [...before, ...nextMid, ...after];
-}
-
-function normalizePasteText(raw) {
-  return raw
-    .replace(/\r\n?/g, '\n')
-    .replace(/\u00a0/g, ' ')
-    .replace(/[\u200b-\u200d\ufeff]/g, '')
-    .slice(0, MAX_PASTE_BYTES);
-}
-
-function parseHTMLToSpans(html) {
-  const doc = new DOMParser().parseFromString(html.slice(0, MAX_PASTE_BYTES), 'text/html');
-  for (const bad of $$('script,style,iframe,object,embed,img,svg,link,meta', doc.body)) {
-    bad.remove();
-  }
-  return readSpansFromDOM(doc.body);
-}
-
 function initEditor() {
   const root = $('[data-island="editor"]');
   if (!root) return;
@@ -308,6 +153,7 @@ function initEditor() {
   let flushTimer = null;
   let ceilingTimer = null;
   let flushing = false;
+  let flushPromise = null;
   let toolbarTimer = null;
   let slashTargetBlockId = null;
   let slashActiveIdx = 0;
@@ -315,6 +161,8 @@ function initEditor() {
   let menuTargetBlockId = null;
   let leasedBlockId = null;
   let leasedLeaseId = '';
+  let acquiringBlockId = null;
+  let acquirePromise = null;
   let leaseHeartbeat = null;
   let leaseIdleTimer = null;
   let dragBlockId = null;
@@ -592,19 +440,44 @@ function initEditor() {
     }
   }
 
-  async function flushOps() {
+  async function flushOps(skipBlockId = null) {
     clearTimeout(flushTimer);
     clearTimeout(ceilingTimer);
     flushTimer = null;
     ceilingTimer = null;
-    if (flushing || pendingOps.length === 0) return;
+    if (flushing && flushPromise) {
+      await flushPromise;
+      if (pendingOps.length > 0 && !skipBlockId) return flushOps();
+      return;
+    }
+    if (pendingOps.length === 0) return;
     if (!navigator.onLine) {
       setOfflineReadOnly();
       return;
     }
 
+    const needIdx = pendingOps.findIndex((o) => (o.op === 'update_text' || o.op === 'split') && !o.lease_id && o.block_id);
+    if (needIdx === 0) {
+      const targetId = pendingOps[0].block_id;
+      if (skipBlockId === targetId) return;
+      if (leasedBlockId !== targetId || !leasedLeaseId) {
+        const ok = await (acquiringBlockId === targetId && acquirePromise ? acquirePromise : acquireLease(targetId));
+        if (!ok && (!leasedBlockId || leasedBlockId !== targetId)) return;
+      }
+      for (const o of pendingOps) {
+        if ((o.op === 'update_text' || o.op === 'split') && o.block_id === targetId && !o.lease_id && leasedLeaseId) {
+          o.lease_id = leasedLeaseId;
+        }
+      }
+    }
+    if (pendingOps.length === 0) return;
+
+    const nextNeedIdx = pendingOps.findIndex((o) => (o.op === 'update_text' || o.op === 'split') && !o.lease_id && o.block_id);
+    if (nextNeedIdx === 0) return;
+    const spliceCount = nextNeedIdx > 0 ? Math.min(nextNeedIdx, MAX_OPS_PER_BATCH) : MAX_OPS_PER_BATCH;
     flushing = true;
-    const batch = pendingOps.splice(0, MAX_OPS_PER_BATCH);
+    const run = (async () => {
+    const batch = pendingOps.splice(0, spliceCount);
     const idempotencyKey = uuidv7();
     try {
       const res = await post(
@@ -618,7 +491,9 @@ function initEditor() {
       for (const ap of res?.applied || []) {
         const mod = blockMap.get(ap.block_id);
         if (mod && typeof ap.block_version === 'number') {
-          mod.version = ap.block_version;
+          mod.version = pendingOps.some((o) => o.block_id === ap.block_id || o.into_id === ap.block_id)
+            ? Math.max(mod.version || 1, ap.block_version)
+            : ap.block_version;
         }
         const bEl = blockElById(ap.block_id);
         if (bEl && typeof ap.block_version === 'number') {
@@ -645,46 +520,69 @@ function initEditor() {
       }
     } finally {
       flushing = false;
-      if (pendingOps.length > 0 && navigator.onLine && conflictBatch.length === 0) {
+      flushPromise = null;
+      if (pendingOps.length > 0 && navigator.onLine && conflictBatch.length === 0 && !skipBlockId) {
         flushTimer = setTimeout(flushOps, BATCH_IDLE_MS);
       }
     }
+    })();
+    flushPromise = run;
+    return run;
   }
 
   async function acquireLease(blockId) {
     if (!canEdit || !blockId || leasedBlockId === blockId) return true;
-    await releaseLease();
-    try {
-      const res = await post(`/api/v1/pages/${encodeURIComponent(pageId)}/leases`, {
-        block_id: blockId,
-        field: 'text',
-        conn_id: connId,
-      });
-      leasedBlockId = blockId;
-      leasedLeaseId = res?.lease?.id || res?.id || '';
-      const bEl = blockElById(blockId);
-      if (bEl) bEl.dataset.editorState = 'leased';
-      clearInterval(leaseHeartbeat);
-      leaseHeartbeat = setInterval(() => {
-        if (leasedBlockId) {
-          post(`/api/v1/pages/${encodeURIComponent(pageId)}/leases`, {
-            block_id: leasedBlockId,
-            field: 'text',
-            conn_id: connId,
-          }).catch(() => {});
+    if (acquiringBlockId === blockId && acquirePromise) return acquirePromise;
+    acquiringBlockId = blockId;
+    const p = (async () => {
+      await releaseLease();
+      if (flushing || pendingOps.length > 0) await flushOps(blockId);
+      if (pendingOps.some((o) => o.client_block_id === blockId || o.into_id === blockId)) return false;
+      try {
+        const res = await post(`/api/v1/pages/${encodeURIComponent(pageId)}/leases`, {
+          block_id: blockId,
+          field: 'text',
+          conn_id: connId,
+        });
+        leasedBlockId = blockId;
+        leasedLeaseId = res?.lease?.id || res?.id || '';
+        for (const o of pendingOps) {
+          if ((o.op === 'update_text' || o.op === 'split') && o.block_id === blockId && !o.lease_id && leasedLeaseId) {
+            o.lease_id = leasedLeaseId;
+          }
         }
-      }, LEASE_HEARTBEAT_MS);
-      resetLeaseIdle();
-      return Boolean(res);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
         const bEl = blockElById(blockId);
-        const ed = bEl ? editableEl(bEl) : null;
-        if (ed) ed.setAttribute('contenteditable', 'false');
-        showToast(err.detail || 'Editing in another tab or by another user');
+        if (bEl) bEl.dataset.editorState = 'leased';
+        clearInterval(leaseHeartbeat);
+        leaseHeartbeat = setInterval(() => {
+          if (leasedBlockId) {
+            post(`/api/v1/pages/${encodeURIComponent(pageId)}/leases`, {
+              block_id: leasedBlockId,
+              field: 'text',
+              conn_id: connId,
+            }).catch(() => {});
+          }
+        }, LEASE_HEARTBEAT_MS);
+        resetLeaseIdle();
+        if (pendingOps.length > 0 && !flushing && !flushTimer) flushTimer = setTimeout(flushOps, BATCH_IDLE_MS);
+        return Boolean(res);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          const bEl = blockElById(blockId);
+          const ed = bEl ? editableEl(bEl) : null;
+          if (ed) ed.setAttribute('contenteditable', 'false');
+          showToast(err.detail || 'Editing in another tab or by another user');
+        }
+        return false;
+      } finally {
+        if (acquirePromise === p) {
+          acquiringBlockId = null;
+          acquirePromise = null;
+        }
       }
-      return false;
-    }
+    })();
+    acquirePromise = p;
+    return p;
   }
 
   async function releaseLease() {
@@ -694,6 +592,10 @@ function initEditor() {
     leaseIdleTimer = null;
     if (!leasedBlockId) return;
     const prev = leasedBlockId;
+    if (flushing || pendingOps.some((o) => o.block_id === prev || o.into_id === prev)) {
+      await flushOps();
+    }
+    if (leasedBlockId !== prev) return;
     leasedBlockId = null;
     leasedLeaseId = '';
     const bEl = blockElById(prev);
@@ -786,8 +688,20 @@ function initEditor() {
     return node;
   }
 
-  function insertNewBlock(kind, afterId = null) {
+  async function insertNewBlock(kind, afterId = null) {
     if (!canEdit) return;
+    if (kind === 'database') {
+      try {
+        const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, title: 'Task Tracker', kind: 'collection' });
+        const pid = res?.page?.id || res?.id;
+        if (pid && bootstrap.workspace_slug) {
+          window.location.assign(`/w/${encodeURIComponent(bootstrap.workspace_slug)}/p/${encodeURIComponent(pid)}`);
+        }
+      } catch (err) {
+        showToast(err instanceof ApiError ? err.message : 'Unable to create database');
+      }
+      return;
+    }
     let type = kind;
     let props = { text: [] };
     if (kind === 'heading-2') { type = 'heading'; props = { level: 2, text: [] }; }
@@ -901,6 +815,22 @@ function initEditor() {
     slashTargetBlockId = null;
   }
 
+  function selectSlashOption(kind) {
+    const targetId = slashTargetBlockId;
+    closeSlashMenu();
+    if (kind !== 'database' && targetId) {
+      const tEl = blockElById(targetId);
+      if (tEl && editableEl(tEl)) editableEl(tEl).textContent = '';
+      const mod = blockMap.get(targetId);
+      if (mod) mod.props = { text: [] };
+      const targetType = kind.startsWith('heading') ? 'heading' : kind;
+      const extra = kind === 'heading-3' ? { level: 3 } : kind === 'heading-2' ? { level: 2 } : kind === 'todo' ? { checked: false } : kind === 'callout' ? { icon: 'info', tone: 'neutral' } : {};
+      convertBlock(tEl, targetType, extra);
+    } else {
+      insertNewBlock(kind);
+    }
+  }
+
   function updateToolbar() {
     if (!toolbar || !canEdit) return;
     const sel = window.getSelection();
@@ -1012,7 +942,7 @@ function initEditor() {
   root.addEventListener('focusout', (e) => {
     const blockEl = e.target.closest?.('[data-block-id]');
     if (!blockEl) return;
-    if (e.relatedTarget && blockEl.contains(e.relatedTarget)) return;
+    if (e.relatedTarget && (blockEl.contains(e.relatedTarget) || slashPopover?.contains(e.relatedTarget))) return;
     syncBlockTextModel(blockEl, true);
     flushOps();
     if (leasedBlockId === blockEl.dataset.blockId) {
@@ -1129,18 +1059,7 @@ function initEditor() {
       }
       if (e.key === 'Enter' && items[slashActiveIdx]) {
         e.preventDefault();
-        const kind = items[slashActiveIdx].dataset.insert;
-        const targetId = slashTargetBlockId;
-        closeSlashMenu();
-        if (targetId) {
-          const tEl = blockElById(targetId);
-          if (tEl && editableEl(tEl)) editableEl(tEl).textContent = '';
-          const targetType = kind.startsWith('heading') ? 'heading' : kind;
-          const extra = kind === 'heading-3' ? { level: 3 } : kind === 'heading-2' ? { level: 2 } : kind === 'todo' ? { checked: false } : kind === 'callout' ? { icon: 'info', tone: 'neutral' } : {};
-          convertBlock(tEl, targetType, extra);
-        } else {
-          insertNewBlock(kind);
-        }
+        selectSlashOption(items[slashActiveIdx].dataset.insert);
         return;
       }
       if (e.key === 'Escape') {
@@ -1282,18 +1201,7 @@ function initEditor() {
 
     const slashOpt = e.target.closest?.('.slash-item[data-insert]');
     if (slashOpt) {
-      const kind = slashOpt.dataset.insert;
-      const targetId = slashTargetBlockId;
-      closeSlashMenu();
-      if (targetId) {
-        const tEl = blockElById(targetId);
-        if (tEl && editableEl(tEl)) editableEl(tEl).textContent = '';
-        const targetType = kind.startsWith('heading') ? 'heading' : kind;
-        const extra = kind === 'heading-3' ? { level: 3 } : kind === 'heading-2' ? { level: 2 } : kind === 'todo' ? { checked: false } : kind === 'callout' ? { icon: 'info', tone: 'neutral' } : {};
-        convertBlock(tEl, targetType, extra);
-      } else {
-        insertNewBlock(kind);
-      }
+      selectSlashOption(slashOpt.dataset.insert);
       return;
     }
 
@@ -1448,6 +1356,17 @@ function initEditor() {
       flushOps();
       releaseLease();
     }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (!leasedBlockId) return;
+    const csrf = getCSRFToken();
+    fetch(`/api/v1/pages/${encodeURIComponent(pageId)}/leases/${encodeURIComponent(leasedBlockId)}?field=text&conn_id=${encodeURIComponent(connId)}`, {
+      method: 'DELETE',
+      headers: csrf ? { 'X-CSRF-Token': csrf } : {},
+      credentials: 'same-origin',
+      keepalive: true,
+    }).catch(() => {});
   });
 
   window.addEventListener('offline', setOfflineReadOnly);

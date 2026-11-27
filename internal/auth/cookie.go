@@ -9,8 +9,10 @@ import (
 )
 
 const (
-	SessionCookieName = "__Host-metis_session"
-	CSRFCookieName    = "__Host-metis_csrf"
+	SessionCookieName    = "__Host-metis_session"
+	CSRFCookieName       = "__Host-metis_csrf"
+	DevSessionCookieName = "metis_session"
+	DevCSRFCookieName    = "metis_csrf"
 )
 
 // IsLoopbackHost reports whether host (with optional port) refers to loopback.
@@ -47,56 +49,93 @@ func ShouldUseSecureCookie(r *http.Request, baseURL string, dev bool) bool {
 	return true
 }
 
+// SessionCookieNameFor returns __Host-metis_session in secure contexts, or metis_session on dev HTTP loopback.
+func SessionCookieNameFor(r *http.Request, baseURL string, dev bool) string {
+	if ShouldUseSecureCookie(r, baseURL, dev) {
+		return SessionCookieName
+	}
+	return DevSessionCookieName
+}
+
+// CSRFCookieNameFor returns __Host-metis_csrf in secure contexts, or metis_csrf on dev HTTP loopback.
+func CSRFCookieNameFor(r *http.Request, baseURL string, dev bool) string {
+	if ShouldUseSecureCookie(r, baseURL, dev) {
+		return CSRFCookieName
+	}
+	return DevCSRFCookieName
+}
+
 // BuildSessionCookie creates a __Host-metis_session cookie with Secure, HttpOnly, SameSite=Lax, Path=/.
-// Secure is relaxed ONLY when dev=true on loopback.
+// When dev=true on loopback, Secure is relaxed and the non-__Host- name metis_session is used so browsers accept it over HTTP.
 func BuildSessionCookie(r *http.Request, token string, maxAgeSeconds int, baseURL string, dev bool) *http.Cookie {
+	secure := ShouldUseSecureCookie(r, baseURL, dev)
+	name := SessionCookieName
+	if !secure {
+		name = DevSessionCookieName
+	}
 	return &http.Cookie{
-		Name:     SessionCookieName,
+		Name:     name,
 		Value:    token,
 		Path:     "/",
 		MaxAge:   maxAgeSeconds,
-		Secure:   ShouldUseSecureCookie(r, baseURL, dev),
+		Secure:   secure,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	}
 }
 
-// ClearSessionCookie returns an expired __Host-metis_session cookie to clear the client's session.
+// ClearSessionCookie returns an expired session cookie matching BuildSessionCookie attributes.
 func ClearSessionCookie(r *http.Request, baseURL string, dev bool) *http.Cookie {
+	secure := ShouldUseSecureCookie(r, baseURL, dev)
+	name := SessionCookieName
+	if !secure {
+		name = DevSessionCookieName
+	}
 	return &http.Cookie{
-		Name:     SessionCookieName,
+		Name:     name,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
 		Expires:  time.Unix(0, 0).UTC(),
-		Secure:   ShouldUseSecureCookie(r, baseURL, dev),
+		Secure:   secure,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 	}
 }
 
-// BuildCSRFCookie creates the readable double-submit __Host-metis_csrf cookie (HttpOnly=false).
+// BuildCSRFCookie creates the readable double-submit CSRF cookie (HttpOnly=false).
+// Uses __Host-metis_csrf when Secure=true, or metis_csrf when dev=true on HTTP loopback.
 func BuildCSRFCookie(r *http.Request, token string, maxAgeSeconds int, baseURL string, dev bool) *http.Cookie {
+	secure := ShouldUseSecureCookie(r, baseURL, dev)
+	name := CSRFCookieName
+	if !secure {
+		name = DevCSRFCookieName
+	}
 	return &http.Cookie{
-		Name:     CSRFCookieName,
+		Name:     name,
 		Value:    token,
 		Path:     "/",
 		MaxAge:   maxAgeSeconds,
-		Secure:   ShouldUseSecureCookie(r, baseURL, dev),
+		Secure:   secure,
 		HttpOnly: false,
 		SameSite: http.SameSiteLaxMode,
 	}
 }
 
-// ClearCSRFCookie returns an expired __Host-metis_csrf cookie.
+// ClearCSRFCookie returns an expired CSRF cookie matching BuildCSRFCookie attributes.
 func ClearCSRFCookie(r *http.Request, baseURL string, dev bool) *http.Cookie {
+	secure := ShouldUseSecureCookie(r, baseURL, dev)
+	name := CSRFCookieName
+	if !secure {
+		name = DevCSRFCookieName
+	}
 	return &http.Cookie{
-		Name:     CSRFCookieName,
+		Name:     name,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
 		Expires:  time.Unix(0, 0).UTC(),
-		Secure:   ShouldUseSecureCookie(r, baseURL, dev),
+		Secure:   secure,
 		HttpOnly: false,
 		SameSite: http.SameSiteLaxMode,
 	}

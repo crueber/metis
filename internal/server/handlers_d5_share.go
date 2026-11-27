@@ -110,12 +110,7 @@ func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx 
 
 	csrfTok := ""
 	if !wctx.principal.IsStandalone {
-		csrfTok = auth.CSRFCookieName
-		if c, cerr := r.Cookie(auth.CSRFCookieName); cerr == nil {
-			csrfTok = c.Value
-		} else {
-			csrfTok = ""
-		}
+		csrfTok = readCookieAny(r, auth.CSRFCookieName, "metis_csrf")
 	}
 
 	return view.ShareModalData{
@@ -799,52 +794,64 @@ func (s *Server) handleAPIWorkspaceInviteCreate(w http.ResponseWriter, r *http.R
 		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Valid email is required.", false, []FieldError{{Field: "email", Code: "invalid"}})
 		return
 	}
-	role := strings.TrimSpace(body.Role)
+	inv, invURL, err := s.createWorkspaceInviteAndNotify(r.Context(), r, ws, mem.Role, p.UserID, p.DisplayName, email, body.Role, body.TeamspaceID, body.TeamspaceRole)
+	if err != nil {
+		if errors.Is(err, errInviteRoleForbidden) {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Invalid workspace invite role.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to create workspace invite.", true, nil)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"invite":     inv,
+		"invite_url": invURL,
+	})
+}
+
+var errInviteRoleForbidden = errors.New("invite role forbidden")
+
+func (s *Server) createWorkspaceInviteAndNotify(ctx context.Context, r *http.Request, ws store.Workspace, callerRole, actorID, actorName, email, role string, teamspaceID, teamspaceRole *string) (store.WorkspaceInvite, string, error) {
+	role = strings.TrimSpace(role)
 	if role == "" {
 		role = "member"
 	}
 	if okGrant, reason := acl.CanGrant(acl.GrantorInfo{
 		IsWorkspaceMember: true,
-		WorkspaceRole:     acl.Role(mem.Role),
+		WorkspaceRole:     acl.Role(callerRole),
 	}, acl.ScopeWorkspace, acl.Role(role)); !okGrant {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Invalid workspace invite role ("+reason+").", false, nil)
-		return
+		return store.WorkspaceInvite{}, "", fmt.Errorf("%w: %s", errInviteRoleForbidden, reason)
 	}
 
 	rawTok, tokHash, err := auth.GenerateOpaqueToken()
 	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate invite token.", true, nil)
-		return
+		return store.WorkspaceInvite{}, "", err
 	}
 	now := s.nowFn().UTC()
-	inv, err := s.deps.Store.CreateWorkspaceInvite(r.Context(), store.CreateWorkspaceInviteInput{
+	inv, err := s.deps.Store.CreateWorkspaceInvite(ctx, store.CreateWorkspaceInviteInput{
 		WorkspaceID:   ws.ID,
 		Email:         email,
 		WorkspaceRole: role,
-		TeamspaceID:   body.TeamspaceID,
-		TeamspaceRole: body.TeamspaceRole,
+		TeamspaceID:   teamspaceID,
+		TeamspaceRole: teamspaceRole,
 		TokenHash:     tokHash,
-		InvitedBy:     p.UserID,
+		InvitedBy:     actorID,
 		ExpiresAt:     now.Add(7 * 24 * time.Hour),
 		Now:           now,
 	})
 	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to create workspace invite.", true, nil)
-		return
+		return store.WorkspaceInvite{}, "", err
 	}
 	invURL := s.effectiveBaseURL(r) + "/invites/" + url.PathEscape(rawTok)
-	_ = s.enqueueOrSendEmail(r.Context(), jobs.EmailJobPayload{
+	_ = s.enqueueOrSendEmail(ctx, jobs.EmailJobPayload{
 		Template:      "invite",
 		To:            email,
-		InviterName:   p.DisplayName,
+		InviterName:   actorName,
 		WorkspaceName: ws.Name,
 		URL:           invURL,
 	})
-	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_invite_create", "workspace", ws.ID, "allow", ws.ID, map[string]any{"invite_id": inv.ID, "role": role})
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"invite":     inv,
-		"invite_url": invURL,
-	})
+	s.recordAudit(ctx, r, actorID, "user", "workspace_invite_create", "workspace", ws.ID, "allow", ws.ID, map[string]any{"invite_id": inv.ID, "role": role})
+	return inv, invURL, nil
 }
 
 func (s *Server) renderInvitePage(w http.ResponseWriter, r *http.Request, token string) (store.WorkspaceInvite, store.Workspace, *store.User, bool) {

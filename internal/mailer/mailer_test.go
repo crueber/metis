@@ -1,13 +1,20 @@
 package mailer
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 )
 
 func TestConsoleAndNoopMailer(t *testing.T) {
 	ctx := context.Background()
+
+	var logBuf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(origLogger)
 
 	cm := NewConsoleMailer()
 	msg := BuildVerificationEmail("test@example.com", "Alice", "https://metis.local/verify?token=123")
@@ -18,6 +25,9 @@ func TestConsoleAndNoopMailer(t *testing.T) {
 	captured := cm.GetCaptured()
 	if len(captured) != 1 || captured[0].To != "test@example.com" {
 		t.Errorf("expected captured message to match, got %v", captured)
+	}
+	if !strings.Contains(logBuf.String(), "https://metis.local/verify?token=123") {
+		t.Errorf("expected ConsoleMailer log output to include text body link, got %q", logBuf.String())
 	}
 
 	nm := NewNoopMailer()

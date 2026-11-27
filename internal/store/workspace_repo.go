@@ -38,7 +38,7 @@ type WorkspaceMember struct {
 }
 
 // CreateWorkspace atomically creates a workspace, owner membership, default "General" teamspace,
-// and an initial welcome page.
+// an initial welcome page, and a default "Task Tracker" collection.
 func (s *Store) CreateWorkspace(ctx context.Context, slug, name, ownerUserID string) (Workspace, error) {
 	var ws Workspace
 	slug = normalizeSlug(slug, "workspace")
@@ -103,6 +103,16 @@ func createWorkspaceTx(ctx context.Context, tx *sql.Tx, slug, name, ownerUserID 
 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
 		welcomeID, ws.ID, welcomeTitle); err != nil {
+		return Workspace{}, err
+	}
+
+	if _, _, err := createCollectionTx(ctx, tx, now, CreateCollectionInput{
+		WorkspaceID: ws.ID,
+		TeamspaceID: &tsID,
+		Name:        "Task Tracker",
+		RowIDPrefix: "MET",
+		CreatedBy:   ownerUserID,
+	}); err != nil {
 		return Workspace{}, err
 	}
 
@@ -633,4 +643,12 @@ func isUniqueViolation(err error) bool {
 	}
 	msg := err.Error()
 	return strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "SQLITE_CONSTRAINT_UNIQUE")
+}
+
+func isForeignKeyViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "FOREIGN KEY constraint failed") || strings.Contains(msg, "SQLITE_CONSTRAINT_FOREIGNKEY")
 }

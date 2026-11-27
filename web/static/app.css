@@ -1713,7 +1713,7 @@ code {
   flex-shrink: 0;
 }
 
-.av-l { background-color: #B85D3B; }
+.av-l { background-color: #A84A28; }
 .av-e { background-color: #5E6B8A; }
 .av-h { background-color: #4B755F; }
 .av-m { background-color: #8B5E73; }
@@ -1779,6 +1779,18 @@ code {
   pointer-events: none;
   transition: opacity 0.14s ease, transform 0.14s ease;
   z-index: 90;
+}
+
+[data-theme="dark"] .toast {
+  background-color: var(--bg-elevated);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+}
+
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
 }
 
 .toast.show {
@@ -2249,7 +2261,7 @@ code {
 
 .slash-popover {
   left: 0;
-  bottom: calc(100% + 4px);
+  top: calc(100% + 4px);
 }
 
 .slash-header {

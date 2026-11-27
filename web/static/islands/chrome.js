@@ -20,7 +20,11 @@ function resolveTheme(pref) {
 
 function applyTheme(pref) {
   const resolved = resolveTheme(pref);
+  htmlEl.classList.add('theme-switching');
   htmlEl.dataset.theme = resolved;
+  // Flush computed style synchronously so color transitions do not lag behind canvas/sidebar.
+  void htmlEl.offsetHeight;
+  htmlEl.classList.remove('theme-switching');
   const toggleBtn = $('#toggle-theme');
   const label = $('#theme-label');
   if (toggleBtn) {

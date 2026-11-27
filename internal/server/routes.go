@@ -56,7 +56,7 @@ func (s *Server) handle(pattern string, cap routeCapability, h http.Handler) err
 		return fmt.Errorf("route %q registered with nil handler", pattern)
 	}
 
-	isPublic := cap == CapPublic || cap == CapShareLink
+	isPublic := (cap == CapPublic || cap == CapShareLink) && !isPublicFormRoute(pattern)
 	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		setRouteLabel(r.Context(), pattern)
 		view.WriteSecurityHeaders(w, isPublic, s.deps.Config.Dev)
@@ -123,6 +123,19 @@ func (s *Server) denyUnauthorized(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
+func isPublicFormRoute(pattern string) bool {
+	switch pattern {
+	case "GET /login", "POST /login",
+		"GET /signup", "POST /signup",
+		"GET /password-reset", "POST /password-reset",
+		"GET /password-reset/confirm", "POST /password-reset/confirm",
+		"GET /invites/{token}", "POST /invites/{token}":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) verifyRegisteredRoutes() error {
 	if len(s.routes) == 0 {
 		return fmt.Errorf("no routes registered")
@@ -178,6 +191,7 @@ func (s *Server) registerRoutes() error {
 		{"POST /api/v1/pages/{pageID}/ops", CapPageEdit, s.handleAPIPageOps},
 		{"POST /api/v1/pages/{pageID}/leases", CapPageEdit, s.handleAPILeaseAcquire},
 		{"DELETE /api/v1/pages/{pageID}/leases/{blockID}", CapPageEdit, s.handleAPILeaseRelease},
+		{"POST /api/v1/collections", CapMember, s.handleAPICollectionCreate},
 		{"GET /api/v1/collections/{collectionID}/rows", CapPageView, s.handleAPICollectionRowsList},
 		{"POST /api/v1/collections/{collectionID}/rows", CapPageEdit, s.handleAPICollectionRowCreate},
 		{"PATCH /api/v1/rows/{pageID}/values", CapPageEdit, s.handleAPIRowValuesPatch},

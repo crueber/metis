@@ -360,6 +360,28 @@ func TestD1SettingsRBACSignoutAllAndDangerZone(t *testing.T) {
 		t.Fatalf("demoting sole owner: got %d, want 409", recDemoteSole.Code)
 	}
 
+	// 3b. Owner sends workspace invitation via settings/members POST form
+	recInvitePost := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/members", ownerCookies, url.Values{
+		"csrf_token": {ownerCSRF},
+		"action":     {"invite"},
+		"email":      {"new-teammate@example.com"},
+		"role":       {"member"},
+	})
+	if recInvitePost.Code != http.StatusSeeOther || recInvitePost.Header().Get("Location") != "/w/"+ws.Slug+"/settings/members?notice=invite_sent" {
+		t.Fatalf("POST /settings/members invite: got %d loc=%q body=%s", recInvitePost.Code, recInvitePost.Header().Get("Location"), recInvitePost.Body.String())
+	}
+	recInviteNotice := doAuthedForm(env, http.MethodGet, base+recInvitePost.Header().Get("Location"), ownerCookies, nil)
+	if recInviteNotice.Code != http.StatusOK || !strings.Contains(recInviteNotice.Body.String(), "Invitation sent.") {
+		t.Fatalf("GET /settings/members?notice=invite_sent: got %d", recInviteNotice.Code)
+	}
+	if claimed, jerr := env.jobs.RunOnce(ctx, "d1-invite-worker"); jerr != nil || !claimed {
+		t.Fatalf("expected queued invite send_email job: claimed=%v err=%v", claimed, jerr)
+	}
+	capturedInvites := env.mailer.GetCaptured()
+	if len(capturedInvites) == 0 || capturedInvites[len(capturedInvites)-1].To != "new-teammate@example.com" || !strings.Contains(capturedInvites[len(capturedInvites)-1].TextBody, "/invites/") {
+		t.Fatalf("expected invite email delivered to new-teammate@example.com, got %+v", capturedInvites)
+	}
+
 	// 4. H29 Teamspaces create / update / archive
 	recTSCreate := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/teamspaces", ownerCookies, url.Values{
 		"csrf_token":     {ownerCSRF},

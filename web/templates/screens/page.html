@@ -119,6 +119,10 @@
             <span class="slash-item-left"><span class="slash-icon">⊞</span><span>Table</span></span>
             <span class="kbd">/tbl</span>
           </button>
+          <button class="slash-item" id="slash-opt-database" role="option" aria-selected="false" data-insert="database" type="button">
+            <span class="slash-item-left"><span class="slash-icon">◫</span><span>Database</span></span>
+            <span class="kbd">/db</span>
+          </button>
         </div>
       </div>
 
@@ -150,7 +154,7 @@
     </article>
   </div>
 
-  <aside class="right-drawer{{if not .Drawer}} hidden{{end}}" id="right-drawer" aria-label="Page inspector">
+  <aside class="right-drawer hidden" id="right-drawer" aria-label="Page inspector">
     {{if .Drawer}}{{template "drawer" .Drawer}}{{end}}
   </aside>
 </div>

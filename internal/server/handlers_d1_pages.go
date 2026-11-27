@@ -340,7 +340,9 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 			ExpiresAt:  l.ExpiresAt.UTC().Format(time.RFC3339),
 		}
 		viewLeases = append(viewLeases, al)
-		leaseByBlock[l.BlockID] = al
+		if l.HolderID != wctx.principal.UserID {
+			leaseByBlock[l.BlockID] = al
+		}
 	}
 
 	blockInputs := make([]view.BlockInput, 0, len(rawBlocks))
@@ -539,6 +541,7 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		body.WorkspaceID = strings.TrimSpace(r.FormValue("workspace_id"))
+		body.Kind = strings.TrimSpace(r.FormValue("kind"))
 		body.Title = strings.TrimSpace(r.FormValue("title"))
 		if ts := strings.TrimSpace(r.FormValue("teamspace_id")); ts != "" {
 			body.TeamspaceID = &ts
@@ -580,6 +583,46 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.canCreatePageInContainer(r.Context(), w, r, targetWS, mem, body.TeamspaceID, body.ParentPageID) {
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to create pages here.", false)
+		return
+	}
+
+	if body.Kind == "collection" {
+		coll, page, cerr := s.dbViewSvc.CreateCollection(r.Context(), store.CreateCollectionInput{
+			WorkspaceID:  targetWS.ID,
+			TeamspaceID:  body.TeamspaceID,
+			ParentPageID: body.ParentPageID,
+			Name:         body.Title,
+			RowIDPrefix:  "MET",
+			CreatedBy:    p.UserID,
+		})
+		if cerr != nil {
+			s.writeDBViewError(w, r, cerr, "Unable to create collection.")
+			return
+		}
+		s.recordAudit(r.Context(), r, p.UserID, "user", "collection_create", "page", page.ID, "allow", targetWS.ID, map[string]any{"collection_id": coll.ID})
+		s.publishTreeInv(r.Context(), targetWS.ID)
+
+		acceptJSON := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json")
+		if !isJSON && !acceptJSON {
+			http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s", targetWS.Slug, page.ID), http.StatusSeeOther)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"page": map[string]any{
+				"id":      page.ID,
+				"version": page.Version,
+				"slug":    page.Slug,
+				"title":   page.Title,
+				"kind":    page.Kind,
+				"href":    fmt.Sprintf("/w/%s/p/%s", targetWS.Slug, page.ID),
+			},
+			"collection": map[string]any{
+				"id":            coll.ID,
+				"page_id":       coll.PageID,
+				"name":          coll.Name,
+				"row_id_prefix": coll.RowIDPrefix,
+			},
+		})
 		return
 	}
 

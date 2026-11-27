@@ -336,4 +336,33 @@ func TestSessionMiddlewareAndRehashOnLogin(t *testing.T) {
 	if _, _, _, err := svc.Authenticate(ctx, "nonexistent@example.com", pw, "", "UA", "192.0.2.40"); err != ErrInvalidCredentials {
 		t.Fatalf("expected ErrInvalidCredentials for unknown email, got %v", err)
 	}
+
+	// Dev HTTP loopback service authenticates via metis_session cookie, while prod rejects metis_session
+	devSvc := NewService(st, Config{
+		SecretKey: []byte("0123456789abcdef0123456789abcdef"),
+		BaseURL:   "http://127.0.0.1:8321",
+		Dev:       true,
+		Now:       func() time.Time { return now },
+	})
+	devTok, _, err := devSvc.CreateSession(ctx, u, nil, "UA", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("devSvc.CreateSession: %v", err)
+	}
+	var devGot Principal
+	devMW := devSvc.SessionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		devGot, _ = PrincipalFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	}))
+	devReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8321/", nil)
+	devReq.AddCookie(&http.Cookie{Name: DevSessionCookieName, Value: devTok})
+	devMW.ServeHTTP(httptest.NewRecorder(), devReq)
+	if devGot.Kind != PrincipalUser || devGot.UserID != u.ID {
+		t.Fatalf("expected dev loopback metis_session to authenticate user, got %+v", devGot)
+	}
+	prodRejectDevCookie := httptest.NewRequest(http.MethodGet, "https://metis.example.com/", nil)
+	prodRejectDevCookie.AddCookie(&http.Cookie{Name: DevSessionCookieName, Value: devTok})
+	mw.ServeHTTP(httptest.NewRecorder(), prodRejectDevCookie)
+	if got.Kind != PrincipalAnonymous {
+		t.Fatalf("production SessionMiddleware must ignore non-__Host- metis_session, got %+v", got)
+	}
 }

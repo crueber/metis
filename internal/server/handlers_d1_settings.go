@@ -364,7 +364,15 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 			s.renderSettingsMembers(w, r, wctx, http.StatusUnprocessableEntity, "", "Please provide a valid email address.")
 			return
 		}
-		s.renderSettingsMembers(w, r, wctx, http.StatusOK, "Invite links arrive in a later milestone.", "")
+		if _, _, err := s.createWorkspaceInviteAndNotify(ctx, r, wctx.ws, wctx.mem.Role, wctx.principal.UserID, wctx.principal.DisplayName, email, r.FormValue("role"), nil, nil); err != nil {
+			if errors.Is(err, errInviteRoleForbidden) {
+				s.renderSettingsMembers(w, r, wctx, http.StatusForbidden, "", "You do not have permission to assign that role.")
+				return
+			}
+			s.renderSettingsMembers(w, r, wctx, http.StatusInternalServerError, "", "Unable to send invitation.")
+			return
+		}
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/members?notice=invite_sent", wctx.ws.Slug), http.StatusSeeOther)
 
 	default:
 		s.renderSettingsMembers(w, r, wctx, http.StatusBadRequest, "", "Unknown action.")
@@ -880,6 +888,8 @@ func settingsNoticeFromQuery(r *http.Request) string {
 		return "Member role updated."
 	case "member_removed":
 		return "Member removed."
+	case "invite_sent":
+		return "Invitation sent."
 	case "workspace_saved":
 		return "Workspace settings saved."
 	case "ownership_transferred":

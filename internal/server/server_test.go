@@ -277,6 +277,9 @@ func TestServerAuthLifecycleAndRateLimits(t *testing.T) {
 	if recSignupGet.Code != http.StatusOK {
 		t.Fatalf("GET /signup: got %d", recSignupGet.Code)
 	}
+	if rp := recSignupGet.Header().Get("Referrer-Policy"); rp != "strict-origin-when-cross-origin" {
+		t.Fatalf("GET /signup Referrer-Policy = %q, want strict-origin-when-cross-origin", rp)
+	}
 	preCSRFCookie := cookieByName(recSignupGet.Result().Cookies(), auth.CSRFCookieName)
 	if preCSRFCookie == nil || preCSRFCookie.Value == "" {
 		t.Fatal("expected __Host-metis_csrf cookie on GET /signup")
@@ -609,6 +612,12 @@ func TestMiddlewareStaticHealthReadyzMetrics(t *testing.T) {
 	}
 	if rp := recHealth.Header().Get("Referrer-Policy"); rp != "no-referrer" {
 		t.Fatalf("expected no-referrer on public route, got %q", rp)
+	}
+	for _, formPath := range []string{"/login", "/signup", "/password-reset", "/password-reset/confirm", "/invites/tok123"} {
+		recForm := env.serve(httptest.NewRequest(http.MethodGet, "https://metis.example.com"+formPath, nil))
+		if rp := recForm.Header().Get("Referrer-Policy"); rp != "strict-origin-when-cross-origin" {
+			t.Fatalf("GET %s Referrer-Policy = %q, want strict-origin-when-cross-origin", formPath, rp)
+		}
 	}
 
 	// 2. /readyz -> 200 JSON

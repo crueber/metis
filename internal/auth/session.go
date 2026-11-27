@@ -390,6 +390,9 @@ func (s *Service) SessionMiddleware(next http.Handler) http.Handler {
 		}
 
 		c, err := r.Cookie(SessionCookieName)
+		if (err != nil || c.Value == "") && !ShouldUseSecureCookie(r, s.baseURL, s.dev) {
+			c, err = r.Cookie(DevSessionCookieName)
+		}
 		if err != nil || c.Value == "" {
 			ctx := WithPrincipal(r.Context(), Principal{Kind: PrincipalAnonymous})
 			next.ServeHTTP(w, r.WithContext(ctx))

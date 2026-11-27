@@ -591,6 +591,79 @@ func (s *Server) handleWorkspaceRowValuesPost(w http.ResponseWriter, r *http.Req
 	http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s?saved=1", wctx.ws.Slug, page.ID), http.StatusSeeOther)
 }
 
+// POST /api/v1/collections
+func (s *Server) handleAPICollectionCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		WorkspaceID  string  `json:"workspace_id"`
+		TeamspaceID  *string `json:"teamspace_id"`
+		ParentPageID *string `json:"parent_page_id"`
+		Name         string  `json:"name"`
+		Title        string  `json:"title"`
+		RowIDPrefix  string  `json:"row_id_prefix"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+			return
+		}
+	}
+	ws, mem, err := s.resolveAPIWorkspace(r.Context(), p.UserID, body.WorkspaceID, p.WorkspaceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
+		return
+	}
+	if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, body.TeamspaceID, body.ParentPageID) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to create collections here.", false, nil)
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		name = strings.TrimSpace(body.Title)
+	}
+	coll, page, err := s.dbViewSvc.CreateCollection(r.Context(), store.CreateCollectionInput{
+		WorkspaceID:  ws.ID,
+		TeamspaceID:  body.TeamspaceID,
+		ParentPageID: body.ParentPageID,
+		Name:         name,
+		RowIDPrefix:  body.RowIDPrefix,
+		CreatedBy:    p.UserID,
+	})
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to create collection.")
+		return
+	}
+	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_create", "page", page.ID, "allow", ws.ID, map[string]any{"collection_id": coll.ID})
+	s.publishTreeInv(r.Context(), ws.ID)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"collection": map[string]any{
+			"id":            coll.ID,
+			"page_id":       coll.PageID,
+			"name":          coll.Name,
+			"row_id_prefix": coll.RowIDPrefix,
+		},
+		"page": map[string]any{
+			"id":      page.ID,
+			"version": page.Version,
+			"slug":    page.Slug,
+			"title":   page.Title,
+			"kind":    page.Kind,
+			"href":    fmt.Sprintf("/w/%s/p/%s", ws.Slug, page.ID),
+		},
+	})
+}
+
 // A14: GET /api/v1/collections/{collectionID}/rows
 func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())

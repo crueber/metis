@@ -638,7 +638,13 @@ func (s *Store) UpsertLease(ctx context.Context, lease LeaseRow) error {
 		nullStringPtr(lease.ConnID), formatTime(lease.ExpiresAt),
 		formatTime(lease.CreatedAt), formatTime(lease.UpdatedAt),
 	)
-	return err
+	if err != nil {
+		if isForeignKeyViolation(err) {
+			return fmt.Errorf("%w: block %q does not exist", ErrNotFound, lease.BlockID)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Store) DeleteLease(ctx context.Context, pageID, blockID, field, holderID string) error {

@@ -122,6 +122,18 @@ func (s *Store) CreateCollection(ctx context.Context, in CreateCollectionInput) 
 	if in.WorkspaceID == "" || in.CreatedBy == "" {
 		return Collection{}, Page{}, errors.New("workspace_id and created_by are required")
 	}
+
+	var coll Collection
+	var hostPage Page
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var err error
+		coll, hostPage, err = createCollectionTx(ctx, tx, time.Now().UTC(), in)
+		return err
+	})
+	return coll, hostPage, err
+}
+
+func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in CreateCollectionInput) (Collection, Page, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		name = "Untitled Database"
@@ -131,148 +143,143 @@ func (s *Store) CreateCollection(ctx context.Context, in CreateCollectionInput) 
 		prefix = "MET"
 	}
 
-	var coll Collection
-	var hostPage Page
-	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		now := time.Now().UTC()
-		nowStr := formatTime(now)
-
-		depth := 0
-		teamspaceID := in.TeamspaceID
-		if in.ParentPageID != nil && *in.ParentPageID != "" {
-			parent, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, in.WorkspaceID, *in.ParentPageID))
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			if err != nil {
-				return err
-			}
-			depth = parent.Depth + 1
-			if depth > MaxPageDepth {
-				return ErrMaxDepth
-			}
-			if teamspaceID == nil {
-				teamspaceID = parent.TeamspaceID
-			}
+	nowStr := formatTime(now)
+	depth := 0
+	teamspaceID := in.TeamspaceID
+	if in.ParentPageID != nil && *in.ParentPageID != "" {
+		parent, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, in.WorkspaceID, *in.ParentPageID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return Collection{}, Page{}, ErrNotFound
 		}
-
-		baseSlug := normalizeSlug(name, "database")
-		slug, err := uniquePageSlugTx(ctx, tx, in.WorkspaceID, baseSlug, "")
 		if err != nil {
-			return err
+			return Collection{}, Page{}, err
 		}
-		orderKey, err := nextSiblingPageOrderKeyTx(ctx, tx, in.WorkspaceID, in.ParentPageID, nil, "")
-		if err != nil {
-			return err
+		depth = parent.Depth + 1
+		if depth > MaxPageDepth {
+			return Collection{}, Page{}, ErrMaxDepth
 		}
+		if teamspaceID == nil {
+			teamspaceID = parent.TeamspaceID
+		}
+	}
 
-		hostPage = Page{
-			ID:           ids.New(),
-			WorkspaceID:  in.WorkspaceID,
-			TeamspaceID:  teamspaceID,
-			ParentPageID: in.ParentPageID,
-			Kind:         "collection",
-			Title:        name,
-			Slug:         slug,
-			Depth:        depth,
-			OrderKey:     orderKey,
-			Version:      1,
-			ACLEpoch:     1,
-			CreatedBy:    in.CreatedBy,
-			UpdatedBy:    in.CreatedBy,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-		}
+	baseSlug := normalizeSlug(name, "database")
+	slug, err := uniquePageSlugTx(ctx, tx, in.WorkspaceID, baseSlug, "")
+	if err != nil {
+		return Collection{}, Page{}, err
+	}
+	orderKey, err := nextSiblingPageOrderKeyTx(ctx, tx, in.WorkspaceID, in.ParentPageID, nil, "")
+	if err != nil {
+		return Collection{}, Page{}, err
+	}
 
-		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
-				id, workspace_id, teamspace_id, parent_page_id, kind, title, slug, depth,
-				restricted, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at
-			) VALUES (?, ?, ?, ?, 'collection', ?, ?, ?, 0, ?, 1, 1, ?, ?, ?, ?);`,
-			hostPage.ID, hostPage.WorkspaceID, nullStringPtr(hostPage.TeamspaceID), nullStringPtr(hostPage.ParentPageID),
-			hostPage.Title, hostPage.Slug, hostPage.Depth, hostPage.OrderKey,
-			hostPage.CreatedBy, hostPage.UpdatedBy, nowStr, nowStr); err != nil {
-			return err
-		}
+	hostPage := Page{
+		ID:           ids.New(),
+		WorkspaceID:  in.WorkspaceID,
+		TeamspaceID:  teamspaceID,
+		ParentPageID: in.ParentPageID,
+		Kind:         "collection",
+		Title:        name,
+		Slug:         slug,
+		Depth:        depth,
+		OrderKey:     orderKey,
+		Version:      1,
+		ACLEpoch:     1,
+		CreatedBy:    in.CreatedBy,
+		UpdatedBy:    in.CreatedBy,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
 
-		coll = Collection{
-			ID:            ids.New(),
-			WorkspaceID:   in.WorkspaceID,
-			PageID:        hostPage.ID,
-			Name:          name,
-			SchemaVersion: 1,
-			RowIDPrefix:   prefix,
-			RowSeq:        0,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO collection (id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at)
-			VALUES (?, ?, ?, ?, 1, ?, 0, ?, ?);`,
-			coll.ID, coll.WorkspaceID, coll.PageID, coll.Name, coll.RowIDPrefix, nowStr, nowStr); err != nil {
-			return err
-		}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO page (
+			id, workspace_id, teamspace_id, parent_page_id, kind, title, slug, depth,
+			restricted, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at
+		) VALUES (?, ?, ?, ?, 'collection', ?, ?, ?, 0, ?, 1, 1, ?, ?, ?, ?);`,
+		hostPage.ID, hostPage.WorkspaceID, nullStringPtr(hostPage.TeamspaceID), nullStringPtr(hostPage.ParentPageID),
+		hostPage.Title, hostPage.Slug, hostPage.Depth, hostPage.OrderKey,
+		hostPage.CreatedBy, hostPage.UpdatedBy, nowStr, nowStr); err != nil {
+		return Collection{}, Page{}, err
+	}
 
-		defaultProps := []struct {
-			name   string
-			typ    string
-			config string
-			pos    string
-		}{
-			{"Title", "title", `{}`, "0001"},
-			{"Status", "status", `{"options":[{"id":"todo","label":"To Do","color":"slate"},{"id":"doing","label":"In Progress","color":"amber"},{"id":"done","label":"Done","color":"sage"}]}`, "0002"},
-			{"Priority", "select", `{"options":[{"id":"low","label":"Low","color":"slate"},{"id":"medium","label":"Medium","color":"amber"},{"id":"high","label":"High","color":"accent"}]}`, "0003"},
-			{"Owner", "person", `{}`, "0004"},
-			{"Due", "date", `{}`, "0005"},
-		}
-		var statusPropID string
-		propIDs := make([]string, 0, len(defaultProps))
-		for _, dp := range defaultProps {
-			pid := ids.New()
-			propIDs = append(propIDs, pid)
-			if dp.typ == "status" {
-				statusPropID = pid
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO property (id, workspace_id, collection_id, name, type, config, position, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-				pid, in.WorkspaceID, coll.ID, dp.name, dp.typ, dp.config, dp.pos, nowStr, nowStr); err != nil {
-				return err
-			}
-		}
+	coll := Collection{
+		ID:            ids.New(),
+		WorkspaceID:   in.WorkspaceID,
+		PageID:        hostPage.ID,
+		Name:          name,
+		SchemaVersion: 1,
+		RowIDPrefix:   prefix,
+		RowSeq:        0,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO collection (id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 1, ?, 0, ?, ?);`,
+		coll.ID, coll.WorkspaceID, coll.PageID, coll.Name, coll.RowIDPrefix, nowStr, nowStr); err != nil {
+		return Collection{}, Page{}, err
+	}
 
-		visBytes, _ := json.Marshal(propIDs)
-		visJSON := string(visBytes)
-		defaultViews := []struct {
-			name    string
-			slug    string
-			kind    string
-			pos     string
-			groupBy *string
-		}{
-			{"Table", "table", "table", "0001", nil},
-			{"Board", "board", "board", "0002", &statusPropID},
-			{"List", "list", "list", "0003", nil},
+	defaultProps := []struct {
+		name   string
+		typ    string
+		config string
+		pos    string
+	}{
+		{"Title", "title", `{}`, "0001"},
+		{"Status", "status", `{"options":[{"id":"todo","label":"To Do","color":"slate"},{"id":"doing","label":"In Progress","color":"amber"},{"id":"done","label":"Done","color":"sage"}]}`, "0002"},
+		{"Priority", "select", `{"options":[{"id":"low","label":"Low","color":"slate"},{"id":"medium","label":"Medium","color":"amber"},{"id":"high","label":"High","color":"accent"}]}`, "0003"},
+		{"Owner", "person", `{}`, "0004"},
+		{"Due", "date", `{}`, "0005"},
+	}
+	var statusPropID string
+	propIDs := make([]string, 0, len(defaultProps))
+	for _, dp := range defaultProps {
+		pid := ids.New()
+		propIDs = append(propIDs, pid)
+		if dp.typ == "status" {
+			statusPropID = pid
 		}
-		for _, dv := range defaultViews {
-			vid := ids.New()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO view (id, workspace_id, collection_id, name, slug, kind, position, created_by, created_at, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-				vid, in.WorkspaceID, coll.ID, dv.name, dv.slug, dv.kind, dv.pos, in.CreatedBy, nowStr, nowStr); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, row_height, version, updated_at)
-				VALUES (?, ?, '[]', '[]', ?, ?, 'compact', 1, ?);`,
-				vid, in.WorkspaceID, nullStringPtr(dv.groupBy), visJSON, nowStr); err != nil {
-				return err
-			}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO property (id, workspace_id, collection_id, name, type, config, position, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+			pid, in.WorkspaceID, coll.ID, dp.name, dp.typ, dp.config, dp.pos, nowStr, nowStr); err != nil {
+			return Collection{}, Page{}, err
 		}
+	}
 
-		if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
-			hostPage.ID, in.WorkspaceID, hostPage.Title); err != nil {
-			return err
+	visBytes, _ := json.Marshal(propIDs)
+	visJSON := string(visBytes)
+	defaultViews := []struct {
+		name    string
+		slug    string
+		kind    string
+		pos     string
+		groupBy *string
+	}{
+		{"Table", "table", "table", "0001", nil},
+		{"Board", "board", "board", "0002", &statusPropID},
+		{"List", "list", "list", "0003", nil},
+	}
+	for _, dv := range defaultViews {
+		vid := ids.New()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO view (id, workspace_id, collection_id, name, slug, kind, position, created_by, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+			vid, in.WorkspaceID, coll.ID, dv.name, dv.slug, dv.kind, dv.pos, in.CreatedBy, nowStr, nowStr); err != nil {
+			return Collection{}, Page{}, err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, updated_at = ? WHERE id = ?;`, nowStr, in.WorkspaceID)
-		return err
-	})
-	return coll, hostPage, err
+		if _, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, row_height, version, updated_at)
+			VALUES (?, ?, '[]', '[]', ?, ?, 'compact', 1, ?);`,
+			vid, in.WorkspaceID, nullStringPtr(dv.groupBy), visJSON, nowStr); err != nil {
+			return Collection{}, Page{}, err
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
+		hostPage.ID, in.WorkspaceID, hostPage.Title); err != nil {
+		return Collection{}, Page{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, updated_at = ? WHERE id = ?;`, nowStr, in.WorkspaceID); err != nil {
+		return Collection{}, Page{}, err
+	}
+	return coll, hostPage, nil
 }
 
 func (s *Store) GetCollectionByID(ctx context.Context, workspaceID, collectionID string) (Collection, error) {

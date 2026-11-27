@@ -38,8 +38,8 @@ func TestD1WorkspaceTeamspaceMembershipAndPrefs(t *testing.T) {
 	}
 
 	sidebar, err := st.ListSidebarPages(ctx, ws.ID, owner.ID)
-	if err != nil || len(sidebar) != 1 || sidebar[0].Slug != "welcome" {
-		t.Fatalf("expected welcome page in sidebar, got %+v (err=%v)", sidebar, err)
+	if err != nil || len(sidebar) != 2 || sidebar[0].Slug != "welcome" || sidebar[1].Slug != "task-tracker" || sidebar[1].Kind != "collection" {
+		t.Fatalf("expected welcome doc and task-tracker collection in sidebar, got %+v (err=%v)", sidebar, err)
 	}
 
 	// Cannot demote or remove sole owner

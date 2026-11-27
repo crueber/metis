@@ -187,13 +187,28 @@ func TestCookies(t *testing.T) {
 		t.Fatalf("expected Secure=true on non-loopback even in dev mode")
 	}
 
-	// Dev on loopback relaxes Secure ONLY
+	// Dev on loopback relaxes Secure AND uses non-__Host- cookie names (metis_session / metis_csrf)
 	cDevLocal := BuildSessionCookie(reqLoopback, "tok", 3600, "http://localhost:8321", true)
-	if cDevLocal.Secure {
-		t.Fatalf("expected Secure=false when dev=true on loopback")
+	if cDevLocal.Name != DevSessionCookieName || cDevLocal.Secure {
+		t.Fatalf("expected metis_session with Secure=false when dev=true on loopback, got %+v", cDevLocal)
 	}
 	if !cDevLocal.HttpOnly || cDevLocal.SameSite != http.SameSiteLaxMode || cDevLocal.Path != "/" {
 		t.Fatalf("expected HttpOnly, SameSite=Lax, Path=/ on dev loopback cookie: %+v", cDevLocal)
+	}
+	csrfDevLocal := BuildCSRFCookie(reqLoopback, "csrf-val", 3600, "http://localhost:8321", true)
+	if csrfDevLocal.Name != DevCSRFCookieName || csrfDevLocal.Secure || csrfDevLocal.HttpOnly {
+		t.Fatalf("expected readable non-Secure metis_csrf on dev loopback, got %+v", csrfDevLocal)
+	}
+	if SessionCookieNameFor(reqProd, "https://notes.example.com", false) != SessionCookieName ||
+		SessionCookieNameFor(reqLoopback, "http://localhost:8321", true) != DevSessionCookieName ||
+		CSRFCookieNameFor(reqProd, "https://notes.example.com", false) != CSRFCookieName ||
+		CSRFCookieNameFor(reqLoopback, "http://localhost:8321", true) != DevCSRFCookieName {
+		t.Fatalf("CookieNameFor helpers returned unexpected names")
+	}
+	clearDev := ClearSessionCookie(reqLoopback, "http://localhost:8321", true)
+	clearDevCSRF := ClearCSRFCookie(reqLoopback, "http://localhost:8321", true)
+	if clearDev.Name != DevSessionCookieName || clearDev.MaxAge != -1 || clearDevCSRF.Name != DevCSRFCookieName || clearDevCSRF.MaxAge != -1 {
+		t.Fatalf("Clear*Cookie dev loopback mismatch: %+v %+v", clearDev, clearDevCSRF)
 	}
 
 	// CSRF cookie is readable (HttpOnly=false)
@@ -296,6 +311,23 @@ func TestCSRFAndOriginCheck(t *testing.T) {
 	getReq := httptest.NewRequest(http.MethodGet, baseURL+"/login", nil)
 	if err := ValidateCSRF(getReq, secret, sessionID, baseURL); err != nil {
 		t.Fatalf("expected GET to pass ValidateCSRF, got %v", err)
+	}
+
+	// Dev HTTP loopback accepts metis_csrf cookie, while production HTTPS rejects metis_csrf
+	devBase := "http://127.0.0.1:8321"
+	devReq := httptest.NewRequest(http.MethodPost, devBase+"/signup", nil)
+	devReq.Header.Set("Origin", devBase)
+	devReq.Header.Set("X-CSRF-Token", tok)
+	devReq.AddCookie(&http.Cookie{Name: DevCSRFCookieName, Value: tok})
+	if err := ValidateCSRF(devReq, secret, sessionID, devBase); err != nil {
+		t.Fatalf("expected dev loopback metis_csrf to succeed, got %v", err)
+	}
+	prodWithDevCookie := httptest.NewRequest(http.MethodPost, baseURL+"/api/v1/pages", nil)
+	prodWithDevCookie.Header.Set("Origin", baseURL)
+	prodWithDevCookie.Header.Set("X-CSRF-Token", tok)
+	prodWithDevCookie.AddCookie(&http.Cookie{Name: DevCSRFCookieName, Value: tok})
+	if err := ValidateCSRF(prodWithDevCookie, secret, sessionID, baseURL); err != ErrCSRFMissing {
+		t.Fatalf("production HTTPS must reject non-__Host- metis_csrf cookie, got %v", err)
 	}
 
 	// Progressive FailureDelay check (1s -> 30s)

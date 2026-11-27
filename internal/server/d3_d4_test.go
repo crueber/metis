@@ -683,6 +683,31 @@ func TestD4CommentsThreadsBacklinksSearchAndACL(t *testing.T) {
 		t.Fatalf("A21 filter chips failed: code=%d body=%s", recTitleChip.Code, recTitleChip.Body.String())
 	}
 
+	// A21 mention/person autocomplete: ?type=person
+	recPersonAll := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/search?type=person&limit=5&workspace_id="+ws.ID, collCookies, "", nil, nil)
+	if recPersonAll.Code != http.StatusOK {
+		t.Fatalf("A21 person search got %d: %s", recPersonAll.Code, recPersonAll.Body.String())
+	}
+	var personResp struct {
+		Results []struct {
+			UserID string `json:"user_id"`
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Title  string `json:"title"`
+			Email  string `json:"email"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(recPersonAll.Body.Bytes(), &personResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(personResp.Results) < 2 {
+		t.Fatalf("expected >=2 workspace members from person search, got %+v", personResp.Results)
+	}
+	recPersonFiltered := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/search?type=person&q="+url.QueryEscape(owner.DisplayName)+"&workspace_id="+ws.ID, collCookies, "", nil, nil)
+	if recPersonFiltered.Code != http.StatusOK || !strings.Contains(recPersonFiltered.Body.String(), owner.ID) || strings.Contains(recPersonFiltered.Body.String(), colleague.ID) {
+		t.Fatalf("filtered person search mismatch: code=%d body=%s", recPersonFiltered.Code, recPersonFiltered.Body.String())
+	}
+
 	// H11 Full search page renders matches & took_ms
 	reqH11 := httptest.NewRequest(http.MethodGet, base+"/w/d4-acme/search?q=quartzbridge", nil)
 	for _, c := range collCookies {

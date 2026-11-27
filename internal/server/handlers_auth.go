@@ -75,10 +75,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 	password := r.FormValue("password")
 	next := sanitizeNext(r.FormValue("next"))
 
-	var existingTok string
-	if c, err := r.Cookie(auth.SessionCookieName); err == nil {
-		existingTok = c.Value
-	}
+	existingTok := readCookieAny(r, auth.SessionCookieName, "metis_session")
 
 	rawToken, sess, user, err := s.deps.Auth.Authenticate(r.Context(), email, password, existingTok, r.UserAgent(), ip)
 	if err != nil {
@@ -140,8 +137,8 @@ func (s *Server) handleLogoutPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p, _ := auth.PrincipalFromContext(r.Context())
-	if c, err := r.Cookie(auth.SessionCookieName); err == nil && c.Value != "" {
-		_ = s.deps.Auth.Logout(r.Context(), c.Value)
+	if tok := readCookieAny(r, auth.SessionCookieName, "metis_session"); tok != "" {
+		_ = s.deps.Auth.Logout(r.Context(), tok)
 	}
 
 	s.deps.Auth.ClearSessionCookies(w, r)
@@ -406,10 +403,19 @@ func (s *Server) enqueueOrSendEmail(ctx context.Context, payload jobs.EmailJobPa
 	return s.deps.Mailer.Send(ctx, msg)
 }
 
-func (s *Server) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, sessionID string) string {
-	if c, err := r.Cookie(auth.CSRFCookieName); err == nil && c.Value != "" {
-		if auth.VerifyCSRFTokenBinding(s.secretKey, sessionID, c.Value) {
+func readCookieAny(r *http.Request, names ...string) string {
+	for _, name := range names {
+		if c, err := r.Cookie(name); err == nil && c.Value != "" {
 			return c.Value
+		}
+	}
+	return ""
+}
+
+func (s *Server) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, sessionID string) string {
+	if existing := readCookieAny(r, auth.CSRFCookieName, "metis_csrf"); existing != "" {
+		if auth.VerifyCSRFTokenBinding(s.secretKey, sessionID, existing) {
+			return existing
 		}
 	}
 	tok, err := auth.GenerateCSRFToken(s.secretKey, sessionID)

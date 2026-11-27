@@ -139,6 +139,7 @@ func (c *ConsoleMailer) Send(ctx context.Context, msg Message) error {
 	slog.Info("CONSOLE_MAILER: sent email",
 		"to", msg.To,
 		"subject", msg.Subject,
+		"body", msg.TextBody,
 	)
 	return nil
 }

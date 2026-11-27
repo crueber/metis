@@ -126,6 +126,13 @@ func TestD2EditorOpsIdempotencyLeasesSnapshotAndXSSRejection(t *testing.T) {
 		t.Fatalf("reused idempotency key different body: got %d, want 409", recReuseDiff.Code)
 	}
 
+	// Missing/unflushed block_id on lease acquire -> 404 not_found (never 500 FK failure)
+	missingLeaseReq, _ := json.Marshal(map[string]any{"block_id": ids.New(), "field": "text", "conn_id": connA})
+	recMissingLease := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/leases", ownerCookies, ownerCSRF, nil, missingLeaseReq)
+	if recMissingLease.Code != http.StatusNotFound {
+		t.Fatalf("acquire lease on missing block: got %d, want 404; body=%s", recMissingLease.Code, recMissingLease.Body.String())
+	}
+
 	// 3. Lease acquisition (A7), conflict on second user / second tab, expiry + 3s grace takeover, release (A8)
 	leaseReq, _ := json.Marshal(map[string]any{"block_id": blockID, "field": "text", "conn_id": connA})
 	recLease := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/leases", ownerCookies, ownerCSRF, nil, leaseReq)
@@ -231,6 +238,13 @@ func TestD2EditorOpsIdempotencyLeasesSnapshotAndXSSRejection(t *testing.T) {
 	}
 	if !strings.Contains(html, "islands/editor.js") || !strings.Contains(html, leaseResp.Lease.ID) {
 		t.Fatalf("expected editor.js and active lease in H7 page HTML")
+	}
+	if strings.Contains(html, "is editing") {
+		t.Fatalf("own active lease must not render self-lock pill in SSR HTML")
+	}
+	recColleaguePage := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+pg.ID, colleagueCookies, nil)
+	if recColleaguePage.Code != http.StatusOK || !strings.Contains(recColleaguePage.Body.String(), "Maya Editor is editing") {
+		t.Fatalf("expected colleague GET page to render remote holder lease pill, got %d", recColleaguePage.Code)
 	}
 
 	// 5. Advance 16s (past 15s TTL, inside 3s grace) -> takeover still denied; advance +3s -> colleague acquires!

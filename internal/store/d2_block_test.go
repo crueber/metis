@@ -268,6 +268,18 @@ func TestD2BlockRepoCRUDSubtreeFTSRevisionsIdempotencyLeases(t *testing.T) {
 	if err := st.DeleteLease(ctx, page1.ID, b1ID, "text", owner.ID); err != nil {
 		t.Fatalf("DeleteLease failed: %v", err)
 	}
+	if err := st.UpsertLease(ctx, LeaseRow{
+		WorkspaceID: ws.ID,
+		PageID:      page1.ID,
+		BlockID:     ids.New(),
+		Field:       "text",
+		HolderID:    owner.ID,
+		ExpiresAt:   now.Add(15 * time.Second),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when upserting lease for missing block, got %v", err)
+	}
 
 	// Verify idempotent mention notification
 	recipient, err := st.CreateUser(ctx, "maya@local.metis", "hash", "Maya", false)
