@@ -1,0 +1,116 @@
+{{define "title"}}Workspace Settings — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="settings-shell">
+  {{template "settings_nav" .}}
+  <div class="settings-content-wrap">
+    <div class="settings-content">
+      <div class="settings-header">
+        <h1 class="settings-title">Workspace</h1>
+        <p class="settings-subtitle">Configure workspace identity, defaults, and danger-zone actions.</p>
+      </div>
+
+      {{if .Forbidden}}
+      <div class="denied-panel" role="alert">
+        <h2>You don't have access to workspace settings</h2>
+        <p>Only workspace Owners and Admins can modify workspace settings.</p>
+      </div>
+      {{else}}
+      {{if .Notice}}
+      <div class="form-notice" role="status">{{.Notice}}</div>
+      {{end}}
+      {{if .Error}}
+      <div class="form-error" role="alert">{{.Error}}</div>
+      {{end}}
+
+      <section class="settings-section" aria-labelledby="sec-ws-general">
+        <h2 class="settings-section-title" id="sec-ws-general">General</h2>
+        <p class="settings-section-desc">Workspace name and URL slug used in canonical links.</p>
+        <div class="settings-card">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/workspace">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="update">
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="ws_name">Workspace name</label>
+                <input class="input-compact" id="ws_name" name="name" type="text" required value="{{.WorkspaceName}}">
+              </div>
+              <div class="form-field">
+                <label for="ws_slug">Workspace slug</label>
+                <input class="input-compact" id="ws_slug" name="slug" type="text" required value="{{.WorkspaceSlug}}">
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="ws_timezone">Default timezone</label>
+              <select class="select-compact" id="ws_timezone" name="timezone">
+                {{range .Timezones}}
+                <option value="{{.Value}}"{{if eq .Value $.WorkspaceTimezone}} selected{{end}}>{{.Label}}</option>
+                {{else}}
+                <option value="{{if .WorkspaceTimezone}}{{.WorkspaceTimezone}}{{else}}UTC{{end}}" selected>{{if .WorkspaceTimezone}}{{.WorkspaceTimezone}}{{else}}UTC{{end}}</option>
+                {{end}}
+              </select>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Save workspace</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="sec-danger">
+        <h2 class="settings-section-title" id="sec-danger">Danger zone</h2>
+        <p class="settings-section-desc">Irreversible workspace ownership and deletion actions.</p>
+        <div class="settings-card danger-zone">
+          {{if not .IsSoleOwner}}
+          <div class="danger-row">
+            <div>
+              <div class="danger-title">Leave workspace</div>
+              <div class="danger-desc">Remove yourself from {{.WorkspaceName}}.</div>
+            </div>
+            <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/workspace">
+              <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+              <input type="hidden" name="action" value="leave">
+              <button class="btn btn-danger" type="submit">Leave workspace</button>
+            </form>
+          </div>
+          {{end}}
+
+          {{if and .IsOwner .OwnerTransferCandidates}}
+          <div class="danger-row">
+            <div>
+              <div class="danger-title">Transfer ownership</div>
+              <div class="danger-desc">Assign another member as Owner; you become Admin.</div>
+            </div>
+            <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/workspace" class="settings-inline-row">
+              <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+              <input type="hidden" name="action" value="transfer_ownership">
+              <select class="select-compact" name="new_owner_id" aria-label="New workspace owner">
+                {{range .OwnerTransferCandidates}}
+                <option value="{{.UserID}}">{{.DisplayName}} ({{.Email}})</option>
+                {{end}}
+              </select>
+              <button class="btn btn-danger" type="submit">Transfer</button>
+            </form>
+          </div>
+          {{end}}
+
+          {{if .IsOwner}}
+          <div class="danger-row">
+            <div>
+              <div class="danger-title">Delete workspace</div>
+              <div class="danger-desc">Type <code>{{.WorkspaceSlug}}</code> to confirm deleting {{.WorkspaceName}}.</div>
+            </div>
+            <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/workspace" class="settings-inline-row">
+              <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+              <input type="hidden" name="action" value="delete">
+              <input class="input-compact" id="delete-workspace-confirm" name="confirm_slug" type="text" required placeholder="{{.WorkspaceSlug}}" data-expected-slug="{{.WorkspaceSlug}}" aria-label="Confirm workspace slug">
+              <button class="btn btn-danger" id="delete-workspace-btn" type="submit">Delete workspace</button>
+            </form>
+          </div>
+          {{end}}
+        </div>
+      </section>
+      {{end}}
+    </div>
+  </div>
+</div>
+{{end}}

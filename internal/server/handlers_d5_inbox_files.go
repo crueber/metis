@@ -1,0 +1,619 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"git.packden.us/crueber/metis/internal/acl"
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/notify"
+	"git.packden.us/crueber/metis/internal/store"
+	"git.packden.us/crueber/metis/internal/view"
+)
+
+func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext, items []notify.InboxItem, selectedID string, teamspaces []store.Teamspace, members []store.WorkspaceMember, loadExcerpt bool) ([]view.InboxItemView, *view.InboxItemView) {
+	now := s.nowFn().UTC()
+	memberByID := buildMemberMap(members)
+	tsNames := make(map[string]string, len(teamspaces))
+	for _, ts := range teamspaces {
+		tsNames[ts.ID] = ts.Name
+	}
+
+	out := make([]view.InboxItemView, 0, len(items))
+	var selected *view.InboxItemView
+
+	for _, it := range items {
+		n := it.Notification
+		actorName := "System"
+		actorColor := "av-l"
+		if n.ActorID != nil && *n.ActorID != "" {
+			if m, ok := memberByID[strings.ToLower(*n.ActorID)]; ok {
+				actorName = m.DisplayName
+				actorColor = m.AvatarColor
+			}
+		}
+
+		pageID := ptrString(n.PageID)
+		pageTitle := ""
+		if pt, ok := it.Payload["page_title"].(string); ok && pt != "" {
+			pageTitle = pt
+		}
+		blockID, _ := it.Payload["block_id"].(string)
+		desiredRole, _ := it.Payload["desired_role"].(string)
+		reqStatus, _ := it.Payload["status"].(string)
+		if reqStatus == "" && n.AccessRequestID != nil {
+			if ar, err := s.deps.Store.GetAccessRequest(ctx, wctx.ws.ID, *n.AccessRequestID); err == nil {
+				reqStatus = ar.Status
+				if desiredRole == "" {
+					desiredRole = ar.DesiredRole
+				}
+			}
+		}
+
+		breadcrumb := wctx.ws.Name
+		pageHref := ""
+		if pageID != "" {
+			pageHref = fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, pageID)
+			if blockID != "" {
+				pageHref += "#b-" + blockID
+			}
+			if pg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID); perr == nil {
+				if pageTitle == "" {
+					pageTitle = fallbackTitle(pg.Title)
+				}
+				if pg.TeamspaceID != nil && tsNames[*pg.TeamspaceID] != "" {
+					breadcrumb = tsNames[*pg.TeamspaceID] + " / " + pageTitle
+				} else {
+					breadcrumb = wctx.ws.Name + " / " + pageTitle
+				}
+			}
+		}
+		if pageTitle == "" {
+			pageTitle = "Workspace Notification"
+		}
+
+		headline := actorName + " notified you"
+		switch n.Type {
+		case "mention":
+			headline = actorName + " mentioned you on " + pageTitle
+		case "reply", "comment":
+			headline = actorName + " replied on " + pageTitle
+		case "access_request":
+			headline = actorName + " requested " + desiredRole + " access to " + pageTitle
+		case "system":
+			headline = "Access updated for " + pageTitle
+		}
+		snippet, _ := it.Payload["snippet"].(string)
+		if snippet == "" {
+			if msg, ok := it.Payload["message"].(string); ok {
+				snippet = msg
+			}
+		}
+
+		isSel := selectedID != "" && n.ID == selectedID
+		v := view.InboxItemView{
+			ID:              n.ID,
+			Type:            n.Type,
+			Unread:          n.ReadAt == nil,
+			IsMention:       n.IsMention,
+			ActorName:       actorName,
+			ActorInitials:   initialsOf(actorName),
+			ActorColor:      actorColor,
+			TimeLabel:       formatRelativeTime(now, n.CreatedAt),
+			Headline:        headline,
+			Snippet:         snippet,
+			PageID:          pageID,
+			PageTitle:       pageTitle,
+			PageHref:        pageHref,
+			Breadcrumb:      breadcrumb,
+			BlockID:         blockID,
+			AccessRequestID: ptrString(n.AccessRequestID),
+			DesiredRole:     desiredRole,
+			RequestStatus:   reqStatus,
+			IsSelected:      isSel,
+		}
+		if isSel && loadExcerpt && pageID != "" {
+			if ex, exErr := s.notifySvc.LoadBlockExcerpt(ctx, wctx.ws.ID, pageID, blockID); exErr == nil {
+				if ex.Orphaned {
+					v.BlockPreview = "Original block is no longer available."
+				} else if ex.PlainText != "" {
+					v.BlockPreview = ex.PlainText
+				} else {
+					v.BlockPreview = ex.PageTitle
+				}
+			}
+		}
+		out = append(out, v)
+		if isSel {
+			cp := out[len(out)-1]
+			selected = &cp
+		}
+	}
+	return out, selected
+}
+
+// H6: GET /w/{ws}/inbox
+func (s *Server) handleWorkspaceInbox(w http.ResponseWriter, r *http.Request) {
+	wctx, ok := s.resolveWorkspace(w, r)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	q := r.URL.Query()
+	filter := strings.ToLower(strings.TrimSpace(q.Get("filter")))
+	if filter == "" {
+		filter = "all"
+	}
+	cursor := strings.TrimSpace(q.Get("cursor"))
+	selectedID := strings.TrimSpace(q.Get("item"))
+
+	pageRes, err := s.notifySvc.ListInbox(ctx, wctx.ws.ID, wctx.principal.UserID, filter, cursor, notify.DefaultInboxLimit)
+	if err != nil {
+		if errors.Is(err, notify.ErrInvalidFilter) || errors.Is(err, notify.ErrInvalidCursor) {
+			filter = "all"
+			pageRes, err = s.notifySvc.ListInbox(ctx, wctx.ws.ID, wctx.principal.UserID, "all", "", notify.DefaultInboxLimit)
+		}
+	}
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load inbox.", true)
+		return
+	}
+
+	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
+	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
+	members, _ := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
+
+	if selectedID == "" && len(pageRes.Items) > 0 {
+		selectedID = pageRes.Items[0].Notification.ID
+	}
+	items, selected := s.buildInboxItemViews(ctx, wctx, pageRes.Items, selectedID, teamspaces, members, true)
+
+	crumbs := []view.Breadcrumb{
+		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
+		{Label: "Inbox", IsCurrent: true},
+	}
+	shell := s.buildShellData(ctx, w, r, wctx, "inbox", "Inbox", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell.IncludeInboxScript = true
+	shell.InboxUnreadCount = pageRes.UnreadCount
+
+	s.renderHTML(w, http.StatusOK, "inbox", view.InboxData{
+		Shell:       shell,
+		Filter:      filter,
+		UnreadCount: pageRes.UnreadCount,
+		Items:       items,
+		Selected:    selected,
+		HasMore:     pageRes.HasMore,
+		NextCursor:  pageRes.NextCursor,
+	})
+}
+
+func (s *Server) resolveAPIWorkspace(ctx context.Context, userID, requestedWSID, fallbackWSID string) (store.Workspace, store.Membership, error) {
+	return s.resolveSearchWorkspace(ctx, userID, requestedWSID, fallbackWSID)
+}
+
+// A22: GET /api/v1/notifications
+func (s *Server) handleAPINotificationsList(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	q := r.URL.Query()
+	ws, mem, err := s.resolveAPIWorkspace(r.Context(), p.UserID, q.Get("workspace_id"), p.WorkspaceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
+		return
+	}
+
+	limit := notify.DefaultInboxLimit
+	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+		if n, perr := strconv.Atoi(rawLim); perr == nil && n > 0 {
+			limit = n
+		}
+	}
+	pageRes, err := s.notifySvc.ListInbox(r.Context(), ws.ID, p.UserID, q.Get("filter"), strings.TrimSpace(q.Get("cursor")), limit)
+	if err != nil {
+		if errors.Is(err, notify.ErrInvalidFilter) || errors.Is(err, notify.ErrInvalidCursor) {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list notifications.", true, nil)
+		return
+	}
+
+	teamspaces, _ := s.deps.Store.ListTeamspaces(r.Context(), ws.ID, false)
+	members, _ := s.deps.Store.ListWorkspaceMembers(r.Context(), ws.ID)
+	wctx := workspaceContext{ws: ws, mem: mem, principal: p}
+	selectedID := strings.TrimSpace(q.Get("item"))
+	items, selected := s.buildInboxItemViews(r.Context(), wctx, pageRes.Items, selectedID, teamspaces, members, selectedID != "")
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":       items,
+		"selected":    selected,
+		"unread":      pageRes.UnreadCount,
+		"has_more":    pageRes.HasMore,
+		"next_cursor": pageRes.NextCursor,
+	})
+}
+
+// A23: PATCH /api/v1/notifications/{notificationID}
+func (s *Server) handleAPINotificationPatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	notifID := strings.TrimSpace(r.PathValue("notificationID"))
+	ws, _, err := s.resolveAPIWorkspace(r.Context(), p.UserID, r.URL.Query().Get("workspace_id"), p.WorkspaceID)
+	if err != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Read bool `json:"read"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+
+	updated, err := s.notifySvc.SetRead(r.Context(), ws.ID, p.UserID, notifID, body.Read)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Notification not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update notification.", true, nil)
+		return
+	}
+	unread, _ := s.notifySvc.UnreadCount(r.Context(), ws.ID, p.UserID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"notification": updated,
+		"unread":       unread,
+	})
+}
+
+// A24: POST /api/v1/notifications/read-all
+func (s *Server) handleAPINotificationsReadAll(w http.ResponseWriter, r *http.Request) {
+	isJSON := strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json")
+	if !isJSON {
+		if !s.parseLimitedForm(w, r) {
+			return
+		}
+	}
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	ws, _, err := s.resolveAPIWorkspace(r.Context(), p.UserID, r.URL.Query().Get("workspace_id"), p.WorkspaceID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
+		return
+	}
+
+	n, err := s.notifySvc.MarkAllRead(r.Context(), ws.ID, p.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to mark notifications read.", true)
+		return
+	}
+	if !isJSON && !wantsJSON(r) {
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/inbox", ws.Slug), http.StatusSeeOther)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"marked_read": n,
+		"unread":      0,
+	})
+}
+
+// A25: POST /api/v1/access-requests/{requestID}/decide
+func (s *Server) handleAPIAccessRequestDecide(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	reqID := strings.TrimSpace(r.PathValue("requestID"))
+
+	workspaces, err := s.deps.Store.ListUserWorkspaces(r.Context(), p.UserID)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspaces.", true, nil)
+		return
+	}
+	var ws store.Workspace
+	var mem store.Membership
+	var ar store.AccessRequest
+	found := false
+	for _, cand := range workspaces {
+		row, rerr := s.deps.Store.GetAccessRequest(r.Context(), cand.ID, reqID)
+		if errors.Is(rerr, store.ErrNotFound) {
+			continue
+		}
+		if rerr != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load access request.", true, nil)
+			return
+		}
+		m, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), cand.ID, p.UserID)
+		if merr != nil {
+			continue
+		}
+		ws, mem, ar, found = cand, m, row, true
+		break
+	}
+	if !found {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Access request not found.", false, nil)
+		return
+	}
+
+	pg, err := s.deps.Store.GetPageByID(r.Context(), ws.ID, ar.PageID)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target page not found.", false, nil)
+		return
+	}
+
+	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
+	if !dec.Allowed {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access holders or workspace admins can decide access requests.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Decision    string `json:"decision"`
+		Approve     *bool  `json:"approve"`
+		GrantedRole string `json:"granted_role"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+
+	approve := false
+	switch strings.ToLower(strings.TrimSpace(body.Decision)) {
+	case "approve", "approved":
+		approve = true
+	case "decline", "declined":
+		approve = false
+	default:
+		if body.Approve != nil {
+			approve = *body.Approve
+		} else {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "decision must be approve or decline.", false, nil)
+			return
+		}
+	}
+
+	role := strings.TrimSpace(body.GrantedRole)
+	if approve && role == "" {
+		role = ar.DesiredRole
+	}
+	if approve {
+		okGrant, reason := acl.CanGrant(acl.GrantorInfo{
+			IsWorkspaceMember: true,
+			WorkspaceRole:     acl.Role(mem.Role),
+			EffectivePageCaps: dec.Caps,
+		}, acl.ScopePage, acl.Role(role))
+		if !okGrant {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Cannot grant requested role ("+reason+").", false, nil)
+			return
+		}
+	}
+
+	decided, err := s.notifySvc.DecideAccessRequest(r.Context(), ws.ID, ar.ID, p.UserID, approve, role)
+	if err != nil {
+		if errors.Is(err, notify.ErrInvalidDesiredRole) {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, nil)
+			return
+		}
+		if errors.Is(err, store.ErrConflict) {
+			writeProblem(w, r, http.StatusConflict, "conflict", "Conflict", "Access request was already decided.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to decide access request.", true, nil)
+		return
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "access_request_decide", "page", pg.ID, "allow", ws.ID, map[string]any{"request_id": ar.ID, "approve": approve, "role": role})
+	s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "inbox:"+ar.RequesterID, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
+	}
+	unread, _ := s.notifySvc.UnreadCount(r.Context(), ws.ID, p.UserID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"access_request": decided,
+		"grant": map[string]any{
+			"role": role,
+		},
+		"unread": unread,
+	})
+}
+
+// A31: POST /api/v1/files
+func (s *Server) handleAPIFileUpload(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	if s.blobSvc == nil {
+		writeProblem(w, r, http.StatusServiceUnavailable, "unavailable", "Service Unavailable", "Blob storage is not configured.", true, nil)
+		return
+	}
+
+	p, _ := auth.PrincipalFromContext(r.Context())
+	rateKey := p.SessionID
+	if rateKey == "" {
+		rateKey = p.UserID
+	}
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyUploads, rateKey); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, blob.DefaultMaxFileBytes+256*1024)
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeProblem(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "Payload Too Large", "Uploaded file exceeds 25 MiB limit.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid multipart upload.", false, nil)
+		return
+	}
+
+	pageID := strings.TrimSpace(r.FormValue("page_id"))
+	blockIDStr := strings.TrimSpace(r.FormValue("block_id"))
+	if pageID == "" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "page_id is required.", false, []FieldError{{Field: "page_id", Code: "required"}})
+		return
+	}
+
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve page.", true, nil)
+		return
+	}
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Edit permission is required to upload files.", false, nil)
+		return
+	}
+
+	fh, header, err := r.FormFile("file")
+	if err != nil {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "file field is required.", false, []FieldError{{Field: "file", Code: "required"}})
+		return
+	}
+	defer fh.Close()
+
+	declaredMIME := strings.TrimSpace(r.FormValue("mime"))
+	if declaredMIME == "" {
+		declaredMIME = header.Header.Get("Content-Type")
+	}
+
+	var blockID *string
+	if blockIDStr != "" {
+		blockID = &blockIDStr
+	}
+
+	rec, err := s.blobSvc.Upload(r.Context(), blob.UploadInput{
+		WorkspaceID:  ws.ID,
+		PageID:       &pg.ID,
+		BlockID:      blockID,
+		UploaderID:   p.UserID,
+		Filename:     header.Filename,
+		DeclaredMIME: declaredMIME,
+		Body:         fh,
+	})
+	if err != nil {
+		status := blob.HTTPErrorStatus(err)
+		if status == http.StatusInternalServerError {
+			writeProblem(w, r, status, "internal", "Internal Server Error", "Unable to store uploaded file.", true, nil)
+			return
+		}
+		writeProblem(w, r, status, "upload_rejected", "Upload Rejected", err.Error(), false, nil)
+		return
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "file_upload", "file", rec.ID, "allow", ws.ID, map[string]any{"page_id": pg.ID, "mime": rec.MIME, "size": rec.SizeBytes})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"file": map[string]any{
+			"id":         rec.ID,
+			"name":       rec.Name,
+			"mime":       rec.MIME,
+			"size_bytes": rec.SizeBytes,
+			"width":      rec.Width,
+			"height":     rec.Height,
+			"url":        "/f/" + rec.ID,
+		},
+	})
+}
+
+// A32: GET /api/v1/files/{fileID} and GET /f/{fileID}
+func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
+	if s.blobSvc == nil {
+		s.writeErrorResponse(w, r, http.StatusServiceUnavailable, "unavailable", "Service Unavailable", "Blob storage is not configured.", true)
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	fileID := strings.TrimSpace(r.PathValue("fileID"))
+	if fileID == "" {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "File not found.", false)
+		return
+	}
+
+	workspaces, err := s.deps.Store.ListUserWorkspaces(r.Context(), p.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve file.", true)
+		return
+	}
+
+	var matchedWS store.Workspace
+	var rec store.FileRecord
+	found := false
+	for _, ws := range workspaces {
+		cand, ferr := s.deps.Store.GetFileByID(r.Context(), ws.ID, fileID)
+		if errors.Is(ferr, store.ErrNotFound) {
+			continue
+		}
+		if ferr != nil {
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load file.", true)
+			return
+		}
+		matchedWS, rec, found = ws, cand, true
+		break
+	}
+	if !found || rec.DeletedAt != nil || rec.Status != "ready" {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "File not found.", false)
+		return
+	}
+
+	mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), matchedWS.ID, p.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Not a workspace member.", false)
+		return
+	}
+	if rec.PageID != nil && *rec.PageID != "" {
+		pg, perr := s.deps.Store.GetPageByID(r.Context(), matchedWS.ID, *rec.PageID)
+		if errors.Is(perr, store.ErrNotFound) || pg.DeletedAt != nil {
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "File page not found.", false)
+			return
+		}
+		if perr != nil {
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to verify file permissions.", true)
+			return
+		}
+		if !s.canViewPageACL(r.Context(), w, r, matchedWS, mem, pg) {
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to view this file.", false)
+			return
+		}
+	}
+
+	_, f, info, err := s.blobSvc.OpenFile(r.Context(), matchedWS.ID, rec.ID)
+	if err != nil {
+		s.writeErrorResponse(w, r, blob.HTTPErrorStatus(err), "not_found", "Not Found", "File blob unavailable.", false)
+		return
+	}
+	defer f.Close()
+
+	blob.ServingHeaders(w, rec.MIME, rec.Name, rec.SHA256)
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, f)
+}

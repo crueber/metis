@@ -1,0 +1,785 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/ids"
+)
+
+type Block struct {
+	ID            string
+	WorkspaceID   string
+	PageID        string
+	ParentBlockID *string
+	Depth         int
+	OrderKey      string
+	Type          string
+	Props         string
+	PlainText     string
+	Version       int64
+	CreatedBy     string
+	UpdatedBy     string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	DeletedAt     *time.Time
+}
+
+type BlockRevision struct {
+	ID           string
+	WorkspaceID  string
+	PageID       string
+	BlockID      string
+	PageVersion  int64
+	BlockVersion int64
+	Op           string
+	OpID         string
+	BatchID      string
+	ActorID      string
+	Before       *string
+	After        *string
+	CreatedAt    time.Time
+}
+
+type LeaseRow struct {
+	ID          string
+	WorkspaceID string
+	PageID      string
+	BlockID     string
+	Field       string
+	HolderID    string
+	ConnID      *string
+	ExpiresAt   time.Time
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type IdempotencyRecord struct {
+	WorkspaceID string
+	ActorID     string
+	Key         string
+	RequestHash string
+	Status      int
+	Response    *string
+	ResourceID  *string
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+type MentionNotificationInput struct {
+	WorkspaceID     string
+	RecipientUserID string
+	ActorID         string
+	PageID          string
+	BlockID         string
+	Payload         string
+	CreatedAt       time.Time
+}
+
+const blockSelectCols = `id, workspace_id, page_id, parent_block_id, depth, order_key, type, props, plain_text, version, created_by, updated_by, created_at, updated_at, deleted_at`
+
+func (s *Store) ListLiveBlocksByPage(ctx context.Context, pageID string) ([]Block, error) {
+	query := `SELECT ` + blockSelectCols + ` FROM block
+		WHERE page_id = ? AND deleted_at IS NULL
+		ORDER BY COALESCE(parent_block_id, '') ASC, order_key ASC, id ASC;`
+	return queryBlocks(ctx, s.reader, query, pageID)
+}
+
+func (s *Store) ListLiveBlocksByPageTx(ctx context.Context, tx *sql.Tx, pageID string) ([]Block, error) {
+	query := `SELECT ` + blockSelectCols + ` FROM block
+		WHERE page_id = ? AND deleted_at IS NULL
+		ORDER BY COALESCE(parent_block_id, '') ASC, order_key ASC, id ASC;`
+	return queryBlocks(ctx, tx, query, pageID)
+}
+
+func (s *Store) ListLiveBlocksWindow(ctx context.Context, pageID string, limit, offset int) ([]Block, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	query := `SELECT ` + blockSelectCols + ` FROM block
+		WHERE page_id = ? AND deleted_at IS NULL
+		ORDER BY COALESCE(parent_block_id, '') ASC, order_key ASC, id ASC
+		LIMIT ? OFFSET ?;`
+	return queryBlocks(ctx, s.reader, query, pageID, limit, offset)
+}
+
+func (s *Store) GetBlocksByIDs(ctx context.Context, pageID string, blockIDs []string) ([]Block, error) {
+	if len(blockIDs) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(blockIDs)), ",")
+	args := make([]any, 0, len(blockIDs)+1)
+	args = append(args, pageID)
+	for _, id := range blockIDs {
+		args = append(args, id)
+	}
+	query := `SELECT ` + blockSelectCols + ` FROM block
+		WHERE page_id = ? AND id IN (` + placeholders + `) AND deleted_at IS NULL
+		ORDER BY COALESCE(parent_block_id, '') ASC, order_key ASC, id ASC;`
+	return queryBlocks(ctx, s.reader, query, args...)
+}
+
+func (s *Store) GetBlockTx(ctx context.Context, tx *sql.Tx, pageID, blockID string) (Block, error) {
+	query := `SELECT ` + blockSelectCols + ` FROM block WHERE page_id = ? AND id = ?;`
+	b, err := scanBlock(tx.QueryRowContext(ctx, query, pageID, blockID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Block{}, ErrNotFound
+	}
+	return b, err
+}
+
+func (s *Store) InsertBlockTx(ctx context.Context, tx *sql.Tx, b Block) (Block, error) {
+	if b.ID == "" {
+		b.ID = ids.New()
+	}
+	if b.Props == "" {
+		b.Props = "{}"
+	}
+	if b.Version <= 0 {
+		b.Version = 1
+	}
+	now := time.Now().UTC()
+	if b.CreatedAt.IsZero() {
+		b.CreatedAt = now
+	} else {
+		b.CreatedAt = b.CreatedAt.UTC()
+	}
+	if b.UpdatedAt.IsZero() {
+		b.UpdatedAt = b.CreatedAt
+	} else {
+		b.UpdatedAt = b.UpdatedAt.UTC()
+	}
+
+	query := `INSERT INTO block (
+			id, workspace_id, page_id, parent_block_id, depth, order_key,
+			type, props, plain_text, version, created_by, updated_by, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+	if _, err := tx.ExecContext(
+		ctx, query,
+		b.ID, b.WorkspaceID, b.PageID, nullStringPtr(b.ParentBlockID), b.Depth, b.OrderKey,
+		b.Type, b.Props, b.PlainText, b.Version, b.CreatedBy, b.UpdatedBy,
+		formatTime(b.CreatedAt), formatTime(b.UpdatedAt),
+	); err != nil {
+		if isUniqueViolation(err) {
+			return Block{}, fmt.Errorf("%w: duplicate sibling order_key or id", ErrConflict)
+		}
+		return Block{}, err
+	}
+	return b, nil
+}
+
+func (s *Store) UpdateBlockTx(ctx context.Context, tx *sql.Tx, b Block) (Block, error) {
+	if b.Props == "" {
+		b.Props = "{}"
+	}
+	if b.UpdatedAt.IsZero() {
+		b.UpdatedAt = time.Now().UTC()
+	} else {
+		b.UpdatedAt = b.UpdatedAt.UTC()
+	}
+	query := `UPDATE block
+		SET parent_block_id = ?, depth = ?, order_key = ?, type = ?, props = ?, plain_text = ?,
+			version = ?, updated_by = ?, updated_at = ?
+		WHERE page_id = ? AND id = ? AND deleted_at IS NULL;`
+	res, err := tx.ExecContext(
+		ctx, query,
+		nullStringPtr(b.ParentBlockID), b.Depth, b.OrderKey, b.Type, b.Props, b.PlainText,
+		b.Version, b.UpdatedBy, formatTime(b.UpdatedAt),
+		b.PageID, b.ID,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return Block{}, fmt.Errorf("%w: duplicate sibling order_key", ErrConflict)
+		}
+		return Block{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Block{}, ErrNotFound
+	}
+	return b, nil
+}
+
+func (s *Store) SoftDeleteBlockSubtreeTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID, blockID, actorID string, now time.Time) ([]string, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	rows, err := tx.QueryContext(ctx, `
+		WITH RECURSIVE sub(id, lvl) AS (
+			SELECT id, 0 FROM block WHERE workspace_id = ? AND page_id = ? AND id = ? AND deleted_at IS NULL
+			UNION ALL
+			SELECT b.id, s.lvl + 1 FROM block b
+			JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
+			WHERE b.deleted_at IS NULL AND s.lvl < 5
+		)
+		SELECT id FROM sub;`, workspaceID, pageID, blockID, pageID)
+	if err != nil {
+		return nil, err
+	}
+	var idsToDelete []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		idsToDelete = append(idsToDelete, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(idsToDelete) == 0 {
+		return nil, ErrNotFound
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		WITH RECURSIVE sub(id, lvl) AS (
+			SELECT id, 0 FROM block WHERE workspace_id = ? AND page_id = ? AND id = ? AND deleted_at IS NULL
+			UNION ALL
+			SELECT b.id, s.lvl + 1 FROM block b
+			JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
+			WHERE b.deleted_at IS NULL AND s.lvl < 5
+		)
+		DELETE FROM block_fts WHERE page_id = ? AND block_id IN (SELECT id FROM sub);`,
+		workspaceID, pageID, blockID, pageID, pageID); err != nil {
+		return nil, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		WITH RECURSIVE sub(id, lvl) AS (
+			SELECT id, 0 FROM block WHERE workspace_id = ? AND page_id = ? AND id = ? AND deleted_at IS NULL
+			UNION ALL
+			SELECT b.id, s.lvl + 1 FROM block b
+			JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
+			WHERE b.deleted_at IS NULL AND s.lvl < 5
+		)
+		UPDATE block
+		SET deleted_at = ?, updated_by = ?, updated_at = ?, version = version + 1
+		WHERE page_id = ? AND id IN (SELECT id FROM sub);`,
+		workspaceID, pageID, blockID, pageID, nowStr, actorID, nowStr, pageID); err != nil {
+		return nil, err
+	}
+
+	return idsToDelete, nil
+}
+
+func (s *Store) RestoreBlockSubtreeTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID, blockID, actorID string, now time.Time) ([]Block, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	root, err := s.GetBlockTx(ctx, tx, pageID, blockID)
+	if err != nil {
+		return nil, err
+	}
+	if root.WorkspaceID != workspaceID {
+		return nil, ErrNotFound
+	}
+	if root.DeletedAt == nil {
+		return []Block{root}, nil
+	}
+
+	// Ensure parent is live if parent_block_id is set
+	if root.ParentBlockID != nil && *root.ParentBlockID != "" {
+		parent, err := s.GetBlockTx(ctx, tx, pageID, *root.ParentBlockID)
+		if err != nil || parent.DeletedAt != nil {
+			return nil, fmt.Errorf("%w: parent block is deleted or missing", ErrInvalidMove)
+		}
+	}
+
+	deletedAtMin := formatTime(*root.DeletedAt)
+	if _, err := tx.ExecContext(ctx, `
+		WITH RECURSIVE sub(id, lvl) AS (
+			SELECT id, 0 FROM block WHERE workspace_id = ? AND page_id = ? AND id = ? AND deleted_at IS NOT NULL
+			UNION ALL
+			SELECT b.id, s.lvl + 1 FROM block b
+			JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
+			WHERE b.deleted_at IS NOT NULL AND b.deleted_at >= ? AND s.lvl < 5
+		)
+		UPDATE block
+		SET deleted_at = NULL, updated_by = ?, updated_at = ?, version = version + 1
+		WHERE page_id = ? AND id IN (SELECT id FROM sub);`,
+		workspaceID, pageID, blockID, pageID, deletedAtMin, actorID, nowStr, pageID); err != nil {
+		if isUniqueViolation(err) {
+			return nil, fmt.Errorf("%w: sibling order_key conflict on restore", ErrConflict)
+		}
+		return nil, err
+	}
+
+	rows, err := tx.QueryContext(ctx, `
+		WITH RECURSIVE sub(id, lvl) AS (
+			SELECT id, 0 FROM block WHERE workspace_id = ? AND page_id = ? AND id = ? AND deleted_at IS NULL
+			UNION ALL
+			SELECT b.id, s.lvl + 1 FROM block b
+			JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
+			WHERE b.deleted_at IS NULL AND s.lvl < 5
+		)
+		SELECT `+blockSelectCols+` FROM block WHERE page_id = ? AND id IN (SELECT id FROM sub)
+		ORDER BY depth ASC, order_key ASC, id ASC;`,
+		workspaceID, pageID, blockID, pageID, pageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var restored []Block
+	for rows.Next() {
+		b, err := scanBlock(rows)
+		if err != nil {
+			return nil, err
+		}
+		restored = append(restored, b)
+	}
+	return restored, rows.Err()
+}
+
+func (s *Store) UpdateSiblingOrderKeysTx(ctx context.Context, tx *sql.Tx, pageID string, updates map[string]string, now time.Time) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	// Two-phase update avoids transient UNIQUE(page_id, parent, order_key) collisions while swapping/rebalancing.
+	for id := range updates {
+		tempKey := "~tmp~" + id
+		if _, err := tx.ExecContext(ctx, `UPDATE block SET order_key = ? WHERE page_id = ? AND id = ? AND deleted_at IS NULL;`, tempKey, pageID, id); err != nil {
+			return err
+		}
+	}
+	for id, key := range updates {
+		if _, err := tx.ExecContext(ctx, `UPDATE block SET order_key = ?, updated_at = ? WHERE page_id = ? AND id = ? AND deleted_at IS NULL;`, key, nowStr, pageID, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) CountLiveBlocksTx(ctx context.Context, tx *sql.Tx, pageID string) (int, error) {
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block WHERE page_id = ? AND deleted_at IS NULL;`, pageID).Scan(&count)
+	return count, err
+}
+
+func (s *Store) CountLiveChildrenTx(ctx context.Context, tx *sql.Tx, pageID string, parentBlockID *string) (int, error) {
+	var count int
+	var err error
+	if parentBlockID == nil || *parentBlockID == "" {
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block WHERE page_id = ? AND parent_block_id IS NULL AND deleted_at IS NULL;`, pageID).Scan(&count)
+	} else {
+		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block WHERE page_id = ? AND parent_block_id = ? AND deleted_at IS NULL;`, pageID, *parentBlockID).Scan(&count)
+	}
+	return count, err
+}
+
+func (s *Store) BumpPageVersionTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID, actorID string, expectedVersion *int64, now time.Time) (int64, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	var currentVersion int64
+	err := tx.QueryRowContext(ctx, `SELECT version FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, pageID).Scan(&currentVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if expectedVersion != nil && currentVersion != *expectedVersion {
+		return currentVersion, fmt.Errorf("%w: expected page version %d, got %d", ErrConflict, *expectedVersion, currentVersion)
+	}
+
+	newVersion := currentVersion + 1
+	if _, err := tx.ExecContext(ctx, `UPDATE page SET version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+		newVersion, actorID, nowStr, workspaceID, pageID); err != nil {
+		return 0, err
+	}
+	return newVersion, nil
+}
+
+func (s *Store) AppendBlockRevisionTx(ctx context.Context, tx *sql.Tx, rev BlockRevision) (BlockRevision, error) {
+	if rev.ID == "" {
+		rev.ID = ids.New()
+	}
+	if rev.CreatedAt.IsZero() {
+		rev.CreatedAt = time.Now().UTC()
+	} else {
+		rev.CreatedAt = rev.CreatedAt.UTC()
+	}
+	query := `INSERT INTO block_revision (
+			id, workspace_id, page_id, block_id, page_version, block_version,
+			op, op_id, batch_id, actor_id, before, after, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+	_, err := tx.ExecContext(
+		ctx, query,
+		rev.ID, rev.WorkspaceID, rev.PageID, rev.BlockID, rev.PageVersion, rev.BlockVersion,
+		rev.Op, nullString(rev.OpID), rev.BatchID, rev.ActorID,
+		nullStringPtr(rev.Before), nullStringPtr(rev.After), formatTime(rev.CreatedAt),
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return BlockRevision{}, fmt.Errorf("%w: duplicate block revision (%s, v%d)", ErrConflict, rev.BlockID, rev.BlockVersion)
+		}
+		return BlockRevision{}, err
+	}
+	return rev, nil
+}
+
+func (s *Store) ListRevisionsSince(ctx context.Context, pageID string, sincePageVersion int64) ([]BlockRevision, error) {
+	query := `SELECT id, workspace_id, page_id, block_id, page_version, block_version, op, op_id, batch_id, actor_id, before, after, created_at
+		FROM block_revision
+		WHERE page_id = ? AND page_version > ?
+		ORDER BY page_version ASC, block_version ASC, id ASC;`
+	rows, err := s.reader.QueryContext(ctx, query, pageID, sincePageVersion)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var revs []BlockRevision
+	for rows.Next() {
+		var r BlockRevision
+		var opID, before, after sql.NullString
+		var createdStr string
+		if err := rows.Scan(&r.ID, &r.WorkspaceID, &r.PageID, &r.BlockID, &r.PageVersion, &r.BlockVersion, &r.Op, &opID, &r.BatchID, &r.ActorID, &before, &after, &createdStr); err != nil {
+			return nil, err
+		}
+		r.OpID = opID.String
+		if before.Valid {
+			v := before.String
+			r.Before = &v
+		}
+		if after.Valid {
+			v := after.String
+			r.After = &v
+		}
+		if t, err := parseTime(createdStr); err == nil {
+			r.CreatedAt = t
+		}
+		revs = append(revs, r)
+	}
+	return revs, rows.Err()
+}
+
+func (s *Store) UpsertBlockFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID, blockID, pageTitle, plainText string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id = ?;`, blockID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES (?, ?, ?, ?, ?);`,
+		blockID, pageID, workspaceID, pageTitle, plainText)
+	return err
+}
+
+func (s *Store) DeleteBlockFTSTx(ctx context.Context, tx *sql.Tx, blockID string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id = ?;`, blockID)
+	return err
+}
+
+func (s *Store) UpsertPageFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID, title, body string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id = ?;`, pageID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, ?);`,
+		pageID, workspaceID, title, body)
+	return err
+}
+
+func (s *Store) RebuildPageFTSBodyTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID string) error {
+	var title string
+	if err := tx.QueryRowContext(ctx, `SELECT title FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, pageID).Scan(&title); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT plain_text FROM block WHERE page_id = ? AND deleted_at IS NULL AND plain_text != '' ORDER BY order_key ASC, id ASC;`, pageID)
+	if err != nil {
+		return err
+	}
+	var parts []string
+	for rows.Next() {
+		var pt string
+		if err := rows.Scan(&pt); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		parts = append(parts, pt)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return s.UpsertPageFTSTx(ctx, tx, workspaceID, pageID, title, strings.Join(parts, "\n"))
+}
+
+func (s *Store) ReplaceBlockPageLinksTx(ctx context.Context, tx *sql.Tx, workspaceID, sourcePageID, blockID string, targetPageIDs []string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM page_link WHERE workspace_id = ? AND source_page_id = ? AND block_id = ?;`, workspaceID, sourcePageID, blockID); err != nil {
+		return err
+	}
+	nowStr := formatTime(time.Now().UTC())
+	seen := make(map[string]struct{}, len(targetPageIDs))
+	for _, targetID := range targetPageIDs {
+		if targetID == "" {
+			continue
+		}
+		if _, dup := seen[targetID]; dup {
+			continue
+		}
+		seen[targetID] = struct{}{}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO page_link (id, workspace_id, source_page_id, target_page_id, block_id, created_at) VALUES (?, ?, ?, ?, ?, ?);`,
+			ids.New(), workspaceID, sourcePageID, targetID, blockID, nowStr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) GetIdempotencyKeyTx(ctx context.Context, tx *sql.Tx, workspaceID, actorID, key string, now time.Time) (IdempotencyRecord, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	query := `SELECT workspace_id, actor_id, key, request_hash, status, response, resource_id, created_at, expires_at
+		FROM idempotency_key
+		WHERE workspace_id = ? AND actor_id = ? AND key = ? AND expires_at > ?;`
+	var rec IdempotencyRecord
+	var resp, resID sql.NullString
+	var createdStr, expStr string
+	err := tx.QueryRowContext(ctx, query, workspaceID, actorID, key, formatTime(now)).Scan(
+		&rec.WorkspaceID, &rec.ActorID, &rec.Key, &rec.RequestHash, &rec.Status, &resp, &resID, &createdStr, &expStr,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IdempotencyRecord{}, ErrNotFound
+	}
+	if err != nil {
+		return IdempotencyRecord{}, err
+	}
+	if resp.Valid {
+		v := resp.String
+		rec.Response = &v
+	}
+	if resID.Valid {
+		v := resID.String
+		rec.ResourceID = &v
+	}
+	if t, err := parseTime(createdStr); err == nil {
+		rec.CreatedAt = t
+	}
+	if t, err := parseTime(expStr); err == nil {
+		rec.ExpiresAt = t
+	}
+	return rec, nil
+}
+
+func (s *Store) PutIdempotencyKeyTx(ctx context.Context, tx *sql.Tx, rec IdempotencyRecord) error {
+	now := time.Now().UTC()
+	if rec.CreatedAt.IsZero() {
+		rec.CreatedAt = now
+	}
+	if rec.ExpiresAt.IsZero() {
+		rec.ExpiresAt = rec.CreatedAt.Add(24 * time.Hour)
+	}
+	query := `INSERT INTO idempotency_key (workspace_id, actor_id, key, request_hash, status, response, resource_id, created_at, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(workspace_id, actor_id, key) DO UPDATE SET
+			request_hash = excluded.request_hash,
+			status = excluded.status,
+			response = excluded.response,
+			resource_id = excluded.resource_id,
+			expires_at = excluded.expires_at;`
+	_, err := tx.ExecContext(ctx, query,
+		rec.WorkspaceID, rec.ActorID, rec.Key, rec.RequestHash, rec.Status,
+		nullStringPtr(rec.Response), nullStringPtr(rec.ResourceID),
+		formatTime(rec.CreatedAt), formatTime(rec.ExpiresAt),
+	)
+	return err
+}
+
+func (s *Store) UpsertLease(ctx context.Context, lease LeaseRow) error {
+	if lease.ID == "" {
+		lease.ID = ids.New()
+	}
+	if lease.Field == "" {
+		lease.Field = "text"
+	}
+	now := time.Now().UTC()
+	if lease.CreatedAt.IsZero() {
+		lease.CreatedAt = now
+	}
+	if lease.UpdatedAt.IsZero() {
+		lease.UpdatedAt = now
+	}
+	query := `INSERT INTO lease (id, workspace_id, page_id, block_id, field, holder_id, conn_id, expires_at, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(page_id, block_id, field) DO UPDATE SET
+			id = excluded.id,
+			holder_id = excluded.holder_id,
+			conn_id = excluded.conn_id,
+			expires_at = excluded.expires_at,
+			updated_at = excluded.updated_at;`
+	_, err := s.writer.ExecContext(ctx, query,
+		lease.ID, lease.WorkspaceID, lease.PageID, lease.BlockID, lease.Field, lease.HolderID,
+		nullStringPtr(lease.ConnID), formatTime(lease.ExpiresAt),
+		formatTime(lease.CreatedAt), formatTime(lease.UpdatedAt),
+	)
+	return err
+}
+
+func (s *Store) DeleteLease(ctx context.Context, pageID, blockID, field, holderID string) error {
+	if field == "" {
+		field = "text"
+	}
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM lease WHERE page_id = ? AND block_id = ? AND field = ? AND holder_id = ?;`,
+		pageID, blockID, field, holderID)
+	return err
+}
+
+func (s *Store) ListActiveLeases(ctx context.Context, pageID string, now time.Time) ([]LeaseRow, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	query := `SELECT id, workspace_id, page_id, block_id, field, holder_id, conn_id, expires_at, created_at, updated_at
+		FROM lease WHERE page_id = ? AND expires_at > ? ORDER BY created_at ASC;`
+	rows, err := s.reader.QueryContext(ctx, query, pageID, formatTime(now))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var leases []LeaseRow
+	for rows.Next() {
+		var l LeaseRow
+		var connID sql.NullString
+		var expStr, createdStr, updatedStr string
+		if err := rows.Scan(&l.ID, &l.WorkspaceID, &l.PageID, &l.BlockID, &l.Field, &l.HolderID, &connID, &expStr, &createdStr, &updatedStr); err != nil {
+			return nil, err
+		}
+		if connID.Valid {
+			v := connID.String
+			l.ConnID = &v
+		}
+		if t, err := parseTime(expStr); err == nil {
+			l.ExpiresAt = t
+		}
+		if t, err := parseTime(createdStr); err == nil {
+			l.CreatedAt = t
+		}
+		if t, err := parseTime(updatedStr); err == nil {
+			l.UpdatedAt = t
+		}
+		leases = append(leases, l)
+	}
+	return leases, rows.Err()
+}
+
+// InsertMentionNotification inserts an idempotent mention notification for a user on a page/block.
+func (s *Store) InsertMentionNotification(ctx context.Context, in MentionNotificationInput) (bool, error) {
+	if in.WorkspaceID == "" || in.RecipientUserID == "" {
+		return false, errors.New("workspace_id and recipient_user_id are required")
+	}
+	if in.RecipientUserID == in.ActorID {
+		return false, nil
+	}
+	if in.Payload == "" {
+		in.Payload = "{}"
+	}
+	if in.CreatedAt.IsZero() {
+		in.CreatedAt = time.Now().UTC()
+	}
+
+	inserted := false
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var exists int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM notification
+			WHERE workspace_id = ? AND user_id = ? AND type = 'mention'
+				AND COALESCE(actor_id, '') = ? AND COALESCE(page_id, '') = ?
+				AND payload = ? AND read_at IS NULL
+			LIMIT 1;`,
+			in.WorkspaceID, in.RecipientUserID, in.ActorID, in.PageID, in.Payload).Scan(&exists)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+
+		_, err = tx.ExecContext(ctx, `INSERT INTO notification (
+				id, workspace_id, user_id, type, actor_id, page_id, is_mention, payload, created_at
+			) VALUES (?, ?, ?, 'mention', ?, ?, 1, ?, ?);`,
+			ids.New(), in.WorkspaceID, in.RecipientUserID, nullString(in.ActorID), nullString(in.PageID), in.Payload, formatTime(in.CreatedAt))
+		if err != nil {
+			return err
+		}
+		inserted = true
+		return nil
+	})
+	return inserted, err
+}
+
+type blockQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func queryBlocks(ctx context.Context, q blockQuerier, query string, args ...any) ([]Block, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var blocks []Block
+	for rows.Next() {
+		b, err := scanBlock(rows)
+		if err != nil {
+			return nil, err
+		}
+		blocks = append(blocks, b)
+	}
+	return blocks, rows.Err()
+}
+
+func scanBlock(row rowScanner) (Block, error) {
+	var b Block
+	var parentID, deleted sql.NullString
+	var createdStr, updatedStr string
+
+	if err := row.Scan(
+		&b.ID, &b.WorkspaceID, &b.PageID, &parentID, &b.Depth, &b.OrderKey,
+		&b.Type, &b.Props, &b.PlainText, &b.Version, &b.CreatedBy, &b.UpdatedBy,
+		&createdStr, &updatedStr, &deleted,
+	); err != nil {
+		return Block{}, err
+	}
+	if parentID.Valid {
+		v := parentID.String
+		b.ParentBlockID = &v
+	}
+	if t, err := parseTime(createdStr); err == nil {
+		b.CreatedAt = t
+	}
+	if t, err := parseTime(updatedStr); err == nil {
+		b.UpdatedAt = t
+	}
+	if deleted.Valid {
+		if t, err := parseTime(deleted.String); err == nil {
+			b.DeletedAt = &t
+		}
+	}
+	return b, nil
+}

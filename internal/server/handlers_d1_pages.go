@@ -1,0 +1,1009 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/acl"
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/store"
+	"git.packden.us/crueber/metis/internal/view"
+)
+
+func (s *Server) handleHomeRedirect(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
+		s.denyUnauthorized(w, r)
+		return
+	}
+
+	workspaces, err := s.deps.Store.ListUserWorkspaces(r.Context(), p.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve default workspace.", true)
+		return
+	}
+
+	var target store.Workspace
+	if len(workspaces) == 0 {
+		ws, err := s.deps.Store.CreateWorkspace(r.Context(), "personal", "Personal", p.UserID)
+		if err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				slug := "personal-" + strings.ToLower(ids.New()[:6])
+				ws, err = s.deps.Store.CreateWorkspace(r.Context(), slug, "Personal", p.UserID)
+			}
+			if err != nil {
+				s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to initialize default workspace.", true)
+				return
+			}
+		}
+		target = ws
+		if p.SessionID != "" {
+			_ = s.deps.Store.SetSessionActiveWorkspace(r.Context(), p.SessionID, ws.ID)
+		}
+	} else {
+		target = workspaces[0]
+		if p.WorkspaceID != "" {
+			for _, ws := range workspaces {
+				if ws.ID == p.WorkspaceID {
+					target = ws
+					break
+				}
+			}
+		}
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, fmt.Sprintf("/w/%s/home", target.Slug), http.StatusSeeOther)
+}
+
+func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
+	wctx, ok := s.resolveWorkspace(w, r)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	teamspaces, err := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load teamspaces.", true)
+		return
+	}
+	sidebarPages, err := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load pages.", true)
+		return
+	}
+	recentSummaries, err := s.deps.Store.ListRecentPages(ctx, wctx.principal.UserID, wctx.ws.ID, 4)
+	if err != nil {
+		recentSummaries = nil
+	}
+	favSummaries, err := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
+	if err != nil {
+		favSummaries = nil
+	}
+
+	tsNames := make(map[string]string, len(teamspaces))
+	for _, ts := range teamspaces {
+		tsNames[ts.ID] = ts.Name
+	}
+
+	now := s.nowFn()
+	recentItems := make([]view.RecentPageItem, 0, len(recentSummaries))
+	for _, rp := range recentSummaries {
+		container := "Private"
+		if rp.TeamspaceID != nil && tsNames[*rp.TeamspaceID] != "" {
+			container = tsNames[*rp.TeamspaceID]
+		}
+		meta := "Opened " + formatRelativeTime(now, rp.UpdatedAt)
+		if rp.LastOpenedAt != nil {
+			meta = "Opened " + formatRelativeTime(now, *rp.LastOpenedAt)
+		}
+		recentItems = append(recentItems, view.RecentPageItem{
+			ID:            rp.ID,
+			Title:         fallbackTitle(rp.Title),
+			Slug:          rp.Slug,
+			Icon:          ptrString(rp.Icon),
+			ContainerName: container,
+			MetaLabel:     meta,
+			Href:          fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, rp.ID),
+		})
+	}
+
+	favRows := make([]view.FavoriteRowItem, 0, len(favSummaries))
+	for _, fp := range favSummaries {
+		favRows = append(favRows, view.FavoriteRowItem{
+			ID:    fp.ID,
+			Title: fallbackTitle(fp.Title),
+			Kind:  "page",
+			Icon:  ptrString(fp.Icon),
+			Href:  fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, fp.ID),
+		})
+	}
+
+	crumbs := []view.Breadcrumb{
+		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
+		{Label: "Home", IsCurrent: true},
+	}
+
+	assignedTasks, err := s.dbViewSvc.ListMyTasks(ctx, wctx.ws.ID, wctx.principal.UserID, 12)
+	if err != nil {
+		assignedTasks = nil
+	}
+	homeTasks := make([]view.HomeTaskItem, 0, len(assignedTasks))
+	taskTrackerHref := ""
+	for _, t := range assignedTasks {
+		st := strings.TrimSpace(t.Status)
+		if st == "" {
+			st = "To Do"
+		}
+		due := t.DueDate
+		if due == "" {
+			due = "—"
+		}
+		homeTasks = append(homeTasks, view.HomeTaskItem{
+			ID:          t.RowPageID,
+			Code:        t.RowCode,
+			Title:       fallbackTitle(t.Title),
+			Status:      st,
+			StatusClass: statusClassFor(st),
+			DueLabel:    due,
+			Href:        fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, t.RowPageID),
+		})
+		if taskTrackerHref == "" && t.CollectionID != "" {
+			if coll, cerr := s.dbViewSvc.GetCollection(ctx, wctx.ws.ID, t.CollectionID); cerr == nil {
+				taskTrackerHref = fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, coll.PageID)
+			}
+		}
+	}
+	if taskTrackerHref == "" {
+		for _, sp := range sidebarPages {
+			if sp.Kind == "collection" {
+				taskTrackerHref = fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, sp.ID)
+				break
+			}
+		}
+	}
+
+	shell := s.buildShellData(ctx, w, r, wctx, "home", "Home", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell.RecentPages = recentItems
+	data := view.HomeData{
+		Shell:           shell,
+		Greeting:        greetingForTime(now, wctx.principal.DisplayName),
+		DateLabel:       now.Format("Monday, Jan 2, 2006"),
+		RecentPages:     recentItems,
+		Tasks:           homeTasks,
+		TaskTrackerHref: taskTrackerHref,
+		Favorites:       favRows,
+		CalloutLead:     "Workspace ready.",
+		CalloutBody:     "Create pages from the sidebar (+) or press ⌘K to jump anywhere.",
+	}
+	s.renderHTML(w, http.StatusOK, "home", data)
+}
+
+// handleWorkspacePage implements H7 (GET /w/{ws}/p/{pageID}) with <= 6 page-render SQL queries.
+func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
+	wctx, ok := s.resolveWorkspace(w, r)
+	if !ok {
+		return
+	}
+
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	if pageID == "" {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
+
+	ctx := r.Context()
+	// Query 1 (page handler): load sidebar pages, which returns full Page rows for all live visible pages.
+	sidebarPages, err := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load pages.", true)
+		return
+	}
+
+	pageByID := make(map[string]store.Page, len(sidebarPages))
+	for _, sp := range sidebarPages {
+		pageByID[sp.ID] = sp
+	}
+
+	page, foundInSidebar := pageByID[pageID]
+	if !foundInSidebar {
+		// Fallback query only when page is archived, deleted, private to another user, or missing.
+		page, err = s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID)
+		if errors.Is(err, store.ErrNotFound) {
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+			return
+		}
+		if err != nil {
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true)
+			return
+		}
+	}
+
+	if page.DeletedAt != nil {
+		s.writeErrorResponse(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false)
+		return
+	}
+
+	pageDec := s.pageEffectiveDecision(ctx, w, r, wctx.ws, wctx.mem, page)
+	if !pageDec.Caps.Has(acl.CapView) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
+		shell := s.buildShellData(ctx, w, r, wctx, "access_denied", "Access Denied", page.ID, nil, &view.PageDetail{ID: page.ID, AccessDenied: true}, nil, sidebarPages, nil)
+		notice := ""
+		alreadyReq := r.URL.Query().Get("requested") == "1"
+		if alreadyReq {
+			notice = "Access request sent."
+		}
+		s.renderHTML(w, http.StatusForbidden, "access_denied", view.AccessDeniedData{
+			Shell:            shell,
+			PageID:           page.ID,
+			PageTitle:        fallbackTitle(page.Title),
+			CanRequest:       !wctx.principal.IsStandalone,
+			AlreadyRequested: alreadyReq,
+			DesiredRole:      "view",
+			Notice:           notice,
+		})
+		return
+	}
+
+	etag := fmt.Sprintf(`"p%d"`, page.Version)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	if inm := r.Header.Get("If-None-Match"); inm != "" && matchETag(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	// Query 2, 3, 4 (page handler): load teamspaces, favorite pages, and initial 500 blocks window (+1 sentinel).
+	teamspaces, err := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load teamspaces.", true)
+		return
+	}
+	favSummaries, err := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
+	if err != nil {
+		favSummaries = nil
+	}
+	rawBlocks, err := s.deps.Store.ListLiveBlocksWindow(ctx, page.ID, initialPageBlockLimit+1, 0)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page blocks.", true)
+		return
+	}
+	hasMoreBlocks := len(rawBlocks) > initialPageBlockLimit
+	if hasMoreBlocks {
+		rawBlocks = rawBlocks[:initialPageBlockLimit]
+	}
+
+	isFav := false
+	for _, f := range favSummaries {
+		if f.ID == page.ID {
+			isFav = true
+			break
+		}
+	}
+
+	// Query 5 (page handler): record recent page visit.
+	now := s.nowFn().UTC()
+	_ = s.deps.Store.RecordPageVisit(ctx, wctx.principal.UserID, wctx.ws.ID, page.ID, now)
+
+	tsName := ""
+	if page.TeamspaceID != nil {
+		for _, ts := range teamspaces {
+			if ts.ID == *page.TeamspaceID {
+				tsName = ts.Name
+				break
+			}
+		}
+	} else if page.OwnerMemberID != nil {
+		tsName = "My Docs"
+	}
+
+	crumbs := buildPageBreadcrumbs(wctx.ws, tsName, page, pageByID)
+	detail := view.PageDetail{
+		ID:            page.ID,
+		Title:         fallbackTitle(page.Title),
+		Slug:          page.Slug,
+		Icon:          ptrString(page.Icon),
+		Kind:          page.Kind,
+		TeamspaceID:   ptrString(page.TeamspaceID),
+		TeamspaceName: tsName,
+		Version:       page.Version,
+		SyncState:     "synced",
+		UpdatedLabel:  "Updated " + formatRelativeTime(now, page.UpdatedAt),
+		IsArchived:    page.ArchivedAt != nil,
+		IsFavorited:   isFav,
+		CanEdit:       pageDec.Caps.Has(acl.CapEditContent) && page.ArchivedAt == nil,
+		CanComment:    pageDec.Caps.Has(acl.CapComment) && page.ArchivedAt == nil,
+		CanShare:      pageDec.Caps.Has(acl.CapShare),
+	}
+
+	activeLeases := s.pageSvc.Leases().ListActive(ctx, page.ID)
+	viewLeases := make([]view.ActiveLease, 0, len(activeLeases))
+	leaseByBlock := make(map[string]view.ActiveLease, len(activeLeases))
+	for _, l := range activeLeases {
+		holderName := l.HolderName
+		if holderName == "" {
+			holderName = "Another editor"
+		}
+		al := view.ActiveLease{
+			ID:         l.ID,
+			BlockID:    l.BlockID,
+			Field:      l.Field,
+			HolderID:   l.HolderID,
+			HolderName: holderName,
+			ExpiresAt:  l.ExpiresAt.UTC().Format(time.RFC3339),
+		}
+		viewLeases = append(viewLeases, al)
+		leaseByBlock[l.BlockID] = al
+	}
+
+	blockInputs := make([]view.BlockInput, 0, len(rawBlocks))
+	for _, b := range rawBlocks {
+		blockInputs = append(blockInputs, view.BlockInput{
+			ID:        b.ID,
+			ParentID:  ptrString(b.ParentBlockID),
+			Depth:     b.Depth,
+			Type:      b.Type,
+			OrderKey:  b.OrderKey,
+			Version:   b.Version,
+			Props:     json.RawMessage(b.Props),
+			PlainText: b.PlainText,
+		})
+	}
+
+	editableCanvas := detail.CanEdit && !detail.IsArchived
+	blockTree, bootBlocks, blockVersions, err := view.BuildBlockTree(blockInputs, editableCanvas, leaseByBlock)
+	if err != nil {
+		s.logger.Error("failed to build block tree", "request_id", RequestIDFromContext(ctx), "page_id", page.ID, "error", err)
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to render page blocks.", true)
+		return
+	}
+
+	if page.Kind == "row" {
+		notice := ""
+		if r.URL.Query().Get("saved") == "1" {
+			notice = "Saved row properties."
+		}
+		s.renderRowDetailPage(w, r, wctx, page, detail, crumbs, teamspaces, sidebarPages, favSummaries, blockTree, bootBlocks, blockVersions, viewLeases, hasMoreBlocks, len(rawBlocks), notice, "")
+		return
+	}
+
+	drawer := s.buildPageDrawerData(ctx, wctx, page, "comments", teamspaces, pageByID)
+
+	q := r.URL.Query()
+	qView := strings.TrimSpace(q.Get("view"))
+	qFilter := strings.TrimSpace(q.Get("filter"))
+	qSort := strings.TrimSpace(q.Get("sort"))
+	qDir := strings.TrimSpace(q.Get("dir"))
+
+	var pageDB *view.DatabaseViewData
+	includeDBView := s.attachEmbeddedDatabases(ctx, wctx, page.ID, blockTree, qView, qFilter, qSort, qDir, editableCanvas)
+	if page.Kind == "collection" {
+		if coll, cerr := s.dbViewSvc.GetCollectionByPageID(ctx, wctx.ws.ID, page.ID); cerr == nil {
+			hrefPath := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, page.ID)
+			if dbData, derr := s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, coll.ID, qView, qFilter, qSort, qDir, editableCanvas); derr == nil {
+				pageDB = &dbData
+				includeDBView = true
+			}
+		}
+	}
+
+	shareModal := s.buildShareModalData(ctx, r, wctx, page, detail.CanShare, teamspaces)
+	shell := s.buildShellData(ctx, w, r, wctx, "page", detail.Title, page.ID, crumbs, &detail, teamspaces, sidebarPages, favSummaries)
+	shell.IncludeEditorScript = true
+	shell.IncludeDBViewScript = includeDBView
+	shell.IncludeCommentsScript = true
+	shell.PageCommentCount = drawer.OpenCount
+	shell.RecentPages = s.buildRecentPagesForShell(ctx, wctx, teamspaces, pageByID)
+	shell.Bootstrap.CanEdit = editableCanvas
+	shell.Bootstrap.BlockVersions = blockVersions
+	shell.Bootstrap.Blocks = bootBlocks
+	shell.Bootstrap.Leases = viewLeases
+	shell.Bootstrap.HasMoreBlocks = hasMoreBlocks
+	shell.Bootstrap.TotalBlocks = len(rawBlocks)
+
+	if err := s.deps.View.Render(w, http.StatusOK, "page", view.PageData{
+		Shell:         shell,
+		Page:          detail,
+		BlockTree:     blockTree,
+		Database:      pageDB,
+		Drawer:        &drawer,
+		ShareModal:    &shareModal,
+		Leases:        viewLeases,
+		HasMoreBlocks: hasMoreBlocks,
+		TotalBlocks:   len(rawBlocks),
+	}); err != nil {
+		s.logger.Error("page render error", "request_id", RequestIDFromContext(ctx), "error", err)
+	}
+}
+
+func buildPageBreadcrumbs(ws store.Workspace, containerName string, target store.Page, pageByID map[string]store.Page) []view.Breadcrumb {
+	crumbs := []view.Breadcrumb{
+		{Label: ws.Name, Href: fmt.Sprintf("/w/%s/home", ws.Slug)},
+	}
+	if containerName != "" {
+		crumbs = append(crumbs, view.Breadcrumb{
+			Label: containerName,
+			Href:  fmt.Sprintf("/w/%s/home", ws.Slug),
+		})
+	}
+
+	var chain []store.Page
+	cur := target
+	visited := map[string]bool{cur.ID: true}
+	for i := 0; i < 10; i++ {
+		chain = append(chain, cur)
+		if cur.ParentPageID == nil || *cur.ParentPageID == "" {
+			break
+		}
+		parent, ok := pageByID[*cur.ParentPageID]
+		if !ok || visited[parent.ID] {
+			break
+		}
+		visited[parent.ID] = true
+		cur = parent
+	}
+
+	for i := len(chain) - 1; i >= 0; i-- {
+		p := chain[i]
+		isCur := i == 0
+		href := fmt.Sprintf("/w/%s/p/%s", ws.Slug, p.ID)
+		if isCur {
+			href = ""
+		}
+		crumbs = append(crumbs, view.Breadcrumb{
+			Label:     fallbackTitle(p.Title),
+			Href:      href,
+			IsCurrent: isCur,
+		})
+	}
+	return crumbs
+}
+
+func (s *Server) handleLegacyPageRedirect(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
+		s.denyUnauthorized(w, r)
+		return
+	}
+
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	if slug == "" {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
+
+	res, err := s.deps.Store.GetPageBySlugOrAlias(r.Context(), "", slug, s.nowFn().UTC())
+	if errors.Is(err, store.ErrNotFound) {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve page link.", true)
+		return
+	}
+
+	mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), res.Page.WorkspaceID, p.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
+
+	ws, err := s.deps.Store.GetWorkspaceByID(r.Context(), res.Page.WorkspaceID)
+	if err != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, res.Page) {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
+
+	http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s", ws.Slug, res.Page.ID), http.StatusMovedPermanently)
+}
+
+func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
+	isJSON := strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json")
+	if !isJSON {
+		if !s.parseLimitedForm(w, r) {
+			return
+		}
+	}
+	if !s.requireCSRF(w, r) {
+		return
+	}
+
+	p, _ := auth.PrincipalFromContext(r.Context())
+	var body struct {
+		WorkspaceID  string  `json:"workspace_id"`
+		TeamspaceID  *string `json:"teamspace_id"`
+		ParentPageID *string `json:"parent_page_id"`
+		Kind         string  `json:"kind"`
+		Title        string  `json:"title"`
+		Icon         *string `json:"icon"`
+		AfterPageID  *string `json:"after_page_id"`
+	}
+
+	if isJSON {
+		raw, ok := s.readLimitedJSON(w, r)
+		if !ok {
+			return
+		}
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+				return
+			}
+		}
+	} else {
+		body.WorkspaceID = strings.TrimSpace(r.FormValue("workspace_id"))
+		body.Title = strings.TrimSpace(r.FormValue("title"))
+		if ts := strings.TrimSpace(r.FormValue("teamspace_id")); ts != "" {
+			body.TeamspaceID = &ts
+		}
+		if pp := strings.TrimSpace(r.FormValue("parent_page_id")); pp != "" {
+			body.ParentPageID = &pp
+		}
+	}
+
+	wsID := strings.TrimSpace(body.WorkspaceID)
+	if wsID == "" {
+		wsID = p.WorkspaceID
+	}
+	workspaces, err := s.deps.Store.ListUserWorkspaces(r.Context(), p.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true)
+		return
+	}
+	var targetWS store.Workspace
+	found := false
+	for _, ws := range workspaces {
+		if ws.ID == wsID || (wsID == "" && !found) {
+			targetWS = ws
+			found = true
+			if ws.ID == wsID {
+				break
+			}
+		}
+	}
+	if !found {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
+		return
+	}
+
+	mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), targetWS.ID, p.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Not a workspace member.", false)
+		return
+	}
+	if !s.canCreatePageInContainer(r.Context(), w, r, targetWS, mem, body.TeamspaceID, body.ParentPageID) {
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to create pages here.", false)
+		return
+	}
+
+	page, err := s.deps.Store.CreatePage(r.Context(), store.CreatePageInput{
+		WorkspaceID:  targetWS.ID,
+		TeamspaceID:  body.TeamspaceID,
+		ParentPageID: body.ParentPageID,
+		Kind:         body.Kind,
+		Title:        body.Title,
+		Icon:         body.Icon,
+		AfterPageID:  body.AfterPageID,
+		CreatedBy:    p.UserID,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrMaxDepth):
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "parent_page_id", Code: "max_depth"}})
+		case errors.Is(err, store.ErrNotFound):
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Parent page or container not found.", false, nil)
+		default:
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to create page.", true)
+		}
+		return
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "page_create", "page", page.ID, "allow", targetWS.ID, nil)
+	s.publishTreeInv(r.Context(), targetWS.ID)
+
+	acceptJSON := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json")
+	if !isJSON && !acceptJSON {
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s", targetWS.Slug, page.ID), http.StatusSeeOther)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"page": map[string]any{
+			"id":      page.ID,
+			"version": page.Version,
+			"slug":    page.Slug,
+			"title":   page.Title,
+		},
+	})
+}
+
+func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	if pageID == "" {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Title        *string `json:"title"`
+		Icon         *string `json:"icon"`
+		ParentPageID *string `json:"parent_page_id"`
+		HasParent    bool
+		TeamspaceID  *string `json:"teamspace_id"`
+		AfterPageID  *string `json:"after_page_id"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+			return
+		}
+		var rawMap map[string]json.RawMessage
+		if json.Unmarshal(raw, &rawMap) == nil {
+			_, body.HasParent = rawMap["parent_page_id"]
+		}
+	}
+
+	ws, mem, page, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, page) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this page.", false, nil)
+		return
+	}
+
+	now := s.nowFn().UTC()
+	if body.Title != nil {
+		page, err = s.deps.Store.RenamePage(r.Context(), ws.ID, page.ID, *body.Title, p.UserID, now)
+		if err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to rename page.", true, nil)
+			return
+		}
+	}
+	if body.Icon != nil {
+		page, err = s.deps.Store.UpdatePageIcon(r.Context(), ws.ID, page.ID, body.Icon, p.UserID, now)
+		if err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update page icon.", true, nil)
+			return
+		}
+	}
+	if body.HasParent || body.TeamspaceID != nil || body.AfterPageID != nil {
+		page, err = s.deps.Store.MovePage(r.Context(), ws.ID, page.ID, body.ParentPageID, body.TeamspaceID, body.AfterPageID, p.UserID, now)
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrMaxDepth):
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "parent_page_id", Code: "max_depth"}})
+			case errors.Is(err, store.ErrInvalidMove):
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "parent_page_id", Code: "invalid_move"}})
+			case errors.Is(err, store.ErrNotFound):
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target parent page not found.", false, nil)
+			default:
+				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to move page.", true, nil)
+			}
+			return
+		}
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "page_update", "page", page.ID, "allow", ws.ID, nil)
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "page:"+page.ID, int64(page.Version), []string{"meta"}, "")
+	}
+	s.publishTreeInv(r.Context(), ws.ID)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"page": map[string]any{
+			"id":      page.ID,
+			"version": page.Version,
+			"title":   page.Title,
+			"slug":    page.Slug,
+		},
+	})
+}
+
+func (s *Server) handleAPIPageDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, page, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if !s.canDeletePageACL(r.Context(), w, r, ws, mem, page) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to delete this page.", false, nil)
+		return
+	}
+
+	if err := s.deps.Store.DeletePageSoft(r.Context(), ws.ID, page.ID, p.UserID, s.nowFn().UTC()); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to delete page.", true, nil)
+		return
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "page_delete", "page", page.ID, "allow", ws.ID, nil)
+	s.publishTreeInv(r.Context(), ws.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAPIPageRestore(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, page, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if page.OwnerMemberID != nil && *page.OwnerMemberID != mem.ID && !isWorkspaceAdmin(mem.Role) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to restore this page.", false, nil)
+		return
+	}
+
+	restored, err := s.deps.Store.RestorePage(r.Context(), ws.ID, page.ID, p.UserID, s.nowFn().UTC())
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to restore page.", true, nil)
+		return
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "page_restore", "page", restored.ID, "allow", ws.ID, nil)
+	s.publishTreeInv(r.Context(), ws.ID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"page": map[string]any{
+			"id":      restored.ID,
+			"version": restored.Version,
+			"title":   restored.Title,
+			"slug":    restored.Slug,
+		},
+	})
+}
+
+func (s *Server) handleAPIWorkspaceCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+		Slug string `json:"slug"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Workspace name is required.", false, []FieldError{{Field: "name", Code: "required"}})
+		return
+	}
+	slug := strings.TrimSpace(body.Slug)
+	if slug == "" {
+		slug = name
+	}
+
+	ws, err := s.deps.Store.CreateWorkspace(r.Context(), slug, name, p.UserID)
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeProblem(w, r, http.StatusConflict, "conflict", "Conflict", "Workspace slug already exists.", false, []FieldError{{Field: "slug", Code: "taken"}})
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to create workspace.", true, nil)
+		return
+	}
+	if p.SessionID != "" {
+		_ = s.deps.Store.SetSessionActiveWorkspace(r.Context(), p.SessionID, ws.ID)
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_create", "workspace", ws.ID, "allow", ws.ID, nil)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"workspace": map[string]any{
+			"id":   ws.ID,
+			"slug": ws.Slug,
+			"name": ws.Name,
+		},
+	})
+}
+
+func (s *Server) handleAPISessionWorkspace(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		WorkspaceID string `json:"workspace_id"`
+		Slug        string `json:"slug"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+
+	wsID := strings.TrimSpace(body.WorkspaceID)
+	if wsID == "" && strings.TrimSpace(body.Slug) != "" {
+		if ws, err := s.deps.Store.GetWorkspaceBySlug(r.Context(), strings.TrimSpace(body.Slug)); err == nil {
+			wsID = ws.ID
+		}
+	}
+	if wsID == "" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "workspace_id is required.", false, []FieldError{{Field: "workspace_id", Code: "required"}})
+		return
+	}
+
+	if _, err := s.deps.Store.GetWorkspaceMembership(r.Context(), wsID, p.UserID); err != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+		return
+	}
+
+	if p.SessionID != "" {
+		if err := s.deps.Store.SetSessionActiveWorkspace(r.Context(), p.SessionID, wsID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+				return
+			}
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to switch workspace.", true, nil)
+			return
+		}
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAPIPreferencesPatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+
+	var incoming map[string]any
+	if err := json.Unmarshal(raw, &incoming); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+
+	patch := make(map[string]any)
+	for k, v := range incoming {
+		switch k {
+		case "theme":
+			str, ok := v.(string)
+			if !ok {
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid theme.", false, []FieldError{{Field: "theme", Code: "invalid"}})
+				return
+			}
+			if str == "system" {
+				patch["theme"] = nil
+			} else if str == "light" || str == "dark" {
+				patch["theme"] = str
+			} else {
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid theme.", false, []FieldError{{Field: "theme", Code: "invalid"}})
+				return
+			}
+		case "density":
+			str, ok := v.(string)
+			if !ok || (str != "compact" && str != "tight") {
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid density.", false, []FieldError{{Field: "density", Code: "invalid"}})
+				return
+			}
+			patch["density"] = str
+		case "sidebar_collapsed", "collapsed_sections":
+			patch["collapsed_sections"] = v
+		}
+	}
+
+	prefs, err := s.deps.Store.PatchUserPreferences(r.Context(), p.UserID, patch)
+	if err != nil {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, nil)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"prefs": map[string]any{
+			"theme":              prefs.Theme,
+			"density":            prefs.Density,
+			"collapsed_sections": prefs.CollapsedSections,
+			"sidebar_collapsed":  prefs.CollapsedSections,
+		},
+	})
+}
+
+func (s *Server) handleAPIPageStatePatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Favorited *bool `json:"favorited"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+
+	ws, mem, page, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) || !s.canViewPageACL(r.Context(), w, r, ws, mem, page) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+
+	var favAt any
+	if body.Favorited != nil {
+		t, err := s.deps.Store.SetPageFavorite(r.Context(), p.UserID, ws.ID, page.ID, *body.Favorited, s.nowFn().UTC())
+		if err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update favorite state.", true, nil)
+			return
+		}
+		favAt = t
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"page": map[string]any{
+			"id":           page.ID,
+			"favorited_at": favAt,
+		},
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

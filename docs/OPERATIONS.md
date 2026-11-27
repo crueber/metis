@@ -1,0 +1,37 @@
+# Operations Runbook
+
+Metis ships as a zero-port Wails v3 desktop application (`cmd/metis-desktop`) and a single-binary self-hosted sharing server (`cmd/metis`, `CGO_ENABLED=0`). For full SLOs, alert thresholds, capacity tables, and quarterly drill procedures, refer to [docs/plan/12-operations.md](plan/12-operations.md).
+
+## Installation Options
+
+1. **Docker Compose (`compose.yaml`)**:
+   - Copy `.env.example` to `.env`, set `METIS_BASE_URL`, `METIS_SECRET_KEY` (32+ bytes), and SMTP settings for production, then run `make docker-up` (or `docker compose --profile tls up -d` for automatic TLS via Caddy).
+   - Use `docker compose --profile dev-mail up -d` to include local Mailpit SMTP testing.
+2. **Linux Packages / systemd (`deploy/nfpm.yaml`, `deploy/systemd/metis.service`)**:
+   - `.deb` and `.rpm` packages install `/usr/local/bin/metis`, `/etc/systemd/system/metis.service`, and `/etc/metis/metis.env.example`.
+   - Service runs as unprivileged `metis:metis` with `WorkingDirectory=/srv/metis`, `ProtectSystem=strict`, `NoNewPrivileges=true`, `LimitNOFILE=65535`, and `MemoryMax=4G`.
+3. **Reverse Proxy (`deploy/proxy/Caddyfile`, `deploy/proxy/nginx.conf`)**:
+   - Terminates TLS 1.2+, enforces HSTS, caps bodies at 26 MiB, disables buffering on `/api/v1/ws`, and blocks external access to `/metrics`, `/debug`, and `data/`.
+
+## Configuration
+
+- Precedence: CLI flags > environment variables > `metis.env` > built-in defaults. Unknown keys in `metis.env` fail startup.
+- Production server mode (`METIS_MODE=server`, `METIS_DEV=0`) requires `METIS_BASE_URL`, `METIS_DATA_DIR`, `METIS_DB_URL`, `METIS_SECRET_KEY` (>=32 bytes), and `METIS_SMTP_ADDR`/`METIS_SMTP_FROM` when `METIS_MAILER=smtp`.
+- Run `metis doctor` to print redacted effective configuration and verify system health.
+
+## Backup, Restore & Migrations
+
+- **Backups**: Every 15 minutes (`RPO <= 15m`), Metis creates an atomic `VACUUM INTO` snapshot in `data/backups/`, computes SHA-256 checksums, writes a blob manifest, and prunes retention tiers (48 quarter-hour, 14 daily, 8 weekly, 12 monthly). Ship encrypted snapshots (`age` + restic/S3) off-host.
+- **Restore**: Run `metis restore --db <snapshot> --blobs <dir> --target <dir>` followed by `metis doctor --verify` (target `RTO <= 60m`).
+- **Migrations**: Forward-only numbered SQL files embedded in the binary with SHA-256 checksum verification and automatic pre-migration `VACUUM INTO` backups.
+
+## Upgrade & Rollback
+
+- **Upgrade**: Verify a fresh backup (<20m), drain the reverse proxy (10s), run `metis migrate`, start the new binary, check `/readyz`, and run smoke checks.
+- **Rollback**: Stop the new binary and start `N-1` against the same `data/` directory (additive schema changes are `N-1` compatible). For destructive migrations, restore the pre-migration snapshot.
+
+## Monitoring
+
+- **Health**: `/healthz` (liveness) and `/readyz` (DB + migrations + FTS5 readiness).
+- **Metrics**: Prometheus text exposition at `http://127.0.0.1:9090/metrics` (`metis_http_requests_total`, `metis_http_request_duration_seconds`, `metis_sqlite_busy_total`, `metis_backup_last_success_timestamp_seconds`, `metis_wal_size_bytes`, etc.).
+- **Logs**: Structured `slog` JSON to stdout with IP truncation and secret redaction.

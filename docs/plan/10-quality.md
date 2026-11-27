@@ -28,7 +28,7 @@ Total PR wall-clock target: **≤25 minutes**; nightly **≤45 minutes**; weekly
 
 ### 2.1 Unit tests
 
-Table-driven tests live beside each package. Required coverage: `internal/block` ≥90%, `internal/authz` **100% branch**, `internal/render` ≥85%, everything else ≥80%. Fuzz targets: `order_key` (monotonicity, uniqueness, 48-byte cap), `spans` (canonicalization idempotence, no panic on arbitrary UTF-8), `url` (scheme allowlist, credential rejection), and `acl` (no escalation from random grant sets). Fuzz runs 60 s per target nightly; a crash or invariant failure is a P1.
+Table-driven tests live beside each package. Required coverage: `internal/block` ≥90%, `internal/acl` **100% branch**, `internal/view` ≥85%, everything else ≥80%. Fuzz targets: `order_key` (monotonicity, uniqueness, 48-byte cap), `spans` (canonicalization idempotence, no panic on arbitrary UTF-8), `url` (scheme allowlist, credential rejection), and `acl` (no escalation from random grant sets). Fuzz runs 60 s per target nightly; a crash or invariant failure is a P1.
 
 ### 2.2 Golden-file block rendering
 
@@ -40,7 +40,7 @@ Every route is exercised for success, unauthenticated, wrong-role, stale CSRF, b
 
 ### 2.4 Permission matrix tests
 
-The matrix is generated from the same role/capability table used by production code, so a role change cannot silently diverge from tests. Resource contexts: workspace baseline, teamspace, page grant (all four levels: Full, Edit, Comment, View), collection, share link, and guest. The guest row is generated only when `guest_access` is on and is excluded from the 546-cell v1 run; enabling the flag adds 42 cells. Each cell asserts allow/deny and the decision source (`direct`, `teamspace`, `workspace`, `link`, `admin_override`). Property tests assert three invariants: a grantor can never grant above their own role, a share link never exceeds its creator's current role, and `none` at a more specific layer always wins. Any change to `internal/authz` must keep 100% branch coverage and pass the full 546-cell v1 matrix.
+The matrix is generated from the same role/capability table used by production code, so a role change cannot silently diverge from tests. Resource contexts: workspace baseline, teamspace, page grant (all four levels: Full, Edit, Comment, View), collection, share link, and guest. The guest row is generated only when `guest_access` is on and is excluded from the 546-cell v1 run; enabling the flag adds 42 cells. Each cell asserts allow/deny and the decision source (`direct`, `teamspace`, `workspace`, `link`, `admin_override`). Property tests assert three invariants: a grantor can never grant above their own role, a share link never exceeds its creator's current role, and `none` at a more specific layer always wins. Any change to `internal/acl` must keep 100% branch coverage and pass the full 546-cell v1 matrix.
 
 ### 2.5 Protocol and replay tests
 
@@ -87,19 +87,21 @@ This is a stub; the full 77-requirement matrix is maintained with the requiremen
 
 ## 3. CI pipeline
 
+All local and CI gates invoke standardized `Makefile` targets (`make fmt-check`, `make lint`, `make test`, `make test-slow`, `make bench`, `make build`, `make repo-check`, `make release`) per ADR-026. Development CI, nightly, and release candidates run on Forgejo (`.forgejo/workflows/`, reached via `tea`); public releases and multi-arch GHCR images run on the generated GitHub mirror (`.github/workflows/`, reached via `gh`), with `make repo-check` enforcing parity and workflow validity.
+
 | Stage | Command / check | Timeout | Gate |
 |---|---|---|---|
-| 1 Preflight | `gofmt -l`, `go vet`, `staticcheck`, `golangci-lint`, template/CSS/JS lint | 3 min | No diff, no findings |
-| 2 Build | `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w"`; reproducible hash | 3 min | Binary builds; hash matches rebuild |
+| 1 Preflight | `make fmt-check && make lint && make repo-check` (`gofmt`, `go vet`, `staticcheck`, license & workflow parity checks) | 3 min | No diff, no findings, baseline intact |
+| 2 Build | `make build` (`CGO_ENABLED=0` static `cmd/metis` server + Wails v3 `cmd/metis-desktop`) + `make docker-build` | 3 min | Server binary, desktop binary & OCI image build cleanly |
 | 3 Unit + race | `go test -race ./...`; coverage profile | 8 min | Coverage thresholds (§2.1) |
-| 4 Golden | `go test ./internal/render -run Golden`; upload diffs | 3 min | Zero golden diffs |
-| 5 Integration HTTP | Temp SQLite, migrations, route suite | 6 min | All pass; headers exact |
-| 6 Permission matrix | Generated 546-cell suite + properties | 3 min | 100% branch, zero mismatch |
+| 4 Golden | `go test ./internal/view -run Golden`; upload diffs | 3 min | Zero golden diffs |
+| 5 Integration HTTP | Temp SQLite, migrations, route suite, in-process zero-port standalone handler + server mode smoke | 6 min | All pass; headers exact; zero ports opened in standalone |
+| 6 Permission matrix | Generated 546-cell suite + properties | 3 min | 100% branch in `internal/acl`, zero mismatch |
 | 7 Protocol/replay | WS, lease, idempotency, migration replay | 5 min | All fixtures pass |
 | 8 E2E smoke | 12 Chromium journeys + axe on 6 routes | 10 min | Zero critical/serious axe |
 | 9 Security | `govulncheck`, `gosec`, `semgrep`, `gitleaks`, `trivy fs` | 6 min | Zero critical/high; no secrets |
-| 10 Load smoke | k6 5 min at 50 rps + 50 editors | 8 min | Budgets in §4; no >10% regression |
-| 11 Package | SBOM (`syft`), sign (`cosign` keyless), provenance | 3 min | Signature verifies |
+| 10 Load smoke | `make bench` / k6 5 min at 50 rps + 50 editors | 8 min | Budgets in §4; no >10% regression |
+| 11 Package | `make release` (standalone + server `.tar.gz`, `.deb`/`.rpm` via `nfpm`, `SHA256SUMS`, SBOM, OCI image) | 5 min | Checksums & signatures verify |
 | 12 Staging | Deploy, migration dry-run, smoke, rollback rehearsal | 15 min | Smoke green; N−1 boots |
 | 13 Canary | 10% traffic, 30 min, dashboards watched | 30 min | No rollback trigger (§8) |
 

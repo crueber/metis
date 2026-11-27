@@ -1,0 +1,56 @@
+{
+	servers {
+		timeouts {
+			read_body 30s
+			read_header 30s
+			write 30s
+			idle 120s
+		}
+	}
+}
+
+{$METIS_DOMAIN:localhost} {
+	# Block internal admin, profiling, and data endpoints externally
+	@blocked path /metrics /metrics/* /debug /debug/* /data /data/*
+	handle @blocked {
+		respond 404
+	}
+
+	# Cap request bodies at 26 MiB (25 MiB upload + multipart overhead)
+	request_body {
+		max_size 26MB
+	}
+
+	# Security headers per docs/plan/12-operations.md §2
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+	}
+
+	# Unbuffered WebSocket endpoint
+	@ws path /api/v1/ws
+	handle @ws {
+		reverse_proxy {$METIS_UPSTREAM:127.0.0.1:8080} {
+			flush_interval -1
+			header_up X-Forwarded-Proto {scheme}
+			header_up +X-Request-Id {http.request.uuid}
+			transport http {
+				dial_timeout 5s
+				read_timeout 30s
+				write_timeout 30s
+			}
+		}
+	}
+
+	handle {
+		reverse_proxy {$METIS_UPSTREAM:127.0.0.1:8080} {
+			header_up X-Forwarded-Proto {scheme}
+			header_up +X-Request-Id {http.request.uuid}
+			transport http {
+				dial_timeout 5s
+				read_timeout 30s
+				write_timeout 30s
+			}
+		}
+	}
+}

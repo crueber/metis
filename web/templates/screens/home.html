@@ -1,0 +1,122 @@
+{{define "title"}}Home — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="screen-scroll home-wrap">
+  <div class="home-inner">
+    <div class="home-greeting">
+      <h1 class="home-h1">{{.Greeting}}</h1>
+      <div class="home-date">{{.DateLabel}} · {{.Shell.Workspace.Name}}</div>
+    </div>
+
+    {{if .Error}}
+    <div class="form-error" role="alert">{{.Error}}</div>
+    {{end}}
+
+    <div class="section-label-row">
+      <span class="section-kicker">Recently Visited</span>
+    </div>
+    {{if .RecentPages}}
+    <div class="recent-grid">
+      {{range .RecentPages}}
+      <a class="recent-card" href="{{.Href}}">
+        <div class="recent-card-top">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/></svg>
+          <span class="recent-card-title">{{.Title}}</span>
+        </div>
+        <div class="recent-card-meta">{{.ContainerName}} · {{.MetaLabel}}</div>
+      </a>
+      {{end}}
+    </div>
+    {{else}}
+    <div class="empty-state">Nothing visited yet. Press <span class="kbd">⌘K</span> or create a page to get started.</div>
+    {{end}}
+
+    <div class="home-two-col">
+      <div class="home-panel">
+        <div class="section-label-row">
+          <span class="section-kicker">My Tasks</span>
+          {{if .TaskTrackerHref}}
+          <a class="btn btn-ghost btn-xs" href="{{.TaskTrackerHref}}">Open Task Tracker →</a>
+          {{end}}
+        </div>
+
+        {{if .Checklist}}
+        <div class="todo-card">
+          <div class="todo-list">
+            {{range .Checklist}}
+            <label class="todo-item{{if .Done}} done{{end}}">
+              <input type="checkbox"{{if .Done}} checked{{end}} disabled>
+              <span class="todo-text">{{.Text}}</span>
+            </label>
+            {{end}}
+          </div>
+        </div>
+        {{end}}
+
+        {{if .Tasks}}
+        <div class="db-table-wrap">
+          <table class="db-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Task</th>
+                <th>Status</th>
+                <th>Due</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{range .Tasks}}
+              <tr>
+                <td class="task-id">{{.Code}}</td>
+                <td class="task-title-cell"><a href="{{.Href}}">{{.Title}}</a></td>
+                <td><span class="status-pill {{.StatusClass}}"><span class="status-dot" aria-hidden="true"></span>{{.Status}}</span></td>
+                <td class="task-due-cell">{{.DueLabel}}</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        {{else if not .Checklist}}
+        <div class="empty-card">You're clear. Tasks assigned to you will appear here.</div>
+        {{end}}
+      </div>
+
+      <div class="home-panel">
+        <div class="section-label-row">
+          <span class="section-kicker">Favorites</span>
+        </div>
+
+        {{if .Favorites}}
+        <div class="fav-links-card">
+          {{range .Favorites}}
+          <a class="fav-link-row" href="{{.Href}}">
+            <span class="fav-link-left">
+              {{if eq .Kind "teamspace"}}
+              <span class="team-dot {{teamDotClass .Color}}" aria-hidden="true"></span>
+              {{else}}
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+              {{end}}
+              <span class="nav-label">{{.Title}}</span>
+            </span>
+            <span class="fav-link-arrow" aria-hidden="true">→</span>
+          </a>
+          {{end}}
+        </div>
+        {{else}}
+        <div class="empty-card">Star pages to keep them within reach.</div>
+        {{end}}
+
+        {{if .CalloutBody}}
+        <aside class="doc-callout" role="note">
+          <span class="callout-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2.5v11M2.5 8h11"/></svg>
+          </span>
+          <div>
+            {{if .CalloutLead}}<strong>{{.CalloutLead}}</strong> {{end}}{{.CalloutBody}}
+          </div>
+        </aside>
+        {{end}}
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

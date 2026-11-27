@@ -1,0 +1,181 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/store/migrations"
+)
+
+type migrationFile struct {
+	version  int
+	name     string
+	content  string
+	checksum string
+}
+
+func loadEmbeddedSQLiteMigrations() ([]migrationFile, error) {
+	entries, err := fs.ReadDir(migrations.FS, ".")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read migrations FS: %w", err)
+	}
+
+	var mFiles []migrationFile
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sqlite.sql") {
+			continue
+		}
+		var version int
+		if _, err := fmt.Sscanf(entry.Name(), "%d_", &version); err != nil {
+			continue
+		}
+		b, err := fs.ReadFile(migrations.FS, entry.Name())
+		if err != nil {
+			return nil, fmt.Errorf("failed to read migration %s: %w", entry.Name(), err)
+		}
+		sum := fmt.Sprintf("%x", sha256.Sum256(b))
+		mFiles = append(mFiles, migrationFile{
+			version:  version,
+			name:     entry.Name(),
+			content:  string(b),
+			checksum: sum,
+		})
+	}
+
+	sort.Slice(mFiles, func(i, j int) bool {
+		return mFiles[i].version < mFiles[j].version
+	})
+	return mFiles, nil
+}
+
+// Migrate verifies applied migration checksums, takes a pre-migration VACUUM INTO backup
+// when pending migrations exist, and applies pending migrations transactionally.
+func (s *Store) Migrate(ctx context.Context) error {
+	mFiles, err := loadEmbeddedSQLiteMigrations()
+	if err != nil {
+		return err
+	}
+
+	_, err = s.writer.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migration (
+			version    INTEGER PRIMARY KEY,
+			name       TEXT NOT NULL,
+			checksum   TEXT NOT NULL,
+			applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+		);
+	`)
+	if err != nil {
+		return fmt.Errorf("failed to ensure schema_migration table: %w", err)
+	}
+
+	var pending []migrationFile
+	for _, m := range mFiles {
+		var existingChecksum string
+		err := s.writer.QueryRowContext(ctx, "SELECT checksum FROM schema_migration WHERE version = ?;", m.version).Scan(&existingChecksum)
+		if err == nil {
+			if existingChecksum != m.checksum {
+				return fmt.Errorf("migration checksum mismatch for version %d (%s): database has %s, embedded has %s", m.version, m.name, existingChecksum, m.checksum)
+			}
+			continue
+		} else if err != sql.ErrNoRows {
+			return fmt.Errorf("failed to check migration version %d: %w", m.version, err)
+		}
+		pending = append(pending, m)
+	}
+
+	if len(pending) == 0 {
+		return nil
+	}
+
+	// Pre-migration VACUUM INTO snapshot before applying DDL changes.
+	if s.dataDir != "" && s.dbPath != ":memory:" {
+		backupDir := filepath.Join(s.dataDir, "backups")
+		if err := os.MkdirAll(backupDir, 0700); err != nil {
+			return fmt.Errorf("failed to create pre-migration backup dir: %w", err)
+		}
+		prePath := filepath.Join(backupDir, fmt.Sprintf("pre-migrate-%s.db", time.Now().UTC().Format("20060102T150405Z")))
+		_ = os.Remove(prePath)
+		if _, err := s.writer.ExecContext(ctx, "VACUUM INTO ?;", prePath); err != nil {
+			return fmt.Errorf("pre-migration VACUUM INTO failed: %w", err)
+		}
+		if f, err := os.Open(prePath); err == nil {
+			_ = f.Sync()
+			_ = f.Close()
+		}
+	}
+
+	for _, m := range pending {
+		tx, err := s.writer.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("failed to begin tx for migration %s: %w", m.name, err)
+		}
+
+		if _, err := tx.ExecContext(ctx, m.content); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("failed to execute migration %s: %w", m.name, err)
+		}
+
+		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migration (version, name, checksum) VALUES (?, ?, ?);", m.version, m.name, m.checksum); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("failed to record migration %s: %w", m.name, err)
+		}
+
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("failed to commit migration %s: %w", m.name, err)
+		}
+	}
+
+	_, _ = s.writer.ExecContext(ctx, "PRAGMA optimize;")
+	_, _ = s.writer.ExecContext(ctx, "ANALYZE;")
+	return nil
+}
+
+// VerifyMigrationChecksums verifies that applied migrations match the embedded ledger.
+func (s *Store) VerifyMigrationChecksums(ctx context.Context) error {
+	mFiles, err := loadEmbeddedSQLiteMigrations()
+	if err != nil {
+		return err
+	}
+	expected := make(map[int]migrationFile, len(mFiles))
+	for _, m := range mFiles {
+		expected[m.version] = m
+	}
+
+	rows, err := s.reader.QueryContext(ctx, "SELECT version, name, checksum FROM schema_migration ORDER BY version ASC;")
+	if err != nil {
+		return fmt.Errorf("failed to read schema_migration: %w", err)
+	}
+	defer rows.Close()
+
+	appliedCount := 0
+	for rows.Next() {
+		var version int
+		var name, checksum string
+		if err := rows.Scan(&version, &name, &checksum); err != nil {
+			return err
+		}
+		appliedCount++
+		m, ok := expected[version]
+		if !ok {
+			return fmt.Errorf("unknown applied migration version %d (%s)", version, name)
+		}
+		if m.checksum != checksum {
+			return fmt.Errorf("checksum mismatch for migration %d (%s): db=%s embedded=%s", version, name, checksum, m.checksum)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if appliedCount != len(mFiles) {
+		return fmt.Errorf("applied migration count %d does not match embedded count %d", appliedCount, len(mFiles))
+	}
+	return nil
+}

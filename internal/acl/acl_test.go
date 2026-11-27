@@ -1,0 +1,284 @@
+package acl
+
+import (
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestWorkedExamplesAndRules(t *testing.T) {
+	// 1. Hard deny (R1): disabled user, suspended workspace, trashed page, invalid/inactive share link
+	if d := Authorize(EvalInput{UserDisabled: true, IsWorkspaceMember: true, WorkspaceRole: RoleOwner}, CapView); d.Allowed || d.Source != "hard_deny" || d.Reason != "user_disabled" {
+		t.Fatalf("expected user_disabled hard deny, got %+v", d)
+	}
+	if d := Authorize(EvalInput{WorkspaceSuspended: true, IsWorkspaceMember: true, WorkspaceRole: RoleOwner}, CapView); d.Allowed || d.Source != "hard_deny" || d.Reason != "workspace_suspended" {
+		t.Fatalf("expected workspace_suspended hard deny, got %+v", d)
+	}
+	if d := Authorize(EvalInput{PageTrashed: true, IsWorkspaceMember: true, WorkspaceRole: RoleOwner}, CapView); d.Allowed || d.Source != "hard_deny" || d.Reason != "page_trashed" {
+		t.Fatalf("expected page_trashed hard deny, got %+v", d)
+	}
+	if d := Authorize(EvalInput{PrincipalKind: PrincipalShareLink, ShareLinkInvalid: true}, CapView); d.Allowed || d.Source != "hard_deny" || d.Reason != "share_link_invalid" {
+		t.Fatalf("expected share_link_invalid hard deny, got %+v", d)
+	}
+	if d := Authorize(EvalInput{PrincipalKind: PrincipalShareLink, ShareLinkTargetMatches: false}, CapView); d.Allowed || d.Source != "link" || d.Reason != "outside_link_subtree" {
+		t.Fatalf("expected outside_link_subtree deny, got %+v", d)
+	}
+	if d := Authorize(EvalInput{PrincipalKind: PrincipalShareLink, ShareLinkTargetMatches: true, ShareLinkCreatorActive: false}, CapView); d.Allowed || d.Source != "hard_deny" || d.Reason != "share_link_creator_inactive" {
+		t.Fatalf("expected share_link_creator_inactive deny, got %+v", d)
+	}
+
+	// 2. Teamspace editor + page entry comment -> comment only (R2, R4)
+	d := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleMember,
+		HasTeamspaceRole:  true,
+		TeamspaceRole:     RoleTeamspaceEditor,
+		HasPageGrant:      true,
+		PageGrantRole:     RolePageComment,
+	}, CapEditContent)
+	if d.Allowed || d.Source != "direct" || !d.Caps.Has(CapComment) || d.Caps.Has(CapEditContent) {
+		t.Fatalf("expected page comment override to block edit_content, got %+v", d)
+	}
+
+	// 3. Page entry none under open teamspace -> denied (R4)
+	d = Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleMember,
+		IsOpenTeamspace:   true,
+		HasPageGrant:      true,
+		PageGrantRole:     RoleNone,
+	}, CapView)
+	if d.Allowed || d.Source != "direct" || d.Reason != "denied" {
+		t.Fatalf("expected page none grant to deny, got %+v", d)
+	}
+
+	// 4. Share link attenuation (R10): comment link whose creator was demoted to view -> view only
+	d = Authorize(EvalInput{
+		PrincipalKind:          PrincipalShareLink,
+		ShareLinkTargetMatches: true,
+		ShareLinkRole:          RoleShareLinkComment,
+		ShareLinkCreatorActive: true,
+		ShareLinkCreatorRole:   RolePageView,
+	}, CapComment)
+	if d.Allowed || d.Source != "link" || !d.Caps.Has(CapView) {
+		t.Fatalf("expected attenuated link to deny comment and keep view, got %+v", d)
+	}
+	// Share link attenuated to none (creator lost role)
+	d = Authorize(EvalInput{
+		PrincipalKind:          PrincipalShareLink,
+		ShareLinkTargetMatches: true,
+		ShareLinkRole:          RoleShareLinkView,
+		ShareLinkCreatorActive: true,
+		ShareLinkCreatorRole:   RoleNone,
+	}, CapView)
+	if d.Allowed || d.Reason != "link_attenuated_to_none" {
+		t.Fatalf("expected link_attenuated_to_none, got %+v", d)
+	}
+	// Share link on restricted page without restricted grant
+	d = Authorize(EvalInput{
+		PrincipalKind:          PrincipalShareLink,
+		ShareLinkTargetMatches: true,
+		ShareLinkRole:          RoleShareLinkView,
+		ShareLinkCreatorActive: true,
+		ShareLinkCreatorRole:   RolePageFull,
+		PageRestricted:         true,
+		HasRestrictedGrant:     false,
+	}, CapView)
+	if d.Allowed || d.Reason != "link_attenuated_to_none" {
+		t.Fatalf("expected restricted share link without grant to deny, got %+v", d)
+	}
+
+	// 5. Guest branch: flag off vs flag on
+	if d := Authorize(EvalInput{PrincipalKind: PrincipalGuest, GuestAccessEnabled: false, HasPageGrant: true, PageGrantRole: RoleGuestComment}, CapView); d.Allowed || d.Reason != "guest_access_disabled" {
+		t.Fatalf("expected guest_access_disabled, got %+v", d)
+	}
+	if d := Authorize(EvalInput{PrincipalKind: PrincipalGuest, GuestAccessEnabled: true}, CapView); d.Allowed || d.Reason != "guest_no_grant" {
+		t.Fatalf("expected guest_no_grant, got %+v", d)
+	}
+	if d := Authorize(EvalInput{PrincipalKind: PrincipalGuest, GuestAccessEnabled: true, HasCollectionGrant: true, CollectionGrantRole: RoleGuestView}, CapView); !d.Allowed || d.Source != "collection" {
+		t.Fatalf("expected guest collection view allowed, got %+v", d)
+	}
+	if d := Authorize(EvalInput{PrincipalKind: PrincipalGuest, GuestAccessEnabled: true, HasPageGrant: true, PageGrantRole: RoleGuestComment, PageRestricted: true, HasRestrictedGrant: false}, CapView); d.Allowed || d.Reason != "guest_denied" {
+		t.Fatalf("expected guest restricted deny, got %+v", d)
+	}
+
+	// 6. Workspace admin override (R7)
+	d = Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleAdmin,
+		HasPageGrant:      true,
+		PageGrantRole:     RoleNone,
+	}, CapView)
+	if !d.Allowed || d.Source != "admin_override" || !d.AdminOverride {
+		t.Fatalf("expected admin_override allow, got %+v", d)
+	}
+
+	// 7. Non-member, no-grant, general_access, collection, own private page, commentOnly, restricted
+	if d := Authorize(EvalInput{IsWorkspaceMember: false}, CapView); d.Allowed || d.Reason != "not_member" {
+		t.Fatalf("expected not_member, got %+v", d)
+	}
+	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember}, CapView); d.Allowed || d.Reason != "no_grant" {
+		t.Fatalf("expected no_grant, got %+v", d)
+	}
+	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, HasGeneralRole: true, GeneralRole: RolePageView}, CapView); !d.Allowed || d.Source != "general_access" {
+		t.Fatalf("expected general_access allow, got %+v", d)
+	}
+	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, HasCollectionGrant: true, CollectionGrantRole: RolePageEdit}, CapEditContent); !d.Allowed || d.Source != "collection" {
+		t.Fatalf("expected collection allow, got %+v", d)
+	}
+	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, IsOwnPrivatePage: true}, CapShare); !d.Allowed || d.Source != "workspace" {
+		t.Fatalf("expected own private page share allow, got %+v", d)
+	}
+	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, IsOwnPrivatePage: true, CommentOnly: true}, CapEditContent); d.Allowed || d.Reason != "missing_capability" {
+		t.Fatalf("expected CommentOnly to strip edit_content, got %+v", d)
+	}
+	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, IsOpenTeamspace: true, PageRestricted: true, HasRestrictedGrant: true, RestrictedGrantRole: RolePageView}, CapComment); d.Allowed {
+		t.Fatalf("expected restricted ancestor view grant to strip comment, got %+v", d)
+	}
+}
+
+func TestCanGrantAndOwnershipTransfer(t *testing.T) {
+	owner := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleOwner, EffectivePageCaps: AllCapabilities, GuestAccessEnabled: true}
+	admin := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleAdmin, EffectivePageCaps: AllCapabilities}
+	tsAdmin := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleMember, TeamspaceRole: RoleTeamspaceAdmin, EffectivePageCaps: ExpandRole(RolePageEdit)}
+	pageFull := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleMember, EffectivePageCaps: ExpandRole(RolePageFull)}
+	pageEdit := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleMember, EffectivePageCaps: ExpandRole(RolePageEdit)}
+
+	// Disabled / non-member / owner grant blocked
+	if ok, _ := CanGrant(GrantorInfo{UserDisabled: true, IsWorkspaceMember: true, WorkspaceRole: RoleOwner}, ScopePage, RolePageView); ok {
+		t.Fatal("disabled grantor must fail")
+	}
+	if ok, _ := CanGrant(owner, ScopeWorkspace, RoleOwner); ok {
+		t.Fatal("cannot grant RoleOwner via CanGrant")
+	}
+	if !CanTransferOwnership(owner) || CanTransferOwnership(admin) {
+		t.Fatal("only owner may transfer ownership")
+	}
+
+	// Guest grant blocked when flag off, allowed when flag on
+	if ok, _ := CanGrant(admin, ScopePage, RoleGuestComment); ok {
+		t.Fatal("guest grant must fail when GuestAccessEnabled=false")
+	}
+	if ok, _ := CanGrant(owner, ScopePage, RoleGuestComment); !ok {
+		t.Fatal("owner should grant guest when GuestAccessEnabled=true")
+	}
+
+	// Workspace scope
+	if ok, _ := CanGrant(pageFull, ScopeWorkspace, RoleMember); ok {
+		t.Fatal("non-workspace-admin must not grant workspace role")
+	}
+	if ok, _ := CanGrant(admin, ScopeWorkspace, RolePageEdit); ok {
+		t.Fatal("page role invalid in workspace scope")
+	}
+	if ok, _ := CanGrant(admin, ScopeWorkspace, RoleMember); !ok {
+		t.Fatal("workspace admin should grant workspace member")
+	}
+
+	// Teamspace scope
+	if ok, _ := CanGrant(pageEdit, ScopeTeamspace, RoleTeamspaceEditor); ok {
+		t.Fatal("non-teamspace-admin must not grant teamspace role")
+	}
+	if ok, _ := CanGrant(tsAdmin, ScopeTeamspace, RoleMember); ok {
+		t.Fatal("workspace role invalid in teamspace scope")
+	}
+	if ok, _ := CanGrant(tsAdmin, ScopeTeamspace, RoleTeamspaceEditor); !ok {
+		t.Fatal("teamspace admin should grant teamspace editor")
+	}
+
+	// Page scope
+	if ok, _ := CanGrant(pageEdit, ScopePage, RolePageView); ok {
+		t.Fatal("page edit MUST NOT be able to share")
+	}
+	if ok, _ := CanGrant(pageFull, ScopePage, RoleTeamspaceAdmin); ok {
+		t.Fatal("teamspace role invalid in page scope")
+	}
+	if ok, _ := CanGrant(pageFull, ScopePage, RolePageEdit); !ok {
+		t.Fatal("page full should grant page edit")
+	}
+	// Escalation check: synthetic grantor holding CapShare without CapDelete cannot grant RolePageFull
+	shareOnly := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleMember, EffectivePageCaps: CapabilitySet(CapView | CapShare)}
+	if ok, reason := CanGrant(shareOnly, ScopePage, RolePageFull); ok || reason != "escalation_exceeds_grantor" {
+		t.Fatalf("expected escalation_exceeds_grantor, got ok=%v reason=%s", ok, reason)
+	}
+
+	// Invalid scope & unknown role & empty CapabilitySet.Has & ExpandRole owner/admin
+	if ExpandRole(RoleOwner) != AllCapabilities || ExpandRole(RoleAdmin) != AllCapabilities {
+		t.Fatal("owner/admin should expand to AllCapabilities")
+	}
+	if ok, _ := CanGrant(owner, RoleScope(99), RolePageView); ok {
+		t.Fatal("invalid scope should fail")
+	}
+	if ExpandRole(Role("unknown")) != 0 {
+		t.Fatal("unknown role should expand to 0")
+	}
+	if AllCapabilities.Has(0) {
+		t.Fatal("Has(0) should be false")
+	}
+}
+
+func TestCacheLRUExpiryEpochAndConcurrency(t *testing.T) {
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	c := NewCache(2, 60*time.Second, func() time.Time { return now })
+	def := NewCache(0, 0, nil)
+	if def.Len() != 0 {
+		t.Fatalf("expected empty default cache")
+	}
+
+	k1 := EpochKey("u1", "p1", 1, 2)
+	k2 := EpochKey("u2", "p1", 3, 2)
+	k3 := EpochKey("u3", "p1", 3, 2)
+	if k1.Epoch != 2 || k2.Epoch != 3 {
+		t.Fatalf("unexpected EpochKey max: k1=%+v k2=%+v", k1, k2)
+	}
+
+	dAllow := Decision{Allowed: true, Source: "direct", Caps: AllCapabilities}
+	c.Set(k1, dAllow)
+	c.Set(k2, dAllow)
+	if c.Len() != 2 {
+		t.Fatalf("expected len 2, got %d", c.Len())
+	}
+
+	// Promote k1 via Get, then insert k3 -> k2 evicted (LRU)
+	if got, ok := c.Get(k1); !ok || !got.Allowed {
+		t.Fatalf("expected cache hit for k1")
+	}
+	c.Set(k3, dAllow)
+	if _, ok := c.Get(k2); ok {
+		t.Fatalf("expected k2 to be evicted as LRU")
+	}
+	if _, ok := c.Get(k1); !ok {
+		t.Fatalf("expected k1 to remain in cache")
+	}
+
+	// Update existing k1 resets TTL and updates value
+	c.Set(k1, Decision{Allowed: false, Source: "direct"})
+	if got, ok := c.Get(k1); !ok || got.Allowed {
+		t.Fatalf("expected updated k1 entry, got ok=%v %+v", ok, got)
+	}
+
+	// Epoch bump immediately misses
+	if _, ok := c.Get(EpochKey("u1", "p1", 3, 2)); ok {
+		t.Fatalf("epoch bump must make stale entry unreachable")
+	}
+
+	// 60s TTL expiration
+	now = now.Add(60 * time.Second)
+	if _, ok := c.Get(k1); ok {
+		t.Fatalf("expected TTL expiry at 60s")
+	}
+
+	// Concurrent stress under -race
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				key := EpochKey("u", "p", id, i%5)
+				def.Set(key, dAllow)
+				def.Get(key)
+			}
+		}(g)
+	}
+	wg.Wait()
+}

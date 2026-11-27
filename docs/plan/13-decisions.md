@@ -1,6 +1,6 @@
 # 13 — Decisions
 
-Decision log for v1. Each ADR is immutable once accepted; a reversal is a new ADR that supersedes it. Status: **accepted** (committed), **proposed** (needs sign-off before the owning phase), **deferred** (out of v1, with a trigger). ADR-001–022 are the original set; ADR-023–024 close the final reconciliation. Every open question in docs 00–10 is resolved in §3, either decided or deferred with a trigger and owner role. §5 is the single source for frozen numeric targets.
+Decision log for v1. Each ADR is immutable once accepted; a reversal is a new ADR that supersedes it. Status: **accepted** (committed), **proposed** (needs sign-off before the owning phase), **deferred** (out of v1, with a trigger). ADR-001–022 are the original set; ADR-023–024 close the final reconciliation; ADR-025–026 record dual-mode standalone/server runtime and repository baseline/packaging standards. Every open question in docs 00–10 is resolved in §3, either decided or deferred with a trigger and owner role. §5 is the single source for frozen numeric targets.
 
 ## 1. Architecture decision records
 
@@ -67,14 +67,14 @@ Decision log for v1. Each ADR is immutable once accepted; a reversal is a new AD
 **Consequences:** A refresh may lose pending edits; no stale authenticated HTML; aligns with 07 §5 and supersedes 09 §8's IndexedDB line.
 **Refs:** 07 §5, 09 §8, ADR-008.
 
-### ADR-008 — Desktop shell is deferred
+### ADR-008 — Desktop-to-server durable offline sync outbox is deferred (standalone Wails desktop superseded by ADR-025)
 
-**Status:** Deferred
-**Context:** A shell adds packaging, auto-update, a second runtime, and durable offline, but no v1 screen requires it.
-**Options:** Wails now; Electron; browser only.
-**Decision:** Browser only in v1. Revisit after two stable releases and measured offline demand; the planned shell reuses the HTTP/WS contract with a local SQLite mirror.
-**Consequences:** No installer or update channel; durable offline waits; no second test matrix.
-**Refs:** 00 non-goals, 05 §2, 07 §5.2.
+**Status:** Superseded in part by ADR-025 (remote sync outbox remains Deferred)
+**Context:** Standalone desktop execution via Wails v3 with zero listening ports is required in v1 (ADR-025), while multi-device offline sync against a remote sharing server adds conflict/outbox complexity.
+**Options:** Wails standalone + remote sync now; Wails standalone in v1 + remote sync outbox later; browser only.
+**Decision:** Standalone zero-port Wails v3 desktop (`cmd/metis-desktop`) ships in v1 over the exact same `internal/*` + `web/*` codebase (ADR-025). Multi-device desktop-to-remote-server durable offline outbox sync (§5.2 of `07-api-and-sync.md`) remains deferred to v2 after standalone and server sync semantics are proven.
+**Consequences:** Standalone desktop works offline with zero ports on day one; multi-device remote server sync waits for v2.
+**Refs:** 00 non-goals, 05 §2, 07 §5.2, ADR-025.
 
 ### ADR-009 — Search is SQLite FTS5, written in the content transaction
 
@@ -211,14 +211,35 @@ Decision log for v1. Each ADR is immutable once accepted; a reversal is a new AD
 **Consequences:** Bookmarks survive renames; one redirect layer for legacy slugs; share-link handling stays outside the session middleware; public routes carry `noindex` unless indexing is enabled.
 **Refs:** 02 URL model, 07 H7/H12/H13/H23, ADR-006, FR-015/082–084.
 
-### ADR-024 — Transactional email is a v1 dependency
+### ADR-024 — Transactional email is a v1 dependency (server mode)
 
 **Status:** Accepted
-**Context:** Verification, password reset, and workspace invites all require delivery; without them signup and sharing dead-end. Notification email is out of scope.
+**Context:** Verification, password reset, and workspace invites all require delivery in multi-user sharing-server deployments; without them signup and sharing dead-end. Notification email is out of scope, and standalone local users must not need an SMTP server.
 **Options:** No email (invite codes only); SMTP from day one; hosted email API.
-**Decision:** An SMTP mailer ships in v1 for exactly three messages: address verification, password reset, and workspace invite. Development and tests use a console mailer that writes to the log/data dir. Production refuses to start without SMTP configuration. Sends run through the durable `send_email` job with retries; templates are externalized. There are no notification, digest, or marketing emails.
-**Consequences:** An SMTP relay is part of the deployment contract; SPF/DKIM/deliverability is operator-owned; a failed send retries and alerts on job failures but never blocks a committed write.
-**Refs:** 05 §6.3, 08 §5.1, 07 H16–H22, ADR-013.
+**Decision:** An SMTP mailer ships in v1 for exactly three messages in `--mode=server`: address verification, password reset, and workspace invite. Development, tests, and `--mode=standalone` use a console/no-op mailer that requires no external relay. Production `--mode=server` refuses to start without SMTP configuration. Sends run through the durable `send_email` job with retries; templates are externalized. There are no notification, digest, or marketing emails.
+**Consequences:** An SMTP relay is part of the production sharing-server contract (with an optional Mailpit profile in `compose.yaml` for local testing), while standalone mode remains zero-dependency; a failed send retries and alerts on job failures but never blocks a committed write.
+**Refs:** 05 §6.3, 08 §5.1, 07 H16–H22, ADR-013, ADR-025.
+
+### ADR-025 — Dual-target shared codebase: zero-port Wails v3 standalone desktop and self-hosted sharing server
+
+**Status:** Accepted (supersedes ADR-008 for standalone desktop shell)
+**Context:** Metis must be fully runnable standalone without connecting to any backend sharing server and **without binding any network port**, using Wails' standard in-process architecture — while using the **exact same Go codebase** so anyone can run a multi-user sharing server anywhere.
+**Options:** Separate local vs. server codebases; loopback HTTP server for standalone; two thin entry points (`cmd/metis-desktop` Wails v3 + `cmd/metis` static server) over one shared `internal/*` + `web/*` codebase.
+**Decision:** Build two thin entry points from one shared codebase:
+1. `cmd/metis-desktop` (Wails v3.1.0): mounts `internal/server.Handler` (`http.Handler`) directly into Wails `AssetOptions.Handler` (`wails://`) and bridges `internal/realtime.Hub` onto Wails' native in-process event bus (`app.Event.Emit`) — **zero TCP ports opened**, zero external backend, zero SMTP relay. Auto-bootstraps a local Owner + workspace in the OS user data dir and injects the local Owner principal at the in-process transport boundary.
+2. `cmd/metis` (`CGO_ENABLED=0` static sharing server & CLI): runs the exact same handlers, SQLite WAL + FTS5 store, 5-layer ACL, and SSR+islands UI anywhere via bare binary, `.deb`/`.rpm` package, or Docker Compose.
+A standalone `data/` directory is directly compatible with server mode. `github.com/wailsapp/wails/v3` is imported exclusively under `cmd/metis-desktop` so `cmd/metis` stays pure Go (`CGO_ENABLED=0`).
+**Consequences:** Zero code fork between standalone and server; zero open ports in standalone mode; clean static cross-compilation for server packages and Docker containers.
+**Refs:** 00, 01 NFR-016, 05 D1/D5/§6.3, 07 §4.1, 08 A7, 12 §2.1.
+
+### ADR-026 — Repository baseline, server packaging, and dual-forge CI/CD
+
+**Status:** Accepted
+**Context:** Development occurs on Forgejo (`git.packden.us/crueber/metis`, via `tea`) while public releases publish on GitHub (`github.com/crueber/metis`, via `gh`), and the repository must stay self-checking and reproducibly packaged for standalone and sharing-server deployments.
+**Options:** Ad-hoc scripts per forge; standard `REPO-BASELINE.md` harness with `Makefile` single entry point and dual-forge parity checks.
+**Decision:** Adopt the `REPO-BASELINE.md` standard from D0: MIT `LICENSE` (Copyright 2026 Christopher Rueber), standard `CODE_OF_CONDUCT.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `NOTICE`, `Makefile` as the sole entry point (`check`, `repo-check`, `dev`, `serve`, `release`, etc.), and `scripts/check-repo.sh` verifying baseline files, workflow parsing/parity, pinned action SHAs, doc links, and dependency licenses. Ship `Dockerfile`, `compose.yaml` (with optional `caddy` TLS and `mailpit` profiles), `deploy/nfpm.yaml` (`.deb`/`.rpm`), standalone + server `.tar.gz` bundles, and `SHA256SUMS` from both `.forgejo/workflows/` and `.github/workflows/`.
+**Consequences:** Local `make check` matches CI identically across both forges; anyone can run a sharing server via `docker compose up` or native server packages; release artifacts are reproducible from tags.
+**Refs:** 10 §3, 11 D0/D6, 12 §2.1.
 
 ## 2. Supersessions and conflict resolutions
 
@@ -247,7 +268,7 @@ Where a later document is silent, the earlier normative document wins. Where bot
 
 | ID | Question | Resolution | Status | Ref |
 |---|---|---|---|---|
-| 00-Q1 | Native desktop shell in v1? | No; browser only. Trigger: two stable releases + offline demand | Deferred | ADR-008 |
+| 00-Q1 | Native desktop shell in v1? | Yes: zero-port Wails v3 standalone app (`cmd/metis-desktop`) ships in v1 over the shared codebase; desktop-to-remote-server durable offline sync outbox deferred to v2 | Decided | ADR-025 / ADR-008 |
 | 00-Q2 | Guest accounts outside the workspace? | No; share links + public pages only; guest model flag off | Deferred | ADR-013 |
 | 00-Q3 | Task Tracker: page, embed, or both? | Both; one page-backed collection object | Decided | ADR-014 |
 | 00-Q4 | Version history UI in v1? | No; storage-only for recovery | Deferred | ADR-016 |
@@ -316,7 +337,7 @@ Where a later document is silent, the earlier normative document wins. Where bot
 
 | Item | Why deferred | Trigger | Owner role |
 |---|---|---|---|
-| Desktop shell + durable outbox | Packaging and a second runtime; no v1 screen requires it | Two stable releases and measured offline demand | Product lead |
+| Desktop-to-server durable sync outbox | Standalone zero-port Wails v3 desktop ships in v1 (ADR-025); multi-device offline sync against a remote sharing server adds conflict/outbox complexity | Two stable releases and measured multi-device offline sync demand | Product lead |
 | Guest accounts / `guest_access` | Review flow is link/public only at launch | External review in the top-3 requests for two quarters | Product lead + Security lead |
 | Version-history UI | Storage and recovery exist; no screen specified | Conflict rate >0.5% of batches, or restore requests >5/month | Editor lead |
 | Data residency controls | Self-hosting is the v1 control | A regulated customer requires region pinning | Ops lead |

@@ -12,6 +12,7 @@ This document specifies the principal model, authorization evaluation, the role/
 - **A4.** The browser client is untrusted. Every action is re-authorized server-side; hidden UI is a usability affordance, not a control.
 - **A5.** v1 has no concurrent editing of the same text region; the 15-second lease in [09-editor.md](09-editor.md) is an authorization-adjacent control and is enforced by the hub, not the client.
 - **A6.** Audit retention is 400 days; page revision retention is 90 days.
+- **A7.** Dual-mode boundary (ADR-025): in standalone desktop mode (`cmd/metis-desktop`, Wails v3), the application runs **100% in-process with zero listening TCP port** via Wails `AssetOptions.Handler` + native Wails events, and injects the auto-bootstrapped local Owner principal at the in-process transport boundary (no network exposure, no reliance on custom-scheme cookie flags, zero external backend or SMTP). In sharing server mode (`cmd/metis serve`), all production authentication, `__Host-` cookie, CSRF, rate-limit, SMTP, and 5-layer ACL controls apply without exception. Canonical Go package name for authorization is `internal/acl`.
 
 ## 2. Principal model
 

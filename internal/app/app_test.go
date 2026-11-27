@@ -1,0 +1,150 @@
+package app
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/config"
+	"git.packden.us/crueber/metis/internal/mailer"
+)
+
+func TestStandaloneAppInProcessZeroPort(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx := context.Background()
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeStandalone
+	cfg.DataDir = tmpDir
+	cfg.DBURL = filepath.Join(tmpDir, "metis.db")
+
+	application, err := NewStandaloneApp(ctx, cfg, Options{
+		Build:  "test-build",
+		Commit: "deadbeef",
+		Mailer: mailer.NewNoopMailer(),
+	})
+	if err != nil {
+		t.Fatalf("NewStandaloneApp failed: %v", err)
+	}
+	defer application.Close(context.Background())
+
+	if application.OwnerPrincipal() == nil || !application.OwnerPrincipal().IsStandalone {
+		t.Fatalf("expected non-nil standalone owner principal, got %+v", application.OwnerPrincipal())
+	}
+	if application.OwnerWorkspace() == nil || application.OwnerWorkspace().Slug != "local" {
+		t.Fatalf("expected bootstrapped local workspace, got %+v", application.OwnerWorkspace())
+	}
+
+	h := application.Handler()
+
+	// Verify /healthz in-process
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("GET /healthz: expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Verify /readyz in-process
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("GET /readyz: expected 200, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Verify authenticated GET / works immediately with zero cookies
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/", nil)
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK && rec.Code != http.StatusSeeOther {
+		t.Errorf("GET /: expected 200 or 303 in standalone mode, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	if application.Hub() == nil {
+		t.Fatal("expected non-nil realtime Hub on standalone app")
+	}
+
+	// Verify Run() must refuse to open TCP listeners in standalone mode
+	if err := application.Run(ctx); err == nil {
+		t.Error("expected Run() to refuse binding TCP listeners in standalone mode")
+	}
+}
+
+func TestServerAppLifecycleAndShutdown(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	appLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		appLn.Close()
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeServer
+	cfg.BaseURL = "http://" + appLn.Addr().String()
+	cfg.DataDir = tmpDir
+	cfg.DBURL = filepath.Join(tmpDir, "metis.db")
+	cfg.SecretKey = "0123456789abcdef0123456789abcdef"
+	cfg.Mailer = "console"
+	cfg.Dev = true
+
+	application, err := NewServerApp(ctx, cfg, Options{
+		Build:  "test-server",
+		Commit: "cafebabe",
+	})
+	if err != nil {
+		appLn.Close()
+		adminLn.Close()
+		t.Fatalf("NewServerApp failed: %v", err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- application.ServeListeners(ctx, appLn, adminLn)
+	}()
+
+	// Probe /healthz on app listener
+	resp, err := http.Get("http://" + appLn.Addr().String() + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("expected 200 from /healthz, got %d", resp.StatusCode)
+	}
+
+	// Probe /metrics on admin listener
+	resp, err = http.Get("http://" + adminLn.Addr().String() + "/metrics")
+	if err != nil {
+		t.Fatalf("GET /metrics failed: %v", err)
+	}
+	var buf [4096]byte
+	n, _ := resp.Body.Read(buf[:])
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(buf[:n]), "metis_build_info") {
+		t.Errorf("expected metis_build_info in /metrics, status=%d body=%q", resp.StatusCode, string(buf[:n]))
+	}
+
+	// Cancel context and assert graceful shutdown completes promptly
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("ServeListeners returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for graceful server shutdown")
+	}
+}

@@ -1,0 +1,366 @@
+package jobs
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/mailer"
+	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/store"
+)
+
+const (
+	DefaultWorkers      = 4
+	DefaultPollInterval = 1 * time.Second
+	DefaultLockDuration = 5 * time.Minute
+	MinBackoff          = 1 * time.Second
+	MaxBackoff          = 5 * time.Minute
+
+	KindSendEmail          = "send_email"
+	KindBackup             = "backup"
+	KindPurgeTrash         = "purge_trash"
+	KindPruneRevisions     = "prune_revisions"
+	KindPruneSessions      = "prune_sessions"
+	KindPruneIdempotency   = "prune_idempotency"
+	KindPruneJobs          = "prune_jobs"
+	KindPruneNotifications = "prune_notifications"
+	KindGCBlobs            = "gc_blobs"
+	KindReindexSearch      = "reindex_search"
+	KindExportWorkspace    = "export_workspace"
+)
+
+// Handler processes a single claimed durable job.
+type Handler func(ctx context.Context, job store.Job) error
+
+// Runner is an alias for Pool.
+type Runner = Pool
+
+type Options struct {
+	Workers           int
+	PollInterval      time.Duration
+	LockDuration      time.Duration
+	BackupDir         string
+	ExportDir         string
+	SessionIdleTTL    time.Duration
+	Blobs             *blob.Service
+	EnableScheduler   bool
+	SchedulerInterval time.Duration
+	Clock             func() time.Time
+}
+
+// Pool executes durable jobs from the store across a fixed number of worker goroutines.
+type Pool struct {
+	store             *store.Store
+	mailer            mailer.Mailer
+	blobs             *blob.Service
+	backupDir         string
+	exportDir         string
+	sessionIdleTTL    time.Duration
+	workers           int
+	pollInterval      time.Duration
+	lockDuration      time.Duration
+	enableScheduler   bool
+	schedulerInterval time.Duration
+	clock             func() time.Time
+
+	mu       sync.RWMutex
+	handlers map[string]Handler
+
+	schedMu sync.Mutex
+	lastRun map[string]time.Time
+
+	stopOnce sync.Once
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+}
+
+// NewRunner creates a durable job Runner (Pool).
+func NewRunner(st *store.Store, m mailer.Mailer, opts Options) *Runner {
+	return NewPool(st, m, opts)
+}
+
+func NewPool(st *store.Store, m mailer.Mailer, opts Options) *Pool {
+	workers := opts.Workers
+	if workers <= 0 {
+		workers = DefaultWorkers
+	}
+	poll := opts.PollInterval
+	if poll <= 0 {
+		poll = DefaultPollInterval
+	}
+	lockDur := opts.LockDuration
+	if lockDur <= 0 {
+		lockDur = DefaultLockDuration
+	}
+	clock := opts.Clock
+	if clock == nil {
+		clock = func() time.Time { return time.Now().UTC() }
+	}
+	backupDir := opts.BackupDir
+	if backupDir == "" && st != nil && st.DataDir() != "" {
+		backupDir = filepath.Join(st.DataDir(), "backups")
+	}
+	exportDir := opts.ExportDir
+	if exportDir == "" && st != nil && st.DataDir() != "" {
+		exportDir = filepath.Join(st.DataDir(), "exports")
+	}
+	idleTTL := opts.SessionIdleTTL
+	if idleTTL <= 0 {
+		idleTTL = 7 * 24 * time.Hour
+	}
+	schedInterval := opts.SchedulerInterval
+	if schedInterval <= 0 {
+		schedInterval = 1 * time.Minute
+	}
+	blobSvc := opts.Blobs
+	if blobSvc == nil && st != nil && st.DataDir() != "" {
+		if bs, err := blob.NewStore(st.DataDir(), 0, 0); err == nil {
+			blobSvc = blob.NewService(st, bs, clock)
+		}
+	}
+
+	p := &Pool{
+		store:             st,
+		mailer:            m,
+		blobs:             blobSvc,
+		backupDir:         backupDir,
+		exportDir:         exportDir,
+		sessionIdleTTL:    idleTTL,
+		workers:           workers,
+		pollInterval:      poll,
+		lockDuration:      lockDur,
+		enableScheduler:   opts.EnableScheduler,
+		schedulerInterval: schedInterval,
+		clock:             clock,
+		handlers:          make(map[string]Handler),
+		lastRun:           make(map[string]time.Time),
+	}
+
+	p.Register(KindSendEmail, p.handleSendEmail)
+	p.Register(KindBackup, p.handleBackup)
+	p.Register(KindPurgeTrash, p.handlePurgeTrash)
+	p.Register(KindPruneRevisions, p.handlePruneRevisions)
+	p.Register(KindPruneSessions, p.handlePruneSessions)
+	p.Register(KindPruneIdempotency, p.handlePruneIdempotency)
+	p.Register(KindPruneJobs, p.handlePruneJobs)
+	p.Register(KindPruneNotifications, p.handlePruneNotifications)
+	p.Register(KindGCBlobs, p.handleGCBlobs)
+	p.Register(KindReindexSearch, p.handleReindexSearch)
+	p.Register(KindExportWorkspace, p.handleExportWorkspace)
+	return p
+}
+
+// Register registers a handler for a job kind.
+func (p *Pool) Register(kind string, fn Handler) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.handlers[kind] = fn
+}
+
+// Start launches the worker goroutines (and optional maintenance scheduler). Call Stop to wait for graceful shutdown.
+func (p *Pool) Start(ctx context.Context) {
+	runCtx, cancel := context.WithCancel(ctx)
+	p.cancel = cancel
+
+	for i := 0; i < p.workers; i++ {
+		workerID := fmt.Sprintf("worker-%d", i+1)
+		p.wg.Add(1)
+		go func(id string) {
+			defer p.wg.Done()
+			p.workerLoop(runCtx, id)
+		}(workerID)
+	}
+
+	if p.enableScheduler {
+		p.wg.Add(1)
+		go func() {
+			defer p.wg.Done()
+			p.schedulerLoop(runCtx)
+		}()
+	}
+}
+
+// Stop signals workers to stop claiming new jobs and waits for in-flight jobs to finish.
+func (p *Pool) Stop() {
+	p.stopOnce.Do(func() {
+		if p.cancel != nil {
+			p.cancel()
+		}
+	})
+	p.wg.Wait()
+}
+
+// RunOnce claims and executes at most one ready job; useful for deterministic tests.
+func (p *Pool) RunOnce(ctx context.Context, workerID string) (bool, error) {
+	now := p.clock()
+	job, err := p.store.ClaimJob(ctx, workerID, "", now, p.lockDuration)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	p.executeJob(ctx, job)
+	return true, nil
+}
+
+func (p *Pool) workerLoop(ctx context.Context, workerID string) {
+	ticker := time.NewTicker(p.pollInterval)
+	defer ticker.Stop()
+
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		claimed, err := p.RunOnce(ctx, workerID)
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("job claim failed", "worker", workerID, "error", err)
+		}
+		if claimed {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (p *Pool) executeJob(ctx context.Context, job store.Job) {
+	p.mu.RLock()
+	handler, ok := p.handlers[job.Kind]
+	p.mu.RUnlock()
+
+	var execErr error
+	if !ok {
+		execErr = fmt.Errorf("no handler registered for job kind %q", job.Kind)
+	} else {
+		execErr = handler(ctx, job)
+	}
+
+	now := p.clock()
+	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelPersist()
+
+	if execErr == nil {
+		if err := p.store.CompleteJob(persistCtx, job.ID, now); err != nil {
+			slog.Error("failed to mark job done", "job_id", job.ID, "kind", job.Kind, "error", err)
+		}
+		return
+	}
+
+	backoff := BackoffDuration(job.Attempts)
+	nextRun := now.Add(backoff)
+	becameDead, failErr := p.store.FailJob(persistCtx, job.ID, execErr.Error(), nextRun, now)
+	if failErr != nil {
+		slog.Error("failed to record job failure", "job_id", job.ID, "kind", job.Kind, "error", failErr)
+		return
+	}
+	if becameDead {
+		metrics.IncCounterWithLabels("metis_job_failures_total", metrics.Labels{"kind": job.Kind})
+		slog.Error("job exhausted max attempts and moved to dead", "job_id", job.ID, "kind", job.Kind, "attempts", job.Attempts, "error", execErr)
+	} else {
+		slog.Warn("job failed and scheduled for retry", "job_id", job.ID, "kind", job.Kind, "attempts", job.Attempts, "next_run", nextRun, "error", execErr)
+	}
+}
+
+// BackoffDuration computes exponential backoff starting at 1s and capped at 5m.
+func BackoffDuration(attempt int) time.Duration {
+	if attempt <= 1 {
+		return MinBackoff
+	}
+	shift := attempt - 1
+	if shift > 10 {
+		return MaxBackoff
+	}
+	mult := math.Pow(2, float64(shift))
+	d := time.Duration(float64(MinBackoff) * mult)
+	if d > MaxBackoff || d <= 0 {
+		return MaxBackoff
+	}
+	return d
+}
+
+type EmailJobPayload struct {
+	Template      string `json:"template,omitempty"` // verification, password_reset, invite, or empty for raw
+	To            string `json:"to"`
+	Subject       string `json:"subject,omitempty"`
+	TextBody      string `json:"text_body,omitempty"`
+	HTMLBody      string `json:"html_body,omitempty"`
+	DisplayName   string `json:"display_name,omitempty"`
+	InviterName   string `json:"inviter_name,omitempty"`
+	WorkspaceName string `json:"workspace_name,omitempty"`
+	URL           string `json:"url,omitempty"`
+}
+
+func (p *Pool) handleSendEmail(ctx context.Context, job store.Job) error {
+	if p.mailer == nil {
+		return errors.New("mailer is not configured")
+	}
+	var payload EmailJobPayload
+	if err := json.Unmarshal([]byte(job.Payload), &payload); err != nil {
+		return fmt.Errorf("invalid send_email payload: %w", err)
+	}
+	if payload.To == "" {
+		return errors.New("send_email payload missing 'to'")
+	}
+
+	var msg mailer.Message
+	switch payload.Template {
+	case "verification":
+		msg = mailer.BuildVerificationEmail(payload.To, payload.DisplayName, payload.URL)
+	case "password_reset":
+		msg = mailer.BuildPasswordResetEmail(payload.To, payload.DisplayName, payload.URL)
+	case "invite":
+		msg = mailer.BuildInviteEmail(payload.To, payload.InviterName, payload.WorkspaceName, payload.URL)
+	case "":
+		msg = mailer.Message{
+			To:       payload.To,
+			Subject:  payload.Subject,
+			TextBody: payload.TextBody,
+			HTMLBody: payload.HTMLBody,
+		}
+	default:
+		return fmt.Errorf("unknown email template %q", payload.Template)
+	}
+
+	return p.mailer.Send(ctx, msg)
+}
+
+type BackupJobPayload struct {
+	DestDir string `json:"dest_dir,omitempty"`
+}
+
+func (p *Pool) handleBackup(ctx context.Context, job store.Job) error {
+	var payload BackupJobPayload
+	if job.Payload != "" && job.Payload != "{}" {
+		if err := json.Unmarshal([]byte(job.Payload), &payload); err != nil {
+			return fmt.Errorf("invalid backup payload: %w", err)
+		}
+	}
+	destDir := payload.DestDir
+	if destDir == "" {
+		destDir = p.backupDir
+	}
+	if destDir == "" {
+		return errors.New("backup destination directory is not configured")
+	}
+
+	manifest, err := p.store.Backup(ctx, destDir)
+	if err != nil {
+		return err
+	}
+	metrics.SetGauge("metis_backup_last_success_timestamp_seconds", manifest.Timestamp.Unix())
+	return nil
+}

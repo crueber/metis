@@ -1,0 +1,233 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/acl"
+	"git.packden.us/crueber/metis/internal/audit"
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/comment"
+	"git.packden.us/crueber/metis/internal/config"
+	"git.packden.us/crueber/metis/internal/dbview"
+	"git.packden.us/crueber/metis/internal/jobs"
+	"git.packden.us/crueber/metis/internal/mailer"
+	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/notify"
+	"git.packden.us/crueber/metis/internal/page"
+	"git.packden.us/crueber/metis/internal/realtime"
+	"git.packden.us/crueber/metis/internal/search"
+	"git.packden.us/crueber/metis/internal/store"
+	"git.packden.us/crueber/metis/internal/view"
+)
+
+// Deps holds all dependencies required to construct a Server.
+type Deps struct {
+	Config   config.Config
+	Store    *store.Store
+	Auth     *auth.Service
+	Audit    *audit.Service
+	View     *view.Renderer
+	Jobs     *jobs.Pool
+	Mailer   mailer.Mailer
+	Metrics  *metrics.Registry
+	Logger   *slog.Logger
+	Build    string
+	Now      func() time.Time
+	Page     *page.Service
+	DBView   *dbview.Service
+	Comment  *comment.Service
+	Search   *search.Service
+	Blob     *blob.Service
+	Notify   *notify.Service
+	ACLCache *acl.Cache
+	Hub      *realtime.Hub
+	// StandaloneOwner is non-nil ONLY when constructed by cmd/metis-desktop (zero-port Wails v3 in-process mode).
+	StandaloneOwner *auth.Principal
+}
+
+// Server serves the Metis HTTP application and isolated admin metrics/pprof endpoints.
+type Server struct {
+	deps         Deps
+	mux          *http.ServeMux
+	handler      http.Handler
+	adminHandler http.Handler
+	routes       []registeredRoute
+	static       map[string]staticAsset
+	secretKey    []byte
+	metrics      *metrics.Registry
+	logger       *slog.Logger
+	build        string
+	nowFn        func() time.Time
+	pageSvc      *page.Service
+	dbViewSvc    *dbview.Service
+	commentSvc   *comment.Service
+	searchSvc    *search.Service
+	blobSvc      *blob.Service
+	notifySvc    *notify.Service
+	aclCache     *acl.Cache
+	hub          *realtime.Hub
+	exportsMu    sync.Mutex
+	exports      map[string]storedExport
+}
+
+// New constructs a Server, registers all D0 routes through the deny-by-default capability guard,
+// and prepares both Handler() and AdminHandler().
+func New(deps Deps) (*Server, error) {
+	if deps.Store == nil {
+		return nil, errors.New("server: Store dependency is required")
+	}
+	if deps.Auth == nil {
+		return nil, errors.New("server: Auth dependency is required")
+	}
+	if deps.View == nil {
+		return nil, errors.New("server: View dependency is required")
+	}
+
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	reg := deps.Metrics
+	if reg == nil {
+		reg = metrics.DefaultRegistry
+	}
+	build := deps.Build
+	if build == "" {
+		build = "dev"
+	}
+	nowFn := deps.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	secretKey := []byte(deps.Config.SecretKey)
+	if len(secretKey) == 0 {
+		if deps.Config.Dev || deps.StandaloneOwner != nil {
+			secretKey = make([]byte, 32)
+			_, _ = rand.Read(secretKey)
+		} else {
+			return nil, errors.New("server: SecretKey is required in server mode")
+		}
+	}
+
+	assets, err := loadStaticAssets()
+	if err != nil {
+		return nil, err
+	}
+
+	pageSvc := deps.Page
+	if pageSvc == nil {
+		pageSvc = page.NewService(deps.Store, page.NewLeaseManager(deps.Store, nowFn))
+	}
+	dbViewSvc := deps.DBView
+	if dbViewSvc == nil {
+		dbViewSvc = dbview.NewService(deps.Store)
+		dbViewSvc.Now = nowFn
+	}
+	commentSvc := deps.Comment
+	if commentSvc == nil {
+		commentSvc = comment.NewService(deps.Store)
+		commentSvc.Now = nowFn
+	}
+	searchSvc := deps.Search
+	if searchSvc == nil {
+		searchSvc = search.NewService(deps.Store)
+		searchSvc.Now = nowFn
+	}
+	aclCache := deps.ACLCache
+	if aclCache == nil {
+		aclCache = acl.NewCache(acl.DefaultCacheCapacity, acl.DefaultCacheTTL, nowFn)
+	}
+	notifySvc := deps.Notify
+	if notifySvc == nil {
+		notifySvc = notify.NewService(deps.Store, nowFn)
+	}
+	blobSvc := deps.Blob
+	if blobSvc == nil && deps.Config.DataDir != "" {
+		bs, berr := blob.NewStore(deps.Config.DataDir, deps.Config.MaxUploadBytes, deps.Config.WorkspaceQuotaBytes)
+		if berr != nil {
+			return nil, berr
+		}
+		blobSvc = blob.NewService(deps.Store, bs, nowFn)
+	}
+
+	s := &Server{
+		deps:       deps,
+		mux:        http.NewServeMux(),
+		static:     assets,
+		secretKey:  secretKey,
+		metrics:    reg,
+		logger:     logger,
+		build:      build,
+		nowFn:      nowFn,
+		pageSvc:    pageSvc,
+		dbViewSvc:  dbViewSvc,
+		commentSvc: commentSvc,
+		searchSvc:  searchSvc,
+		blobSvc:    blobSvc,
+		notifySvc:  notifySvc,
+		aclCache:   aclCache,
+		exports:    make(map[string]storedExport),
+	}
+
+	hub := deps.Hub
+	if hub == nil {
+		var allowedOrigins []string
+		if deps.Config.BaseURL != "" {
+			allowedOrigins = []string{deps.Config.BaseURL}
+		}
+		hub = realtime.NewHub(realtime.HubOptions{
+			Tickets:        realtime.NewTicketManager(secretKey, nowFn),
+			AllowedOrigins: allowedOrigins,
+			AuthorizeTopic: s.authorizeRealtimeTopic,
+			LookupUser: func(ctx context.Context, userID string) realtime.UserRef {
+				u, err := deps.Store.GetUserByID(ctx, userID)
+				if err != nil {
+					return realtime.UserRef{ID: userID}
+				}
+				return realtime.UserRef{ID: u.ID, Name: u.DisplayName, Color: u.AvatarColor}
+			},
+			Now:     nowFn,
+			Metrics: reg,
+		})
+	}
+	s.hub = hub
+
+	reg.SetGaugeWithLabels("metis_build_info", metrics.Labels{"version": build}, 1)
+
+	if err := s.registerRoutes(); err != nil {
+		return nil, err
+	}
+
+	var core http.Handler = s.mux
+	if deps.StandaloneOwner != nil {
+		core = auth.StandaloneMiddleware(*deps.StandaloneOwner)(core)
+	} else {
+		core = deps.Auth.SessionMiddleware(core)
+	}
+	s.handler = s.withMiddleware(core)
+	s.adminHandler = s.buildAdminHandler()
+	return s, nil
+}
+
+// Hub returns the realtime Hub attached to this Server.
+func (s *Server) Hub() *realtime.Hub {
+	return s.hub
+}
+
+// Handler returns the main application http.Handler (used by both HTTP listener and Wails AssetOptions.Handler).
+func (s *Server) Handler() http.Handler {
+	return s.handler
+}
+
+// AdminHandler returns the isolated admin http.Handler exposing /metrics and /debug/pprof (127.0.0.1:9090 only).
+func (s *Server) AdminHandler() http.Handler {
+	return s.adminHandler
+}

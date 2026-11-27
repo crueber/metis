@@ -1,0 +1,397 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/app"
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/config"
+	"git.packden.us/crueber/metis/internal/store"
+)
+
+var (
+	version = "0.1.0-dev"
+	commit  = "unknown"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+}
+
+func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return 2
+	}
+
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "-h", "--help", "help":
+		printUsage(stdout)
+		return 0
+	case "version":
+		fmt.Fprintf(stdout, "metis %s (%s)\n", version, commit)
+		return 0
+	case "serve":
+		return runServe(rest, stdout, stderr, getenv)
+	case "migrate":
+		return runMigrate(rest, stdout, stderr, getenv)
+	case "backup":
+		return runBackup(rest, stdout, stderr, getenv)
+	case "restore":
+		return runRestore(rest, stdout, stderr)
+	case "user":
+		return runUser(rest, stdout, stderr, getenv)
+	case "doctor":
+		return runDoctor(rest, stdout, stderr, getenv)
+	default:
+		fmt.Fprintf(stderr, "unknown subcommand %q\n\n", sub)
+		printUsage(stderr)
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: metis <command> [flags]")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Commands:")
+	fmt.Fprintln(w, "  serve      Start the sharing server and admin listener")
+	fmt.Fprintln(w, "  migrate    Apply pending database migrations and verify FTS5")
+	fmt.Fprintln(w, "  backup     Create a VACUUM INTO database backup and blob manifest")
+	fmt.Fprintln(w, "  restore    Restore database and blobs from a backup")
+	fmt.Fprintln(w, "  user       Manage local users (user create)")
+	fmt.Fprintln(w, "  doctor     Print redacted config and optionally verify database health")
+	fmt.Fprintln(w, "  version    Print build version")
+}
+
+func loadServerConfig(args []string, getenv func(string) string, defaultMode config.Mode) (config.Config, error) {
+	hasMode := false
+	for _, a := range args {
+		if a == "--mode" || a == "-mode" || strings.HasPrefix(a, "--mode=") || strings.HasPrefix(a, "-mode=") {
+			hasMode = true
+			break
+		}
+	}
+	if !hasMode && getenv("METIS_MODE") == "" && defaultMode != "" {
+		args = append([]string{"--mode=" + string(defaultMode)}, args...)
+	}
+	return config.Load(args, getenv, "")
+}
+
+func stripFlag(args []string, name string) (bool, []string) {
+	found := false
+	filtered := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--"+name || a == "-"+name || a == "--"+name+"=true" || a == "-"+name+"=true" {
+			found = true
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	return found, filtered
+}
+
+func runServe(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	noMigrate, cleanArgs := stripFlag(args, "no-migrate")
+	cfg, err := loadServerConfig(cleanArgs, getenv, config.ModeServer)
+	if err != nil {
+		fmt.Fprintf(stderr, "config error: %v\n", err)
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	var application *app.App
+	if cfg.Mode == config.ModeStandalone {
+		application, err = app.NewStandaloneApp(ctx, cfg, app.Options{
+			Build:     version,
+			Commit:    commit,
+			NoMigrate: noMigrate,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "startup error: %v\n", err)
+			return 1
+		}
+		defer application.Close(context.Background())
+		fmt.Fprintln(stdout, "metis initialized in standalone mode (zero TCP ports)")
+		<-ctx.Done()
+		return 0
+	}
+
+	application, err = app.NewServerApp(ctx, cfg, app.Options{
+		Build:     version,
+		Commit:    commit,
+		NoMigrate: noMigrate,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "startup error: %v\n", err)
+		return 1
+	}
+
+	if err := application.Run(ctx); err != nil {
+		fmt.Fprintf(stderr, "server error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runMigrate(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	cfg, err := loadServerConfig(args, getenv, config.ModeStandalone)
+	if err != nil {
+		fmt.Fprintf(stderr, "config error: %v\n", err)
+		return 1
+	}
+
+	ctx := context.Background()
+	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{})
+	if err != nil {
+		fmt.Fprintf(stderr, "migrate error: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	if err := st.VerifyMigrationChecksums(ctx); err != nil {
+		fmt.Fprintf(stderr, "checksum verify error: %v\n", err)
+		return 1
+	}
+
+	fmt.Fprintf(stdout, "migrations applied and verified at %s\n", cfg.DBPath())
+	return 0
+}
+
+func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dest := fs.String("dest", "", "destination backup directory")
+
+	// Extract --dest before passing remaining args to config.Load
+	var destVal string
+	var cfgArgs []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "--dest=") {
+			destVal = strings.TrimPrefix(a, "--dest=")
+		} else if a == "--dest" && i+1 < len(args) {
+			destVal = args[i+1]
+			i++
+		} else {
+			cfgArgs = append(cfgArgs, a)
+		}
+	}
+	if err := fs.Parse(nil); err != nil {
+		return 2
+	}
+	if *dest != "" {
+		destVal = *dest
+	}
+
+	cfg, err := loadServerConfig(cfgArgs, getenv, config.ModeStandalone)
+	if err != nil {
+		fmt.Fprintf(stderr, "config error: %v\n", err)
+		return 1
+	}
+
+	if destVal == "" {
+		destVal = filepath.Join(cfg.DataDir, "backups", time.Now().UTC().Format("20060102T150405Z"))
+	}
+
+	ctx := context.Background()
+	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{})
+	if err != nil {
+		fmt.Fprintf(stderr, "store open error: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	manifest, err := st.Backup(ctx, destVal)
+	if err != nil {
+		fmt.Fprintf(stderr, "backup error: %v\n", err)
+		return 1
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(manifest)
+	return 0
+}
+
+func runRestore(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dbFile := fs.String("db", "", "path to backup database file")
+	blobsDir := fs.String("blobs", "", "optional path to backup blobs directory")
+	targetDir := fs.String("target", "", "target data directory")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *dbFile == "" || *targetDir == "" {
+		fmt.Fprintln(stderr, "usage: metis restore --db <file> [--blobs <dir>] --target <dir>")
+		return 2
+	}
+
+	if err := store.Restore(*dbFile, *blobsDir, *targetDir); err != nil {
+		fmt.Fprintf(stderr, "restore error: %v\n", err)
+		return 1
+	}
+
+	ctx := context.Background()
+	st, err := store.Open(ctx, *targetDir, filepath.Join(*targetDir, "metis.db"), store.Options{})
+	if err != nil {
+		fmt.Fprintf(stderr, "post-restore open error: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	report, err := st.DoctorVerify(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "post-restore verify error: %v\n", err)
+		return 1
+	}
+	if !report.IntegrityOK || !report.ChecksumsOK || !report.FTS5OK || !report.AuditChainOK {
+		fmt.Fprintf(stderr, "post-restore verification failed: %s\n", report.ErrorDetails)
+		return 1
+	}
+
+	fmt.Fprintf(stdout, "restored and verified database at %s\n", *targetDir)
+	return 0
+}
+
+func runUser(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 0 || args[0] != "create" {
+		fmt.Fprintln(stderr, "usage: metis user create --email <email> --name <name> --password <password> [--admin] [--data-dir <dir>] [--db-url <url>]")
+		return 2
+	}
+
+	fs := flag.NewFlagSet("user create", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	email := fs.String("email", "", "user email")
+	name := fs.String("name", "", "display name")
+	password := fs.String("password", "", "user password")
+	isAdmin := fs.Bool("admin", false, "grant instance admin")
+	dataDir := fs.String("data-dir", "", "data directory")
+	dbURL := fs.String("db-url", "", "database path/url")
+	wsSlug := fs.String("workspace", "", "optional workspace slug to create for this user")
+
+	if err := fs.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if *email == "" || *name == "" || *password == "" {
+		fmt.Fprintln(stderr, "--email, --name, and --password are required")
+		return 2
+	}
+
+	var cfgArgs []string
+	if *dataDir != "" {
+		cfgArgs = append(cfgArgs, "--data-dir="+*dataDir)
+	}
+	if *dbURL != "" {
+		cfgArgs = append(cfgArgs, "--db-url="+*dbURL)
+	}
+	cfg, err := loadServerConfig(cfgArgs, getenv, config.ModeStandalone)
+	if err != nil {
+		fmt.Fprintf(stderr, "config error: %v\n", err)
+		return 1
+	}
+
+	ctx := context.Background()
+	hash, err := auth.HashPassword(ctx, *password)
+	if err != nil {
+		fmt.Fprintf(stderr, "password error: %v\n", err)
+		return 1
+	}
+
+	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{})
+	if err != nil {
+		fmt.Fprintf(stderr, "store open error: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	u, err := st.CreateUser(ctx, *email, hash, *name, *isAdmin)
+	if err != nil {
+		fmt.Fprintf(stderr, "create user error: %v\n", err)
+		return 1
+	}
+	if err := st.VerifyUserEmail(ctx, u.ID, time.Now().UTC()); err != nil {
+		fmt.Fprintf(stderr, "verify user error: %v\n", err)
+		return 1
+	}
+	if *wsSlug != "" {
+		if _, err := st.CreateWorkspace(ctx, *wsSlug, *name+" Workspace", u.ID); err != nil {
+			fmt.Fprintf(stderr, "create workspace error: %v\n", err)
+			return 1
+		}
+	}
+
+	fmt.Fprintf(stdout, "created user id=%s email=%s admin=%t\n", u.ID, u.Email, u.IsInstanceAdmin)
+	return 0
+}
+
+func runDoctor(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	verify, cleanArgs := stripFlag(args, "verify")
+	cfg, err := loadServerConfig(cleanArgs, getenv, config.ModeStandalone)
+	if err != nil {
+		fmt.Fprintf(stderr, "config invalid: %v\n", err)
+		return 1
+	}
+
+	redacted := cfg.Redacted()
+	keys := make([]string, 0, len(redacted))
+	for k := range redacted {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	fmt.Fprintln(stdout, "Effective configuration (secrets redacted):")
+	for _, k := range keys {
+		fmt.Fprintf(stdout, "  %s=%s\n", k, redacted[k])
+	}
+
+	if !verify {
+		return 0
+	}
+
+	ctx := context.Background()
+	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{NoMigrate: true})
+	if err != nil {
+		fmt.Fprintf(stderr, "doctor store open error: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	report, err := st.DoctorVerify(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "doctor verify error: %v\n", err)
+		return 1
+	}
+
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(report)
+
+	if !report.IntegrityOK || !report.ChecksumsOK || !report.SchemaOK || !report.FTS5OK || !report.AuditChainOK {
+		if !errors.Is(err, nil) {
+			fmt.Fprintf(stderr, "doctor failed: %v\n", err)
+		} else {
+			fmt.Fprintf(stderr, "doctor failed: %s\n", report.ErrorDetails)
+		}
+		return 1
+	}
+	return 0
+}

@@ -1,0 +1,277 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+type PageSummary struct {
+	ID           string
+	WorkspaceID  string
+	TeamspaceID  *string
+	Kind         string
+	Title        string
+	Icon         *string
+	Slug         string
+	Version      int
+	UpdatedAt    time.Time
+	LastOpenedAt *time.Time
+	FavoritedAt  *time.Time
+}
+
+type UserPreferences struct {
+	Theme             string          `json:"theme"`
+	Density           string          `json:"density"`
+	CollapsedSections map[string]bool `json:"collapsed_sections,omitempty"`
+	Extra             map[string]any  `json:"-"`
+}
+
+func (s *Store) RecordPageVisit(ctx context.Context, userID, workspaceID, pageID string, now time.Time) error {
+	nowStr := formatTime(now)
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO user_page_state (user_id, page_id, workspace_id, last_opened_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(user_id, page_id) DO UPDATE SET last_opened_at = excluded.last_opened_at;`,
+		userID, pageID, workspaceID, nowStr)
+	return err
+}
+
+func (s *Store) SetPageFavorite(ctx context.Context, userID, workspaceID, pageID string, favorite bool, now time.Time) (*time.Time, error) {
+	var favAt *time.Time
+	var favVal any
+	if favorite {
+		t := now.UTC()
+		favAt = &t
+		favVal = formatTime(t)
+	}
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO user_page_state (user_id, page_id, workspace_id, favorited_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(user_id, page_id) DO UPDATE SET favorited_at = excluded.favorited_at;`,
+		userID, pageID, workspaceID, favVal)
+	if err != nil {
+		return nil, err
+	}
+	return favAt, nil
+}
+
+func (s *Store) IsPageFavorited(ctx context.Context, userID, pageID string) (bool, error) {
+	var favAt sql.NullString
+	err := s.reader.QueryRowContext(ctx, `SELECT favorited_at FROM user_page_state WHERE user_id = ? AND page_id = ?;`, userID, pageID).Scan(&favAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return favAt.Valid, nil
+}
+
+func (s *Store) ListRecentPages(ctx context.Context, userID, workspaceID string, limit int) ([]PageSummary, error) {
+	if limit <= 0 {
+		limit = 8
+	}
+	query := `
+		SELECT p.id, p.workspace_id, p.teamspace_id, p.kind, p.title, p.icon, p.slug, p.version, p.updated_at, ups.last_opened_at, ups.favorited_at
+		FROM user_page_state ups
+		JOIN page p ON p.id = ups.page_id AND p.workspace_id = ups.workspace_id
+		WHERE ups.user_id = ? AND ups.workspace_id = ? AND ups.last_opened_at IS NOT NULL
+			AND p.deleted_at IS NULL AND p.archived_at IS NULL
+		ORDER BY ups.last_opened_at DESC
+		LIMIT ?;`
+	return s.queryPageSummaries(ctx, query, userID, workspaceID, limit)
+}
+
+func (s *Store) ListFavoritePages(ctx context.Context, userID, workspaceID string, limit int) ([]PageSummary, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	query := `
+		SELECT p.id, p.workspace_id, p.teamspace_id, p.kind, p.title, p.icon, p.slug, p.version, p.updated_at, ups.last_opened_at, ups.favorited_at
+		FROM user_page_state ups
+		JOIN page p ON p.id = ups.page_id AND p.workspace_id = ups.workspace_id
+		WHERE ups.user_id = ? AND ups.workspace_id = ? AND ups.favorited_at IS NOT NULL
+			AND p.deleted_at IS NULL AND p.archived_at IS NULL
+		ORDER BY ups.favorited_at DESC
+		LIMIT ?;`
+	return s.queryPageSummaries(ctx, query, userID, workspaceID, limit)
+}
+
+func (s *Store) queryPageSummaries(ctx context.Context, query, userID, workspaceID string, limit int) ([]PageSummary, error) {
+	rows, err := s.reader.QueryContext(ctx, query, userID, workspaceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []PageSummary
+	for rows.Next() {
+		var ps PageSummary
+		var tsID, icon, lastOpened, favorited sql.NullString
+		var updatedStr string
+		if err := rows.Scan(&ps.ID, &ps.WorkspaceID, &tsID, &ps.Kind, &ps.Title, &icon, &ps.Slug, &ps.Version, &updatedStr, &lastOpened, &favorited); err != nil {
+			return nil, err
+		}
+		if tsID.Valid {
+			v := tsID.String
+			ps.TeamspaceID = &v
+		}
+		if icon.Valid {
+			v := icon.String
+			ps.Icon = &v
+		}
+		if t, err := parseTime(updatedStr); err == nil {
+			ps.UpdatedAt = t
+		}
+		if lastOpened.Valid {
+			if t, err := parseTime(lastOpened.String); err == nil {
+				ps.LastOpenedAt = &t
+			}
+		}
+		if favorited.Valid {
+			if t, err := parseTime(favorited.String); err == nil {
+				ps.FavoritedAt = &t
+			}
+		}
+		items = append(items, ps)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) GetUserPreferences(ctx context.Context, userID string) (UserPreferences, error) {
+	var raw string
+	err := s.reader.QueryRowContext(ctx, `SELECT preferences FROM app_user WHERE id = ?;`, userID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserPreferences{}, ErrNotFound
+	}
+	if err != nil {
+		return UserPreferences{}, err
+	}
+	return decodePreferences(raw), nil
+}
+
+// PatchUserPreferences merges top-level preference keys (theme, density, collapsed_sections, etc.) into app_user.preferences.
+func (s *Store) PatchUserPreferences(ctx context.Context, userID string, patch map[string]any) (UserPreferences, error) {
+	var prefs UserPreferences
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var raw string
+		err := tx.QueryRowContext(ctx, `SELECT preferences FROM app_user WHERE id = ?;`, userID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		merged := make(map[string]any)
+		if strings.TrimSpace(raw) != "" {
+			_ = json.Unmarshal([]byte(raw), &merged)
+		}
+
+		for k, v := range patch {
+			if v == nil {
+				delete(merged, k)
+				continue
+			}
+			switch k {
+			case "theme":
+				str, ok := v.(string)
+				if !ok || (str != "light" && str != "dark") {
+					return fmt.Errorf("invalid theme %v", v)
+				}
+			case "density":
+				str, ok := v.(string)
+				if !ok || (str != "compact" && str != "tight") {
+					return fmt.Errorf("invalid density %v", v)
+				}
+			}
+			merged[k] = v
+		}
+
+		encoded, err := json.Marshal(merged)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE app_user SET preferences = ? WHERE id = ?;`, string(encoded), userID); err != nil {
+			return err
+		}
+		prefs = decodePreferences(string(encoded))
+		return nil
+	})
+	return prefs, err
+}
+
+func (s *Store) UpdateUserProfile(ctx context.Context, userID, displayName, timezone, avatarColor string) (User, error) {
+	var updated User
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, last_seen_at, created_at, deactivated_at
+			FROM app_user WHERE id = ?;`, userID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(displayName) != "" {
+			cur.DisplayName = strings.TrimSpace(displayName)
+		}
+		if strings.TrimSpace(timezone) != "" {
+			cur.Timezone = strings.TrimSpace(timezone)
+		}
+		if strings.TrimSpace(avatarColor) != "" {
+			cur.AvatarColor = strings.TrimSpace(avatarColor)
+		}
+
+		if _, err := tx.ExecContext(ctx, `UPDATE app_user SET display_name = ?, timezone = ?, avatar_color = ? WHERE id = ?;`,
+			cur.DisplayName, cur.Timezone, cur.AvatarColor, userID); err != nil {
+			return err
+		}
+		updated = cur
+		return nil
+	})
+	return updated, err
+}
+
+func decodePreferences(raw string) UserPreferences {
+	prefs := UserPreferences{
+		Theme:             "light",
+		Density:           "compact",
+		CollapsedSections: make(map[string]bool),
+		Extra:             make(map[string]any),
+	}
+	if strings.TrimSpace(raw) == "" {
+		return prefs
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return prefs
+	}
+	for k, v := range m {
+		switch k {
+		case "theme":
+			if s, ok := v.(string); ok && (s == "light" || s == "dark") {
+				prefs.Theme = s
+			}
+		case "density":
+			if s, ok := v.(string); ok && (s == "compact" || s == "tight") {
+				prefs.Density = s
+			}
+		case "collapsed_sections":
+			if cm, ok := v.(map[string]any); ok {
+				for sk, sv := range cm {
+					if b, ok := sv.(bool); ok {
+						prefs.CollapsedSections[sk] = b
+					}
+				}
+			}
+		default:
+			prefs.Extra[k] = v
+		}
+	}
+	return prefs
+}

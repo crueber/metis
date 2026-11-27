@@ -1,0 +1,150 @@
+{{define "title"}}Teamspaces — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="settings-shell">
+  {{template "settings_nav" .}}
+  <div class="settings-content-wrap">
+    <div class="settings-content">
+      <div class="settings-header">
+        <h1 class="settings-title">Teamspaces</h1>
+        <p class="settings-subtitle">Organize shared pages and default access levels across teams.</p>
+      </div>
+
+      {{if .Notice}}
+      <div class="form-notice" role="status">{{.Notice}}</div>
+      {{end}}
+      {{if .Error}}
+      <div class="form-error" role="alert">{{.Error}}</div>
+      {{end}}
+
+      {{if .SelectedTeamspace}}
+      <section class="settings-section" aria-labelledby="sec-ts-detail">
+        <h2 class="settings-section-title" id="sec-ts-detail">{{.SelectedTeamspace.Name}}</h2>
+        <p class="settings-section-desc"><a class="text-link" href="/w/{{.Shell.Workspace.Slug}}/settings/teamspaces">← All teamspaces</a></p>
+        <div class="settings-card">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/teamspaces/{{.SelectedTeamspace.ID}}">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="update">
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="ts_name">Teamspace name</label>
+                <input class="input-compact" id="ts_name" name="name" type="text" required value="{{.SelectedTeamspace.Name}}">
+              </div>
+              <div class="form-field">
+                <label for="ts_color">Color</label>
+                <select class="select-compact" id="ts_color" name="color">
+                  <option value="accent"{{if eq .SelectedTeamspace.Color "accent"}} selected{{end}}>Terracotta</option>
+                  <option value="sage"{{if eq .SelectedTeamspace.Color "sage"}} selected{{end}}>Sage</option>
+                  <option value="slate"{{if eq .SelectedTeamspace.Color "slate"}} selected{{end}}>Slate</option>
+                  <option value="amber"{{if eq .SelectedTeamspace.Color "amber"}} selected{{end}}>Amber</option>
+                  <option value="plum"{{if eq .SelectedTeamspace.Color "plum"}} selected{{end}}>Plum</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="ts_default_access">Default workspace access</label>
+              <select class="select-compact" id="ts_default_access" name="default_access">
+                <option value="none"{{if eq .SelectedTeamspace.DefaultAccess "none"}} selected{{end}}>Private to teamspace members</option>
+                <option value="view"{{if eq .SelectedTeamspace.DefaultAccess "view"}} selected{{end}}>Can view</option>
+                <option value="comment"{{if eq .SelectedTeamspace.DefaultAccess "comment"}} selected{{end}}>Can comment</option>
+                <option value="edit"{{if eq .SelectedTeamspace.DefaultAccess "edit"}} selected{{end}}>Can edit</option>
+              </select>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Save teamspace</button>
+            </div>
+          </form>
+        </div>
+
+        {{if not .SelectedTeamspace.IsArchived}}
+        <div class="settings-actions">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/teamspaces/{{.SelectedTeamspace.ID}}">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="archive">
+            <button class="btn btn-danger" type="submit">Archive teamspace</button>
+          </form>
+        </div>
+        {{end}}
+      </section>
+      {{else}}
+      {{if .CanManageWorkspace}}
+      <section class="settings-section" aria-labelledby="sec-ts-create">
+        <h2 class="settings-section-title" id="sec-ts-create">Create teamspace</h2>
+        <div class="settings-card">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/teamspaces">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="create">
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="new_ts_name">Name</label>
+                <input class="input-compact" id="new_ts_name" name="name" type="text" required placeholder="Engineering">
+              </div>
+              <div class="form-field">
+                <label for="new_ts_color">Color</label>
+                <select class="select-compact" id="new_ts_color" name="color">
+                  <option value="accent" selected>Terracotta</option>
+                  <option value="sage">Sage</option>
+                  <option value="slate">Slate</option>
+                  <option value="amber">Amber</option>
+                  <option value="plum">Plum</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="new_ts_access">Default workspace access</label>
+              <select class="select-compact" id="new_ts_access" name="default_access">
+                <option value="edit" selected>Can edit</option>
+                <option value="comment">Can comment</option>
+                <option value="view">Can view</option>
+                <option value="none">Private to teamspace members</option>
+              </select>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Create teamspace</button>
+            </div>
+          </form>
+        </div>
+      </section>
+      {{end}}
+
+      <section class="settings-section" aria-labelledby="sec-ts-list">
+        <h2 class="settings-section-title" id="sec-ts-list">Workspace teamspaces</h2>
+        <div class="db-table-wrap">
+          <table class="db-table">
+            <thead>
+              <tr>
+                <th>Teamspace</th>
+                <th>Default access</th>
+                <th>Pages</th>
+                <th>Members</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{range .Teamspaces}}
+              <tr>
+                <td>
+                  <span class="settings-inline-row">
+                    <span class="team-dot {{teamDotClass .Color}}" aria-hidden="true"></span>
+                    <span>{{.Name}}</span>
+                    {{if .IsArchived}}<span class="badge-neutral">Archived</span>{{end}}
+                  </span>
+                </td>
+                <td>{{.DefaultAccess}}</td>
+                <td class="task-id">{{.PageCount}}</td>
+                <td class="task-id">{{.MemberCount}}</td>
+                <td><a class="text-link" href="/w/{{$.Shell.Workspace.Slug}}/settings/teamspaces/{{.ID}}">Manage</a></td>
+              </tr>
+              {{else}}
+              <tr>
+                <td colspan="5">No teamspaces in this workspace yet.</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {{end}}
+    </div>
+  </div>
+</div>
+{{end}}

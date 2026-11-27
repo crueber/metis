@@ -1,0 +1,77 @@
+{{define "drawer"}}
+<div class="drawer-shell" data-island="comments" data-page-id="{{.PageID}}" data-ws-slug="{{.WorkspaceSlug}}" data-active-tab="{{if .ActiveTab}}{{.ActiveTab}}{{else}}comments{{end}}">
+  <div class="drawer-header">
+    <div class="drawer-tabs" role="tablist" aria-label="Inspector tabs">
+      <button class="drawer-tab{{if ne .ActiveTab "backlinks"}} active{{end}}" data-drawer-tab="comments" role="tab" aria-selected="{{if ne .ActiveTab "backlinks"}}true{{else}}false{{end}}" type="button">Comments (<span id="drawer-open-count">{{.OpenCount}}</span>)</button>
+      <button class="drawer-tab{{if eq .ActiveTab "backlinks"}} active{{end}}" data-drawer-tab="backlinks" role="tab" aria-selected="{{if eq .ActiveTab "backlinks"}}true{{else}}false{{end}}" type="button">Backlinks (<span>{{.BacklinkCount}}</span>)</button>
+    </div>
+    <button class="btn btn-ghost btn-xs icon-btn" id="close-drawer" aria-label="Close panel" type="button">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+    </button>
+  </div>
+
+  {{if .Error}}
+  <div class="drawer-body"><div class="form-error" role="alert">{{.Error}}</div></div>
+  {{else}}
+  <div class="drawer-body{{if eq .ActiveTab "backlinks"}} hidden{{end}}" id="drawer-panel-comments" role="tabpanel">
+    {{if .Threads}}
+      <div class="thread-stack" id="comment-thread-list">
+        {{range .Threads}}
+        <article class="thread-group{{if .IsResolved}} is-resolved{{end}}" data-thread-id="{{.ID}}" data-thread-status="{{.Status}}">
+          <div class="anchor-banner">
+            <span>{{if .IsOrphaned}}Anchor removed{{else if .BlockID}}Anchored on <span class="anchor-code">{{.AnchorLabel}}</span>{{else}}Page discussion{{end}}</span>
+            {{if $.CanComment}}
+            <button class="btn btn-xs{{if .IsResolved}} btn-accent{{end}}" type="button" data-thread-resolve="{{.ID}}">{{if .IsResolved}}Reopen{{else}}Resolve{{end}}</button>
+            {{end}}
+          </div>
+          <div class="comment-thread">
+            {{range .Comments}}
+            <div class="comment-card" data-comment-id="{{.ID}}">
+              <div class="comment-meta">
+                <span class="comment-author">
+                  <span class="owner-mini {{avatarClass .AuthorColor}}" aria-hidden="true">{{.AuthorInitials}}</span>
+                  <span>{{.AuthorName}}</span>
+                </span>
+                <span class="comment-time">{{.CreatedLabel}}</span>
+              </div>
+              <div class="comment-text">{{if .IsDeleted}}<em>Comment deleted</em>{{else if .RichHTML}}{{.RichHTML}}{{else}}{{.BodyText}}{{end}}</div>
+            </div>
+            {{end}}
+          </div>
+        </article>
+        {{end}}
+      </div>
+    {{else}}
+      <div class="empty-card" id="comments-empty-state">No comments yet. Start a discussion below.</div>
+    {{end}}
+  </div>
+
+  <div class="drawer-body{{if ne .ActiveTab "backlinks"}} hidden{{end}}" id="drawer-panel-backlinks" role="tabpanel">
+    {{if .Backlinks}}
+      <div class="backlink-list">
+        {{range .Backlinks}}
+        <a class="backlink-card" href="{{.Href}}">
+          <div class="backlink-title">{{.SourceTitle}}</div>
+          <div class="backlink-path">{{.PathLabel}}</div>
+          {{if .SnippetParts}}
+          <div class="backlink-snippet">“{{range .SnippetParts}}{{if .Highlight}}<mark class="kw">{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}”</div>
+          {{end}}
+        </a>
+        {{end}}
+      </div>
+    {{else}}
+      <div class="empty-card">Nothing links here yet.</div>
+    {{end}}
+  </div>
+
+  {{if .CanComment}}
+  <div class="drawer-footer{{if eq .ActiveTab "backlinks"}} hidden{{end}}" id="drawer-reply-footer">
+    <form class="reply-form" id="comment-reply-form" method="POST" action="/api/v1/pages/{{.PageID}}/threads">
+      <input class="input-compact" id="comment-reply-input" name="body" type="text" placeholder="Reply or start thread..." autocomplete="off" aria-label="Comment text">
+      <button class="btn btn-accent btn-xs" id="comment-reply-submit" type="submit" disabled>Send</button>
+    </form>
+  </div>
+  {{end}}
+  {{end}}
+</div>
+{{end}}

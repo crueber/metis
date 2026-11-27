@@ -6,7 +6,7 @@ How Metis v1 is deployed, configured, backed up, observed, and recovered. Scope:
 
 | Item | Value |
 |---|---|
-| Service | `metis` — one Go binary, SSR + JSON islands, in-process WebSocket hub, durable job workers |
+| Service | `metis` (`cmd/metis`, `CGO_ENABLED=0`) — self-hosted multi-user sharing server & CLI; and `metis-desktop` (`cmd/metis-desktop`, Wails v3) — zero-port in-process standalone desktop app built from the **exact same `internal/*` + `web/*` codebase** (ADR-025) |
 | Tenancy | One workspace per host is canonical; multi-workspace supported but not optimized |
 | System of record | SQLite WAL at `data/metis.db`; blobs at `data/blobs` |
 | Availability objective | 99.5% monthly for v1 single-node (10 §7); 99.9% after HA |
@@ -48,7 +48,20 @@ flowchart LR
 
 **Per-node limits.** Rate limits are in-process token buckets (07 §6.2, 08 §5.3): login 10/min/IP, reads 300/min/session, mutations 120/min/session, op batches 120/min/page/user, search 60/min/session, uploads 20/min/session, WS connects 10/min/user (5 concurrent). They reset on restart and are per instance; no shared counter exists in v1.
 
-**Supervision.** systemd unit: `User=metis`, `WorkingDirectory=/srv/metis`, `ExecStart=/usr/local/bin/metis serve`, `Restart=on-failure`, `RestartSec=2`, `LimitNOFILE=65535`, `MemoryMax=4G` (raise only with a correspondingly larger host tier, §10), `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`. Startup order is config → lock → DB → migrate (unless `--no-migrate`) → FTS5 check → hub → jobs → listeners → ready. Readiness fails until migrations and FTS are verified.
+**Supervision.** systemd unit (`deploy/systemd/metis.service`): `User=metis`, `WorkingDirectory=/srv/metis`, `ExecStart=/usr/local/bin/metis serve --mode=server`, `Restart=on-failure`, `RestartSec=2`, `LimitNOFILE=65535`, `MemoryMax=4G` (raise only with a correspondingly larger host tier, §10), `NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`. Startup order is config → lock → DB → migrate (unless `--no-migrate`) → FTS5 check → hub → jobs → listeners → ready. Readiness fails until migrations and FTS are verified.
+
+### 2.1 Standalone Wails desktop mode, Docker Compose, and server packages
+
+- **Standalone desktop mode (`cmd/metis-desktop`, Wails v3.1.0, `make dev-desktop`).** Zero listening TCP ports and zero external services: Wails `AssetOptions.Handler` invokes `internal/server.Handler` directly in-process over `wails://`, and `internal/realtime.Hub` bridges frames over Wails' native in-process event bus (`app.Event.Emit`). On first launch it initializes SQLite WAL + blobs in the OS app data directory (`~/Library/Application Support/Metis`, `$XDG_DATA_HOME/metis`, `%AppData%\Metis`, or `METIS_DATA_DIR`), auto-bootstraps a local Owner + workspace, injects the local Owner principal in-process, and requires no SMTP relay or network socket. The resulting `data/` directory is byte-compatible with `cmd/metis serve` if later moved to a sharing server.
+- **Docker Compose (`Dockerfile` + `compose.yaml`).** Ships in the repository root and in every server release bundle so anyone can deploy a sharing server anywhere:
+  - `metis` service: `cmd/metis serve` (`METIS_MODE=server`), persistent `/data` volume, healthcheck on `/readyz`, configured via `.env` (from `.env.example`).
+  - `caddy` profile (`--profile tls`): uses `deploy/proxy/Caddyfile` for automatic TLS, HSTS, WebSocket upgrade, 26 MiB body cap, and external blocking of `/metrics`/`/debug`.
+  - `mailpit` profile (`--profile dev-mail`): local SMTP capture + web inbox for end-to-end verification/reset/invite testing without an external SMTP relay.
+- **Distribution packages (`make release`, ADR-026).** Built from git tags on both Forgejo (development forge via `tea`, OCI image `git.packden.us/crueber/metis`) and GitHub (public release mirror via `gh`, OCI image `ghcr.io/crueber/metis`):
+  - Standalone Wails v3 desktop bundles (`metis-desktop-<ver>-<os>-<arch>`).
+  - Multi-arch sharing-server bundles (`metis-server-<ver>-<os>-<arch>.tar.gz`) containing `metis`, `compose.yaml`, `.env.example`, systemd unit, Caddy/nginx configs, `LICENSE`, `NOTICE`, and `README.md`.
+  - Linux server packages (`.deb`, `.rpm` via `deploy/nfpm.yaml`) installing `/usr/local/bin/metis`, systemd service, and `/etc/metis/metis.env.example`.
+  - Verified `dist/SHA256SUMS` published with every release.
 
 ## 3. Scale-out path
 
@@ -82,7 +95,8 @@ Staging runs the exact artifact and migration set as production, at 10% data sca
 
 | Variable | Default | Required in prod | Notes |
 |---|---|---|---|
-| `METIS_BASE_URL` | — | Yes | Canonical origin; drives cookies, CSRF origin, links, WS origin |
+| `METIS_MODE` | `server` | No | `standalone` (Wails v3 in-process desktop, zero TCP port, zero SMTP) or `server` (multi-user sharing server) |
+| `METIS_BASE_URL` | — | Yes (server) | Canonical origin; drives cookies, CSRF origin, links, WS origin (unused in zero-port standalone desktop) |
 | `METIS_DATA_DIR` | `./data` | Yes | Must be writable, `0700`, single filesystem |
 | `METIS_DB_URL` | `sqlite:data/metis.db` | Yes | Postgres DSN at S1 |
 | `METIS_ADDR` | `127.0.0.1:8080` | No | Never bind public |

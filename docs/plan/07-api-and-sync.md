@@ -84,7 +84,7 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | A29 | PATCH | `/api/v1/pages/{pageID}/share` | F/A | general access, publish, indexing | `{page:{acl_epoch,publish}}` |
 | A30 | POST | `/api/v1/pages/{pageID}/invite` | F/A | grant an existing workspace member at a page role (page full, teamspace admin in that teamspace, or workspace admin); an unknown email creates a pending workspace invite carrying that page grant (A40) | `{grant:{user_id,role}}` or `{invite:{email,role,status}}` |
 | A31 | POST | `/api/v1/files` | E | multipart upload, 25 MiB cap | `201 {file:{id,url,sha256}}` |
-| A32 | GET | `/api/v1/files/{fileID}` | V | authorized bytes, ETag | binary |
+| A32 | GET | `/api/v1/files/{fileID}` (alias: `/f/{fileID}`) | V | authorized bytes, ETag | binary |
 | A33 | POST | `/api/v1/ws-ticket` | S | mint single-use 60 s WebSocket ticket | `{ticket,expires_at}` |
 | A34 | GET | `/api/v1/ws?ticket={ticket}&since={seq}` | S | WebSocket upgrade with ticket; cookie-only upgrades rejected | `101` |
 | A35 | POST | `/api/v1/workspaces` | S | create workspace; caller becomes Owner (FR-001) | `{workspace:{id,slug}}` |
@@ -213,8 +213,12 @@ Status is `200` when the whole batch committed; `409` when an atomic batch was r
 
 ### 4.1 Handshake and subscriptions
 
+In **sharing server mode (`cmd/metis serve`)**, realtime runs over WebSocket:
+
 1. The page calls `POST /api/v1/ws-ticket` with the session and CSRF header. The server returns a single-use HMAC ticket valid for 60 s, bound to `(session_id, user_id, workspace_id, origin)`.
 2. The client opens `GET /api/v1/ws?ticket={ticket}&since={seq}`. The server consumes the ticket atomically, checks `Origin` against `METIS_BASE_URL` (plus configured dev origins), requires `Sec-WebSocket-Protocol: metis.v1`, caps 5 connections per user, and upgrades with `coder/websocket`. Cookie-only upgrades are rejected.
+
+In **standalone desktop mode (`cmd/metis-desktop`, Wails v3)**, zero TCP port is opened: all HTML and `/api/v1/*` HTTP requests dispatch directly in-process via Wails `AssetOptions.Handler` (`ServeHTTP`), and `internal/realtime.Hub` emits the identical JSON frames (`inv`, `lease`, `presence`, `acl.changed`) directly over Wails' native in-process event bus (`app.Event.Emit`), consumed by the client's transport adapter when running inside the Wails webview.
 3. Server sends `hello` with `conn_id`, `epoch` (random per process), current `seq`, and `heartbeat_ms=30000`.
 4. Client sends `sub` within 5 s with topics: `page:<pageID>`, `inbox:<userID>`, `tree:<workspaceID>`, `presence:<workspaceID>`. Each topic is authorized against ACL; unauthorized topics are omitted and reported in `subscribed.denied`.
 5. Server replies `subscribed` with current page versions and the sequence at subscription. Missing the first `sub` closes with `4408`.

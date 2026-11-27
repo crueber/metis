@@ -1,0 +1,30 @@
+NOTICE
+
+Metis
+Copyright (c) 2026 Christopher Rueber
+
+This product includes software and typefaces developed by third parties:
+
+1. modernc.org/sqlite (v1.63.0)
+   License: BSD-3-Clause
+   URL: https://gitlab.com/cznic/sqlite
+
+2. github.com/coder/websocket (v1.8.15)
+   License: ISC
+   URL: https://github.com/coder/websocket
+
+3. golang.org/x/crypto (v0.59.0)
+   License: BSD-3-Clause
+   URL: https://cs.opensource.google/go/x/crypto
+
+4. github.com/google/uuid (v1.6.0)
+   License: BSD-3-Clause
+   URL: https://github.com/google/uuid
+
+5. github.com/wailsapp/wails/v3 (v3.1.0, desktop target only)
+   License: MIT
+   URL: https://github.com/wailsapp/wails
+
+6. Self-hosted fonts (Inter, Newsreader, JetBrains Mono)
+   License: SIL Open Font License 1.1 (OFL-1.1)
+   URLs: https://rsms.me/inter/ , https://github.com/productiontype/Newsreader , https://www.jetbrains.com/lp/mono/

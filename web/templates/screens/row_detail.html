@@ -1,0 +1,82 @@
+{{define "title"}}{{.Page.Title}} — {{.RowCode}} — Metis{{end}}
+{{define "content"}}
+<div class="page-split" data-island="editor" data-page-id="{{.Page.ID}}" data-page-version="{{.Page.Version}}" data-can-edit="{{if .CanEdit}}true{{else}}false{{end}}">
+  <div class="page-canvas-wrap">
+    <article class="page-canvas" data-page-id="{{.Page.ID}}" data-page-version="{{.Page.Version}}">
+      {{if .Notice}}<div class="form-notice" role="status">{{.Notice}}</div>{{end}}
+      {{if .Error}}<div class="form-error" role="alert">{{.Error}}</div>{{end}}
+
+      <div class="page-header">
+        <div class="page-title-row">
+          <span class="page-icon" aria-hidden="true">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+          </span>
+          {{if .CanEdit}}
+          <h1 class="page-h1" id="page-title-h1" contenteditable="plaintext-only" spellcheck="false" data-page-id="{{.Page.ID}}" data-initial-title="{{.Page.Title}}" aria-label="Row title">{{.Page.Title}}</h1>
+          {{else}}
+          <h1 class="page-h1" id="page-title-h1">{{.Page.Title}}</h1>
+          {{end}}
+        </div>
+
+        <div class="page-meta">
+          <span class="task-id">{{.RowCode}}</span>
+          {{if .CollectionName}}
+          <span aria-hidden="true">·</span>
+          <a class="text-link" href="{{.CollectionHref}}">{{.CollectionName}}</a>
+          {{end}}
+          <span class="meta-pill" id="page-version-pill" aria-live="polite">v{{.Page.Version}} · {{if .Page.SyncState}}{{.Page.SyncState}}{{else}}synced{{end}}</span>
+        </div>
+      </div>
+
+      <section class="row-props-card" data-island="row-properties" data-row-page-id="{{.Page.ID}}" aria-label="Row properties">
+        <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/p/{{.Page.ID}}/values">
+          <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+          <div class="row-props-grid">
+            {{range .Properties}}
+            <div class="row-prop-label">{{.Name}}</div>
+            <div class="row-prop-val" data-prop-id="{{.PropertyID}}" data-prop-version="{{.Version}}" data-prop-type="{{.Type}}">
+              {{if not $.CanEdit}}
+                <span>{{if .DisplayText}}{{.DisplayText}}{{else if eq .Type "checkbox"}}{{if .Checked}}Yes{{else}}No{{end}}{{else}}—{{end}}</span>
+              {{else if eq .Type "checkbox"}}
+                <input class="todo-checkbox" type="checkbox" name="prop_{{.PropertyID}}"{{if .Checked}} checked{{end}} aria-label="{{.Name}}">
+              {{else if or (eq .Type "status") (eq .Type "select")}}
+                {{$prop := .}}
+                <select class="select-compact" name="prop_{{.PropertyID}}" aria-label="{{.Name}}">
+                  <option value="">—</option>
+                  {{range .Options}}
+                  <option value="{{.Label}}"{{if eq .Label $prop.DisplayText}} selected{{end}}>{{.Label}}</option>
+                  {{end}}
+                </select>
+              {{else if eq .Type "date"}}
+                <input class="input-compact" type="date" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}">
+              {{else if eq .Type "number"}}
+                <input class="input-compact" type="number" step="any" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}">
+              {{else}}
+                <input class="input-compact" type="text" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}">
+              {{end}}
+            </div>
+            {{end}}
+          </div>
+          {{if .CanEdit}}
+          <div class="settings-actions">
+            <button class="btn btn-primary btn-xs" type="submit">Save properties</button>
+          </div>
+          {{end}}
+        </form>
+      </section>
+
+      <div class="block-stack" id="page-blocks" data-page-id="{{.Page.ID}}" data-page-version="{{.Page.Version}}">
+        {{range .BlockTree}}
+          {{template "block_node" .}}
+        {{else}}
+          <p class="doc-empty-hint" id="page-empty-hint">Add notes or details for this row.</p>
+        {{end}}
+      </div>
+    </article>
+  </div>
+
+  <aside class="right-drawer{{if not .Drawer}} hidden{{end}}" id="right-drawer" aria-label="Page inspector">
+    {{if .Drawer}}{{template "drawer" .Drawer}}{{end}}
+  </aside>
+</div>
+{{end}}

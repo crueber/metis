@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="{{if .Shell.ResolvedTheme}}{{.Shell.ResolvedTheme}}{{else}}light{{end}}" data-density="{{if .Shell.Density}}{{.Shell.Density}}{{else}}compact{{end}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  {{if .Shell.CSRFToken}}<meta name="csrf-token" content="{{.Shell.CSRFToken}}">{{end}}
+  <title>{{block "title" .}}{{if .Shell.Title}}{{.Shell.Title}} — Metis{{else}}Metis{{end}}{{end}}</title>
+  <link rel="stylesheet" href="{{asset "app.css"}}">
+  <script type="module" defer src="{{asset "islands/chrome.js"}}"></script>
+  <script type="module" defer src="{{asset "islands/quickfind.js"}}"></script>
+  {{if .Shell.IncludeEditorScript}}<script type="module" defer src="{{asset "islands/editor.js"}}"></script>{{end}}
+  {{if .Shell.IncludeDBViewScript}}<script type="module" defer src="{{asset "islands/dbview.js"}}"></script>{{end}}
+  {{if .Shell.IncludeCommentsScript}}<script type="module" defer src="{{asset "islands/comments.js"}}"></script>{{end}}
+  {{if .Shell.IncludeInboxScript}}<script type="module" defer src="{{asset "islands/inbox.js"}}"></script>{{end}}
+</head>
+<body>
+  <div class="app-shell">
+    <div class="sidebar-scrim" id="sidebar-scrim" aria-hidden="true"></div>
+    {{template "sidebar" .Shell}}
+    <div class="main-column">
+      {{template "topbar" .Shell}}
+      <main class="workspace-body" id="main-content">
+        {{block "content" .}}{{end}}
+      </main>
+    </div>
+  </div>
+  {{template "quickfind" .Shell}}
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script type="application/json" id="page-bootstrap">{{.Shell.Bootstrap}}</script>
+</body>
+</html>

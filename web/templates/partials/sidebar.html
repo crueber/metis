@@ -1,0 +1,179 @@
+{{define "nav_page_branch"}}
+{{- $p := .Page -}}
+{{- $ws := .WorkspaceSlug -}}
+<a class="nav-item{{if $p.IsActive}} active{{end}}" href="/w/{{$ws}}/p/{{$p.ID}}" data-page-id="{{$p.ID}}">
+  <span class="nav-item-left">
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+    <span class="nav-label">{{$p.Title}}</span>
+  </span>
+</a>
+{{- if $p.Children}}
+<div class="nav-nested">
+  {{- range $p.Children}}
+    {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $ws)}}
+  {{- end}}
+</div>
+{{- end}}
+{{end}}
+
+{{define "sidebar"}}
+<aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+  <div class="sidebar-brand">
+    <a class="brand-lockup" href="/w/{{.Workspace.Slug}}/home">
+      <span class="brand-mark" aria-hidden="true">M</span>
+      <span>Metis</span>
+    </a>
+    <form method="POST" action="/api/v1/pages" class="inline-form" id="new-page-form">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="workspace_id" value="{{.Workspace.ID}}">
+      <button class="btn btn-ghost btn-xs icon-btn" id="btn-new-page" type="submit" title="New page" aria-label="Create new page">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+      </button>
+    </form>
+  </div>
+
+  <div class="sidebar-quickfind">
+    <button class="quickfind-trigger" id="open-quickfind" type="button" data-ws-slug="{{.Workspace.Slug}}">
+      <span class="quickfind-trigger-left">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+        <span>Quick Find</span>
+      </span>
+      <span class="kbd">⌘K</span>
+    </button>
+  </div>
+
+  <nav class="sidebar-scroll" aria-label="Pages and spaces">
+    <div class="nav-group">
+      <div class="nav-list">
+        <a class="nav-item{{if eq .Screen "inbox"}} active{{end}}" href="/w/{{.Workspace.Slug}}/inbox">
+          <span class="nav-item-left">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 9.5V4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5m-11 0V12A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V9.5m-11 0h3l1 1.75h3l1-1.75h3"/></svg>
+            <span class="nav-label">Inbox</span>
+          </span>
+          <span class="badge-count{{if le .InboxUnreadCount 0}} hidden{{end}}" id="sidebar-inbox-badge">{{.InboxUnreadCount}}</span>
+        </a>
+
+        <a class="nav-item{{if eq .Screen "home"}} active{{end}}" href="/w/{{.Workspace.Slug}}/home">
+          <span class="nav-item-left">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.25 8 2.5l5.5 4.75V13a.75.75 0 0 1-.75.75h-3.25V10h-3v3.75H3.25A.75.75 0 0 1 2.5 13V7.25Z"/></svg>
+            <span class="nav-label">Home</span>
+          </span>
+        </a>
+      </div>
+    </div>
+
+    <div class="nav-group{{if .SidebarCollapsed.Favorites}} collapsed{{end}}" data-collapsible="favorites">
+      <button class="nav-section-header" type="button" aria-expanded="{{if .SidebarCollapsed.Favorites}}false{{else}}true{{end}}">
+        <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
+        <span>Favorites</span>
+      </button>
+      <div class="nav-list">
+        {{range .Favorites}}
+          <a class="nav-item{{if .IsActive}} active{{end}}" href="/w/{{$.Workspace.Slug}}/p/{{.ID}}" data-page-id="{{.ID}}">
+            <span class="nav-item-left">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+              <span class="nav-label">{{.Title}}</span>
+            </span>
+          </a>
+        {{else}}
+          <div class="nav-empty">No favorites yet</div>
+        {{end}}
+      </div>
+    </div>
+
+    <div class="nav-group{{if .SidebarCollapsed.Teamspaces}} collapsed{{end}}" data-collapsible="teamspaces">
+      <button class="nav-section-header" type="button" aria-expanded="{{if .SidebarCollapsed.Teamspaces}}false{{else}}true{{end}}">
+        <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
+        <span>Teamspaces</span>
+      </button>
+      <div class="nav-list">
+        {{range .Teamspaces}}
+          <button class="nav-item{{if .IsCollapsed}} is-collapsed{{end}}" data-tree-toggle="tree-ts-{{.ID}}" type="button" aria-expanded="{{if .IsCollapsed}}false{{else}}true{{end}}">
+            <span class="nav-item-left">
+              <span class="nav-caret" aria-hidden="true"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
+              <span class="team-dot {{teamDotClass .Color}}" aria-hidden="true"></span>
+              <span class="nav-label">{{.Name}}</span>
+            </span>
+          </button>
+          <div class="nav-nested{{if .IsCollapsed}} collapsed{{end}}" id="tree-ts-{{.ID}}">
+            {{range .Pages}}
+              {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}
+            {{else}}
+              <div class="nav-empty">No pages</div>
+            {{end}}
+          </div>
+        {{else}}
+          <div class="nav-empty">No teamspaces</div>
+        {{end}}
+      </div>
+    </div>
+
+    <div class="nav-group{{if .SidebarCollapsed.Private}} collapsed{{end}}" data-collapsible="private">
+      <button class="nav-section-header" type="button" aria-expanded="{{if .SidebarCollapsed.Private}}false{{else}}true{{end}}">
+        <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
+        <span>Private</span>
+      </button>
+      <div class="nav-list">
+        <button class="nav-item" data-tree-toggle="tree-private" type="button" aria-expanded="true">
+          <span class="nav-item-left">
+            <span class="nav-caret" aria-hidden="true"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z"/></svg>
+            <span class="nav-label">My Docs</span>
+          </span>
+        </button>
+        <div class="nav-nested" id="tree-private">
+          {{range .PrivatePages}}
+            {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}
+          {{else}}
+            <div class="nav-empty">No private docs</div>
+          {{end}}
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <div class="sidebar-footer">
+    <div class="ws-switcher-wrap">
+      <button class="workspace-switcher" id="ws-switcher" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="ws-menu" title="Switch workspace">
+        <span class="ws-info">
+          <span class="ws-avatar" aria-hidden="true">{{if .Workspace.Initials}}{{.Workspace.Initials}}{{else}}M{{end}}</span>
+          <span class="ws-text">
+            <span class="ws-name">{{.Workspace.Name}}</span>
+            <span class="ws-plan">{{if .Workspace.Plan}}{{.Workspace.Plan}}{{else}}Workspace{{end}}</span>
+          </span>
+        </span>
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg>
+      </button>
+
+      <div class="ws-menu" id="ws-menu" role="menu" hidden>
+        {{range .Workspaces}}
+          <button class="ws-menu-item{{if .IsActive}} active{{end}}" role="menuitem" type="button" data-switch-ws-id="{{.ID}}" data-switch-ws-slug="{{.Slug}}">
+            <span>{{.Name}}</span>
+            {{if .IsActive}}<span aria-hidden="true">✓</span>{{end}}
+          </button>
+        {{end}}
+        <div class="ws-menu-sep" role="separator"></div>
+        <a class="ws-menu-item" role="menuitem" href="/w/{{.Workspace.Slug}}/settings/account">Settings</a>
+        {{if not .User.IsStandalone}}
+        <form method="POST" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <button class="ws-menu-item" role="menuitem" type="submit">Sign out</button>
+        </form>
+        {{end}}
+      </div>
+    </div>
+
+    <div class="preview-controls">
+      <button class="micro-toggle" id="toggle-theme" type="button" aria-pressed="{{if eq .ResolvedTheme "dark"}}true{{else}}false{{end}}" title="Toggle Light / Warm Dark theme">
+        <span id="theme-label">{{if eq .ResolvedTheme "dark"}}Dark{{else}}Light{{end}}</span>
+      </button>
+      {{if .TightDensityFlag}}
+      <button class="micro-toggle" id="toggle-density" type="button" aria-pressed="{{if eq .Density "tight"}}true{{else}}false{{end}}" title="Toggle Compact / Tight density">
+        <span id="density-label">{{if eq .Density "tight"}}Tight{{else}}Compact{{end}}</span>
+      </button>
+      {{end}}
+      <a class="micro-toggle" href="/w/{{.Workspace.Slug}}/settings/account">Settings</a>
+    </div>
+  </div>
+</aside>
+{{end}}

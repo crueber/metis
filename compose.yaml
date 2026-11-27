@@ -1,0 +1,64 @@
+services:
+  metis:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: git.packden.us/crueber/metis:latest
+    container_name: metis
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      METIS_MODE: server
+      METIS_DATA_DIR: /data
+      METIS_DB_URL: /data/metis.db
+      METIS_ADDR: 0.0.0.0:8080
+      METIS_ADMIN_ADDR: 127.0.0.1:9090
+      METIS_BASE_URL: ${METIS_BASE_URL:-http://localhost:8080}
+      METIS_DEV: ${METIS_DEV:-0}
+      METIS_MAILER: ${METIS_MAILER:-console}
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - metis-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: metis-caddy
+    restart: unless-stopped
+    profiles: ["tls"]
+    environment:
+      METIS_DOMAIN: ${METIS_DOMAIN:-localhost}
+      METIS_UPSTREAM: metis:8080
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      metis:
+        condition: service_healthy
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: metis-mailpit
+    restart: unless-stopped
+    profiles: ["dev-mail"]
+    ports:
+      - "127.0.0.1:8025:8025"
+      - "127.0.0.1:1025:1025"
+
+volumes:
+  metis-data:
+  caddy-data:
+  caddy-config:

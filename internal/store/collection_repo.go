@@ -1,0 +1,1210 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/ids"
+)
+
+var ErrInvalidPropertyType = errors.New("invalid property type")
+
+var validPropertyTypes = map[string]bool{
+	"title":    true,
+	"text":     true,
+	"number":   true,
+	"select":   true,
+	"status":   true,
+	"date":     true,
+	"person":   true,
+	"checkbox": true,
+}
+
+type Collection struct {
+	ID            string
+	WorkspaceID   string
+	PageID        string
+	Name          string
+	SchemaVersion int
+	RowIDPrefix   string
+	RowSeq        int
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	DeletedAt     *time.Time
+}
+
+type Property struct {
+	ID           string
+	WorkspaceID  string
+	CollectionID string
+	Name         string
+	Type         string
+	Config       string
+	Position     string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	DeletedAt    *time.Time
+}
+
+type View struct {
+	ID                 string
+	WorkspaceID        string
+	CollectionID       string
+	Name               string
+	Slug               string
+	Kind               string // table, board, list
+	Position           string
+	CreatedBy          string
+	Filters            string
+	Sorts              string
+	GroupByPropertyID  *string
+	VisiblePropertyIDs string
+	CoverPropertyID    *string
+	RowHeight          string
+	ConfigVersion      int
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	DeletedAt          *time.Time
+}
+
+type CollectionRow struct {
+	Page    Page
+	RowCode string
+	Values  map[string]RowCellValue // keyed by property_id
+}
+
+type RowCellValue struct {
+	PropertyID string
+	Value      string
+	SortText   *string
+	SortNum    *float64
+	SortTS     *string
+	Version    int64
+	UpdatedAt  time.Time
+}
+
+type RowValuePatch struct {
+	PropertyID      string
+	Value           string
+	ExpectedVersion *int64
+}
+
+type AssignedTask struct {
+	RowPageID    string
+	RowCode      string
+	Title        string
+	Slug         string
+	CollectionID string
+	Status       string
+	Priority     string
+	DueDate      string
+	UpdatedAt    time.Time
+}
+
+type CreateCollectionInput struct {
+	WorkspaceID  string
+	TeamspaceID  *string
+	ParentPageID *string
+	Name         string
+	RowIDPrefix  string
+	CreatedBy    string
+}
+
+// CreateCollection atomically creates a host page (kind='collection'), collection row,
+// default properties (Title, Status, Priority, Owner, Due), and default Table/Board/List views.
+func (s *Store) CreateCollection(ctx context.Context, in CreateCollectionInput) (Collection, Page, error) {
+	if in.WorkspaceID == "" || in.CreatedBy == "" {
+		return Collection{}, Page{}, errors.New("workspace_id and created_by are required")
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		name = "Untitled Database"
+	}
+	prefix := strings.ToUpper(strings.TrimSpace(in.RowIDPrefix))
+	if len(prefix) < 2 || len(prefix) > 6 {
+		prefix = "MET"
+	}
+
+	var coll Collection
+	var hostPage Page
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		now := time.Now().UTC()
+		nowStr := formatTime(now)
+
+		depth := 0
+		teamspaceID := in.TeamspaceID
+		if in.ParentPageID != nil && *in.ParentPageID != "" {
+			parent, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, in.WorkspaceID, *in.ParentPageID))
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			depth = parent.Depth + 1
+			if depth > MaxPageDepth {
+				return ErrMaxDepth
+			}
+			if teamspaceID == nil {
+				teamspaceID = parent.TeamspaceID
+			}
+		}
+
+		baseSlug := normalizeSlug(name, "database")
+		slug, err := uniquePageSlugTx(ctx, tx, in.WorkspaceID, baseSlug, "")
+		if err != nil {
+			return err
+		}
+		orderKey, err := nextSiblingPageOrderKeyTx(ctx, tx, in.WorkspaceID, in.ParentPageID, nil, "")
+		if err != nil {
+			return err
+		}
+
+		hostPage = Page{
+			ID:           ids.New(),
+			WorkspaceID:  in.WorkspaceID,
+			TeamspaceID:  teamspaceID,
+			ParentPageID: in.ParentPageID,
+			Kind:         "collection",
+			Title:        name,
+			Slug:         slug,
+			Depth:        depth,
+			OrderKey:     orderKey,
+			Version:      1,
+			ACLEpoch:     1,
+			CreatedBy:    in.CreatedBy,
+			UpdatedBy:    in.CreatedBy,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+
+		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
+				id, workspace_id, teamspace_id, parent_page_id, kind, title, slug, depth,
+				restricted, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at
+			) VALUES (?, ?, ?, ?, 'collection', ?, ?, ?, 0, ?, 1, 1, ?, ?, ?, ?);`,
+			hostPage.ID, hostPage.WorkspaceID, nullStringPtr(hostPage.TeamspaceID), nullStringPtr(hostPage.ParentPageID),
+			hostPage.Title, hostPage.Slug, hostPage.Depth, hostPage.OrderKey,
+			hostPage.CreatedBy, hostPage.UpdatedBy, nowStr, nowStr); err != nil {
+			return err
+		}
+
+		coll = Collection{
+			ID:            ids.New(),
+			WorkspaceID:   in.WorkspaceID,
+			PageID:        hostPage.ID,
+			Name:          name,
+			SchemaVersion: 1,
+			RowIDPrefix:   prefix,
+			RowSeq:        0,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO collection (id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at)
+			VALUES (?, ?, ?, ?, 1, ?, 0, ?, ?);`,
+			coll.ID, coll.WorkspaceID, coll.PageID, coll.Name, coll.RowIDPrefix, nowStr, nowStr); err != nil {
+			return err
+		}
+
+		defaultProps := []struct {
+			name   string
+			typ    string
+			config string
+			pos    string
+		}{
+			{"Title", "title", `{}`, "0001"},
+			{"Status", "status", `{"options":[{"id":"todo","label":"To Do","color":"slate"},{"id":"doing","label":"In Progress","color":"amber"},{"id":"done","label":"Done","color":"sage"}]}`, "0002"},
+			{"Priority", "select", `{"options":[{"id":"low","label":"Low","color":"slate"},{"id":"medium","label":"Medium","color":"amber"},{"id":"high","label":"High","color":"accent"}]}`, "0003"},
+			{"Owner", "person", `{}`, "0004"},
+			{"Due", "date", `{}`, "0005"},
+		}
+		var statusPropID string
+		propIDs := make([]string, 0, len(defaultProps))
+		for _, dp := range defaultProps {
+			pid := ids.New()
+			propIDs = append(propIDs, pid)
+			if dp.typ == "status" {
+				statusPropID = pid
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO property (id, workspace_id, collection_id, name, type, config, position, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+				pid, in.WorkspaceID, coll.ID, dp.name, dp.typ, dp.config, dp.pos, nowStr, nowStr); err != nil {
+				return err
+			}
+		}
+
+		visBytes, _ := json.Marshal(propIDs)
+		visJSON := string(visBytes)
+		defaultViews := []struct {
+			name    string
+			slug    string
+			kind    string
+			pos     string
+			groupBy *string
+		}{
+			{"Table", "table", "table", "0001", nil},
+			{"Board", "board", "board", "0002", &statusPropID},
+			{"List", "list", "list", "0003", nil},
+		}
+		for _, dv := range defaultViews {
+			vid := ids.New()
+			if _, err := tx.ExecContext(ctx, `INSERT INTO view (id, workspace_id, collection_id, name, slug, kind, position, created_by, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+				vid, in.WorkspaceID, coll.ID, dv.name, dv.slug, dv.kind, dv.pos, in.CreatedBy, nowStr, nowStr); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, row_height, version, updated_at)
+				VALUES (?, ?, '[]', '[]', ?, ?, 'compact', 1, ?);`,
+				vid, in.WorkspaceID, nullStringPtr(dv.groupBy), visJSON, nowStr); err != nil {
+				return err
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
+			hostPage.ID, in.WorkspaceID, hostPage.Title); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, updated_at = ? WHERE id = ?;`, nowStr, in.WorkspaceID)
+		return err
+	})
+	return coll, hostPage, err
+}
+
+func (s *Store) GetCollectionByID(ctx context.Context, workspaceID, collectionID string) (Collection, error) {
+	query := `SELECT id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at, deleted_at
+		FROM collection WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`
+	c, err := scanCollection(s.reader.QueryRowContext(ctx, query, workspaceID, collectionID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Collection{}, ErrNotFound
+	}
+	return c, err
+}
+
+func (s *Store) GetCollectionByPageID(ctx context.Context, workspaceID, pageID string) (Collection, error) {
+	query := `SELECT id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at, deleted_at
+		FROM collection WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL;`
+	c, err := scanCollection(s.reader.QueryRowContext(ctx, query, workspaceID, pageID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Collection{}, ErrNotFound
+	}
+	return c, err
+}
+
+func (s *Store) GetCollectionBySlug(ctx context.Context, workspaceID, slug string) (Collection, Page, error) {
+	p, err := scanPage(s.reader.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND slug = ? AND kind = 'collection' AND deleted_at IS NULL;`, workspaceID, slug))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Collection{}, Page{}, ErrNotFound
+	}
+	if err != nil {
+		return Collection{}, Page{}, err
+	}
+	c, err := s.GetCollectionByPageID(ctx, workspaceID, p.ID)
+	if err != nil {
+		return Collection{}, Page{}, err
+	}
+	return c, p, nil
+}
+
+// Properties
+
+func (s *Store) ListProperties(ctx context.Context, workspaceID, collectionID string) ([]Property, error) {
+	query := `SELECT id, workspace_id, collection_id, name, type, config, position, created_at, updated_at, deleted_at
+		FROM property WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL ORDER BY position ASC, id ASC;`
+	rows, err := s.reader.QueryContext(ctx, query, workspaceID, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var props []Property
+	for rows.Next() {
+		pr, err := scanProperty(rows)
+		if err != nil {
+			return nil, err
+		}
+		props = append(props, pr)
+	}
+	return props, rows.Err()
+}
+
+func (s *Store) CreateProperty(ctx context.Context, workspaceID, collectionID, name, propType, configJSON string) (Property, error) {
+	if !validPropertyTypes[propType] {
+		return Property{}, fmt.Errorf("%w: %q", ErrInvalidPropertyType, propType)
+	}
+	if strings.TrimSpace(name) == "" {
+		return Property{}, errors.New("property name is required")
+	}
+	if strings.TrimSpace(configJSON) == "" {
+		configJSON = "{}"
+	}
+
+	var prop Property
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		now := time.Now().UTC()
+		nowStr := formatTime(now)
+
+		var maxPos string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), '') FROM property WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL;`, workspaceID, collectionID).Scan(&maxPos); err != nil {
+			return err
+		}
+		pos := keyBetween(maxPos, "")
+
+		prop = Property{
+			ID:           ids.New(),
+			WorkspaceID:  workspaceID,
+			CollectionID: collectionID,
+			Name:         strings.TrimSpace(name),
+			Type:         propType,
+			Config:       configJSON,
+			Position:     pos,
+			CreatedAt:    now,
+			UpdatedAt:    now,
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO property (id, workspace_id, collection_id, name, type, config, position, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+			prop.ID, prop.WorkspaceID, prop.CollectionID, prop.Name, prop.Type, prop.Config, prop.Position, nowStr, nowStr); err != nil {
+			if isUniqueViolation(err) {
+				return fmt.Errorf("%w: duplicate property name or title column", ErrConflict)
+			}
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, collectionID)
+		return err
+	})
+	return prop, err
+}
+
+func (s *Store) UpdateProperty(ctx context.Context, workspaceID, propertyID, name, configJSON, position string) (Property, error) {
+	var updated Property
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		cur, err := scanProperty(tx.QueryRowContext(ctx, `SELECT id, workspace_id, collection_id, name, type, config, position, created_at, updated_at, deleted_at
+			FROM property WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, propertyID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(name) != "" {
+			cur.Name = strings.TrimSpace(name)
+		}
+		if strings.TrimSpace(configJSON) != "" {
+			cur.Config = configJSON
+		}
+		if strings.TrimSpace(position) != "" {
+			cur.Position = position
+		}
+		cur.UpdatedAt = time.Now().UTC()
+		nowStr := formatTime(cur.UpdatedAt)
+
+		if _, err := tx.ExecContext(ctx, `UPDATE property SET name = ?, config = ?, position = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+			cur.Name, cur.Config, cur.Position, nowStr, workspaceID, propertyID); err != nil {
+			if isUniqueViolation(err) {
+				return fmt.Errorf("%w: property name already exists", ErrConflict)
+			}
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, cur.CollectionID); err != nil {
+			return err
+		}
+		updated = cur
+		return nil
+	})
+	return updated, err
+}
+
+func (s *Store) DeletePropertySoft(ctx context.Context, workspaceID, propertyID string, now time.Time) error {
+	nowStr := formatTime(now)
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		cur, err := scanProperty(tx.QueryRowContext(ctx, `SELECT id, workspace_id, collection_id, name, type, config, position, created_at, updated_at, deleted_at
+			FROM property WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, propertyID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if cur.Type == "title" {
+			return fmt.Errorf("%w: cannot delete title property", ErrConflict)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE property SET deleted_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, nowStr, workspaceID, propertyID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, cur.CollectionID)
+		return err
+	})
+}
+
+// Views
+
+const selectViewJoinConfig = `
+	SELECT v.id, v.workspace_id, v.collection_id, v.name, v.slug, v.kind, v.position, v.created_by,
+		COALESCE(vc.filters, '[]'), COALESCE(vc.sorts, '[]'), vc.group_by_property_id,
+		COALESCE(vc.visible_property_ids, '[]'), vc.cover_property_id, COALESCE(vc.row_height, 'compact'),
+		COALESCE(vc.version, 1), v.created_at, v.updated_at, v.deleted_at
+	FROM view v
+	LEFT JOIN view_config vc ON vc.view_id = v.id`
+
+func (s *Store) ListViews(ctx context.Context, workspaceID, collectionID string) ([]View, error) {
+	query := selectViewJoinConfig + ` WHERE v.workspace_id = ? AND v.collection_id = ? AND v.deleted_at IS NULL ORDER BY v.position ASC, v.id ASC;`
+	rows, err := s.reader.QueryContext(ctx, query, workspaceID, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var views []View
+	for rows.Next() {
+		v, err := scanView(rows)
+		if err != nil {
+			return nil, err
+		}
+		views = append(views, v)
+	}
+	return views, rows.Err()
+}
+
+func (s *Store) GetViewByID(ctx context.Context, workspaceID, viewID string) (View, error) {
+	v, err := scanView(s.reader.QueryRowContext(ctx, selectViewJoinConfig+` WHERE v.workspace_id = ? AND v.id = ? AND v.deleted_at IS NULL;`, workspaceID, viewID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return View{}, ErrNotFound
+	}
+	return v, err
+}
+
+func (s *Store) GetViewBySlug(ctx context.Context, workspaceID, collectionID, slug string) (View, error) {
+	v, err := scanView(s.reader.QueryRowContext(ctx, selectViewJoinConfig+` WHERE v.workspace_id = ? AND v.collection_id = ? AND v.slug = ? AND v.deleted_at IS NULL;`, workspaceID, collectionID, slug))
+	if errors.Is(err, sql.ErrNoRows) {
+		return View{}, ErrNotFound
+	}
+	return v, err
+}
+
+func (s *Store) CreateView(ctx context.Context, workspaceID, collectionID, name, kind, createdBy string) (View, error) {
+	if strings.TrimSpace(name) == "" {
+		return View{}, errors.New("view name is required")
+	}
+	switch kind {
+	case "table", "board", "list":
+	default:
+		return View{}, fmt.Errorf("invalid view kind %q", kind)
+	}
+
+	var v View
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		now := time.Now().UTC()
+		nowStr := formatTime(now)
+		baseSlug := normalizeSlug(name, kind)
+		slug := baseSlug
+		for i := 2; i < 1000; i++ {
+			var exists int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM view WHERE collection_id = ? AND slug = ? AND deleted_at IS NULL;`, collectionID, slug).Scan(&exists)
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			slug = fmt.Sprintf("%s-%d", truncateSlugBase(baseSlug, 50), i)
+		}
+
+		var maxPos string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(position), '') FROM view WHERE collection_id = ? AND deleted_at IS NULL;`, collectionID).Scan(&maxPos); err != nil {
+			return err
+		}
+		pos := keyBetween(maxPos, "")
+
+		v = View{
+			ID:                 ids.New(),
+			WorkspaceID:        workspaceID,
+			CollectionID:       collectionID,
+			Name:               strings.TrimSpace(name),
+			Slug:               slug,
+			Kind:               kind,
+			Position:           pos,
+			CreatedBy:          createdBy,
+			Filters:            "[]",
+			Sorts:              "[]",
+			VisiblePropertyIDs: "[]",
+			RowHeight:          "compact",
+			ConfigVersion:      1,
+			CreatedAt:          now,
+			UpdatedAt:          now,
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO view (id, workspace_id, collection_id, name, slug, kind, position, created_by, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+			v.ID, v.WorkspaceID, v.CollectionID, v.Name, v.Slug, v.Kind, v.Position, v.CreatedBy, nowStr, nowStr); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, visible_property_ids, row_height, version, updated_at)
+			VALUES (?, ?, '[]', '[]', '[]', 'compact', 1, ?);`, v.ID, workspaceID, nowStr)
+		return err
+	})
+	return v, err
+}
+
+type UpdateViewConfigInput struct {
+	Filters            *string
+	Sorts              *string
+	GroupByPropertyID  *string
+	ClearGroupBy       bool
+	VisiblePropertyIDs *string
+	CoverPropertyID    *string
+	RowHeight          *string
+	Name               *string
+}
+
+func (s *Store) UpdateViewConfig(ctx context.Context, workspaceID, viewID string, in UpdateViewConfigInput, now time.Time) (View, error) {
+	var updated View
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		cur, err := scanView(tx.QueryRowContext(ctx, selectViewJoinConfig+` WHERE v.workspace_id = ? AND v.id = ? AND v.deleted_at IS NULL;`, workspaceID, viewID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
+			cur.Name = strings.TrimSpace(*in.Name)
+		}
+		if in.Filters != nil {
+			cur.Filters = *in.Filters
+		}
+		if in.Sorts != nil {
+			cur.Sorts = *in.Sorts
+		}
+		if in.ClearGroupBy {
+			cur.GroupByPropertyID = nil
+		} else if in.GroupByPropertyID != nil {
+			v := *in.GroupByPropertyID
+			cur.GroupByPropertyID = &v
+		}
+		if in.VisiblePropertyIDs != nil {
+			cur.VisiblePropertyIDs = *in.VisiblePropertyIDs
+		}
+		if in.CoverPropertyID != nil {
+			v := *in.CoverPropertyID
+			cur.CoverPropertyID = &v
+		}
+		if in.RowHeight != nil && *in.RowHeight != "" {
+			cur.RowHeight = *in.RowHeight
+		}
+		cur.ConfigVersion++
+		cur.UpdatedAt = now.UTC()
+		nowStr := formatTime(cur.UpdatedAt)
+
+		if _, err := tx.ExecContext(ctx, `UPDATE view SET name = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, cur.Name, nowStr, workspaceID, viewID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE view_config
+			SET filters = ?, sorts = ?, group_by_property_id = ?, visible_property_ids = ?, cover_property_id = ?, row_height = ?, version = ?, updated_at = ?
+			WHERE view_id = ? AND workspace_id = ?;`,
+			cur.Filters, cur.Sorts, nullStringPtr(cur.GroupByPropertyID), cur.VisiblePropertyIDs, nullStringPtr(cur.CoverPropertyID), cur.RowHeight, cur.ConfigVersion, nowStr, viewID, workspaceID)
+		updated = cur
+		return err
+	})
+	return updated, err
+}
+
+// Rows & Values
+
+// CreateCollectionRow atomically increments collection.row_seq, inserts a page (kind='row'),
+// and writes initial row_values with typed sort projections.
+func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collectionID, title, actorID string, initialValues map[string]string, now time.Time) (CollectionRow, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = "Untitled"
+	}
+
+	var out CollectionRow
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		nowStr := formatTime(now)
+		var rowSeq int
+		var prefix, hostPageID string
+		var teamspaceID sql.NullString
+
+		err := tx.QueryRowContext(ctx, `
+			UPDATE collection
+			SET row_seq = row_seq + 1, updated_at = ?
+			WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL
+			RETURNING row_seq, row_id_prefix, page_id;`,
+			nowStr, workspaceID, collectionID).Scan(&rowSeq, &prefix, &hostPageID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		_ = tx.QueryRowContext(ctx, `SELECT teamspace_id FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, hostPageID).Scan(&teamspaceID)
+		var tsPtr *string
+		if teamspaceID.Valid {
+			v := teamspaceID.String
+			tsPtr = &v
+		}
+
+		var maxOrder string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(order_key), '') FROM page WHERE collection_id = ? AND kind = 'row' AND deleted_at IS NULL;`, collectionID).Scan(&maxOrder); err != nil {
+			return err
+		}
+		orderKey := keyBetween(maxOrder, "")
+
+		slugBase := strings.ToLower(fmt.Sprintf("%s-%03d", prefix, rowSeq))
+		slug, err := uniquePageSlugTx(ctx, tx, workspaceID, slugBase, "")
+		if err != nil {
+			return err
+		}
+
+		rowPage := Page{
+			ID:           ids.New(),
+			WorkspaceID:  workspaceID,
+			TeamspaceID:  tsPtr,
+			CollectionID: &collectionID,
+			Kind:         "row",
+			Title:        title,
+			Slug:         slug,
+			Depth:        0,
+			RowNumber:    &rowSeq,
+			OrderKey:     orderKey,
+			Version:      1,
+			ACLEpoch:     1,
+			CreatedBy:    actorID,
+			UpdatedBy:    actorID,
+			CreatedAt:    now.UTC(),
+			UpdatedAt:    now.UTC(),
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
+				id, workspace_id, teamspace_id, collection_id, kind, title, slug, depth,
+				restricted, row_number, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at
+			) VALUES (?, ?, ?, ?, 'row', ?, ?, 0, 0, ?, ?, 1, 1, ?, ?, ?, ?);`,
+			rowPage.ID, rowPage.WorkspaceID, nullStringPtr(rowPage.TeamspaceID), collectionID,
+			rowPage.Title, rowPage.Slug, rowSeq, rowPage.OrderKey,
+			rowPage.CreatedBy, rowPage.UpdatedBy, nowStr, nowStr); err != nil {
+			return err
+		}
+
+		if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
+			rowPage.ID, workspaceID, rowPage.Title); err != nil {
+			return err
+		}
+
+		// Load properties to validate & compute sort projections
+		propRows, err := tx.QueryContext(ctx, `SELECT id, type FROM property WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL;`, workspaceID, collectionID)
+		if err != nil {
+			return err
+		}
+		propTypes := make(map[string]string)
+		var titlePropID string
+		for propRows.Next() {
+			var pid, ptype string
+			if err := propRows.Scan(&pid, &ptype); err != nil {
+				_ = propRows.Close()
+				return err
+			}
+			propTypes[pid] = ptype
+			if ptype == "title" {
+				titlePropID = pid
+			}
+		}
+		if err := propRows.Close(); err != nil {
+			return err
+		}
+
+		valuesMap := make(map[string]RowCellValue)
+		if titlePropID != "" {
+			if _, has := initialValues[titlePropID]; !has {
+				if initialValues == nil {
+					initialValues = make(map[string]string)
+				}
+				encoded, _ := json.Marshal(title)
+				initialValues[titlePropID] = string(encoded)
+			}
+		}
+
+		for pid, rawVal := range initialValues {
+			ptype, ok := propTypes[pid]
+			if !ok {
+				continue
+			}
+			if rawVal == "" {
+				rawVal = "null"
+			}
+			st, sn, sts := computeSortProjections(ptype, rawVal)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?);`,
+				workspaceID, rowPage.ID, pid, rawVal, st, sn, sts, nowStr); err != nil {
+				return err
+			}
+			valuesMap[pid] = RowCellValue{
+				PropertyID: pid,
+				Value:      rawVal,
+				SortText:   toNullStringPtr(st),
+				SortNum:    toNullFloatPtr(sn),
+				SortTS:     toNullStringPtr(sts),
+				Version:    1,
+				UpdatedAt:  now.UTC(),
+			}
+		}
+
+		out = CollectionRow{
+			Page:    rowPage,
+			RowCode: fmt.Sprintf("%s-%03d", prefix, rowSeq),
+			Values:  valuesMap,
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) ListCollectionRows(ctx context.Context, workspaceID, collectionID, afterOrderKey, afterID string, limit int) ([]CollectionRow, bool, string, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+
+	var prefix string
+	if err := s.reader.QueryRowContext(ctx, `SELECT row_id_prefix FROM collection WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, collectionID).Scan(&prefix); errors.Is(err, sql.ErrNoRows) {
+		return nil, false, "", ErrNotFound
+	} else if err != nil {
+		return nil, false, "", err
+	}
+
+	var rows *sql.Rows
+	var err error
+	if afterOrderKey != "" {
+		rows, err = s.reader.QueryContext(ctx, selectPageColumns+`
+			WHERE collection_id = ? AND kind = 'row' AND deleted_at IS NULL
+			AND (order_key > ? OR (order_key = ? AND id > ?))
+			ORDER BY order_key ASC, id ASC LIMIT ?;`,
+			collectionID, afterOrderKey, afterOrderKey, afterID, limit+1)
+	} else {
+		rows, err = s.reader.QueryContext(ctx, selectPageColumns+`
+			WHERE collection_id = ? AND kind = 'row' AND deleted_at IS NULL
+			ORDER BY order_key ASC, id ASC LIMIT ?;`,
+			collectionID, limit+1)
+	}
+	if err != nil {
+		return nil, false, "", err
+	}
+	defer rows.Close()
+
+	var pages []Page
+	for rows.Next() {
+		p, err := scanPage(rows)
+		if err != nil {
+			return nil, false, "", err
+		}
+		pages = append(pages, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, "", err
+	}
+
+	hasMore := len(pages) > limit
+	if hasMore {
+		pages = pages[:limit]
+	}
+
+	if len(pages) == 0 {
+		return nil, false, "", nil
+	}
+
+	rowIDs := make([]string, len(pages))
+	rowByID := make(map[string]*CollectionRow, len(pages))
+	result := make([]CollectionRow, len(pages))
+	for i, p := range pages {
+		rowNum := 0
+		if p.RowNumber != nil {
+			rowNum = *p.RowNumber
+		}
+		result[i] = CollectionRow{
+			Page:    p,
+			RowCode: fmt.Sprintf("%s-%03d", prefix, rowNum),
+			Values:  make(map[string]RowCellValue),
+		}
+		rowIDs[i] = p.ID
+		rowByID[p.ID] = &result[i]
+	}
+
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(rowIDs)), ",")
+	args := make([]any, 0, len(rowIDs)+1)
+	args = append(args, workspaceID)
+	for _, id := range rowIDs {
+		args = append(args, id)
+	}
+
+	vRows, err := s.reader.QueryContext(ctx, `
+		SELECT row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at
+		FROM row_values
+		WHERE workspace_id = ? AND row_page_id IN (`+placeholders+`);`, args...)
+	if err != nil {
+		return nil, false, "", err
+	}
+	defer vRows.Close()
+
+	for vRows.Next() {
+		var rowPageID, updatedStr string
+		var cv RowCellValue
+		var st, sts sql.NullString
+		var sn sql.NullFloat64
+		if err := vRows.Scan(&rowPageID, &cv.PropertyID, &cv.Value, &st, &sn, &sts, &cv.Version, &updatedStr); err != nil {
+			return nil, false, "", err
+		}
+		if st.Valid {
+			v := st.String
+			cv.SortText = &v
+		}
+		if sn.Valid {
+			v := sn.Float64
+			cv.SortNum = &v
+		}
+		if sts.Valid {
+			v := sts.String
+			cv.SortTS = &v
+		}
+		if t, err := parseTime(updatedStr); err == nil {
+			cv.UpdatedAt = t
+		}
+		if target, ok := rowByID[rowPageID]; ok {
+			target.Values[cv.PropertyID] = cv
+		}
+	}
+	if err := vRows.Err(); err != nil {
+		return nil, false, "", err
+	}
+
+	var nextCursor string
+	if hasMore {
+		last := pages[len(pages)-1]
+		nextCursor = ids.EncodeCursor(last.OrderKey, last.ID)
+	}
+	return result, hasMore, nextCursor, nil
+}
+
+// SetRowValues updates cell values for a row page with per-property optimistic version checks.
+func (s *Store) SetRowValues(ctx context.Context, workspaceID, rowPageID, actorID string, patches []RowValuePatch, now time.Time) (int64, map[string]RowCellValue, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var newPageVersion int64
+	updatedCells := make(map[string]RowCellValue, len(patches))
+
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		rowPage, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND kind = 'row' AND deleted_at IS NULL;`, workspaceID, rowPageID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if rowPage.CollectionID == nil {
+			return ErrNotFound
+		}
+
+		nowStr := formatTime(now)
+		newTitle := rowPage.Title
+		titleChanged := false
+
+		for _, patch := range patches {
+			var ptype string
+			err := tx.QueryRowContext(ctx, `SELECT type FROM property WHERE workspace_id = ? AND collection_id = ? AND id = ? AND deleted_at IS NULL;`,
+				workspaceID, *rowPage.CollectionID, patch.PropertyID).Scan(&ptype)
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: property %s not found", ErrNotFound, patch.PropertyID)
+			}
+			if err != nil {
+				return err
+			}
+
+			var curVersion int64
+			err = tx.QueryRowContext(ctx, `SELECT version FROM row_values WHERE row_page_id = ? AND property_id = ?;`, rowPageID, patch.PropertyID).Scan(&curVersion)
+			exists := true
+			if errors.Is(err, sql.ErrNoRows) {
+				exists = false
+				curVersion = 0
+			} else if err != nil {
+				return err
+			}
+
+			if patch.ExpectedVersion != nil && curVersion != *patch.ExpectedVersion {
+				return fmt.Errorf("%w: property %s version expected %d, got %d", ErrConflict, patch.PropertyID, *patch.ExpectedVersion, curVersion)
+			}
+
+			rawVal := patch.Value
+			if strings.TrimSpace(rawVal) == "" {
+				rawVal = "null"
+			}
+			st, sn, sts := computeSortProjections(ptype, rawVal)
+			nextVer := curVersion + 1
+
+			if exists {
+				if _, err := tx.ExecContext(ctx, `UPDATE row_values SET value = ?, sort_text = ?, sort_num = ?, sort_ts = ?, version = ?, updated_at = ?
+					WHERE row_page_id = ? AND property_id = ?;`,
+					rawVal, st, sn, sts, nextVer, nowStr, rowPageID, patch.PropertyID); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+					workspaceID, rowPageID, patch.PropertyID, rawVal, st, sn, sts, nextVer, nowStr); err != nil {
+					return err
+				}
+			}
+
+			if ptype == "title" {
+				var sTitle string
+				if err := json.Unmarshal([]byte(rawVal), &sTitle); err == nil && strings.TrimSpace(sTitle) != "" {
+					newTitle = strings.TrimSpace(sTitle)
+					titleChanged = true
+				}
+			}
+
+			updatedCells[patch.PropertyID] = RowCellValue{
+				PropertyID: patch.PropertyID,
+				Value:      rawVal,
+				SortText:   toNullStringPtr(st),
+				SortNum:    toNullFloatPtr(sn),
+				SortTS:     toNullStringPtr(sts),
+				Version:    nextVer,
+				UpdatedAt:  now.UTC(),
+			}
+		}
+
+		newPageVersion = int64(rowPage.Version) + 1
+		if titleChanged {
+			if _, err := tx.ExecContext(ctx, `UPDATE page SET title = ?, version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+				newTitle, newPageVersion, actorID, nowStr, workspaceID, rowPageID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, newTitle, rowPageID, workspaceID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE page SET version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+				newPageVersion, actorID, nowStr, workspaceID, rowPageID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return newPageVersion, updatedCells, err
+}
+
+// ListUserAssignedTasks returns live collection rows assigned to userID via a 'person' property for Home "My Tasks".
+func (s *Store) ListUserAssignedTasks(ctx context.Context, workspaceID, userID string, limit int) ([]AssignedTask, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	query := `
+		SELECT p.id, c.row_id_prefix, COALESCE(p.row_number, 0), p.title, p.slug, c.id, p.updated_at,
+			COALESCE((
+				SELECT rv_s.sort_text FROM row_values rv_s
+				JOIN property pr_s ON pr_s.id = rv_s.property_id
+				WHERE rv_s.row_page_id = p.id AND pr_s.type = 'status' AND pr_s.deleted_at IS NULL
+				LIMIT 1
+			), '') AS status_val,
+			COALESCE((
+				SELECT rv_p.sort_text FROM row_values rv_p
+				JOIN property pr_p ON pr_p.id = rv_p.property_id
+				WHERE rv_p.row_page_id = p.id AND pr_p.type = 'select' AND lower(pr_p.name) = 'priority' AND pr_p.deleted_at IS NULL
+				LIMIT 1
+			), '') AS priority_val,
+			COALESCE((
+				SELECT rv_d.sort_ts FROM row_values rv_d
+				JOIN property pr_d ON pr_d.id = rv_d.property_id
+				WHERE rv_d.row_page_id = p.id AND pr_d.type = 'date' AND pr_d.deleted_at IS NULL
+				LIMIT 1
+			), '') AS due_val
+		FROM row_values rv
+		JOIN property pr ON pr.id = rv.property_id
+		JOIN page p ON p.id = rv.row_page_id
+		JOIN collection c ON c.id = p.collection_id
+		WHERE rv.workspace_id = ? AND pr.type = 'person' AND pr.deleted_at IS NULL
+			AND rv.sort_text = ? AND p.kind = 'row' AND p.deleted_at IS NULL AND p.archived_at IS NULL
+			AND c.deleted_at IS NULL
+		ORDER BY p.updated_at DESC
+		LIMIT ?;`
+
+	rows, err := s.reader.QueryContext(ctx, query, workspaceID, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var tasks []AssignedTask
+	for rows.Next() {
+		var t AssignedTask
+		var prefix string
+		var rowNum int
+		var updatedStr string
+		if err := rows.Scan(&t.RowPageID, &prefix, &rowNum, &t.Title, &t.Slug, &t.CollectionID, &updatedStr, &t.Status, &t.Priority, &t.DueDate); err != nil {
+			return nil, err
+		}
+		t.RowCode = fmt.Sprintf("%s-%03d", prefix, rowNum)
+		if parsed, err := parseTime(updatedStr); err == nil {
+			t.UpdatedAt = parsed
+		}
+		tasks = append(tasks, t)
+	}
+	return tasks, rows.Err()
+}
+
+func computeSortProjections(propType, rawJSON string) (sortText any, sortNum any, sortTS any) {
+	var parsed any
+	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil || parsed == nil {
+		return nil, nil, nil
+	}
+
+	switch propType {
+	case "title", "text":
+		if s, ok := parsed.(string); ok && s != "" {
+			return strings.ToLower(s), nil, nil
+		}
+	case "select", "status":
+		switch v := parsed.(type) {
+		case string:
+			if v != "" {
+				return v, nil, nil
+			}
+		case map[string]any:
+			if id, ok := v["id"].(string); ok && id != "" {
+				return id, nil, nil
+			}
+			if label, ok := v["label"].(string); ok && label != "" {
+				return label, nil, nil
+			}
+		}
+	case "person":
+		switch v := parsed.(type) {
+		case string:
+			if v != "" {
+				return v, nil, nil
+			}
+		case map[string]any:
+			if uid, ok := v["user_id"].(string); ok && uid != "" {
+				return uid, nil, nil
+			}
+			if id, ok := v["id"].(string); ok && id != "" {
+				return id, nil, nil
+			}
+		}
+	case "number":
+		switch v := parsed.(type) {
+		case float64:
+			return nil, v, nil
+		case string:
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				return nil, f, nil
+			}
+		}
+	case "checkbox":
+		if b, ok := parsed.(bool); ok {
+			if b {
+				return "1", 1.0, nil
+			}
+			return "0", 0.0, nil
+		}
+	case "date":
+		if s, ok := parsed.(string); ok && s != "" {
+			return nil, nil, s
+		}
+	}
+	return nil, nil, nil
+}
+
+func toNullStringPtr(v any) *string {
+	if s, ok := v.(string); ok {
+		return &s
+	}
+	return nil
+}
+
+func toNullFloatPtr(v any) *float64 {
+	if f, ok := v.(float64); ok {
+		return &f
+	}
+	return nil
+}
+
+func scanCollection(row rowScanner) (Collection, error) {
+	var c Collection
+	var createdStr, updatedStr string
+	var deleted sql.NullString
+	if err := row.Scan(&c.ID, &c.WorkspaceID, &c.PageID, &c.Name, &c.SchemaVersion, &c.RowIDPrefix, &c.RowSeq, &createdStr, &updatedStr, &deleted); err != nil {
+		return Collection{}, err
+	}
+	if t, err := parseTime(createdStr); err == nil {
+		c.CreatedAt = t
+	}
+	if t, err := parseTime(updatedStr); err == nil {
+		c.UpdatedAt = t
+	}
+	if deleted.Valid {
+		if t, err := parseTime(deleted.String); err == nil {
+			c.DeletedAt = &t
+		}
+	}
+	return c, nil
+}
+
+func scanProperty(row rowScanner) (Property, error) {
+	var p Property
+	var createdStr, updatedStr string
+	var deleted sql.NullString
+	if err := row.Scan(&p.ID, &p.WorkspaceID, &p.CollectionID, &p.Name, &p.Type, &p.Config, &p.Position, &createdStr, &updatedStr, &deleted); err != nil {
+		return Property{}, err
+	}
+	if t, err := parseTime(createdStr); err == nil {
+		p.CreatedAt = t
+	}
+	if t, err := parseTime(updatedStr); err == nil {
+		p.UpdatedAt = t
+	}
+	if deleted.Valid {
+		if t, err := parseTime(deleted.String); err == nil {
+			p.DeletedAt = &t
+		}
+	}
+	return p, nil
+}
+
+func scanView(row rowScanner) (View, error) {
+	var v View
+	var groupBy, cover sql.NullString
+	var createdStr, updatedStr string
+	var deleted sql.NullString
+	if err := row.Scan(
+		&v.ID, &v.WorkspaceID, &v.CollectionID, &v.Name, &v.Slug, &v.Kind, &v.Position, &v.CreatedBy,
+		&v.Filters, &v.Sorts, &groupBy, &v.VisiblePropertyIDs, &cover, &v.RowHeight,
+		&v.ConfigVersion, &createdStr, &updatedStr, &deleted,
+	); err != nil {
+		return View{}, err
+	}
+	if groupBy.Valid {
+		val := groupBy.String
+		v.GroupByPropertyID = &val
+	}
+	if cover.Valid {
+		val := cover.String
+		v.CoverPropertyID = &val
+	}
+	if t, err := parseTime(createdStr); err == nil {
+		v.CreatedAt = t
+	}
+	if t, err := parseTime(updatedStr); err == nil {
+		v.UpdatedAt = t
+	}
+	if deleted.Valid {
+		if t, err := parseTime(deleted.String); err == nil {
+			v.DeletedAt = &t
+		}
+	}
+	return v, nil
+}

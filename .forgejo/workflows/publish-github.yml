@@ -1,0 +1,40 @@
+name: publish-github
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Ref to mirror to GitHub"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: docker
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Run full release gate
+        run: make check
+
+      - name: Push public mirror to GitHub
+        env:
+          GITHUB_MIRROR_TOKEN: ${{ secrets.GITHUB_MIRROR_TOKEN }}
+        run: |
+          if [ -z "$GITHUB_MIRROR_TOKEN" ]; then
+            echo "ERROR: secrets.GITHUB_MIRROR_TOKEN is not configured" >&2
+            exit 1
+          fi
+          git push "https://x-access-token:${GITHUB_MIRROR_TOKEN}@github.com/crueber/metis.git" "HEAD:refs/heads/${{ inputs.ref || 'main' }}" --tags

@@ -1,0 +1,46 @@
+{{define "block_node"}}
+<div class="block{{if .Lease}} is-leased{{end}}{{if .Children}} has-children{{end}}" data-block-id="{{.ID}}" data-block-type="{{.Type}}" data-block-version="{{.Version}}" data-depth="{{.Depth}}" data-order-key="{{.OrderKey}}" id="b-{{.ID}}"{{if .CanEdit}} draggable="true"{{end}}>
+  {{if .CanEdit}}
+  <button class="block-handle" type="button" aria-label="Block menu" data-block-menu-trigger="{{.ID}}">
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5.5 4h.01M10.5 4h.01M5.5 8h.01M10.5 8h.01M5.5 12h.01M10.5 12h.01"/></svg>
+  </button>
+  {{end}}
+  <div class="block-body">
+    <div class="block-content">
+      {{- if eq .TemplateName "blocks/paragraph.html" -}}
+        {{template "blocks/paragraph.html" .}}
+      {{- else if eq .TemplateName "blocks/heading.html" -}}
+        {{template "blocks/heading.html" .}}
+      {{- else if eq .TemplateName "blocks/todo.html" -}}
+        {{template "blocks/todo.html" .}}
+      {{- else if eq .TemplateName "blocks/callout.html" -}}
+        {{template "blocks/callout.html" .}}
+      {{- else if eq .TemplateName "blocks/code.html" -}}
+        {{template "blocks/code.html" .}}
+      {{- else if eq .TemplateName "blocks/divider.html" -}}
+        {{template "blocks/divider.html" .}}
+      {{- else if eq .TemplateName "blocks/image.html" -}}
+        {{template "blocks/image.html" .}}
+      {{- else if eq .TemplateName "blocks/file.html" -}}
+        {{template "blocks/file.html" .}}
+      {{- else if eq .TemplateName "blocks/database.html" -}}
+        {{template "blocks/database.html" .}}
+      {{- else if eq .TemplateName "blocks/table.html" -}}
+        {{template "blocks/table.html" .}}
+      {{- else -}}
+        {{template "blocks/unknown.html" .}}
+      {{- end -}}
+      {{- if .Lease}}
+      <span class="lease-pill" data-lease-holder="{{.Lease.HolderID}}" aria-live="assertive"><span class="lease-dot" aria-hidden="true"></span>{{.Lease.HolderName}} is editing</span>
+      {{- end}}
+    </div>
+    {{- if .Children}}
+    <div class="block-children">
+      {{- range .Children}}
+        {{template "block_node" .}}
+      {{- end}}
+    </div>
+    {{- end}}
+  </div>
+</div>
+{{end}}

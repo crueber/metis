@@ -1,0 +1,11 @@
+{{define "title"}}{{.Status}} {{.Title}} — Metis{{end}}
+{{define "content"}}
+<div class="error-shell">
+  <div class="error-card">
+    <div class="error-code">{{.Status}}</div>
+    <h1 class="error-title">{{.Title}}</h1>
+    <p class="error-message">{{.Message}}</p>
+    <a href="/login" class="btn btn-primary btn-error-return">Return Home</a>
+  </div>
+</div>
+{{end}}

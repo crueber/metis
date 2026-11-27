@@ -186,7 +186,7 @@ Requirement IDs are stable; never renumber, supersede with a new ID. Priority: *
 | NFR-013 | Responsive | Full editing ≥1024px; 768–1023px collapsible sidebar; <768px read-only page view (web, not a mobile app) |
 | NFR-014 | Internationalization | UTF-8 end to end; all strings externalized; English at launch; layout tolerates 30% string expansion; RTL-safe CSS logical properties |
 | NFR-015 | Observability | Structured JSON logs with request ID; RED metrics; p50/p95/p99 histograms; error-rate alert at 1% over 5 min |
-| NFR-016 | Deployment footprint | One Go binary with embedded assets + one SQLite file + one blob directory; runs on 2 vCPU/4GB; no external services required except an SMTP relay for verification, reset and invites (console mailer in development) |
+| NFR-016 | Deployment footprint | One shared Go codebase (`internal/*` + embedded `web/*`) producing: (a) `cmd/metis-desktop` (Wails v3 standalone desktop app running 100% in-process with **no listening port** and zero external services) and (b) `cmd/metis` (`CGO_ENABLED=0` static sharing server & CLI runnable anywhere via bare binary, `.deb`/`.rpm`, or Docker Compose on 2 vCPU/4GB; SMTP relay required only in production server mode, with console mailer / Mailpit in dev) |
 | NFR-017 | Scale | 1 workspace, 10k pages, 1M blocks, 250 members, 50 concurrent editors and 50 rps reads at launch per node within footprint |
 | NFR-018 | Data portability | Full workspace export (Markdown + JSON + original blobs) generated within 24h of request |
 | NFR-019 | Retention | Trashed content purged after 30 days; notifications after 90; audit events kept 400 days |

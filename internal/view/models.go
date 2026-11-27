@@ -1,0 +1,682 @@
+package view
+
+import (
+	"html/template"
+	"strings"
+)
+
+// WorkspaceSummary holds workspace metadata needed by the app shell and switcher.
+type WorkspaceSummary struct {
+	ID       string `json:"id"`
+	Slug     string `json:"slug"`
+	Name     string `json:"name"`
+	Plan     string `json:"plan"`
+	Initials string `json:"initials"`
+	Role     string `json:"role"`
+	IsActive bool   `json:"is_active"`
+}
+
+// UserSummary holds signed-in user identity and display fields for the shell.
+type UserSummary struct {
+	ID            string `json:"id"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"email_verified"`
+	DisplayName   string `json:"display_name"`
+	FirstName     string `json:"first_name"`
+	Initials      string `json:"initials"`
+	AvatarColor   string `json:"avatar_color"`
+	Timezone      string `json:"timezone"`
+	Role          string `json:"role"`
+	IsStandalone  bool   `json:"is_standalone"`
+}
+
+// Breadcrumb represents one segment of the topbar ancestry trail.
+type Breadcrumb struct {
+	Label     string `json:"label"`
+	Href      string `json:"href"`
+	IsCurrent bool   `json:"is_current"`
+}
+
+// NavPage represents a page entry in the sidebar navigation tree.
+type NavPage struct {
+	ID            string    `json:"id"`
+	Title         string    `json:"title"`
+	Slug          string    `json:"slug"`
+	Icon          string    `json:"icon"`
+	TeamspaceID   string    `json:"teamspace_id,omitempty"`
+	TeamspaceSlug string    `json:"teamspace_slug,omitempty"`
+	ParentPageID  string    `json:"parent_page_id,omitempty"`
+	IsFavorited   bool      `json:"is_favorited"`
+	IsActive      bool      `json:"is_active"`
+	Children      []NavPage `json:"children,omitempty"`
+}
+
+// NavTeamspace represents a collapsible teamspace group in the sidebar.
+type NavTeamspace struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Slug        string    `json:"slug"`
+	Color       string    `json:"color"`
+	Icon        string    `json:"icon"`
+	IsCollapsed bool      `json:"is_collapsed"`
+	IsActive    bool      `json:"is_active"`
+	Pages       []NavPage `json:"pages,omitempty"`
+}
+
+// SidebarCollapseState tracks collapsed state for sidebar top-level sections.
+type SidebarCollapseState struct {
+	Favorites  bool `json:"favorites"`
+	Teamspaces bool `json:"teamspaces"`
+	Private    bool `json:"private"`
+}
+
+// BootstrapData is serialized safely into <script type="application/json" id="page-bootstrap">.
+type BootstrapData struct {
+	WorkspaceID      string               `json:"workspace_id"`
+	WorkspaceSlug    string               `json:"workspace_slug"`
+	UserID           string               `json:"user_id"`
+	Screen           string               `json:"screen"`
+	PageID           string               `json:"page_id,omitempty"`
+	PageVersion      int                  `json:"page_version,omitempty"`
+	Theme            string               `json:"theme"`
+	Density          string               `json:"density"`
+	SidebarCollapsed SidebarCollapseState `json:"sidebar_collapsed"`
+	IsStandalone     bool                 `json:"is_standalone"`
+	CanEdit          bool                 `json:"can_edit,omitempty"`
+	BlockVersions    map[string]int64     `json:"block_versions,omitempty"`
+	Blocks           []BootstrapBlock     `json:"blocks,omitempty"`
+	Leases           []ActiveLease        `json:"leases,omitempty"`
+	HasMoreBlocks    bool                 `json:"has_more_blocks,omitempty"`
+	TotalBlocks      int                  `json:"total_blocks,omitempty"`
+}
+
+// ShellData provides the shared state required by layouts/app.html, sidebar, topbar, and Quick Find.
+type ShellData struct {
+	Title                 string
+	Screen                string
+	Theme                 string
+	ResolvedTheme         string
+	Density               string
+	TightDensityFlag      bool
+	IncludeEditorScript   bool
+	IncludeDBViewScript   bool
+	IncludeCommentsScript bool
+	IncludeInboxScript    bool
+	CSRFToken             string
+	Workspace             WorkspaceSummary
+	Workspaces            []WorkspaceSummary
+	User                  UserSummary
+	InboxUnreadCount      int
+	ActivePageID          string
+	Breadcrumbs           []Breadcrumb
+	Favorites             []NavPage
+	Teamspaces            []NavTeamspace
+	PrivatePages          []NavPage
+	SidebarCollapsed      SidebarCollapseState
+	ShowPageControls      bool
+	IsPageFavorited       bool
+	PageID                string
+	PageCommentCount      int
+	CanShare              bool
+	CanEdit               bool
+	IsOffline             bool
+	QuickFindTeamspace    string
+	QuickFindUser         string
+	RecentPages           []RecentPageItem
+	Bootstrap             BootstrapData
+}
+
+// RecentPageItem represents a card in the Home Recently Visited grid or Quick Find Recent list.
+type RecentPageItem struct {
+	ID            string
+	Title         string
+	Slug          string
+	Icon          string
+	ContainerName string
+	MetaLabel     string
+	Href          string
+}
+
+// HomeTaskItem represents a row in the Home My Tasks compact table.
+type HomeTaskItem struct {
+	ID          string
+	Code        string
+	Title       string
+	Status      string
+	StatusClass string
+	DueLabel    string
+	Href        string
+}
+
+// HomeChecklistItem represents an item in the Home My Tasks checklist card.
+type HomeChecklistItem struct {
+	ID   string
+	Text string
+	Done bool
+}
+
+// FavoriteRowItem represents a row in the Home Favorites list.
+type FavoriteRowItem struct {
+	ID    string
+	Title string
+	Kind  string // "page" | "teamspace"
+	Color string
+	Icon  string
+	Href  string
+}
+
+// HomeData is the ViewModel for screens/home.html.
+type HomeData struct {
+	Shell           ShellData
+	Greeting        string
+	DateLabel       string
+	RecentPages     []RecentPageItem
+	Tasks           []HomeTaskItem
+	Checklist       []HomeChecklistItem
+	TaskTrackerHref string
+	Favorites       []FavoriteRowItem
+	CalloutLead     string
+	CalloutBody     string
+	Error           string
+}
+
+// PageDetail describes the active page metadata rendered by screens/page.html.
+type PageDetail struct {
+	ID            string
+	Title         string
+	Slug          string
+	Icon          string
+	Kind          string // "doc" | "collection" | "row"
+	TeamspaceID   string
+	TeamspaceName string
+	Version       int
+	SyncState     string // "synced" | "offline"
+	UpdatedLabel  string
+	IsArchived    bool
+	IsFavorited   bool
+	CanEdit       bool
+	CanComment    bool
+	CanShare      bool
+	AccessDenied  bool
+}
+
+// PageBlockPreview represents a read-only or placeholder block in the D1 page shell.
+type PageBlockPreview struct {
+	ID   string
+	Type string
+	Text string
+}
+
+// SnippetPart represents a plain or highlighted segment of a search/backlink excerpt.
+type SnippetPart struct {
+	Text      string
+	Highlight bool
+}
+
+// ParseMarkedSnippet splits an FTS5 <mark>...</mark> snippet safely into plain/highlighted parts.
+func ParseMarkedSnippet(raw string) []SnippetPart {
+	if raw == "" {
+		return nil
+	}
+	var parts []SnippetPart
+	rest := raw
+	for rest != "" {
+		openIdx := strings.Index(rest, "<mark>")
+		if openIdx == -1 {
+			parts = append(parts, SnippetPart{Text: rest})
+			break
+		}
+		if openIdx > 0 {
+			parts = append(parts, SnippetPart{Text: rest[:openIdx]})
+		}
+		afterOpen := rest[openIdx+len("<mark>"):]
+		closeIdx := strings.Index(afterOpen, "</mark>")
+		if closeIdx == -1 {
+			parts = append(parts, SnippetPart{Text: afterOpen})
+			break
+		}
+		parts = append(parts, SnippetPart{Text: afterOpen[:closeIdx], Highlight: true})
+		rest = afterOpen[closeIdx+len("</mark>"):]
+	}
+	return parts
+}
+
+// PropertyOption represents a select/status option in a database schema.
+type PropertyOption struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Color string `json:"color"`
+}
+
+// DatabaseProperty describes a property column in an embedded database view.
+type DatabaseProperty struct {
+	ID      string           `json:"id"`
+	Name    string           `json:"name"`
+	Type    string           `json:"type"`
+	Options []PropertyOption `json:"options,omitempty"`
+}
+
+// DatabaseViewTab describes a saved view tab (Table/Board/List) on an embedded database.
+type DatabaseViewTab struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	Kind     string `json:"kind"`
+	IsActive bool   `json:"is_active"`
+	Href     string `json:"href"`
+}
+
+// DatabaseCell holds one property cell value inside a database row.
+type DatabaseCell struct {
+	PropertyID     string `json:"property_id"`
+	PropertyName   string `json:"property_name"`
+	PropertyType   string `json:"property_type"`
+	RawValue       string `json:"raw_value"`
+	DisplayText    string `json:"display_text"`
+	StatusClass    string `json:"status_class,omitempty"`
+	PriorityClass  string `json:"priority_class,omitempty"`
+	AvatarInitials string `json:"avatar_initials,omitempty"`
+	AvatarColor    string `json:"avatar_color,omitempty"`
+	Checked        bool   `json:"checked,omitempty"`
+	Version        int64  `json:"version"`
+}
+
+// DatabaseRow holds a single row projected for Table, Board, and List views.
+type DatabaseRow struct {
+	PageID        string         `json:"page_id"`
+	RowCode       string         `json:"row_code"`
+	Title         string         `json:"title"`
+	Href          string         `json:"href"`
+	Status        string         `json:"status"`
+	StatusClass   string         `json:"status_class"`
+	Priority      string         `json:"priority"`
+	PriorityClass string         `json:"priority_class"`
+	OwnerName     string         `json:"owner_name"`
+	OwnerInitials string         `json:"owner_initials"`
+	OwnerColor    string         `json:"owner_color"`
+	DueLabel      string         `json:"due_label"`
+	Cells         []DatabaseCell `json:"cells,omitempty"`
+	Version       int64          `json:"version"`
+}
+
+// BoardColumn holds a status group for the Board view.
+type BoardColumn struct {
+	Key         string
+	Label       string
+	StatusClass string
+	Count       int
+	Rows        []DatabaseRow
+}
+
+// DatabaseViewData holds the complete SSR/JS projection for an embedded or full-page database.
+type DatabaseViewData struct {
+	CollectionID string             `json:"collection_id"`
+	PageID       string             `json:"page_id"`
+	Title        string             `json:"title"`
+	ActiveViewID string             `json:"active_view_id"`
+	ActiveKind   string             `json:"active_kind"` // "table" | "board" | "list"
+	ActiveFilter string             `json:"active_filter"`
+	ActiveSort   string             `json:"active_sort"`
+	CanEdit      bool               `json:"can_edit"`
+	HasMore      bool               `json:"has_more"`
+	NextCursor   string             `json:"next_cursor,omitempty"`
+	Tabs         []DatabaseViewTab  `json:"tabs"`
+	Properties   []DatabaseProperty `json:"properties"`
+	Rows         []DatabaseRow      `json:"rows"`
+	BoardColumns []BoardColumn      `json:"-"`
+}
+
+// RowPropertyField holds a property editor field in S10 Row detail.
+type RowPropertyField struct {
+	PropertyID  string
+	Name        string
+	Type        string
+	Value       string
+	DisplayText string
+	Checked     bool
+	Version     int64
+	Options     []PropertyOption
+	Required    bool
+}
+
+// RowDetailData is the ViewModel for screens/row_detail.html (S10).
+type RowDetailData struct {
+	Shell          ShellData
+	Page           PageDetail
+	RowCode        string
+	CollectionID   string
+	CollectionName string
+	CollectionHref string
+	Properties     []RowPropertyField
+	BlockTree      []BlockView
+	Drawer         *DrawerData
+	CanEdit        bool
+	Notice         string
+	Error          string
+}
+
+// CommentItem holds a rendered comment inside a thread.
+type CommentItem struct {
+	ID             string
+	AuthorID       string
+	AuthorName     string
+	AuthorInitials string
+	AuthorColor    string
+	CreatedLabel   string
+	RichHTML       template.HTML
+	BodyText       string
+	IsDeleted      bool
+	IsEdited       bool
+	CanEdit        bool
+}
+
+// ThreadItem holds a flat discussion thread in the Comments drawer.
+type ThreadItem struct {
+	ID          string
+	BlockID     string
+	AnchorLabel string
+	Status      string // "open" | "resolved"
+	IsResolved  bool
+	IsOrphaned  bool
+	Comments    []CommentItem
+}
+
+// BacklinkItem holds a backlink card in the Backlinks drawer tab.
+type BacklinkItem struct {
+	SourcePageID string
+	SourceTitle  string
+	PathLabel    string
+	Href         string
+	SnippetParts []SnippetPart
+}
+
+// DrawerData holds the Comments and Backlinks drawer state (S3).
+type DrawerData struct {
+	PageID        string
+	WorkspaceSlug string
+	ActiveTab     string // "comments" | "backlinks"
+	OpenCount     int
+	BacklinkCount int
+	CanComment    bool
+	Threads       []ThreadItem
+	Backlinks     []BacklinkItem
+	NextCursor    string
+	HasMore       bool
+	Error         string
+}
+
+// SearchResultItem represents one hit on screens/search.html.
+type SearchResultItem struct {
+	PageID       string
+	BlockID      string
+	Title        string
+	PathLabel    string
+	Href         string
+	SnippetParts []SnippetPart
+	UpdatedLabel string
+}
+
+// SearchData is the ViewModel for screens/search.html (H11).
+type SearchData struct {
+	Shell     ShellData
+	Query     string
+	TitleOnly bool
+	Teamspace string
+	Author    string
+	Since     string
+	Results   []SearchResultItem
+	Recent    []SearchResultItem
+	TookMS    int64
+	Error     string
+}
+
+// PageData is the ViewModel for screens/page.html.
+type PageData struct {
+	Shell         ShellData
+	Page          PageDetail
+	Blocks        []PageBlockPreview
+	BlockTree     []BlockView
+	Database      *DatabaseViewData
+	Drawer        *DrawerData
+	ShareModal    *ShareModalData
+	Leases        []ActiveLease
+	HasMoreBlocks bool
+	TotalBlocks   int
+	Notice        string
+	Error         string
+}
+
+// ShareGrantRow represents a direct user grant row in the Share dialog.
+type ShareGrantRow struct {
+	GrantID     string
+	UserID      string
+	DisplayName string
+	Email       string
+	Initials    string
+	AvatarColor string
+	Role        string // "full" | "edit" | "comment" | "view"
+	IsSelf      bool
+}
+
+// ShareInheritedRow represents a read-only teamspace inherited access row in the Share dialog.
+type ShareInheritedRow struct {
+	TeamspaceID   string
+	TeamspaceName string
+	Initials      string
+	Role          string
+	SettingsHref  string
+}
+
+// ShareLinkItem represents a secret share link (/s/{token}) or publish entry.
+type ShareLinkItem struct {
+	ID        string
+	Kind      string // "page" | "publish"
+	Role      string
+	URL       string
+	ExpiresAt string
+	HasPass   bool
+}
+
+// ShareModalData holds state for partials/share_modal.html (S7).
+type ShareModalData struct {
+	PageID        string
+	PageTitle     string
+	WorkspaceID   string
+	WorkspaceSlug string
+	WorkspaceName string
+	CanonicalURL  string
+	CSRFToken     string
+	CanShare      bool
+	IsStandalone  bool
+	GeneralRole   string // "" (Only invited) | "view" | "comment" | "edit"
+	Restricted    bool
+	Published     bool
+	AllowIndex    bool
+	PublicURL     string
+	Inherited     []ShareInheritedRow
+	Grants        []ShareGrantRow
+	Links         []ShareLinkItem
+}
+
+// PublicPageData is the ViewModel for the chrome-free public/share-link renderer (ADR-006).
+type PublicPageData struct {
+	Title            string
+	Icon             string
+	Kind             string // "publish" | "share"
+	AllowIndex       bool
+	AllowComment     bool
+	PasswordRequired bool
+	ActionURL        string
+	CommentActionURL string
+	CSRFToken        string
+	Error            string
+	Notice           string
+	BlockTree        []BlockView
+	Comments         []CommentItem
+}
+
+// InboxItemView represents a single notification row in screens/inbox.html (S5).
+type InboxItemView struct {
+	ID              string `json:"id"`
+	Type            string `json:"type"` // "access_request" | "mention" | "reply" | "system"
+	Unread          bool   `json:"unread"`
+	IsMention       bool   `json:"is_mention"`
+	ActorName       string `json:"actor_name"`
+	ActorInitials   string `json:"actor_initials"`
+	ActorColor      string `json:"actor_color"`
+	TimeLabel       string `json:"time_label"`
+	Headline        string `json:"headline"`
+	Snippet         string `json:"snippet"`
+	PageID          string `json:"page_id"`
+	PageTitle       string `json:"page_title"`
+	PageHref        string `json:"page_href"`
+	Breadcrumb      string `json:"breadcrumb"`
+	BlockID         string `json:"block_id,omitempty"`
+	BlockPreview    string `json:"block_preview,omitempty"`
+	AccessRequestID string `json:"access_request_id,omitempty"`
+	DesiredRole     string `json:"desired_role,omitempty"`
+	RequestStatus   string `json:"request_status,omitempty"` // "pending" | "approved" | "declined"
+	IsSelected      bool   `json:"is_selected"`
+}
+
+// InboxData is the ViewModel for screens/inbox.html (S5).
+type InboxData struct {
+	Shell       ShellData
+	Filter      string // "all" | "unread" | "mentions"
+	UnreadCount int
+	Items       []InboxItemView
+	Selected    *InboxItemView
+	HasMore     bool
+	NextCursor  string
+	Notice      string
+	Error       string
+}
+
+// AccessDeniedData is the ViewModel for screens/access_denied.html (FR-088).
+type AccessDeniedData struct {
+	Shell            ShellData
+	PageID           string
+	PageTitle        string
+	CanRequest       bool
+	AlreadyRequested bool
+	DesiredRole      string
+	Notice           string
+	Error            string
+}
+
+// InviteAcceptData is the ViewModel for screens/invite_accept.html (H22).
+type InviteAcceptData struct {
+	Token         string
+	WorkspaceName string
+	WorkspaceSlug string
+	InviterName   string
+	InviteEmail   string
+	Role          string
+	CSRFToken     string
+	NeedsAuth     bool
+	NeedsVerify   bool
+	Expired       bool
+	Notice        string
+	Error         string
+}
+
+// TimezoneOption is a selectable timezone entry in Account/Workspace settings.
+type TimezoneOption struct {
+	Value string
+	Label string
+}
+
+// SessionItem describes an active session row in Account settings (FR-093).
+type SessionItem struct {
+	ID              string
+	DeviceLabel     string
+	MaskedIP        string
+	LastActiveLabel string
+	IsCurrent       bool
+}
+
+// MemberItem describes a workspace member row in Members settings (FR-092).
+type MemberItem struct {
+	MembershipID string
+	UserID       string
+	DisplayName  string
+	Email        string
+	Initials     string
+	AvatarColor  string
+	Role         string
+	JoinedLabel  string
+	IsSelf       bool
+	IsSoleOwner  bool
+}
+
+// InviteItem describes a pending workspace invite row.
+type InviteItem struct {
+	ID           string
+	Email        string
+	Role         string
+	ExpiresLabel string
+	Status       string
+}
+
+// TeamspaceItem describes a teamspace row in Teamspace settings.
+type TeamspaceItem struct {
+	ID            string
+	Name          string
+	Slug          string
+	Color         string
+	DefaultAccess string
+	MemberCount   int
+	PageCount     int
+	IsArchived    bool
+}
+
+// TeamspaceMemberItem describes a teamspace member row.
+type TeamspaceMemberItem struct {
+	MembershipID string
+	UserID       string
+	DisplayName  string
+	Email        string
+	Role         string
+}
+
+// TeamspaceDetail describes a single teamspace being edited under /settings/teamspaces/{id}.
+type TeamspaceDetail struct {
+	ID            string
+	Name          string
+	Slug          string
+	Color         string
+	DefaultAccess string
+	IsArchived    bool
+	Members       []TeamspaceMemberItem
+}
+
+// SettingsData is the ViewModel for settings_account, settings_members, settings_workspace, and settings_teamspaces.
+type SettingsData struct {
+	Shell                   ShellData
+	ActiveSection           string // "account" | "appearance" | "members" | "workspace" | "teamspaces"
+	CanManageWorkspace      bool
+	Forbidden               bool
+	Notice                  string
+	Error                   string
+	DisplayName             string
+	Email                   string
+	EmailVerified           bool
+	Timezone                string
+	Timezones               []TimezoneOption
+	Theme                   string
+	Density                 string
+	TightDensityFlag        bool
+	Sessions                []SessionItem
+	MFAEnabledFlag          bool
+	MFAEnrolled             bool
+	Members                 []MemberItem
+	Invites                 []InviteItem
+	WorkspaceName           string
+	WorkspaceSlug           string
+	WorkspaceTimezone       string
+	IsOwner                 bool
+	IsSoleOwner             bool
+	OwnerTransferCandidates []MemberItem
+	Teamspaces              []TeamspaceItem
+	SelectedTeamspace       *TeamspaceDetail
+}

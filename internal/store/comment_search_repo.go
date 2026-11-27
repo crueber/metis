@@ -1,0 +1,801 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+	"unicode"
+
+	"git.packden.us/crueber/metis/internal/ids"
+)
+
+type Thread struct {
+	ID          string
+	WorkspaceID string
+	PageID      string
+	BlockID     *string
+	Anchor      string
+	Status      string // open, resolved
+	ResolvedBy  *string
+	ResolvedAt  *time.Time
+	CreatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	DeletedAt   *time.Time
+	Comments    []Comment
+}
+
+type Comment struct {
+	ID          string
+	WorkspaceID string
+	ThreadID    string
+	PageID      string
+	AuthorID    string
+	AuthorName  string
+	AuthorColor string
+	Body        string
+	BodyText    string
+	ClientOpID  *string
+	CreatedAt   time.Time
+	EditedAt    *time.Time
+	DeletedAt   *time.Time
+}
+
+type ThreadPageResult struct {
+	Threads    []Thread
+	OpenCount  int
+	HasMore    bool
+	NextCursor string
+}
+
+type Backlink struct {
+	SourcePageID  string
+	SourceTitle   string
+	SourceSlug    string
+	TeamspaceID   *string
+	TeamspaceName string
+	BlockID       string
+	Snippet       string
+	UpdatedAt     time.Time
+}
+
+type SearchQuery struct {
+	WorkspaceID   string
+	Query         string
+	TitleOnly     bool
+	TeamspaceSlug string
+	AuthorID      string
+	Since         *time.Time
+	Limit         int
+}
+
+type SearchHit struct {
+	PageID        string
+	BlockID       string
+	Title         string
+	Slug          string
+	TeamspaceID   *string
+	TeamspaceSlug string
+	TeamspaceName string
+	CreatedBy     string
+	Snippet       string
+	MatchKind     string // "title" or "block"
+	Rank          float64
+	UpdatedAt     time.Time
+}
+
+type SearchResult struct {
+	Hits   []SearchHit
+	TookMS int64
+}
+
+// Threads & Comments
+
+func (s *Store) CreateThread(ctx context.Context, workspaceID, pageID string, blockID *string, anchorJSON, bodyJSON, bodyText, authorID string, clientOpID *string, now time.Time) (Thread, error) {
+	if strings.TrimSpace(bodyText) == "" {
+		return Thread{}, errors.New("comment body cannot be empty")
+	}
+	if strings.TrimSpace(anchorJSON) == "" {
+		anchorJSON = "{}"
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	var out Thread
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		nowStr := formatTime(now)
+		th := Thread{
+			ID:          ids.New(),
+			WorkspaceID: workspaceID,
+			PageID:      pageID,
+			BlockID:     blockID,
+			Anchor:      anchorJSON,
+			Status:      "open",
+			CreatedBy:   authorID,
+			CreatedAt:   now.UTC(),
+			UpdatedAt:   now.UTC(),
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO thread (id, workspace_id, page_id, block_id, anchor, status, created_by, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?);`,
+			th.ID, th.WorkspaceID, th.PageID, nullStringPtr(th.BlockID), th.Anchor, th.CreatedBy, nowStr, nowStr); err != nil {
+			return err
+		}
+
+		cm := Comment{
+			ID:          ids.New(),
+			WorkspaceID: workspaceID,
+			ThreadID:    th.ID,
+			PageID:      pageID,
+			AuthorID:    authorID,
+			Body:        bodyJSON,
+			BodyText:    bodyText,
+			ClientOpID:  clientOpID,
+			CreatedAt:   now.UTC(),
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO comment (id, workspace_id, thread_id, page_id, author_id, body, body_text, client_op_id, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+			cm.ID, cm.WorkspaceID, cm.ThreadID, cm.PageID, cm.AuthorID, cm.Body, cm.BodyText, nullStringPtr(cm.ClientOpID), nowStr); err != nil {
+			return err
+		}
+		_ = tx.QueryRowContext(ctx, `SELECT display_name, avatar_color FROM app_user WHERE id = ?;`, authorID).Scan(&cm.AuthorName, &cm.AuthorColor)
+
+		th.Comments = []Comment{cm}
+		out = th
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) ListThreadsByPage(ctx context.Context, workspaceID, pageID string, afterCreatedAt *time.Time, afterID string, limit int) (ThreadPageResult, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+
+	openCount, err := s.CountOpenThreadsByPage(ctx, workspaceID, pageID)
+	if err != nil {
+		return ThreadPageResult{}, err
+	}
+
+	var rows *sql.Rows
+	if afterCreatedAt != nil {
+		afterStr := formatTime(*afterCreatedAt)
+		rows, err = s.reader.QueryContext(ctx, `
+			SELECT id, workspace_id, page_id, block_id, anchor, status, resolved_by, resolved_at, created_by, created_at, updated_at, deleted_at
+			FROM thread
+			WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL
+			AND (created_at > ? OR (created_at = ? AND id > ?))
+			ORDER BY created_at ASC, id ASC
+			LIMIT ?;`, workspaceID, pageID, afterStr, afterStr, afterID, limit+1)
+	} else {
+		rows, err = s.reader.QueryContext(ctx, `
+			SELECT id, workspace_id, page_id, block_id, anchor, status, resolved_by, resolved_at, created_by, created_at, updated_at, deleted_at
+			FROM thread
+			WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL
+			ORDER BY created_at ASC, id ASC
+			LIMIT ?;`, workspaceID, pageID, limit+1)
+	}
+	if err != nil {
+		return ThreadPageResult{}, err
+	}
+	defer rows.Close()
+
+	var threads []Thread
+	for rows.Next() {
+		th, err := scanThread(rows)
+		if err != nil {
+			return ThreadPageResult{}, err
+		}
+		threads = append(threads, th)
+	}
+	if err := rows.Err(); err != nil {
+		return ThreadPageResult{}, err
+	}
+
+	hasMore := len(threads) > limit
+	if hasMore {
+		threads = threads[:limit]
+	}
+
+	if len(threads) == 0 {
+		return ThreadPageResult{OpenCount: openCount}, nil
+	}
+
+	threadIDs := make([]string, len(threads))
+	threadByID := make(map[string]*Thread, len(threads))
+	for i := range threads {
+		threadIDs[i] = threads[i].ID
+		threadByID[threads[i].ID] = &threads[i]
+	}
+
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(threadIDs)), ",")
+	args := make([]any, 0, len(threadIDs)+1)
+	args = append(args, workspaceID)
+	for _, id := range threadIDs {
+		args = append(args, id)
+	}
+
+	cRows, err := s.reader.QueryContext(ctx, `
+		SELECT c.id, c.workspace_id, c.thread_id, c.page_id, c.author_id, u.display_name, u.avatar_color,
+			c.body, c.body_text, c.client_op_id, c.created_at, c.edited_at, c.deleted_at
+		FROM comment c
+		JOIN app_user u ON u.id = c.author_id
+		WHERE c.workspace_id = ? AND c.thread_id IN (`+placeholders+`)
+		ORDER BY c.created_at ASC, c.id ASC;`, args...)
+	if err != nil {
+		return ThreadPageResult{}, err
+	}
+	defer cRows.Close()
+
+	for cRows.Next() {
+		cm, err := scanComment(cRows)
+		if err != nil {
+			return ThreadPageResult{}, err
+		}
+		if cm.DeletedAt != nil {
+			cm.Body = `[]`
+			cm.BodyText = "[deleted]"
+		}
+		if th, ok := threadByID[cm.ThreadID]; ok {
+			th.Comments = append(th.Comments, cm)
+		}
+	}
+	if err := cRows.Err(); err != nil {
+		return ThreadPageResult{}, err
+	}
+
+	var nextCursor string
+	if hasMore {
+		last := threads[len(threads)-1]
+		nextCursor = ids.EncodeCursor(formatTime(last.CreatedAt), last.ID)
+	}
+
+	return ThreadPageResult{
+		Threads:    threads,
+		OpenCount:  openCount,
+		HasMore:    hasMore,
+		NextCursor: nextCursor,
+	}, nil
+}
+
+func (s *Store) GetThread(ctx context.Context, workspaceID, threadID string) (Thread, error) {
+	th, err := scanThread(s.reader.QueryRowContext(ctx, `
+		SELECT id, workspace_id, page_id, block_id, anchor, status, resolved_by, resolved_at, created_by, created_at, updated_at, deleted_at
+		FROM thread WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, threadID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Thread{}, ErrNotFound
+	}
+	return th, err
+}
+
+func (s *Store) SetThreadStatus(ctx context.Context, workspaceID, threadID, status, actorID string, now time.Time) (Thread, error) {
+	if status != "open" && status != "resolved" {
+		return Thread{}, errors.New("invalid thread status")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	var updated Thread
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var resolvedBy, resolvedAt any
+		if status == "resolved" {
+			resolvedBy = actorID
+			resolvedAt = nowStr
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE thread SET status = ?, resolved_by = ?, resolved_at = ?, updated_at = ?
+			WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
+			status, resolvedBy, resolvedAt, nowStr, workspaceID, threadID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		updated, err = scanThread(tx.QueryRowContext(ctx, `
+			SELECT id, workspace_id, page_id, block_id, anchor, status, resolved_by, resolved_at, created_by, created_at, updated_at, deleted_at
+			FROM thread WHERE workspace_id = ? AND id = ?;`, workspaceID, threadID))
+		return err
+	})
+	return updated, err
+}
+
+// CreateComment inserts a comment into a thread, returning existing row (replayed=true) on duplicate (thread_id, client_op_id).
+func (s *Store) CreateComment(ctx context.Context, workspaceID, threadID, pageID, authorID, bodyJSON, bodyText string, clientOpID *string, now time.Time) (Comment, bool, error) {
+	if strings.TrimSpace(bodyText) == "" {
+		return Comment{}, false, errors.New("comment body cannot be empty")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	var out Comment
+	replayed := false
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		if clientOpID != nil && *clientOpID != "" {
+			existing, err := scanComment(tx.QueryRowContext(ctx, `
+				SELECT c.id, c.workspace_id, c.thread_id, c.page_id, c.author_id, u.display_name, u.avatar_color,
+					c.body, c.body_text, c.client_op_id, c.created_at, c.edited_at, c.deleted_at
+				FROM comment c
+				JOIN app_user u ON u.id = c.author_id
+				WHERE c.thread_id = ? AND c.client_op_id = ?;`, threadID, *clientOpID))
+			if err == nil {
+				out = existing
+				replayed = true
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM thread WHERE workspace_id = ? AND id = ? AND page_id = ? AND deleted_at IS NULL;`, workspaceID, threadID, pageID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+
+		nowStr := formatTime(now)
+		cm := Comment{
+			ID:          ids.New(),
+			WorkspaceID: workspaceID,
+			ThreadID:    threadID,
+			PageID:      pageID,
+			AuthorID:    authorID,
+			Body:        bodyJSON,
+			BodyText:    bodyText,
+			ClientOpID:  clientOpID,
+			CreatedAt:   now.UTC(),
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO comment (id, workspace_id, thread_id, page_id, author_id, body, body_text, client_op_id, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+			cm.ID, cm.WorkspaceID, cm.ThreadID, cm.PageID, cm.AuthorID, cm.Body, cm.BodyText, nullStringPtr(cm.ClientOpID), nowStr); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE thread SET updated_at = ? WHERE id = ?;`, nowStr, threadID); err != nil {
+			return err
+		}
+		_ = tx.QueryRowContext(ctx, `SELECT display_name, avatar_color FROM app_user WHERE id = ?;`, authorID).Scan(&cm.AuthorName, &cm.AuthorColor)
+		out = cm
+		return nil
+	})
+	return out, replayed, err
+}
+
+func (s *Store) GetComment(ctx context.Context, workspaceID, commentID string) (Comment, error) {
+	cm, err := scanComment(s.reader.QueryRowContext(ctx, `
+		SELECT c.id, c.workspace_id, c.thread_id, c.page_id, c.author_id, u.display_name, u.avatar_color,
+			c.body, c.body_text, c.client_op_id, c.created_at, c.edited_at, c.deleted_at
+		FROM comment c
+		JOIN app_user u ON u.id = c.author_id
+		WHERE c.workspace_id = ? AND c.id = ?;`, workspaceID, commentID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Comment{}, ErrNotFound
+	}
+	return cm, err
+}
+
+func (s *Store) EditComment(ctx context.Context, workspaceID, commentID, bodyJSON, bodyText string, now time.Time) (Comment, error) {
+	if strings.TrimSpace(bodyText) == "" {
+		return Comment{}, errors.New("comment body cannot be empty")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	var updated Comment
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE comment SET body = ?, body_text = ?, edited_at = ?
+			WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, bodyJSON, bodyText, nowStr, workspaceID, commentID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		updated, err = scanComment(tx.QueryRowContext(ctx, `
+			SELECT c.id, c.workspace_id, c.thread_id, c.page_id, c.author_id, u.display_name, u.avatar_color,
+				c.body, c.body_text, c.client_op_id, c.created_at, c.edited_at, c.deleted_at
+			FROM comment c
+			JOIN app_user u ON u.id = c.author_id
+			WHERE c.workspace_id = ? AND c.id = ?;`, workspaceID, commentID))
+		return err
+	})
+	return updated, err
+}
+
+func (s *Store) SoftDeleteComment(ctx context.Context, workspaceID, commentID string, now time.Time) error {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	res, err := s.writer.ExecContext(ctx, `UPDATE comment SET deleted_at = ?, body = '[]', body_text = '[deleted]'
+		WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, formatTime(now), workspaceID, commentID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) CountOpenThreadsByPage(ctx context.Context, workspaceID, pageID string) (int, error) {
+	var count int
+	err := s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM thread WHERE workspace_id = ? AND page_id = ? AND status = 'open' AND deleted_at IS NULL;`,
+		workspaceID, pageID).Scan(&count)
+	return count, err
+}
+
+// Backlinks
+
+func (s *Store) ListBacklinks(ctx context.Context, workspaceID, targetPageID string) ([]Backlink, error) {
+	query := `
+		SELECT p.id, p.title, p.slug, p.teamspace_id, COALESCE(t.name, 'Private'), COALESCE(pl.block_id, ''), COALESCE(b.plain_text, ''), p.updated_at
+		FROM page_link pl
+		JOIN page p ON p.id = pl.source_page_id AND p.workspace_id = pl.workspace_id
+		LEFT JOIN teamspace t ON t.id = p.teamspace_id AND t.workspace_id = p.workspace_id
+		LEFT JOIN block b ON b.id = pl.block_id AND b.page_id = p.id AND b.deleted_at IS NULL
+		WHERE pl.workspace_id = ? AND pl.target_page_id = ?
+			AND p.deleted_at IS NULL AND p.archived_at IS NULL
+		GROUP BY p.id
+		ORDER BY p.updated_at DESC, p.id ASC;`
+	rows, err := s.reader.QueryContext(ctx, query, workspaceID, targetPageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var backlinks []Backlink
+	for rows.Next() {
+		var bl Backlink
+		var tsID sql.NullString
+		var updatedStr string
+		if err := rows.Scan(&bl.SourcePageID, &bl.SourceTitle, &bl.SourceSlug, &tsID, &bl.TeamspaceName, &bl.BlockID, &bl.Snippet, &updatedStr); err != nil {
+			return nil, err
+		}
+		if tsID.Valid {
+			v := tsID.String
+			bl.TeamspaceID = &v
+		}
+		if len(bl.Snippet) > 140 {
+			bl.Snippet = bl.Snippet[:140] + "…"
+		}
+		if t, err := parseTime(updatedStr); err == nil {
+			bl.UpdatedAt = t
+		}
+		backlinks = append(backlinks, bl)
+	}
+	return backlinks, rows.Err()
+}
+
+// Search (FTS5)
+
+// SearchWorkspaceFTS runs two ranked FTS5 queries (page_fts titles + block_fts body),
+// merges and deduplicates by page_id, and returns top hits with <mark> snippets and timing.
+func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchResult, error) {
+	start := time.Now()
+	limit := q.Limit
+	if limit <= 0 || limit > 20 {
+		limit = 20
+	}
+
+	titleExpr := buildFTSQuery(q.Query, "title")
+	blockExpr := buildFTSQuery(q.Query, "")
+	if blockExpr == "" {
+		return SearchResult{TookMS: time.Since(start).Milliseconds()}, nil
+	}
+
+	var sinceStr string
+	if q.Since != nil {
+		sinceStr = formatTime(*q.Since)
+	}
+
+	// Query 1: page_fts (titles)
+	titleHits, err := s.queryPageFTS(ctx, q, titleExpr, sinceStr, limit*2)
+	if err != nil {
+		return SearchResult{}, err
+	}
+
+	// Query 2: block_fts (body)
+	var blockHits []SearchHit
+	if !q.TitleOnly {
+		blockHits, err = s.queryBlockFTS(ctx, q, blockExpr, sinceStr, limit*3)
+		if err != nil {
+			return SearchResult{}, err
+		}
+	}
+
+	// Merge and dedupe by page_id (title hits take precedence on tie, best bm25 rank preserved)
+	merged := make([]SearchHit, 0, len(titleHits)+len(blockHits))
+	seen := make(map[string]int)
+
+	for _, h := range titleHits {
+		h.Rank -= 1.0 // boost title matches slightly over body-only matches
+		seen[h.PageID] = len(merged)
+		merged = append(merged, h)
+	}
+	for _, h := range blockHits {
+		if idx, ok := seen[h.PageID]; ok {
+			if merged[idx].Snippet == "" {
+				merged[idx].Snippet = h.Snippet
+				merged[idx].BlockID = h.BlockID
+			}
+			continue
+		}
+		seen[h.PageID] = len(merged)
+		merged = append(merged, h)
+	}
+
+	// Sort ascending by bm25 rank (more negative = stronger FTS5 match), then updated_at DESC
+	for i := 1; i < len(merged); i++ {
+		for j := i; j > 0; j-- {
+			if merged[j].Rank < merged[j-1].Rank || (merged[j].Rank == merged[j-1].Rank && merged[j].UpdatedAt.After(merged[j-1].UpdatedAt)) {
+				merged[j], merged[j-1] = merged[j-1], merged[j]
+			} else {
+				break
+			}
+		}
+	}
+
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+
+	return SearchResult{
+		Hits:   merged,
+		TookMS: time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceStr string, limit int) ([]SearchHit, error) {
+	ftsLimit := limit * 4
+	if ftsLimit < 100 {
+		ftsLimit = 100
+	}
+	if q.TeamspaceSlug != "" || q.AuthorID != "" || sinceStr != "" {
+		ftsLimit = 2000
+	}
+
+	query := `
+		WITH fts AS MATERIALIZED (
+			SELECT page_id, workspace_id,
+				snippet(page_fts, 2, '<mark>', '</mark>', '…', 18) AS snip,
+				bm25(page_fts) AS rnk
+			FROM page_fts
+			WHERE page_fts MATCH ? AND page_fts.workspace_id = ?
+			ORDER BY rnk ASC
+			LIMIT ?
+		)
+		SELECT p.id, p.title, p.slug, p.teamspace_id, COALESCE(t.slug, ''), COALESCE(t.name, 'Private'),
+			p.created_by, fts.snip, fts.rnk, p.updated_at
+		FROM fts
+		CROSS JOIN page p ON p.id = fts.page_id AND p.workspace_id = fts.workspace_id
+		LEFT JOIN teamspace t ON t.id = p.teamspace_id AND t.workspace_id = p.workspace_id
+		WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
+			AND (? = '' OR COALESCE(t.slug, '') = ?)
+			AND (? = '' OR p.created_by = ?)
+			AND (? = '' OR p.updated_at >= ?)
+		ORDER BY fts.rnk ASC
+		LIMIT ?;`
+
+	rows, err := s.reader.QueryContext(ctx, query,
+		ftsExpr, q.WorkspaceID, ftsLimit,
+		q.TeamspaceSlug, q.TeamspaceSlug,
+		q.AuthorID, q.AuthorID,
+		sinceStr, sinceStr,
+		limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var hits []SearchHit
+	for rows.Next() {
+		var h SearchHit
+		var tsID sql.NullString
+		var updatedStr string
+		if err := rows.Scan(&h.PageID, &h.Title, &h.Slug, &tsID, &h.TeamspaceSlug, &h.TeamspaceName, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
+			return nil, err
+		}
+		if tsID.Valid {
+			v := tsID.String
+			h.TeamspaceID = &v
+		}
+		h.MatchKind = "title"
+		if t, err := parseTime(updatedStr); err == nil {
+			h.UpdatedAt = t
+		}
+		hits = append(hits, h)
+	}
+	return hits, rows.Err()
+}
+
+func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceStr string, limit int) ([]SearchHit, error) {
+	ftsLimit := limit * 4
+	if ftsLimit < 150 {
+		ftsLimit = 150
+	}
+	if q.TeamspaceSlug != "" || q.AuthorID != "" || sinceStr != "" {
+		ftsLimit = 2000
+	}
+
+	query := `
+		WITH fts AS MATERIALIZED (
+			SELECT block_id, page_id, workspace_id,
+				snippet(block_fts, 4, '<mark>', '</mark>', '…', 18) AS snip,
+				bm25(block_fts) AS rnk
+			FROM block_fts
+			WHERE block_fts MATCH ? AND block_fts.workspace_id = ?
+			ORDER BY rnk ASC
+			LIMIT ?
+		)
+		SELECT p.id, fts.block_id, p.title, p.slug, p.teamspace_id, COALESCE(t.slug, ''), COALESCE(t.name, 'Private'),
+			b.created_by, fts.snip, fts.rnk, p.updated_at
+		FROM fts
+		CROSS JOIN block b ON b.id = fts.block_id AND b.page_id = fts.page_id
+		CROSS JOIN page p ON p.id = fts.page_id AND p.workspace_id = fts.workspace_id
+		LEFT JOIN teamspace t ON t.id = p.teamspace_id AND t.workspace_id = p.workspace_id
+		WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL
+			AND (? = '' OR COALESCE(t.slug, '') = ?)
+			AND (? = '' OR b.created_by = ? OR p.created_by = ?)
+			AND (? = '' OR p.updated_at >= ?)
+		ORDER BY fts.rnk ASC
+		LIMIT ?;`
+
+	rows, err := s.reader.QueryContext(ctx, query,
+		ftsExpr, q.WorkspaceID, ftsLimit,
+		q.TeamspaceSlug, q.TeamspaceSlug,
+		q.AuthorID, q.AuthorID, q.AuthorID,
+		sinceStr, sinceStr,
+		limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var hits []SearchHit
+	for rows.Next() {
+		var h SearchHit
+		var tsID sql.NullString
+		var updatedStr string
+		if err := rows.Scan(&h.PageID, &h.BlockID, &h.Title, &h.Slug, &tsID, &h.TeamspaceSlug, &h.TeamspaceName, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
+			return nil, err
+		}
+		if tsID.Valid {
+			v := tsID.String
+			h.TeamspaceID = &v
+		}
+		h.MatchKind = "block"
+		if t, err := parseTime(updatedStr); err == nil {
+			h.UpdatedAt = t
+		}
+		hits = append(hits, h)
+	}
+	return hits, rows.Err()
+}
+
+// ReindexWorkspaceSearch rebuilds page_fts and block_fts for all live non-archived pages/blocks in workspaceID.
+func (s *Store) ReindexWorkspaceSearch(ctx context.Context, workspaceID string) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE workspace_id = ?;`, workspaceID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE workspace_id = ?;`, workspaceID); err != nil {
+			return err
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO block_fts (block_id, page_id, workspace_id, title, body)
+			SELECT b.id, b.page_id, b.workspace_id, p.title, b.plain_text
+			FROM block b
+			JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
+			WHERE b.workspace_id = ? AND b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL;`, workspaceID); err != nil {
+			return err
+		}
+
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO page_fts (page_id, workspace_id, title, body)
+			SELECT p.id, p.workspace_id, p.title,
+				COALESCE((SELECT group_concat(b.plain_text, char(10)) FROM block b WHERE b.page_id = p.id AND b.deleted_at IS NULL AND b.plain_text != ''), '')
+			FROM page p
+			WHERE p.workspace_id = ? AND p.deleted_at IS NULL AND p.archived_at IS NULL;`, workspaceID)
+		return err
+	})
+}
+
+// buildFTSQuery tokenizes raw user input into safe FTS5 prefix terms so arbitrary
+// punctuation never triggers FTS5 syntax errors. If col is non-empty, scopes terms to that column.
+func buildFTSQuery(raw, col string) string {
+	tokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	if len(tokens) == 0 {
+		return ""
+	}
+	terms := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if tok == "" {
+			continue
+		}
+		safe := strings.ReplaceAll(tok, `"`, "")
+		term := `"` + safe + `"`
+		if len([]rune(safe)) >= 2 {
+			term += `*`
+		}
+		if col != "" {
+			term = col + `:` + term
+		}
+		terms = append(terms, term)
+		if len(terms) >= 12 {
+			break
+		}
+	}
+	return strings.Join(terms, " AND ")
+}
+
+func scanThread(row rowScanner) (Thread, error) {
+	var th Thread
+	var blockID, resolvedBy, resolvedAt, deleted sql.NullString
+	var createdStr, updatedStr string
+	if err := row.Scan(&th.ID, &th.WorkspaceID, &th.PageID, &blockID, &th.Anchor, &th.Status, &resolvedBy, &resolvedAt, &th.CreatedBy, &createdStr, &updatedStr, &deleted); err != nil {
+		return Thread{}, err
+	}
+	if blockID.Valid {
+		v := blockID.String
+		th.BlockID = &v
+	}
+	if resolvedBy.Valid {
+		v := resolvedBy.String
+		th.ResolvedBy = &v
+	}
+	if resolvedAt.Valid {
+		if t, err := parseTime(resolvedAt.String); err == nil {
+			th.ResolvedAt = &t
+		}
+	}
+	if t, err := parseTime(createdStr); err == nil {
+		th.CreatedAt = t
+	}
+	if t, err := parseTime(updatedStr); err == nil {
+		th.UpdatedAt = t
+	}
+	if deleted.Valid {
+		if t, err := parseTime(deleted.String); err == nil {
+			th.DeletedAt = &t
+		}
+	}
+	return th, nil
+}
+
+func scanComment(row rowScanner) (Comment, error) {
+	var cm Comment
+	var clientOpID, edited, deleted sql.NullString
+	var createdStr string
+	if err := row.Scan(&cm.ID, &cm.WorkspaceID, &cm.ThreadID, &cm.PageID, &cm.AuthorID, &cm.AuthorName, &cm.AuthorColor, &cm.Body, &cm.BodyText, &clientOpID, &createdStr, &edited, &deleted); err != nil {
+		return Comment{}, err
+	}
+	if clientOpID.Valid {
+		v := clientOpID.String
+		cm.ClientOpID = &v
+	}
+	if t, err := parseTime(createdStr); err == nil {
+		cm.CreatedAt = t
+	}
+	if edited.Valid {
+		if t, err := parseTime(edited.String); err == nil {
+			cm.EditedAt = &t
+		}
+	}
+	if deleted.Valid {
+		if t, err := parseTime(deleted.String); err == nil {
+			cm.DeletedAt = &t
+		}
+	}
+	return cm, nil
+}

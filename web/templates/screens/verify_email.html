@@ -1,0 +1,25 @@
+{{define "title"}}Verify Email — Metis{{end}}
+{{define "content"}}
+<div class="auth-shell">
+  <div class="auth-card auth-card-center">
+    <h1 class="auth-brand">Metis</h1>
+
+    {{if eq .Status "success"}}
+    <div class="form-notice" role="status">Your email has been successfully verified.</div>
+    <div class="auth-action-wrap">
+      <a href="/login" class="btn btn-primary btn-submit-full">Sign In</a>
+    </div>
+    {{else if eq .Status "expired"}}
+    <div class="form-error" role="alert">Verification link has expired. Please request a new one.</div>
+    <div class="auth-action-wrap">
+      <a href="/login" class="btn btn-secondary btn-submit-full">Return to Sign In</a>
+    </div>
+    {{else}}
+    <div class="form-error" role="alert">Invalid verification link.</div>
+    <div class="auth-action-wrap">
+      <a href="/login" class="btn btn-secondary btn-submit-full">Return to Sign In</a>
+    </div>
+    {{end}}
+  </div>
+</div>
+{{end}}

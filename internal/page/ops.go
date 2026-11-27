@@ -1,0 +1,2319 @@
+package page
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+	"unicode/utf16"
+
+	"git.packden.us/crueber/metis/internal/block"
+	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/store"
+)
+
+const (
+	MaxBatchOps          = 100
+	MaxBatchBytes        = 256 * 1024
+	MaxLiveBlocksPerPage = 5000
+	MaxChildrenPerParent = 200
+	MaxBlockDepth        = 4 // 5 nesting levels: depth 0..4
+	MaxOrderKeyRetries   = 3
+	IdempotencyTTL       = 24 * time.Hour
+)
+
+var (
+	ErrValidation        = errors.New("validation failed")
+	ErrNotFound          = errors.New("page or block not found")
+	ErrPageDeleted       = errors.New("page is deleted")
+	ErrStalePage         = errors.New("stale page version")
+	ErrTextConflict      = errors.New("block version conflict")
+	ErrPropsConflict     = errors.New("props version conflict")
+	ErrIdempotencyReused = errors.New("idempotency key reused with different payload")
+	ErrInvalidMove       = errors.New("invalid block move or depth")
+	ErrCapacityExceeded  = errors.New("page or parent block capacity exceeded")
+	ErrBatchRejected     = errors.New("atomic batch rejected")
+	ErrPayloadTooLarge   = errors.New("batch payload exceeds 256 KB")
+)
+
+// BatchRequest represents an atomic (default) or bulk-import op batch against one page.
+type BatchRequest struct {
+	WorkspaceID    string `json:"workspace_id,omitempty"`
+	PageID         string `json:"page_id,omitempty"`
+	ActorID        string `json:"actor_id,omitempty"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	RawBody        []byte `json:"-"`
+
+	BaseVersion int64  `json:"base_version"`
+	Atomic      *bool  `json:"atomic,omitempty"`
+	ClientID    string `json:"client_id,omitempty"`
+	ConnID      string `json:"conn_id,omitempty"`
+	Ops         []Op   `json:"ops"`
+}
+
+func (r BatchRequest) isAtomic() bool {
+	return r.Atomic == nil || *r.Atomic
+}
+
+// Op represents a single edit operation inside a BatchRequest.
+type Op struct {
+	OpID          string          `json:"op_id"`
+	Kind          string          `json:"kind,omitempty"`
+	OpAlias       string          `json:"op,omitempty"`
+	BlockID       string          `json:"block_id,omitempty"`
+	ClientBlockID string          `json:"client_block_id,omitempty"`
+	BlockVersion  int64           `json:"block_version,omitempty"`
+	ParentID      *string         `json:"parent_id,omitempty"`
+	AfterID       *string         `json:"after_id,omitempty"`
+	Type          string          `json:"type,omitempty"`
+	Props         json.RawMessage `json:"props,omitempty"`
+	Field         string          `json:"field,omitempty"`
+	Spans         []block.Span    `json:"spans,omitempty"`
+	Text          []block.Span    `json:"text,omitempty"`
+	LeaseID       string          `json:"lease_id,omitempty"`
+	Offset        int             `json:"offset,omitempty"`
+	IntoID        string          `json:"into_id,omitempty"`
+	Mode          string          `json:"mode,omitempty"`
+	Patch         json.RawMessage `json:"patch,omitempty"`
+	RowID         *string         `json:"row_id,omitempty"`
+	RowVersion    *int64          `json:"row_version,omitempty"`
+	RowPageID     string          `json:"row_page_id,omitempty"`
+	PropertyID    string          `json:"property_id,omitempty"`
+	Value         json.RawMessage `json:"value,omitempty"`
+	ValueVersion  int64           `json:"value_version,omitempty"`
+}
+
+func (o Op) canonicalKind() string {
+	k := o.Kind
+	if k == "" {
+		k = o.OpAlias
+	}
+	switch k {
+	case "insert_block", "insert":
+		return "insert"
+	case "move_block", "move":
+		return "move"
+	case "delete_block", "delete":
+		return "delete"
+	case "restore_block", "restore":
+		return "restore"
+	default:
+		return k
+	}
+}
+
+func (o Op) targetBlockID() string {
+	if o.BlockID != "" {
+		return o.BlockID
+	}
+	return o.ClientBlockID
+}
+
+func (o Op) resolvedSpans() []block.Span {
+	if o.Spans != nil {
+		return o.Spans
+	}
+	return o.Text
+}
+
+type AppliedOp struct {
+	OpID         string   `json:"op_id"`
+	BlockID      string   `json:"block_id"`
+	BlockVersion int64    `json:"block_version"`
+	OrderKey     string   `json:"order_key,omitempty"`
+	DeletedIDs   []string `json:"deleted_ids,omitempty"`
+	CreatedID    string   `json:"created_id,omitempty"`
+}
+
+type RejectedOp struct {
+	OpID       string `json:"op_id"`
+	BlockID    string `json:"block_id,omitempty"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	HolderID   string `json:"holder_id,omitempty"`
+	HolderName string `json:"holder_name,omitempty"`
+}
+
+type BatchResponse struct {
+	PageVersion int64        `json:"page_version"`
+	Partial     bool         `json:"partial"`
+	Applied     []AppliedOp  `json:"applied"`
+	Rejected    []RejectedOp `json:"rejected"`
+	ServerTime  string       `json:"server_time"`
+	Replayed    bool         `json:"-"`
+}
+
+// Service executes block operations, lease checks, and page snapshots.
+type Service struct {
+	store  *store.Store
+	leases *LeaseManager
+	Now    func() time.Time
+}
+
+// NewService constructs a page Service backed by store and LeaseManager.
+func NewService(st *store.Store, leases *LeaseManager) *Service {
+	if leases == nil {
+		leases = NewLeaseManager(st, nil)
+	}
+	return &Service{
+		store:  st,
+		leases: leases,
+		Now:    leases.Now,
+	}
+}
+
+// Leases returns the underlying LeaseManager.
+func (s *Service) Leases() *LeaseManager { return s.leases }
+
+func (s *Service) nowUTC() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+type pendingMention struct {
+	recipientID string
+	blockID     string
+}
+
+// ApplyBatch validates and atomically applies a batch of ops inside a SQLite BEGIN IMMEDIATE transaction.
+func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchResponse, error) {
+	if s.store == nil {
+		return BatchResponse{}, errors.New("store is not configured")
+	}
+	if err := validateBatchEnvelope(&req); err != nil {
+		return BatchResponse{}, err
+	}
+
+	reqHash, err := computeBatchHash(req)
+	if err != nil {
+		return BatchResponse{}, fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	batchID := ids.New()
+	now := s.nowUTC()
+	atomic := req.isAtomic()
+
+	var resp BatchResponse
+	var conflictErr error
+	var deletedLeaseBlocks []string
+	var newMentions []pendingMention
+
+	err = s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		// 1. Idempotency check inside tx.
+		if req.IdempotencyKey != "" {
+			rec, err := s.store.GetIdempotencyKeyTx(ctx, tx, req.WorkspaceID, req.ActorID, req.IdempotencyKey, now)
+			if err == nil {
+				if rec.RequestHash != reqHash {
+					return ErrIdempotencyReused
+				}
+				if rec.Response != nil {
+					if uerr := json.Unmarshal([]byte(*rec.Response), &resp); uerr == nil {
+						resp.Replayed = true
+						return nil
+					}
+				}
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+		}
+
+		// 2. Load page & verify not trashed.
+		var pageVersion int64
+		var pageTitle string
+		var deletedAt sql.NullString
+		err := tx.QueryRowContext(ctx,
+			`SELECT version, title, deleted_at FROM page WHERE workspace_id = ? AND id = ?;`,
+			req.WorkspaceID, req.PageID,
+		).Scan(&pageVersion, &pageTitle, &deletedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if deletedAt.Valid {
+			return ErrPageDeleted
+		}
+
+		// 3. Structural ops require base_version == page.version.
+		hasStructural := batchHasStructuralOp(req.Ops)
+		if hasStructural && req.BaseVersion != pageVersion {
+			resp = BatchResponse{
+				PageVersion: pageVersion,
+				Applied:     []AppliedOp{},
+				Rejected: []RejectedOp{{
+					OpID:    req.Ops[0].OpID,
+					Code:    "stale_page",
+					Message: fmt.Sprintf("expected page version %d, got %d", pageVersion, req.BaseVersion),
+				}},
+				ServerTime: now.Format("2006-01-02T15:04:05.000Z"),
+			}
+			conflictErr = ErrStalePage
+			return ErrStalePage
+		}
+
+		newPageVersion := pageVersion + 1
+		applied := make([]AppliedOp, 0, len(req.Ops))
+		rejected := make([]RejectedOp, 0)
+		var batchMentions []pendingMention
+		var batchDeleted []string
+		touchedContent := false
+
+		for i := range req.Ops {
+			op := req.Ops[i]
+			kind := op.canonicalKind()
+			a, mentions, delIDs, rej, opErr := s.applyOneOpTx(ctx, tx, req, op, kind, pageTitle, newPageVersion, batchID, now)
+			if opErr != nil {
+				if atomic {
+					if rej != nil {
+						rejected = append(rejected, *rej)
+					}
+					resp = BatchResponse{
+						PageVersion: pageVersion,
+						Partial:     false,
+						Applied:     []AppliedOp{},
+						Rejected:    rejected,
+						ServerTime:  now.Format("2006-01-02T15:04:05.000Z"),
+					}
+					conflictErr = opErr
+					return opErr
+				}
+				if rej != nil {
+					rejected = append(rejected, *rej)
+					continue
+				}
+				return opErr
+			}
+			applied = append(applied, a)
+			batchMentions = append(batchMentions, mentions...)
+			batchDeleted = append(batchDeleted, delIDs...)
+			if kind != "set_row_value" {
+				touchedContent = true
+			}
+		}
+
+		if len(applied) == 0 && len(rejected) > 0 {
+			resp = BatchResponse{
+				PageVersion: pageVersion,
+				Partial:     !atomic,
+				Applied:     applied,
+				Rejected:    rejected,
+				ServerTime:  now.Format("2006-01-02T15:04:05.000Z"),
+			}
+			conflictErr = ErrBatchRejected
+			return ErrBatchRejected
+		}
+
+		if touchedContent {
+			if err := s.store.RebuildPageFTSBodyTx(ctx, tx, req.WorkspaceID, req.PageID); err != nil {
+				return err
+			}
+		}
+
+		expected := pageVersion
+		bumped, err := s.store.BumpPageVersionTx(ctx, tx, req.WorkspaceID, req.PageID, req.ActorID, &expected, now)
+		if err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				return ErrStalePage
+			}
+			return err
+		}
+
+		resp = BatchResponse{
+			PageVersion: bumped,
+			Partial:     !atomic && len(rejected) > 0,
+			Applied:     applied,
+			Rejected:    rejected,
+			ServerTime:  now.Format("2006-01-02T15:04:05.000Z"),
+		}
+
+		if req.IdempotencyKey != "" {
+			rawResp, err := json.Marshal(resp)
+			if err != nil {
+				return err
+			}
+			respStr := string(rawResp)
+			resID := req.PageID
+			if err := s.store.PutIdempotencyKeyTx(ctx, tx, store.IdempotencyRecord{
+				WorkspaceID: req.WorkspaceID,
+				ActorID:     req.ActorID,
+				Key:         req.IdempotencyKey,
+				RequestHash: reqHash,
+				Status:      200,
+				Response:    &respStr,
+				ResourceID:  &resID,
+				CreatedAt:   now,
+				ExpiresAt:   now.Add(IdempotencyTTL),
+			}); err != nil {
+				return err
+			}
+		}
+
+		newMentions = batchMentions
+		deletedLeaseBlocks = batchDeleted
+		return nil
+	})
+
+	if err != nil {
+		if conflictErr != nil {
+			return resp, conflictErr
+		}
+		return resp, err
+	}
+	if resp.Replayed {
+		return resp, nil
+	}
+
+	// Post-commit side effects: release deleted block leases and enqueue mention notifications.
+	for _, bid := range deletedLeaseBlocks {
+		s.leases.ReleaseByBlock(ctx, req.PageID, bid)
+	}
+	for _, m := range newMentions {
+		payload, _ := json.Marshal(map[string]string{
+			"page_id":  req.PageID,
+			"block_id": m.blockID,
+		})
+		_, _ = s.store.InsertMentionNotification(ctx, store.MentionNotificationInput{
+			WorkspaceID:     req.WorkspaceID,
+			RecipientUserID: m.recipientID,
+			ActorID:         req.ActorID,
+			PageID:          req.PageID,
+			BlockID:         m.blockID,
+			Payload:         string(payload),
+			CreatedAt:       now,
+		})
+	}
+	return resp, nil
+}
+
+func validateBatchEnvelope(req *BatchRequest) error {
+	if len(req.RawBody) > MaxBatchBytes {
+		return ErrPayloadTooLarge
+	}
+	if len(req.RawBody) == 0 {
+		if b, err := json.Marshal(req); err == nil && len(b) > MaxBatchBytes {
+			return ErrPayloadTooLarge
+		}
+	}
+	if !ids.IsValid(req.WorkspaceID) {
+		return fmt.Errorf("%w: invalid workspace_id", ErrValidation)
+	}
+	if !ids.IsValid(req.PageID) {
+		return fmt.Errorf("%w: invalid page_id", ErrValidation)
+	}
+	if !ids.IsValid(req.ActorID) {
+		return fmt.Errorf("%w: invalid actor_id", ErrValidation)
+	}
+	if req.IdempotencyKey != "" && !ids.IsValid(req.IdempotencyKey) {
+		return fmt.Errorf("%w: invalid idempotency_key", ErrValidation)
+	}
+	if len(req.Ops) == 0 || len(req.Ops) > MaxBatchOps {
+		return fmt.Errorf("%w: ops count must be between 1 and %d", ErrValidation, MaxBatchOps)
+	}
+
+	seenOps := make(map[string]struct{}, len(req.Ops))
+	for i := range req.Ops {
+		op := &req.Ops[i]
+		if !ids.IsValid(op.OpID) {
+			return fmt.Errorf("%w: ops[%d] invalid op_id", ErrValidation, i)
+		}
+		if _, dup := seenOps[op.OpID]; dup {
+			return fmt.Errorf("%w: duplicate op_id %q", ErrValidation, op.OpID)
+		}
+		seenOps[op.OpID] = struct{}{}
+
+		kind := op.canonicalKind()
+		switch kind {
+		case "insert":
+			bid := op.targetBlockID()
+			if !ids.IsValid(bid) {
+				return fmt.Errorf("%w: ops[%d] insert requires valid block_id", ErrValidation, i)
+			}
+			if op.ParentID != nil && *op.ParentID != "" && !ids.IsValid(*op.ParentID) {
+				return fmt.Errorf("%w: ops[%d] invalid parent_id", ErrValidation, i)
+			}
+			if op.AfterID != nil && *op.AfterID != "" && !ids.IsValid(*op.AfterID) {
+				return fmt.Errorf("%w: ops[%d] invalid after_id", ErrValidation, i)
+			}
+			norm, _, err := block.Validate(op.Type, op.Props)
+			if err != nil {
+				return fmt.Errorf("%w: ops[%d] %v", ErrValidation, i, err)
+			}
+			op.Props = norm
+
+		case "split":
+			if !ids.IsValid(op.BlockID) {
+				return fmt.Errorf("%w: ops[%d] split requires valid block_id", ErrValidation, i)
+			}
+			if op.Offset < 0 {
+				return fmt.Errorf("%w: ops[%d] split offset cannot be negative", ErrValidation, i)
+			}
+			if op.IntoID != "" && !ids.IsValid(op.IntoID) {
+				return fmt.Errorf("%w: ops[%d] invalid split target id", ErrValidation, i)
+			}
+			if op.ClientBlockID != "" && !ids.IsValid(op.ClientBlockID) {
+				return fmt.Errorf("%w: ops[%d] invalid client_block_id", ErrValidation, i)
+			}
+
+		case "merge":
+			if !ids.IsValid(op.BlockID) || !ids.IsValid(op.IntoID) || op.BlockID == op.IntoID {
+				return fmt.Errorf("%w: ops[%d] merge requires distinct valid block_id and into_id", ErrValidation, i)
+			}
+
+		case "indent", "outdent", "restore":
+			if !ids.IsValid(op.BlockID) {
+				return fmt.Errorf("%w: ops[%d] %s requires valid block_id", ErrValidation, i, kind)
+			}
+
+		case "move":
+			if !ids.IsValid(op.BlockID) {
+				return fmt.Errorf("%w: ops[%d] move requires valid block_id", ErrValidation, i)
+			}
+			if op.ParentID != nil && *op.ParentID != "" {
+				if !ids.IsValid(*op.ParentID) || *op.ParentID == op.BlockID {
+					return fmt.Errorf("%w: ops[%d] invalid move parent_id", ErrValidation, i)
+				}
+			}
+			if op.AfterID != nil && *op.AfterID != "" {
+				if !ids.IsValid(*op.AfterID) || *op.AfterID == op.BlockID {
+					return fmt.Errorf("%w: ops[%d] invalid move after_id", ErrValidation, i)
+				}
+			}
+
+		case "convert":
+			if !ids.IsValid(op.BlockID) {
+				return fmt.Errorf("%w: ops[%d] convert requires valid block_id", ErrValidation, i)
+			}
+			if !block.IsKnown(op.Type) {
+				return fmt.Errorf("%w: ops[%d] convert target type %q unknown", ErrValidation, i, op.Type)
+			}
+			if len(bytes.TrimSpace(op.Props)) > 0 {
+				norm, _, err := block.Validate(op.Type, op.Props)
+				if err != nil {
+					return fmt.Errorf("%w: ops[%d] %v", ErrValidation, i, err)
+				}
+				op.Props = norm
+			}
+
+		case "delete":
+			if !ids.IsValid(op.BlockID) {
+				return fmt.Errorf("%w: ops[%d] delete requires valid block_id", ErrValidation, i)
+			}
+			if op.Mode != "" && op.Mode != "subtree" && op.Mode != "block" {
+				return fmt.Errorf("%w: ops[%d] invalid delete mode %q", ErrValidation, i, op.Mode)
+			}
+
+		case "update_text":
+			if !ids.IsValid(op.BlockID) {
+				return fmt.Errorf("%w: ops[%d] update_text requires valid block_id", ErrValidation, i)
+			}
+			if op.Field != "" && op.Field != "text" {
+				return fmt.Errorf("%w: ops[%d] unsupported text field %q", ErrValidation, i, op.Field)
+			}
+			if op.LeaseID != "" && !ids.IsValid(op.LeaseID) {
+				return fmt.Errorf("%w: ops[%d] invalid lease_id", ErrValidation, i)
+			}
+			canon, err := block.CanonicalizeSpans(op.resolvedSpans())
+			if err != nil {
+				return fmt.Errorf("%w: ops[%d] %v", ErrValidation, i, err)
+			}
+			op.Spans = canon
+			op.Text = nil
+
+		case "update_props":
+			if !ids.IsValid(op.BlockID) {
+				return fmt.Errorf("%w: ops[%d] update_props requires valid block_id", ErrValidation, i)
+			}
+			if len(op.Patch) > block.MaxPropsBytes {
+				return fmt.Errorf("%w: ops[%d] patch exceeds 64 KB", ErrValidation, i)
+			}
+			var patchObj map[string]json.RawMessage
+			if err := json.Unmarshal(op.Patch, &patchObj); err != nil || patchObj == nil {
+				return fmt.Errorf("%w: ops[%d] patch must be a JSON object", ErrValidation, i)
+			}
+
+		case "set_row_value":
+			if !ids.IsValid(op.RowPageID) || !ids.IsValid(op.PropertyID) {
+				return fmt.Errorf("%w: ops[%d] set_row_value requires valid row_page_id and property_id", ErrValidation, i)
+			}
+			if len(op.Value) == 0 || !json.Valid(op.Value) || len(op.Value) > block.MaxPropsBytes {
+				return fmt.Errorf("%w: ops[%d] invalid row value JSON", ErrValidation, i)
+			}
+
+		default:
+			return fmt.Errorf("%w: ops[%d] unknown kind %q", ErrValidation, i, op.Kind)
+		}
+	}
+	return nil
+}
+
+func batchHasStructuralOp(ops []Op) bool {
+	for _, op := range ops {
+		switch op.canonicalKind() {
+		case "insert", "merge", "indent", "outdent", "move", "delete", "restore":
+			return true
+		}
+	}
+	return false
+}
+
+func computeBatchHash(req BatchRequest) (string, error) {
+	canonicalOps := make([]json.RawMessage, len(req.Ops))
+	for i, op := range req.Ops {
+		normProps, err := canonicalJSON(op.Props)
+		if err != nil {
+			return "", err
+		}
+		normPatch, err := canonicalJSON(op.Patch)
+		if err != nil {
+			return "", err
+		}
+		normValue, err := canonicalJSON(op.Value)
+		if err != nil {
+			return "", err
+		}
+		op.Props = normProps
+		op.Patch = normPatch
+		op.Value = normValue
+		op.Kind = op.canonicalKind()
+		op.OpAlias = ""
+		if op.Spans == nil && op.Text != nil {
+			op.Spans = op.Text
+			op.Text = nil
+		}
+		b, err := json.Marshal(op)
+		if err != nil {
+			return "", err
+		}
+		canonicalOps[i] = b
+	}
+
+	payload := struct {
+		WorkspaceID string            `json:"workspace_id"`
+		PageID      string            `json:"page_id"`
+		ActorID     string            `json:"actor_id"`
+		BaseVersion int64             `json:"base_version"`
+		Atomic      bool              `json:"atomic"`
+		Ops         []json.RawMessage `json:"ops"`
+	}{
+		WorkspaceID: req.WorkspaceID,
+		PageID:      req.PageID,
+		ActorID:     req.ActorID,
+		BaseVersion: req.BaseVersion,
+		Atomic:      req.isAtomic(),
+		Ops:         canonicalOps,
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func canonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func (s *Service) applyOneOpTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	kind string,
+	pageTitle string,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	switch kind {
+	case "insert":
+		return s.applyInsertTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+	case "update_text":
+		return s.applyUpdateTextTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+	case "update_props":
+		return s.applyUpdatePropsTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+	case "split":
+		return s.applySplitTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+	case "merge":
+		return s.applyMergeTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+	case "indent":
+		return s.applyIndentTx(ctx, tx, req, op, newPageVersion, batchID, now)
+	case "outdent":
+		return s.applyOutdentTx(ctx, tx, req, op, newPageVersion, batchID, now)
+	case "move":
+		return s.applyMoveTx(ctx, tx, req, op, newPageVersion, batchID, now)
+	case "convert":
+		return s.applyConvertTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+	case "delete":
+		return s.applyDeleteTx(ctx, tx, req, op, newPageVersion, batchID, now)
+	case "restore":
+		return s.applyRestoreTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+	case "set_row_value":
+		return s.applySetRowValueTx(ctx, tx, req, op, now)
+	default:
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", "unsupported op kind", nil), fmt.Errorf("%w: unsupported op %q", ErrValidation, kind)
+	}
+}
+
+func reject(opID, blockID, code, msg string, err error) *RejectedOp {
+	r := &RejectedOp{
+		OpID:    opID,
+		BlockID: blockID,
+		Code:    code,
+		Message: msg,
+	}
+	var lc *LeaseConflictError
+	if errors.As(err, &lc) {
+		r.HolderID = lc.HolderID
+		r.HolderName = lc.HolderName
+	}
+	return r
+}
+
+func normalizeParentPtr(p *string) *string {
+	if p == nil || *p == "" {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func ptrEqual(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func blockJSON(b store.Block) *string {
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return nil
+	}
+	s := string(raw)
+	return &s
+}
+
+func (s *Service) computeOrderKeyAndInsertTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	b store.Block,
+	afterID *string,
+	now time.Time,
+) (store.Block, error) {
+	afterNorm := normalizeParentPtr(afterID)
+	for attempt := 0; attempt < MaxOrderKeyRetries; attempt++ {
+		siblings, err := s.listLiveSiblingsTx(ctx, tx, b.PageID, b.ParentBlockID, "")
+		if err != nil {
+			return store.Block{}, err
+		}
+		key, err := s.pickAndMaybeRebalanceKeyTx(ctx, tx, b.PageID, siblings, afterNorm, now)
+		if err != nil {
+			return store.Block{}, err
+		}
+		b.OrderKey = key
+		inserted, err := s.store.InsertBlockTx(ctx, tx, b)
+		if err == nil {
+			return inserted, nil
+		}
+		if !errors.Is(err, store.ErrConflict) || attempt == MaxOrderKeyRetries-1 {
+			return store.Block{}, err
+		}
+	}
+	return store.Block{}, store.ErrConflict
+}
+
+func (s *Service) computeOrderKeyAndUpdateTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	b store.Block,
+	afterID *string,
+	now time.Time,
+) (store.Block, error) {
+	afterNorm := normalizeParentPtr(afterID)
+	for attempt := 0; attempt < MaxOrderKeyRetries; attempt++ {
+		siblings, err := s.listLiveSiblingsTx(ctx, tx, b.PageID, b.ParentBlockID, b.ID)
+		if err != nil {
+			return store.Block{}, err
+		}
+		key, err := s.pickAndMaybeRebalanceKeyTx(ctx, tx, b.PageID, siblings, afterNorm, now)
+		if err != nil {
+			return store.Block{}, err
+		}
+		b.OrderKey = key
+		updated, err := s.store.UpdateBlockTx(ctx, tx, b)
+		if err == nil {
+			return updated, nil
+		}
+		if !errors.Is(err, store.ErrConflict) || attempt == MaxOrderKeyRetries-1 {
+			return store.Block{}, err
+		}
+	}
+	return store.Block{}, store.ErrConflict
+}
+
+func (s *Service) pickAndMaybeRebalanceKeyTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	pageID string,
+	siblings []store.Block,
+	afterID *string,
+	now time.Time,
+) (string, error) {
+	lo, hi := "", ""
+	insertIdx := 0
+	if afterID == nil {
+		if len(siblings) > 0 {
+			hi = siblings[0].OrderKey
+		}
+		insertIdx = 0
+	} else {
+		foundIdx := -1
+		for i, sib := range siblings {
+			if sib.ID == *afterID {
+				foundIdx = i
+				break
+			}
+		}
+		if foundIdx < 0 {
+			return "", fmt.Errorf("%w: after_id %q is not a sibling under target parent", ErrInvalidMove, *afterID)
+		}
+		lo = siblings[foundIdx].OrderKey
+		if foundIdx+1 < len(siblings) {
+			hi = siblings[foundIdx+1].OrderKey
+		}
+		insertIdx = foundIdx + 1
+	}
+
+	key, err := block.KeyBetween(lo, hi)
+	if err != nil {
+		// Force rebalance if siblings somehow hit an un-splittable boundary.
+		return s.rebalanceAndPickTx(ctx, tx, pageID, siblings, insertIdx, now)
+	}
+
+	keys := make([]string, 0, len(siblings)+1)
+	for i, sib := range siblings {
+		if i == insertIdx {
+			keys = append(keys, key)
+		}
+		keys = append(keys, sib.OrderKey)
+	}
+	if insertIdx == len(siblings) {
+		keys = append(keys, key)
+	}
+	if block.NeedsRebalance(keys) {
+		return s.rebalanceAndPickTx(ctx, tx, pageID, siblings, insertIdx, now)
+	}
+	return key, nil
+}
+
+func (s *Service) rebalanceAndPickTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	pageID string,
+	siblings []store.Block,
+	insertIdx int,
+	now time.Time,
+) (string, error) {
+	rebal := block.RebalanceKeys(len(siblings) + 1)
+	updates := make(map[string]string, len(siblings))
+	var picked string
+	rkIdx := 0
+	for i := 0; i <= len(siblings); i++ {
+		if i == insertIdx {
+			picked = rebal[rkIdx]
+			rkIdx++
+		}
+		if i < len(siblings) {
+			updates[siblings[i].ID] = rebal[rkIdx]
+			rkIdx++
+		}
+	}
+	if err := s.store.UpdateSiblingOrderKeysTx(ctx, tx, pageID, updates, now); err != nil {
+		return "", err
+	}
+	return picked, nil
+}
+
+func (s *Service) listLiveSiblingsTx(ctx context.Context, tx *sql.Tx, pageID string, parentID *string, excludeID string) ([]store.Block, error) {
+	all, err := s.store.ListLiveBlocksByPageTx(ctx, tx, pageID)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.Block
+	for _, b := range all {
+		if b.ID == excludeID {
+			continue
+		}
+		if ptrEqual(b.ParentBlockID, parentID) {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) applyInsertTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	pageTitle string,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	bid := op.targetBlockID()
+	existing, err := s.store.GetBlockTx(ctx, tx, req.PageID, bid)
+	if err == nil && existing.ID != "" {
+		return AppliedOp{}, nil, nil, reject(op.OpID, bid, "block_id_exists", "client block_id is already in use", nil), fmt.Errorf("%w: block_id already exists", ErrValidation)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	liveCount, err := s.store.CountLiveBlocksTx(ctx, tx, req.PageID)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if liveCount >= MaxLiveBlocksPerPage {
+		return AppliedOp{}, nil, nil, reject(op.OpID, bid, "capacity_exceeded", "page exceeds 5000 live blocks", nil), ErrCapacityExceeded
+	}
+
+	parentID := normalizeParentPtr(op.ParentID)
+	depth := 0
+	if parentID != nil {
+		parent, err := s.store.GetBlockTx(ctx, tx, req.PageID, *parentID)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && parent.DeletedAt != nil) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, bid, "invalid_move", "parent block not found", nil), ErrInvalidMove
+		}
+		if err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+		depth = parent.Depth + 1
+		if depth > MaxBlockDepth {
+			return AppliedOp{}, nil, nil, reject(op.OpID, bid, "invalid_move", "maximum block depth (4) exceeded", nil), ErrInvalidMove
+		}
+	}
+
+	childCount, err := s.store.CountLiveChildrenTx(ctx, tx, req.PageID, parentID)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if childCount >= MaxChildrenPerParent {
+		return AppliedOp{}, nil, nil, reject(op.OpID, bid, "capacity_exceeded", "parent exceeds 200 live children", nil), ErrCapacityExceeded
+	}
+
+	normProps, plainText, err := block.Validate(op.Type, op.Props)
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, bid, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	b := store.Block{
+		ID:            bid,
+		WorkspaceID:   req.WorkspaceID,
+		PageID:        req.PageID,
+		ParentBlockID: parentID,
+		Depth:         depth,
+		Type:          op.Type,
+		Props:         string(normProps),
+		PlainText:     plainText,
+		Version:       1,
+		CreatedBy:     req.ActorID,
+		UpdatedBy:     req.ActorID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	inserted, err := s.computeOrderKeyAndInsertTx(ctx, tx, b, op.AfterID, now)
+	if err != nil {
+		if errors.Is(err, ErrInvalidMove) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, bid, "invalid_move", err.Error(), nil), err
+		}
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      inserted.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: inserted.Version,
+		Op:           "insert",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       nil,
+		After:        blockJSON(inserted),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	mentions, err := s.syncBlockIndexesTx(ctx, tx, inserted, pageTitle, nil)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      inserted.ID,
+		BlockVersion: inserted.Version,
+		OrderKey:     inserted.OrderKey,
+	}, mentions, nil, nil, nil
+}
+
+func (s *Service) applyUpdateTextTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	pageTitle string,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	field := op.Field
+	if field == "" {
+		field = "text"
+	}
+	if err := s.leases.ValidateHeld(ctx, req.PageID, op.BlockID, field, req.ActorID, op.LeaseID); err != nil {
+		code := "lease_held"
+		if errors.Is(err, ErrLeaseRequired) {
+			code = "lease_required"
+		}
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, code, err.Error(), err), err
+	}
+
+	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "block is deleted or missing", nil), ErrTextConflict
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if cur.Version != op.BlockVersion {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
+	}
+
+	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
+	updatedProps, err := replaceBlockTextProps(cur.Type, json.RawMessage(cur.Props), op.resolvedSpans())
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	normProps, plainText, err := block.Validate(cur.Type, updatedProps)
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	beforeJSON := blockJSON(cur)
+	cur.Props = string(normProps)
+	cur.PlainText = plainText
+	cur.Version++
+	cur.UpdatedBy = req.ActorID
+	cur.UpdatedAt = now
+
+	updated, err := s.store.UpdateBlockTx(ctx, tx, cur)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      updated.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: updated.Version,
+		Op:           "update_text",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeJSON,
+		After:        blockJSON(updated),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	mentions, err := s.syncBlockIndexesTx(ctx, tx, updated, pageTitle, oldMentions)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      updated.ID,
+		BlockVersion: updated.Version,
+		OrderKey:     updated.OrderKey,
+	}, mentions, nil, nil, nil
+}
+
+func (s *Service) applyUpdatePropsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	pageTitle string,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "block is deleted or missing", nil), ErrPropsConflict
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if op.BlockVersion > 0 && cur.Version != op.BlockVersion {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "props_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrPropsConflict
+	}
+
+	var existing map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(cur.Props), &existing); err != nil || existing == nil {
+		existing = make(map[string]json.RawMessage)
+	}
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(op.Patch, &patch); err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	// If editing a static table row with row_id + row_version, verify and bump row version.
+	if cur.Type == block.TypeTable && op.RowID != nil && op.RowVersion != nil {
+		var tp block.TableProps
+		if err := json.Unmarshal([]byte(cur.Props), &tp); err == nil {
+			var rowIdx int
+			if _, serr := fmt.Sscanf(*op.RowID, "%d", &rowIdx); serr == nil && rowIdx >= 0 && rowIdx < len(tp.RowVersions) {
+				if tp.RowVersions[rowIdx] != *op.RowVersion {
+					return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "props_conflict", "table row_version mismatch", nil), ErrPropsConflict
+				}
+				if _, hasRVs := patch["row_versions"]; !hasRVs {
+					tp.RowVersions[rowIdx]++
+					if rvRaw, merr := json.Marshal(tp.RowVersions); merr == nil {
+						existing["row_versions"] = rvRaw
+					}
+				}
+			}
+		}
+	}
+
+	for k, v := range patch {
+		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			delete(existing, k)
+		} else {
+			existing[k] = v
+		}
+	}
+	mergedRaw, err := json.Marshal(existing)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
+	normProps, plainText, err := block.Validate(cur.Type, mergedRaw)
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	beforeJSON := blockJSON(cur)
+	cur.Props = string(normProps)
+	cur.PlainText = plainText
+	cur.Version++
+	cur.UpdatedBy = req.ActorID
+	cur.UpdatedAt = now
+
+	updated, err := s.store.UpdateBlockTx(ctx, tx, cur)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      updated.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: updated.Version,
+		Op:           "update_props",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeJSON,
+		After:        blockJSON(updated),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	mentions, err := s.syncBlockIndexesTx(ctx, tx, updated, pageTitle, oldMentions)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      updated.ID,
+		BlockVersion: updated.Version,
+		OrderKey:     updated.OrderKey,
+	}, mentions, nil, nil, nil
+}
+
+func (s *Service) applySplitTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	pageTitle string,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	if err := s.leases.ValidateHeld(ctx, req.PageID, op.BlockID, "text", req.ActorID, op.LeaseID); err != nil {
+		code := "lease_held"
+		if errors.Is(err, ErrLeaseRequired) {
+			code = "lease_required"
+		}
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, code, err.Error(), err), err
+	}
+
+	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "block is deleted or missing", nil), ErrTextConflict
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if op.BlockVersion > 0 && cur.Version != op.BlockVersion {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
+	}
+
+	liveCount, err := s.store.CountLiveBlocksTx(ctx, tx, req.PageID)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if liveCount >= MaxLiveBlocksPerPage {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "capacity_exceeded", "page exceeds 5000 live blocks", nil), ErrCapacityExceeded
+	}
+	childCount, err := s.store.CountLiveChildrenTx(ctx, tx, req.PageID, cur.ParentBlockID)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if childCount >= MaxChildrenPerParent {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "capacity_exceeded", "parent exceeds 200 live children", nil), ErrCapacityExceeded
+	}
+
+	leftProps, rightType, rightProps, err := splitBlockProps(cur.Type, json.RawMessage(cur.Props), op.Offset)
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	normLeft, leftPT, err := block.Validate(cur.Type, leftProps)
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	normRight, rightPT, err := block.Validate(rightType, rightProps)
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	newBlockID := op.IntoID
+	if newBlockID == "" {
+		newBlockID = op.ClientBlockID
+	}
+	if newBlockID == "" {
+		newBlockID = ids.New()
+	} else if existing, gerr := s.store.GetBlockTx(ctx, tx, req.PageID, newBlockID); gerr == nil && existing.ID != "" {
+		return AppliedOp{}, nil, nil, reject(op.OpID, newBlockID, "block_id_exists", "split target id already in use", nil), fmt.Errorf("%w: block_id already exists", ErrValidation)
+	}
+
+	beforeJSON := blockJSON(cur)
+	cur.Props = string(normLeft)
+	cur.PlainText = leftPT
+	cur.Version++
+	cur.UpdatedBy = req.ActorID
+	cur.UpdatedAt = now
+
+	updatedLeft, err := s.store.UpdateBlockTx(ctx, tx, cur)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      updatedLeft.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: updatedLeft.Version,
+		Op:           "split",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeJSON,
+		After:        blockJSON(updatedLeft),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if _, err := s.syncBlockIndexesTx(ctx, tx, updatedLeft, pageTitle, nil); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	afterID := updatedLeft.ID
+	rightBlock := store.Block{
+		ID:            newBlockID,
+		WorkspaceID:   req.WorkspaceID,
+		PageID:        req.PageID,
+		ParentBlockID: updatedLeft.ParentBlockID,
+		Depth:         updatedLeft.Depth,
+		Type:          rightType,
+		Props:         string(normRight),
+		PlainText:     rightPT,
+		Version:       1,
+		CreatedBy:     req.ActorID,
+		UpdatedBy:     req.ActorID,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	insertedRight, err := s.computeOrderKeyAndInsertTx(ctx, tx, rightBlock, &afterID, now)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      insertedRight.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: insertedRight.Version,
+		Op:           "split",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       nil,
+		After:        blockJSON(insertedRight),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if _, err := s.syncBlockIndexesTx(ctx, tx, insertedRight, pageTitle, nil); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      updatedLeft.ID,
+		BlockVersion: updatedLeft.Version,
+		OrderKey:     updatedLeft.OrderKey,
+		CreatedID:    insertedRight.ID,
+	}, nil, nil, nil, nil
+}
+
+func (s *Service) applyMergeTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	pageTitle string,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	src, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && src.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "source block not found", nil), ErrTextConflict
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	into, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.IntoID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && into.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.IntoID, "block_deleted", "target block not found", nil), ErrTextConflict
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if !ptrEqual(src.ParentBlockID, into.ParentBlockID) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "merge requires sibling blocks", nil), ErrInvalidMove
+	}
+
+	mergedProps, err := mergeBlockProps(into.Type, json.RawMessage(into.Props), src.Type, json.RawMessage(src.Props))
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.IntoID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	normProps, plainText, err := block.Validate(into.Type, mergedProps)
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.IntoID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	_, oldMentions, _ := block.ExtractLinksAndMentions(into.Type, json.RawMessage(into.Props))
+	beforeInto := blockJSON(into)
+	into.Props = string(normProps)
+	into.PlainText = plainText
+	into.Version++
+	into.UpdatedBy = req.ActorID
+	into.UpdatedAt = now
+
+	updatedInto, err := s.store.UpdateBlockTx(ctx, tx, into)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      updatedInto.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: updatedInto.Version,
+		Op:           "merge",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeInto,
+		After:        blockJSON(updatedInto),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	mentions, err := s.syncBlockIndexesTx(ctx, tx, updatedInto, pageTitle, oldMentions)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	// Re-parent any live children of src under into before deleting src, or delete subtree if none.
+	children, err := s.listLiveSiblingsTx(ctx, tx, req.PageID, &src.ID, "")
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	for _, child := range children {
+		child.ParentBlockID = &updatedInto.ID
+		child.UpdatedBy = req.ActorID
+		child.UpdatedAt = now
+		child.Version++
+		if _, err := s.computeOrderKeyAndUpdateTx(ctx, tx, child, nil, now); err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+	}
+
+	beforeSrc := blockJSON(src)
+	deletedIDs, err := s.store.SoftDeleteBlockSubtreeTx(ctx, tx, req.WorkspaceID, req.PageID, src.ID, req.ActorID, now)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      src.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: src.Version + 1,
+		Op:           "merge",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeSrc,
+		After:        nil,
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	_ = s.store.ReplaceBlockPageLinksTx(ctx, tx, req.WorkspaceID, req.PageID, src.ID, nil)
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      updatedInto.ID,
+		BlockVersion: updatedInto.Version,
+		OrderKey:     updatedInto.OrderKey,
+		DeletedIDs:   deletedIDs,
+	}, mentions, deletedIDs, nil, nil
+}
+
+func (s *Service) applyIndentTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "block not found", nil), ErrNotFound
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	siblings, err := s.listLiveSiblingsTx(ctx, tx, req.PageID, cur.ParentBlockID, "")
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	var prevSib *store.Block
+	for i := range siblings {
+		if siblings[i].ID == cur.ID {
+			if i > 0 {
+				prevSib = &siblings[i-1]
+			}
+			break
+		}
+	}
+	if prevSib == nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "no previous sibling to indent under", nil), ErrInvalidMove
+	}
+
+	maxSubDepth, err := s.maxSubtreeRelativeDepthTx(ctx, tx, req.PageID, cur.ID, cur.Depth)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	newDepth := prevSib.Depth + 1
+	if newDepth+maxSubDepth > MaxBlockDepth {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "maximum block depth (4) exceeded", nil), ErrInvalidMove
+	}
+
+	childCount, err := s.store.CountLiveChildrenTx(ctx, tx, req.PageID, &prevSib.ID)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if childCount >= MaxChildrenPerParent {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "capacity_exceeded", "parent exceeds 200 live children", nil), ErrCapacityExceeded
+	}
+
+	destChildren, err := s.listLiveSiblingsTx(ctx, tx, req.PageID, &prevSib.ID, "")
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	var afterID *string
+	if len(destChildren) > 0 {
+		lastID := destChildren[len(destChildren)-1].ID
+		afterID = &lastID
+	}
+
+	beforeJSON := blockJSON(cur)
+	depthDelta := newDepth - cur.Depth
+	cur.ParentBlockID = &prevSib.ID
+	cur.Depth = newDepth
+	cur.Version++
+	cur.UpdatedBy = req.ActorID
+	cur.UpdatedAt = now
+
+	updated, err := s.computeOrderKeyAndUpdateTx(ctx, tx, cur, afterID, now)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if depthDelta != 0 {
+		if err := s.shiftDescendantsDepthTx(ctx, tx, req.PageID, updated.ID, depthDelta, req.ActorID, now); err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      updated.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: updated.Version,
+		Op:           "indent",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeJSON,
+		After:        blockJSON(updated),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      updated.ID,
+		BlockVersion: updated.Version,
+		OrderKey:     updated.OrderKey,
+	}, nil, nil, nil, nil
+}
+
+func (s *Service) applyOutdentTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "block not found", nil), ErrNotFound
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if cur.ParentBlockID == nil || *cur.ParentBlockID == "" {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "root-level block cannot be outdented", nil), ErrInvalidMove
+	}
+
+	parent, err := s.store.GetBlockTx(ctx, tx, req.PageID, *cur.ParentBlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && parent.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "parent block not found", nil), ErrInvalidMove
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	grandParentID := parent.ParentBlockID
+	childCount, err := s.store.CountLiveChildrenTx(ctx, tx, req.PageID, grandParentID)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if childCount >= MaxChildrenPerParent {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "capacity_exceeded", "parent exceeds 200 live children", nil), ErrCapacityExceeded
+	}
+
+	newDepth := parent.Depth
+	depthDelta := newDepth - cur.Depth
+	beforeJSON := blockJSON(cur)
+	cur.ParentBlockID = grandParentID
+	cur.Depth = newDepth
+	cur.Version++
+	cur.UpdatedBy = req.ActorID
+	cur.UpdatedAt = now
+
+	afterID := parent.ID
+	updated, err := s.computeOrderKeyAndUpdateTx(ctx, tx, cur, &afterID, now)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if depthDelta != 0 {
+		if err := s.shiftDescendantsDepthTx(ctx, tx, req.PageID, updated.ID, depthDelta, req.ActorID, now); err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      updated.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: updated.Version,
+		Op:           "outdent",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeJSON,
+		After:        blockJSON(updated),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      updated.ID,
+		BlockVersion: updated.Version,
+		OrderKey:     updated.OrderKey,
+	}, nil, nil, nil, nil
+}
+
+func (s *Service) applyMoveTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "block not found", nil), ErrNotFound
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	destParentID := normalizeParentPtr(op.ParentID)
+	newDepth := 0
+	if destParentID != nil {
+		parent, err := s.store.GetBlockTx(ctx, tx, req.PageID, *destParentID)
+		if errors.Is(err, store.ErrNotFound) || (err == nil && parent.DeletedAt != nil) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "target parent not found", nil), ErrInvalidMove
+		}
+		if err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+		// Cycle check using recursive CTE capped at depth 5.
+		hasCycle, err := s.wouldCreateCycleTx(ctx, tx, req.PageID, cur.ID, *destParentID)
+		if err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+		if hasCycle {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "move would create a cycle", nil), ErrInvalidMove
+		}
+		newDepth = parent.Depth + 1
+	}
+
+	maxSubDepth, err := s.maxSubtreeRelativeDepthTx(ctx, tx, req.PageID, cur.ID, cur.Depth)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if newDepth+maxSubDepth > MaxBlockDepth {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "maximum block depth (4) exceeded", nil), ErrInvalidMove
+	}
+
+	if !ptrEqual(cur.ParentBlockID, destParentID) {
+		childCount, err := s.store.CountLiveChildrenTx(ctx, tx, req.PageID, destParentID)
+		if err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+		if childCount >= MaxChildrenPerParent {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "capacity_exceeded", "target parent exceeds 200 live children", nil), ErrCapacityExceeded
+		}
+	}
+
+	beforeJSON := blockJSON(cur)
+	depthDelta := newDepth - cur.Depth
+	cur.ParentBlockID = destParentID
+	cur.Depth = newDepth
+	cur.Version++
+	cur.UpdatedBy = req.ActorID
+	cur.UpdatedAt = now
+
+	updated, err := s.computeOrderKeyAndUpdateTx(ctx, tx, cur, op.AfterID, now)
+	if err != nil {
+		if errors.Is(err, ErrInvalidMove) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", err.Error(), nil), err
+		}
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if depthDelta != 0 {
+		if err := s.shiftDescendantsDepthTx(ctx, tx, req.PageID, updated.ID, depthDelta, req.ActorID, now); err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      updated.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: updated.Version,
+		Op:           "move",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeJSON,
+		After:        blockJSON(updated),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      updated.ID,
+		BlockVersion: updated.Version,
+		OrderKey:     updated.OrderKey,
+	}, nil, nil, nil, nil
+}
+
+func (s *Service) applyConvertTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	pageTitle string,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "block not found", nil), ErrTextConflict
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if op.BlockVersion > 0 && cur.Version != op.BlockVersion {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
+	}
+
+	if !block.CanConvert(cur.Type, op.Type) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", fmt.Sprintf("cannot convert %s to %s", cur.Type, op.Type), nil), fmt.Errorf("%w: cannot convert %s to %s", ErrValidation, cur.Type, op.Type)
+	}
+
+	var nextProps json.RawMessage
+	if len(bytes.TrimSpace(op.Props)) > 0 {
+		nextProps = op.Props
+	} else {
+		nextProps, err = block.ConvertProps(cur.Type, op.Type, json.RawMessage(cur.Props))
+		if err != nil {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+		}
+	}
+	normProps, plainText, err := block.Validate(op.Type, nextProps)
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+
+	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
+	beforeJSON := blockJSON(cur)
+	cur.Type = op.Type
+	cur.Props = string(normProps)
+	cur.PlainText = plainText
+	cur.Version++
+	cur.UpdatedBy = req.ActorID
+	cur.UpdatedAt = now
+
+	updated, err := s.store.UpdateBlockTx(ctx, tx, cur)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      updated.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: updated.Version,
+		Op:           "convert",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeJSON,
+		After:        blockJSON(updated),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	mentions, err := s.syncBlockIndexesTx(ctx, tx, updated, pageTitle, oldMentions)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      updated.ID,
+		BlockVersion: updated.Version,
+		OrderKey:     updated.OrderKey,
+	}, mentions, nil, nil, nil
+}
+
+func (s *Service) applyDeleteTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "block already deleted or missing", nil), ErrNotFound
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	if op.Mode == "block" {
+		children, err := s.listLiveSiblingsTx(ctx, tx, req.PageID, &cur.ID, "")
+		if err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+		afterID := cur.ID
+		for _, ch := range children {
+			ch.ParentBlockID = cur.ParentBlockID
+			ch.Depth = cur.Depth
+			ch.Version++
+			ch.UpdatedBy = req.ActorID
+			ch.UpdatedAt = now
+			updatedCh, err := s.computeOrderKeyAndUpdateTx(ctx, tx, ch, &afterID, now)
+			if err != nil {
+				return AppliedOp{}, nil, nil, nil, err
+			}
+			if err := s.shiftDescendantsDepthTx(ctx, tx, req.PageID, updatedCh.ID, -1, req.ActorID, now); err != nil {
+				return AppliedOp{}, nil, nil, nil, err
+			}
+			afterID = updatedCh.ID
+		}
+	}
+
+	beforeJSON := blockJSON(cur)
+	deletedIDs, err := s.store.SoftDeleteBlockSubtreeTx(ctx, tx, req.WorkspaceID, req.PageID, cur.ID, req.ActorID, now)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	for _, did := range deletedIDs {
+		_ = s.store.ReplaceBlockPageLinksTx(ctx, tx, req.WorkspaceID, req.PageID, did, nil)
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      cur.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: cur.Version + 1,
+		Op:           "delete",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       beforeJSON,
+		After:        nil,
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      cur.ID,
+		BlockVersion: cur.Version + 1,
+		DeletedIDs:   deletedIDs,
+	}, nil, deletedIDs, nil, nil
+}
+
+func (s *Service) applyRestoreTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	pageTitle string,
+	newPageVersion int64,
+	batchID string,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
+	if errors.Is(err, store.ErrNotFound) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "not_found", "block not found", nil), ErrNotFound
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if cur.DeletedAt == nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "not_deleted", "block is already live", nil), ErrStalePage
+	}
+
+	restored, err := s.store.RestoreBlockSubtreeTx(ctx, tx, req.WorkspaceID, req.PageID, op.BlockID, req.ActorID, now)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "not_found", "block not found", nil), ErrNotFound
+		}
+		if errors.Is(err, store.ErrInvalidMove) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "parent_deleted", err.Error(), nil), ErrInvalidMove
+		}
+		if errors.Is(err, store.ErrConflict) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "restore_conflict", err.Error(), nil), ErrStalePage
+		}
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	root := restored[0]
+	for _, rb := range restored {
+		if rb.ID == op.BlockID {
+			root = rb
+		}
+		if _, err := s.syncBlockIndexesTx(ctx, tx, rb, pageTitle, nil); err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
+	}
+	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+		WorkspaceID:  req.WorkspaceID,
+		PageID:       req.PageID,
+		BlockID:      root.ID,
+		PageVersion:  newPageVersion,
+		BlockVersion: root.Version,
+		Op:           "restore",
+		OpID:         op.OpID,
+		BatchID:      batchID,
+		ActorID:      req.ActorID,
+		Before:       nil,
+		After:        blockJSON(root),
+		CreatedAt:    now,
+	}); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      root.ID,
+		BlockVersion: root.Version,
+		OrderKey:     root.OrderKey,
+	}, nil, nil, nil, nil
+}
+
+func (s *Service) applySetRowValueTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	req BatchRequest,
+	op Op,
+	now time.Time,
+) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	var curVer int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT version FROM row_values WHERE workspace_id = ? AND row_page_id = ? AND property_id = ?;`,
+		req.WorkspaceID, op.RowPageID, op.PropertyID,
+	).Scan(&curVer)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		curVer = 0
+	}
+	if op.ValueVersion > 0 && curVer != op.ValueVersion {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.RowPageID, "props_conflict", "row_value version mismatch", nil), ErrPropsConflict
+	}
+
+	nextVer := curVer + 1
+	nowStr := now.Format("2006-01-02T15:04:05.000Z")
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO row_values (workspace_id, row_page_id, property_id, value, version, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(row_page_id, property_id) DO UPDATE SET
+			value = excluded.value,
+			version = excluded.version,
+			updated_at = excluded.updated_at;`,
+		req.WorkspaceID, op.RowPageID, op.PropertyID, string(op.Value), nextVer, nowStr,
+	)
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	return AppliedOp{
+		OpID:         op.OpID,
+		BlockID:      op.RowPageID,
+		BlockVersion: nextVer,
+	}, nil, nil, nil, nil
+}
+
+func (s *Service) syncBlockIndexesTx(ctx context.Context, tx *sql.Tx, b store.Block, pageTitle string, oldMentions []string) ([]pendingMention, error) {
+	if err := s.store.UpsertBlockFTSTx(ctx, tx, b.WorkspaceID, b.PageID, b.ID, pageTitle, b.PlainText); err != nil {
+		return nil, err
+	}
+	links, mentions, err := block.ExtractLinksAndMentions(b.Type, json.RawMessage(b.Props))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.store.ReplaceBlockPageLinksTx(ctx, tx, b.WorkspaceID, b.PageID, b.ID, links); err != nil {
+		return nil, err
+	}
+	var added []pendingMention
+	for _, uid := range mentions {
+		if !slices.Contains(oldMentions, uid) {
+			added = append(added, pendingMention{recipientID: uid, blockID: b.ID})
+		}
+	}
+	return added, nil
+}
+
+func (s *Service) wouldCreateCycleTx(ctx context.Context, tx *sql.Tx, pageID, movingBlockID, targetParentID string) (bool, error) {
+	var hit int
+	err := tx.QueryRowContext(ctx, `
+		WITH RECURSIVE anc(id, parent_block_id, lvl) AS (
+			SELECT id, parent_block_id, 0 FROM block WHERE page_id = ? AND id = ? AND deleted_at IS NULL
+			UNION ALL
+			SELECT b.id, b.parent_block_id, a.lvl + 1
+			FROM block b
+			JOIN anc a ON b.id = a.parent_block_id AND b.page_id = ?
+			WHERE b.deleted_at IS NULL AND a.lvl < 5
+		)
+		SELECT 1 FROM anc WHERE id = ? LIMIT 1;`,
+		pageID, targetParentID, pageID, movingBlockID,
+	).Scan(&hit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return hit == 1, nil
+}
+
+func (s *Service) maxSubtreeRelativeDepthTx(ctx context.Context, tx *sql.Tx, pageID, rootID string, rootDepth int) (int, error) {
+	var maxDepth int
+	err := tx.QueryRowContext(ctx, `
+		WITH RECURSIVE sub(id, depth, lvl) AS (
+			SELECT id, depth, 0 FROM block WHERE page_id = ? AND id = ? AND deleted_at IS NULL
+			UNION ALL
+			SELECT b.id, b.depth, s.lvl + 1
+			FROM block b
+			JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
+			WHERE b.deleted_at IS NULL AND s.lvl < 5
+		)
+		SELECT COALESCE(MAX(depth), ?) FROM sub;`,
+		pageID, rootID, pageID, rootDepth,
+	).Scan(&maxDepth)
+	if err != nil {
+		return 0, err
+	}
+	if maxDepth < rootDepth {
+		return 0, nil
+	}
+	return maxDepth - rootDepth, nil
+}
+
+func (s *Service) shiftDescendantsDepthTx(ctx context.Context, tx *sql.Tx, pageID, rootID string, delta int, actorID string, now time.Time) error {
+	nowStr := now.Format("2006-01-02T15:04:05.000Z")
+	_, err := tx.ExecContext(ctx, `
+		WITH RECURSIVE desc_ids(id, lvl) AS (
+			SELECT id, 0 FROM block WHERE page_id = ? AND parent_block_id = ? AND deleted_at IS NULL
+			UNION ALL
+			SELECT b.id, d.lvl + 1
+			FROM block b
+			JOIN desc_ids d ON b.parent_block_id = d.id AND b.page_id = ?
+			WHERE b.deleted_at IS NULL AND d.lvl < 5
+		)
+		UPDATE block
+		SET depth = depth + ?, updated_by = ?, updated_at = ?
+		WHERE page_id = ? AND id IN (SELECT id FROM desc_ids);`,
+		pageID, rootID, pageID, delta, actorID, nowStr, pageID,
+	)
+	return err
+}
+
+func replaceBlockTextProps(blockType string, rawProps json.RawMessage, spans []block.Span) (json.RawMessage, error) {
+	switch blockType {
+	case block.TypeParagraph:
+		var p block.ParagraphProps
+		_ = json.Unmarshal(rawProps, &p)
+		p.Text = spans
+		return json.Marshal(p)
+	case block.TypeHeading:
+		var p block.HeadingProps
+		_ = json.Unmarshal(rawProps, &p)
+		p.Text = spans
+		return json.Marshal(p)
+	case block.TypeTodo:
+		var p block.TodoProps
+		_ = json.Unmarshal(rawProps, &p)
+		p.Text = spans
+		return json.Marshal(p)
+	case block.TypeCallout:
+		var p block.CalloutProps
+		_ = json.Unmarshal(rawProps, &p)
+		p.Text = spans
+		return json.Marshal(p)
+	default:
+		return nil, fmt.Errorf("block type %q has no inline text field", blockType)
+	}
+}
+
+func splitBlockProps(blockType string, rawProps json.RawMessage, offset int) (leftRaw json.RawMessage, rightType string, rightRaw json.RawMessage, err error) {
+	if blockType == block.TypeCode {
+		var p block.CodeProps
+		if err := json.Unmarshal(rawProps, &p); err != nil {
+			return nil, "", nil, err
+		}
+		leftStr, rightStr, err := splitStringAtUTF16(p.Code, offset)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		p.Code = leftStr
+		lRaw, _ := json.Marshal(p)
+		rProps := block.CodeProps{Language: p.Language, Code: rightStr, PropsSchemaVersion: block.CurrentPropsSchemaVersion}
+		rRaw, _ := json.Marshal(rProps)
+		return lRaw, block.TypeCode, rRaw, nil
+	}
+
+	var spans []block.Span
+	switch blockType {
+	case block.TypeParagraph:
+		var p block.ParagraphProps
+		_ = json.Unmarshal(rawProps, &p)
+		spans = p.Text
+	case block.TypeHeading:
+		var p block.HeadingProps
+		_ = json.Unmarshal(rawProps, &p)
+		spans = p.Text
+	case block.TypeTodo:
+		var p block.TodoProps
+		_ = json.Unmarshal(rawProps, &p)
+		spans = p.Text
+	case block.TypeCallout:
+		var p block.CalloutProps
+		_ = json.Unmarshal(rawProps, &p)
+		spans = p.Text
+	default:
+		return nil, "", nil, fmt.Errorf("block type %q cannot be split", blockType)
+	}
+
+	leftSpans, rightSpans, err := splitSpansAtUTF16(spans, offset)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	lRaw, err := replaceBlockTextProps(blockType, rawProps, leftSpans)
+	if err != nil {
+		return nil, "", nil, err
+	}
+
+	switch blockType {
+	case block.TypeTodo:
+		rRaw, _ := json.Marshal(block.TodoProps{Checked: false, Text: rightSpans, PropsSchemaVersion: block.CurrentPropsSchemaVersion})
+		return lRaw, block.TypeTodo, rRaw, nil
+	case block.TypeCallout:
+		var p block.CalloutProps
+		_ = json.Unmarshal(rawProps, &p)
+		rRaw, _ := json.Marshal(block.CalloutProps{Icon: p.Icon, Tone: p.Tone, Text: rightSpans, PropsSchemaVersion: block.CurrentPropsSchemaVersion})
+		return lRaw, block.TypeCallout, rRaw, nil
+	default:
+		rRaw, _ := json.Marshal(block.ParagraphProps{Text: rightSpans, PropsSchemaVersion: block.CurrentPropsSchemaVersion})
+		return lRaw, block.TypeParagraph, rRaw, nil
+	}
+}
+
+func mergeBlockProps(intoType string, intoProps json.RawMessage, srcType string, srcProps json.RawMessage) (json.RawMessage, error) {
+	if intoType == block.TypeCode && srcType == block.TypeCode {
+		var ip, sp block.CodeProps
+		_ = json.Unmarshal(intoProps, &ip)
+		_ = json.Unmarshal(srcProps, &sp)
+		ip.Code += sp.Code
+		return json.Marshal(ip)
+	}
+	if !block.CanConvert(srcType, intoType) {
+		return nil, fmt.Errorf("cannot merge %s into %s", srcType, intoType)
+	}
+	intoSpans, err := extractBlockSpans(intoType, intoProps)
+	if err != nil {
+		return nil, err
+	}
+	srcSpans, err := extractBlockSpans(srcType, srcProps)
+	if err != nil {
+		return nil, err
+	}
+	combined := make([]block.Span, 0, len(intoSpans)+len(srcSpans))
+	combined = append(combined, intoSpans...)
+	combined = append(combined, srcSpans...)
+	canon, err := block.CanonicalizeSpans(combined)
+	if err != nil {
+		return nil, err
+	}
+	return replaceBlockTextProps(intoType, intoProps, canon)
+}
+
+func extractBlockSpans(blockType string, rawProps json.RawMessage) ([]block.Span, error) {
+	switch blockType {
+	case block.TypeParagraph, block.TypeHeading, block.TypeTodo, block.TypeCallout:
+		var p struct {
+			Text []block.Span `json:"text"`
+		}
+		if err := json.Unmarshal(rawProps, &p); err != nil {
+			return nil, err
+		}
+		return p.Text, nil
+	case block.TypeCode:
+		var p block.CodeProps
+		if err := json.Unmarshal(rawProps, &p); err != nil {
+			return nil, err
+		}
+		if p.Code == "" {
+			return nil, nil
+		}
+		return []block.Span{{T: block.SpanText, V: p.Code}}, nil
+	default:
+		return nil, fmt.Errorf("block type %q has no mergeable text", blockType)
+	}
+}
+
+func spanUTF16Len(s block.Span) int {
+	if s.T == block.SpanMention {
+		return 1
+	}
+	n := 0
+	for _, r := range s.V {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+func splitSpansAtUTF16(spans []block.Span, offset int) ([]block.Span, []block.Span, error) {
+	total := 0
+	for _, s := range spans {
+		total += spanUTF16Len(s)
+	}
+	if offset < 0 || offset > total {
+		return nil, nil, fmt.Errorf("split offset %d out of range [0, %d]", offset, total)
+	}
+	if offset == 0 {
+		return []block.Span{}, append([]block.Span(nil), spans...), nil
+	}
+	if offset == total {
+		return append([]block.Span(nil), spans...), []block.Span{}, nil
+	}
+
+	var left, right []block.Span
+	pos := 0
+	splitDone := false
+	for _, s := range spans {
+		if splitDone {
+			right = append(right, s)
+			continue
+		}
+		slen := spanUTF16Len(s)
+		if pos+slen <= offset {
+			left = append(left, s)
+			pos += slen
+			if pos == offset {
+				splitDone = true
+			}
+			continue
+		}
+		// Split occurs inside this span.
+		if s.T == block.SpanMention {
+			return nil, nil, errors.New("cannot split inside atomic mention span")
+		}
+		lStr, rStr, err := splitStringAtUTF16(s.V, offset-pos)
+		if err != nil {
+			return nil, nil, err
+		}
+		if lStr != "" {
+			ls := s
+			ls.V = lStr
+			left = append(left, ls)
+		}
+		if rStr != "" {
+			rs := s
+			rs.V = rStr
+			right = append(right, rs)
+		}
+		splitDone = true
+	}
+	canonLeft, err := block.CanonicalizeSpans(left)
+	if err != nil {
+		return nil, nil, err
+	}
+	canonRight, err := block.CanonicalizeSpans(right)
+	if err != nil {
+		return nil, nil, err
+	}
+	return canonLeft, canonRight, nil
+}
+
+func splitStringAtUTF16(s string, utf16Offset int) (string, string, error) {
+	if utf16Offset < 0 {
+		return "", "", errors.New("negative UTF-16 offset")
+	}
+	if utf16Offset == 0 {
+		return "", s, nil
+	}
+	cur := 0
+	for byteIdx, r := range s {
+		if cur == utf16Offset {
+			return s[:byteIdx], s[byteIdx:], nil
+		}
+		rl := utf16.RuneLen(r)
+		if cur+rl > utf16Offset {
+			return "", "", errors.New("split offset lands inside UTF-16 surrogate pair")
+		}
+		cur += rl
+	}
+	if cur == utf16Offset {
+		return s, "", nil
+	}
+	return "", "", fmt.Errorf("split offset %d exceeds string length %d", utf16Offset, cur)
+}

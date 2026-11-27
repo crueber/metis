@@ -1,0 +1,27 @@
+[Unit]
+Description=Metis Knowledge Management Sharing Server
+Documentation=https://git.packden.us/crueber/metis
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=metis
+Group=metis
+WorkingDirectory=/srv/metis
+EnvironmentFile=/etc/metis/metis.env
+ExecStart=/usr/local/bin/metis serve --mode=server
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65535
+MemoryMax=4G
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/metis/data
+
+[Install]
+WantedBy=multi-user.target

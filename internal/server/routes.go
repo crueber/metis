@@ -1,0 +1,255 @@
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/pprof"
+	"net/url"
+	"strings"
+
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/view"
+)
+
+type routeCapability string
+
+const (
+	CapPublic         routeCapability = "public"
+	CapSession        routeCapability = "session"
+	CapMember         routeCapability = "member"
+	CapPageView       routeCapability = "page:view"
+	CapPageComment    routeCapability = "page:comment"
+	CapPageEdit       routeCapability = "page:edit"
+	CapPageFull       routeCapability = "page:full"
+	CapWorkspaceAdmin routeCapability = "workspace:admin"
+	CapShareLink      routeCapability = "share_link"
+)
+
+var validCapabilities = map[routeCapability]bool{
+	CapPublic:         true,
+	CapSession:        true,
+	CapMember:         true,
+	CapPageView:       true,
+	CapPageComment:    true,
+	CapPageEdit:       true,
+	CapPageFull:       true,
+	CapWorkspaceAdmin: true,
+	CapShareLink:      true,
+}
+
+type registeredRoute struct {
+	pattern string
+	cap     routeCapability
+}
+
+// handle enforces deny-by-default route registration (08 §4.1).
+// Every route must declare a valid routeCapability; empty or unknown capabilities fail startup.
+func (s *Server) handle(pattern string, cap routeCapability, h http.Handler) error {
+	if strings.TrimSpace(pattern) == "" {
+		return fmt.Errorf("route registration failed: empty route pattern")
+	}
+	if !validCapabilities[cap] {
+		return fmt.Errorf("route %q registered without valid capability (%q): fail-closed startup guard", pattern, cap)
+	}
+	if h == nil {
+		return fmt.Errorf("route %q registered with nil handler", pattern)
+	}
+
+	isPublic := cap == CapPublic || cap == CapShareLink
+	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setRouteLabel(r.Context(), pattern)
+		view.WriteSecurityHeaders(w, isPublic, s.deps.Config.Dev)
+
+		if !s.authorizeCapability(w, r, cap) {
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+
+	s.mux.Handle(pattern, wrapped)
+	s.routes = append(s.routes, registeredRoute{pattern: pattern, cap: cap})
+	return nil
+}
+
+func (s *Server) handleFunc(pattern string, cap routeCapability, fn http.HandlerFunc) error {
+	if fn == nil {
+		return s.handle(pattern, cap, nil)
+	}
+	return s.handle(pattern, cap, fn)
+}
+
+func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, cap routeCapability) bool {
+	if cap == CapPublic {
+		return true
+	}
+
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if cap == CapShareLink {
+		// Secret /s/{token} routes authenticate via the URL share token in the handler.
+		if (ok && (p.Kind == auth.PrincipalShareLink || p.Kind == auth.PrincipalUser)) || strings.TrimSpace(r.PathValue("token")) != "" {
+			return true
+		}
+		s.denyUnauthorized(w, r)
+		return false
+	}
+
+	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
+		s.denyUnauthorized(w, r)
+		return false
+	}
+
+	// Route handlers enforce workspace membership, page ACL, and workspace admin checks
+	// against the resolved workspace/page resource.
+	return true
+}
+
+func (s *Server) denyUnauthorized(w http.ResponseWriter, r *http.Request) {
+	s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": "session"})
+	if strings.HasPrefix(r.URL.Path, "/f/") || strings.HasPrefix(r.URL.Path, "/api/v1/files/") {
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Authentication required to access file.", false)
+		return
+	}
+	if wantsJSON(r) {
+		writeProblem(w, r, http.StatusUnauthorized, "unauthorized", "Unauthorized", "Authentication required.", false, nil)
+		return
+	}
+	target := "/login"
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if next := sanitizeNext(r.URL.RequestURI()); next != "" && next != "/" {
+			target = "/login?next=" + url.QueryEscape(next)
+		}
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func (s *Server) verifyRegisteredRoutes() error {
+	if len(s.routes) == 0 {
+		return fmt.Errorf("no routes registered")
+	}
+	for _, rt := range s.routes {
+		if !validCapabilities[rt.cap] {
+			return fmt.Errorf("route %q has invalid capability %q", rt.pattern, rt.cap)
+		}
+	}
+	return nil
+}
+
+func (s *Server) registerRoutes() error {
+	registrations := []struct {
+		pattern string
+		cap     routeCapability
+		fn      http.HandlerFunc
+	}{
+		{"GET /static/", CapPublic, s.handleStatic},
+		{"GET /healthz", CapPublic, s.handleHealthz},
+		{"GET /readyz", CapPublic, s.handleReadyz},
+
+		{"GET /{$}", CapSession, s.handleHomeRedirect},
+		{"GET /w/{ws}/home", CapMember, s.handleWorkspaceHome},
+		{"GET /w/{ws}/inbox", CapMember, s.handleWorkspaceInbox},
+		{"GET /w/{ws}/p/{pageID}", CapPageView, s.handleWorkspacePage},
+		{"GET /w/{ws}/p/{pageID}/comments", CapPageView, s.handleWorkspacePageComments},
+		{"GET /w/{ws}/p/{pageID}/backlinks", CapPageView, s.handleWorkspacePageBacklinks},
+		{"POST /w/{ws}/p/{pageID}/values", CapPageEdit, s.handleWorkspaceRowValuesPost},
+		{"GET /w/{ws}/d/{collectionSlug}", CapPageView, s.handleCollectionSlugRedirect},
+		{"GET /w/{ws}/search", CapMember, s.handleWorkspaceSearch},
+		{"GET /p/{slug}", CapSession, s.handleLegacyPageRedirect},
+
+		{"GET /w/{ws}/settings", CapMember, s.handleSettingsRedirect},
+		{"GET /w/{ws}/settings/account", CapMember, s.handleSettingsAccountGet},
+		{"POST /w/{ws}/settings/account", CapMember, s.handleSettingsAccountPost},
+		{"GET /w/{ws}/settings/appearance", CapMember, s.handleSettingsAppearanceGet},
+		{"POST /w/{ws}/settings/appearance", CapMember, s.handleSettingsAppearancePost},
+		{"GET /w/{ws}/settings/members", CapWorkspaceAdmin, s.handleSettingsMembersGet},
+		{"POST /w/{ws}/settings/members", CapWorkspaceAdmin, s.handleSettingsMembersPost},
+		{"GET /w/{ws}/settings/workspace", CapWorkspaceAdmin, s.handleSettingsWorkspaceGet},
+		{"POST /w/{ws}/settings/workspace", CapWorkspaceAdmin, s.handleSettingsWorkspacePost},
+		{"GET /w/{ws}/settings/teamspaces", CapMember, s.handleSettingsTeamspacesGet},
+		{"POST /w/{ws}/settings/teamspaces", CapWorkspaceAdmin, s.handleSettingsTeamspacesPost},
+		{"GET /w/{ws}/settings/teamspaces/{teamspaceID}", CapMember, s.handleSettingsTeamspaceDetailGet},
+		{"POST /w/{ws}/settings/teamspaces/{teamspaceID}", CapWorkspaceAdmin, s.handleSettingsTeamspaceDetailPost},
+
+		{"POST /api/v1/pages", CapMember, s.handleAPIPageCreate},
+		{"PATCH /api/v1/pages/{pageID}", CapPageEdit, s.handleAPIPagePatch},
+		{"DELETE /api/v1/pages/{pageID}", CapPageEdit, s.handleAPIPageDelete},
+		{"POST /api/v1/pages/{pageID}/restore", CapPageEdit, s.handleAPIPageRestore},
+		{"GET /api/v1/pages/{pageID}/snapshot", CapPageView, s.handleAPIPageSnapshot},
+		{"POST /api/v1/pages/{pageID}/ops", CapPageEdit, s.handleAPIPageOps},
+		{"POST /api/v1/pages/{pageID}/leases", CapPageEdit, s.handleAPILeaseAcquire},
+		{"DELETE /api/v1/pages/{pageID}/leases/{blockID}", CapPageEdit, s.handleAPILeaseRelease},
+		{"GET /api/v1/collections/{collectionID}/rows", CapPageView, s.handleAPICollectionRowsList},
+		{"POST /api/v1/collections/{collectionID}/rows", CapPageEdit, s.handleAPICollectionRowCreate},
+		{"PATCH /api/v1/rows/{pageID}/values", CapPageEdit, s.handleAPIRowValuesPatch},
+		{"POST /api/v1/collections/{collectionID}/views", CapPageEdit, s.handleAPICollectionViewCreate},
+		{"PATCH /api/v1/views/{viewID}", CapPageEdit, s.handleAPIViewPatch},
+		{"POST /api/v1/collections/{collectionID}/properties", CapPageEdit, s.handleAPICollectionPropertyCreate},
+		{"PATCH /api/v1/properties/{propertyID}", CapPageEdit, s.handleAPIPropertyPatch},
+		{"GET /api/v1/pages/{pageID}/threads", CapPageView, s.handleAPIPageThreadsList},
+		{"POST /api/v1/pages/{pageID}/threads", CapPageComment, s.handleAPIPageThreadCreate},
+		{"POST /api/v1/threads/{threadID}/comments", CapPageComment, s.handleAPIThreadCommentCreate},
+		{"PATCH /api/v1/threads/{threadID}", CapPageComment, s.handleAPIThreadPatch},
+		{"PATCH /api/v1/comments/{commentID}", CapPageComment, s.handleAPICommentPatch},
+		{"GET /api/v1/search", CapMember, s.handleAPISearch},
+		{"GET /api/v1/notifications", CapMember, s.handleAPINotificationsList},
+		{"PATCH /api/v1/notifications/{notificationID}", CapMember, s.handleAPINotificationPatch},
+		{"POST /api/v1/notifications/read-all", CapMember, s.handleAPINotificationsReadAll},
+		{"POST /api/v1/access-requests/{requestID}/decide", CapPageFull, s.handleAPIAccessRequestDecide},
+		{"GET /api/v1/pages/{pageID}/share", CapPageEdit, s.handleAPIPageShareGet},
+		{"POST /api/v1/pages/{pageID}/share/links", CapPageFull, s.handleAPIPageShareLinkCreate},
+		{"DELETE /api/v1/share-links/{linkID}", CapPageFull, s.handleAPIShareLinkDelete},
+		{"PATCH /api/v1/pages/{pageID}/share", CapPageFull, s.handleAPIPageSharePatch},
+		{"POST /api/v1/pages/{pageID}/invite", CapPageFull, s.handleAPIPageInvite},
+		{"PATCH /api/v1/pages/{pageID}/share/grants/{grantID}", CapPageFull, s.handleAPIPageShareGrantPatch},
+		{"POST /api/v1/pages/{pageID}/access-requests", CapMember, s.handleAPIAccessRequestCreate},
+		{"POST /api/v1/workspaces/{workspaceID}/invites", CapWorkspaceAdmin, s.handleAPIWorkspaceInviteCreate},
+		{"POST /api/v1/files", CapPageEdit, s.handleAPIFileUpload},
+		{"GET /api/v1/files/{fileID}", CapPageView, s.handleAPIFileServe},
+		{"GET /f/{fileID}", CapPageView, s.handleAPIFileServe},
+		{"POST /api/v1/ws-ticket", CapSession, s.handleAPIWSTicketCreate},
+		{"GET /api/v1/ws", CapPublic, s.handleAPIWSConnect},
+		{"POST /api/v1/workspaces/{workspaceID}/export", CapWorkspaceAdmin, s.handleAPIWorkspaceExportCreate},
+		{"GET /api/v1/exports/{exportID}", CapWorkspaceAdmin, s.handleAPIWorkspaceExportDownload},
+		{"GET /pub/{slug}", CapPublic, s.handlePublicPageGet},
+		{"GET /s/{token}", CapShareLink, s.handleShareLinkGet},
+		{"POST /s/{token}", CapShareLink, s.handleShareLinkPost},
+		{"GET /invites/{token}", CapPublic, s.handleInviteAcceptGet},
+		{"POST /invites/{token}", CapSession, s.handleInviteAcceptPost},
+		{"POST /api/v1/workspaces", CapSession, s.handleAPIWorkspaceCreate},
+		{"POST /api/v1/session/workspace", CapSession, s.handleAPISessionWorkspace},
+		{"PATCH /api/v1/me/preferences", CapSession, s.handleAPIPreferencesPatch},
+		{"PATCH /api/v1/pages/{pageID}/state", CapSession, s.handleAPIPageStatePatch},
+		{"PATCH /api/v1/memberships/{membershipID}", CapWorkspaceAdmin, s.handleAPIMembershipPatch},
+
+		{"GET /login", CapPublic, s.handleLoginGet},
+		{"POST /login", CapPublic, s.handleLoginPost},
+		{"POST /logout", CapSession, s.handleLogoutPost},
+
+		{"GET /signup", CapPublic, s.handleSignupGet},
+		{"POST /signup", CapPublic, s.handleSignupPost},
+		{"GET /verify-email", CapPublic, s.handleVerifyEmailGet},
+
+		{"GET /password-reset", CapPublic, s.handlePasswordResetGet},
+		{"POST /password-reset", CapPublic, s.handlePasswordResetPost},
+		{"GET /password-reset/confirm", CapPublic, s.handlePasswordResetConfirmGet},
+		{"POST /password-reset/confirm", CapPublic, s.handlePasswordResetConfirmPost},
+	}
+
+	for _, reg := range registrations {
+		if err := s.handleFunc(reg.pattern, reg.cap, reg.fn); err != nil {
+			return err
+		}
+	}
+	return s.verifyRegisteredRoutes()
+}
+
+func (s *Server) buildAdminHandler() http.Handler {
+	adminMux := http.NewServeMux()
+	adminMux.Handle("GET /metrics", s.metrics.Handler())
+	adminMux.HandleFunc("/debug/pprof/", pprof.Index)
+	adminMux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	adminMux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	adminMux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	adminMux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	return adminMux
+}

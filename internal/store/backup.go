@@ -1,0 +1,317 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+)
+
+type BlobManifestEntry struct {
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
+	RelPath   string `json:"rel_path"`
+}
+
+type BackupManifest struct {
+	DBFile    string              `json:"db_file"`
+	Timestamp time.Time           `json:"timestamp"`
+	SHA256    string              `json:"sha256"`
+	SizeBytes int64               `json:"size_bytes"`
+	Blobs     []BlobManifestEntry `json:"blobs,omitempty"`
+}
+
+// Backup writes a consistent VACUUM INTO SQLite snapshot, fsyncs it, hashes it,
+// records the content-addressed blob manifest, and writes manifest.json.
+func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, error) {
+	if err := os.MkdirAll(destDir, 0700); err != nil {
+		return BackupManifest{}, fmt.Errorf("failed to create backup dest dir: %w", err)
+	}
+
+	now := time.Now().UTC()
+	dbFile := fmt.Sprintf("metis-%s.db", now.Format("20060102T150405Z"))
+	backupDBPath := filepath.Join(destDir, dbFile)
+	_ = os.Remove(backupDBPath)
+
+	if _, err := s.writer.ExecContext(ctx, "VACUUM INTO ?;", backupDBPath); err != nil {
+		return BackupManifest{}, fmt.Errorf("VACUUM INTO failed: %w", err)
+	}
+
+	sum, sizeBytes, err := hashAndSyncFile(backupDBPath)
+	if err != nil {
+		return BackupManifest{}, err
+	}
+
+	blobs, err := buildBlobManifest(filepath.Join(s.dataDir, "blobs"))
+	if err != nil {
+		return BackupManifest{}, fmt.Errorf("failed to build blob manifest: %w", err)
+	}
+
+	manifest := BackupManifest{
+		DBFile:    dbFile,
+		Timestamp: now,
+		SHA256:    sum,
+		SizeBytes: sizeBytes,
+		Blobs:     blobs,
+	}
+
+	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return BackupManifest{}, err
+	}
+	manifestPath := filepath.Join(destDir, "manifest.json")
+	if err := os.WriteFile(manifestPath, manifestBytes, 0600); err != nil {
+		return BackupManifest{}, fmt.Errorf("failed to write manifest.json: %w", err)
+	}
+
+	return manifest, nil
+}
+
+// Restore restores a database backup (verifying manifest.json if present) and optional blobs directory.
+func Restore(dbBackupPath, blobsSrcDir, targetDataDir string) error {
+	if err := os.MkdirAll(targetDataDir, 0700); err != nil {
+		return err
+	}
+
+	manifestPath := filepath.Join(filepath.Dir(dbBackupPath), "manifest.json")
+	if mb, err := os.ReadFile(manifestPath); err == nil {
+		var manifest BackupManifest
+		if err := json.Unmarshal(mb, &manifest); err == nil && manifest.SHA256 != "" {
+			actualSum, _, err := hashFile(dbBackupPath)
+			if err != nil {
+				return fmt.Errorf("failed to hash backup db: %w", err)
+			}
+			if actualSum != manifest.SHA256 {
+				return fmt.Errorf("backup db checksum mismatch: got %s, expected %s", actualSum, manifest.SHA256)
+			}
+		}
+	}
+
+	targetDB := filepath.Join(targetDataDir, "metis.db")
+	_ = os.Remove(targetDB)
+	_ = os.Remove(targetDB + "-wal")
+	_ = os.Remove(targetDB + "-shm")
+
+	if err := copyAndSyncFile(dbBackupPath, targetDB, 0600); err != nil {
+		return fmt.Errorf("failed to restore db backup: %w", err)
+	}
+
+	if blobsSrcDir != "" {
+		info, err := os.Stat(blobsSrcDir)
+		if err != nil {
+			return fmt.Errorf("failed to stat blobs source dir: %w", err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("blobs source %s is not a directory", blobsSrcDir)
+		}
+		targetBlobsDir := filepath.Join(targetDataDir, "blobs")
+		if err := filepath.WalkDir(blobsSrcDir, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(blobsSrcDir, path)
+			if err != nil {
+				return err
+			}
+			dst := filepath.Join(targetBlobsDir, rel)
+			if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+				return err
+			}
+			return copyAndSyncFile(path, dst, 0600)
+		}); err != nil {
+			return fmt.Errorf("failed to restore blobs: %w", err)
+		}
+	}
+
+	return nil
+}
+
+type DoctorReport struct {
+	IntegrityOK  bool             `json:"integrity_ok"`
+	ChecksumsOK  bool             `json:"checksums_ok"`
+	SchemaOK     bool             `json:"schema_ok"`
+	FTS5OK       bool             `json:"fts5_ok"`
+	AuditChainOK bool             `json:"audit_chain_ok"`
+	TableCounts  map[string]int64 `json:"table_counts"`
+	ErrorDetails string           `json:"error_details,omitempty"`
+}
+
+// DoctorVerify checks SQLite integrity, migration checksums, FTS5 tables, and the audit hash chain.
+func (s *Store) DoctorVerify(ctx context.Context) (DoctorReport, error) {
+	report := DoctorReport{
+		TableCounts: make(map[string]int64),
+	}
+
+	// 1. Integrity check
+	var integrityRes string
+	if err := s.reader.QueryRowContext(ctx, "PRAGMA integrity_check;").Scan(&integrityRes); err != nil || integrityRes != "ok" {
+		report.IntegrityOK = false
+		report.ErrorDetails += fmt.Sprintf("integrity_check failed: %v / %s; ", err, integrityRes)
+	} else {
+		report.IntegrityOK = true
+	}
+
+	// 2. Migration checksums & schema count
+	if err := s.VerifyMigrationChecksums(ctx); err != nil {
+		report.ChecksumsOK = false
+		report.SchemaOK = false
+		report.ErrorDetails += fmt.Sprintf("migration checksum check failed: %v; ", err)
+	} else {
+		report.ChecksumsOK = true
+		report.SchemaOK = true
+	}
+
+	// 3. FTS5 check (block_fts & page_fts)
+	var blockFTSCount, pageFTSCount int64
+	errBlockFTS := s.reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM block_fts;").Scan(&blockFTSCount)
+	errPageFTS := s.reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM page_fts;").Scan(&pageFTSCount)
+	if errBlockFTS != nil || errPageFTS != nil {
+		report.FTS5OK = false
+		report.ErrorDetails += fmt.Sprintf("FTS5 check failed: block_fts=%v page_fts=%v; ", errBlockFTS, errPageFTS)
+	} else {
+		report.FTS5OK = true
+		report.TableCounts["block_fts"] = blockFTSCount
+		report.TableCounts["page_fts"] = pageFTSCount
+	}
+
+	// 4. Audit chain check
+	chainOK, err := s.VerifyAuditChain(ctx)
+	report.AuditChainOK = chainOK && err == nil
+	if !report.AuditChainOK {
+		report.ErrorDetails += fmt.Sprintf("audit chain verification failed: %v; ", err)
+	}
+
+	// 5. Static table counts (no dynamic SQL string concatenation)
+	countQueries := []struct {
+		name  string
+		query string
+	}{
+		{"app_user", "SELECT COUNT(*) FROM app_user;"},
+		{"workspace", "SELECT COUNT(*) FROM workspace;"},
+		{"membership", "SELECT COUNT(*) FROM membership;"},
+		{"page", "SELECT COUNT(*) FROM page;"},
+		{"block", "SELECT COUNT(*) FROM block;"},
+		{"session", "SELECT COUNT(*) FROM session;"},
+		{"audit_event", "SELECT COUNT(*) FROM audit_event;"},
+		{"job", "SELECT COUNT(*) FROM job;"},
+	}
+	for _, cq := range countQueries {
+		var cnt int64
+		if err := s.reader.QueryRowContext(ctx, cq.query).Scan(&cnt); err == nil {
+			report.TableCounts[cq.name] = cnt
+		}
+	}
+
+	return report, nil
+}
+
+func buildBlobManifest(blobsDir string) ([]BlobManifestEntry, error) {
+	info, err := os.Stat(blobsDir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", blobsDir)
+	}
+
+	var entries []BlobManifestEntry
+	err = filepath.WalkDir(blobsDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		sum, size, err := hashFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(blobsDir, path)
+		if err != nil {
+			return err
+		}
+		entries = append(entries, BlobManifestEntry{
+			SHA256:    sum,
+			SizeBytes: size,
+			RelPath:   filepath.ToSlash(rel),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].RelPath < entries[j].RelPath
+	})
+	return entries, nil
+}
+
+func hashAndSyncFile(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+
+	if err := f.Sync(); err != nil {
+		return "", 0, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", 0, err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), info.Size(), nil
+}
+
+func hashFile(path string) (string, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", 0, err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), info.Size(), nil
+}
+
+func copyAndSyncFile(srcPath, dstPath string, mode os.FileMode) error {
+	srcF, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer srcF.Close()
+
+	dstF, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	defer dstF.Close()
+
+	if _, err := io.Copy(dstF, srcF); err != nil {
+		return err
+	}
+	return dstF.Sync()
+}

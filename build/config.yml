@@ -1,0 +1,32 @@
+version: '3'
+
+info:
+  companyName: "Packden"
+  productName: "Metis"
+  productIdentifier: "us.packden.metis.desktop"
+  description: "Local-first personal knowledge management and workspace app"
+  copyright: "Copyright (c) 2026 Christopher Rueber"
+  comments: "Zero-port Wails v3 desktop wrapper over internal/server"
+  version: "0.1.0"
+
+dev_mode:
+  root_path: .
+  log_level: info
+  debounce: 500
+  ignore:
+    dir:
+      - .git
+      - dist
+      - data
+      - reports
+    file:
+      - "*.db"
+      - "*.db-wal"
+      - "*.db-shm"
+  executes:
+    - cmd: go run ./cmd/metis-desktop
+      type: primary
+
+other:
+  binary_name: metis-desktop
+  output_dir: dist

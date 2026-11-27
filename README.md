@@ -1,49 +1,50 @@
 # Metis
 
-A workspace product: pages made of blocks, databases with multiple views, comments,
-sharing and an inbox. Written in Go, server-rendered, hosted on the web. A desktop shell
-(Go + Wails) is planned over the same web application.
+A local-first, offline-first personal knowledge management and workspace product: pages made of structured blocks, collections with Table/Board/List views, anchored comments, backlinks, FTS5 search, sharing, and an inbox. Built in Go with SQLite WAL and server-rendered HTML progressively enhanced by vanilla ES module islands, compiled from **one shared codebase** into two thin targets:
 
-**Status:** planning. No implementation yet.
+- **Standalone desktop app (`cmd/metis-desktop`, Go + Wails v3)**: runs completely in-process with **zero listening TCP ports** (`AssetOptions.Handler` over `wails://` + Wails native event bus), zero external backend, and zero SMTP dependency.
+- **Self-hosted sharing server (`cmd/metis`, `CGO_ENABLED=0`)**: runs the exact same handlers, SQLite WAL + FTS5 store, 5-layer ACL engine, durable job runner, and SSR+islands UI anywhere as a static binary, `.deb`/`.rpm` systemd service, or Docker Compose stack (`compose.yaml`).
+
+**Status:** v1 implementation complete across phases D0–D6.
+
+## Quickstart
+
+### Run locally
+- **Standalone desktop (zero TCP ports):** `make dev`
+- **Sharing server (dev mode + console mailer):** `make dev-server`
+- **Docker Compose sharing server:**
+  ```sh
+  cp .env.example .env
+  make docker-up
+  ```
+  Optional profiles: `docker compose --profile tls up -d` (Caddy TLS proxy) and `docker compose --profile dev-mail up -d` (Mailpit SMTP capture).
+
+### Verify & build
+- **Full quality & baseline gate:** `make check` (`fmt-check`, `lint`, `test`, `repo-check`)
+- **Race tests & benchmarks:** `make test-slow` and `make bench`
+- **Build binaries (`dist/metis`, `dist/metis-desktop`):** `make build`
+- **Build release bundles & `dist/SHA256SUMS`:** `make release`
+- **List all Makefile targets:** `make help`
 
 ## Clean room
 
-This repository is a clean-room design. It contains no third-party source code, assets,
-copy or competitor documentation, and it describes no other product. Everything here is
-derived from the wireframes in `docs/plan/wireframes/` and from first-principles
-engineering decisions recorded in the plan. Third-party dependency names (Go modules,
-Postgres, Wails, browsers) are references to tools we use, not to products we studied.
+This repository is a clean-room design. It contains no third-party source code, assets, copy or competitor documentation, and it describes no other product. Everything here is derived from the wireframes in `docs/plan/wireframes/` and from first-principles engineering decisions recorded in the plan. Third-party dependency names (Go modules, Postgres, Wails, browsers) are references to tools we use, not to products we studied.
 
-## Read the plan
+## Documentation & Plan
 
-Start at [docs/plan/README.md](docs/plan/README.md).
-
-- [Scope](docs/plan/00-scope.md) — what the product is, who it serves, what v1 excludes
-- [Requirements](docs/plan/01-requirements.md) — functional and non-functional requirements
-- [Information architecture](docs/plan/02-information-architecture.md) — objects, hierarchy, URLs
-- [Screen specifications](docs/plan/03-screen-specifications.md) — every screen, with wireframes
-- [Design system](docs/plan/04-design-system.md) — tokens, components, density, accessibility
-- [Architecture](docs/plan/05-architecture.md) — Go stack, rendering, deployment
-- [Data model](docs/plan/06-data-model.md) — schema, block tree, ordering, revisions
-- [API and sync](docs/plan/07-api-and-sync.md) — routes, edit protocol, realtime, offline
-- [Permissions and security](docs/plan/08-permissions-and-security.md)
-- [Editor](docs/plan/09-editor.md) — block model and editing semantics
-- [Quality](docs/plan/10-quality.md) — testing, performance, accessibility
-- [Delivery](docs/plan/11-delivery.md) — phases, gates, estimates
-- [Operations](docs/plan/12-operations.md) — deploy, backup, observability
-- [Decisions](docs/plan/13-decisions.md) — decision log
-
-## Wireframes
-
-`docs/plan/wireframes/` holds the interactive HTML wireframe and rendered screenshots of
-the page editor, home, inbox, dark theme, board view and list view. The HTML is the
-authoritative visual source; it is a prototype, not production code.
+- [Architecture Summary](docs/ARCHITECTURE.md) — dual-target topology, trust boundaries, storage, and package DAG
+- [Operations Runbook](docs/OPERATIONS.md) — deployment, configuration, backups/restore, upgrades, and monitoring
+- [ADR-0001](docs/DECISIONS/0001-stack-and-dual-target.md) — stack and dual-target decision record
+- [Engineering Plan Index](docs/plan/README.md) — full product, security, data model, quality, and operations specifications (`00-scope.md` through `13-decisions.md`)
 
 ## Repository layout
 
+```text
+cmd/metis/            CGO_ENABLED=0 sharing server & CLI (serve, migrate, backup, restore, user, doctor)
+cmd/metis-desktop/    Zero-port Wails v3 standalone desktop wrapper
+internal/             Shared core packages (store, auth, acl, audit, block, page, dbview, comment, search, notify, blob, realtime, view, server, app)
+web/                  Embedded HTML templates, CSS design tokens, and vanilla ES module islands
+deploy/               systemd unit, nfpm (.deb/.rpm) packaging, Caddy & nginx reverse-proxy configs
+scripts/              Repository compliance, license verification, and release packaging scripts
+docs/                 Architecture, operations, ADRs, and full engineering plan
 ```
-docs/plan/            product and engineering plan
-docs/plan/wireframes/ interactive wireframe and screenshots
-```
-
-Application code will be added under `cmd/` and `internal/` when implementation starts.

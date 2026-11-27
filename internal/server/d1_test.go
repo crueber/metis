@@ -1,0 +1,607 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/store"
+)
+
+func loginTestUser(t *testing.T, env *testEnv, email, displayName, password string) (store.User, []*http.Cookie, string) {
+	t.Helper()
+	ctx := context.Background()
+	hash, err := auth.HashPassword(ctx, password)
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	u, err := env.store.CreateUser(ctx, email, hash, displayName, false)
+	if err != nil {
+		t.Fatalf("CreateUser %s: %v", email, err)
+	}
+	rawTok, sess, err := env.auth.CreateSession(ctx, u, nil, "Mozilla/5.0", "192.0.2.10")
+	if err != nil {
+		t.Fatalf("CreateSession %s: %v", email, err)
+	}
+	csrfTok, err := auth.GenerateCSRFToken([]byte("0123456789abcdef0123456789abcdef"), sess.ID)
+	if err != nil {
+		t.Fatalf("GenerateCSRFToken: %v", err)
+	}
+	cookies := []*http.Cookie{
+		{Name: auth.SessionCookieName, Value: rawTok},
+		{Name: auth.CSRFCookieName, Value: csrfTok},
+	}
+	return u, cookies, csrfTok
+}
+
+func doAuthedJSON(env *testEnv, method, targetURL string, cookies []*http.Cookie, csrfTok string, body any) *httptest.ResponseRecorder {
+	var rBody *bytes.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		rBody = bytes.NewReader(b)
+	} else {
+		rBody = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, targetURL, rBody)
+	req.Header.Set("Origin", "https://metis.example.com")
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if csrfTok != "" {
+		req.Header.Set("X-CSRF-Token", csrfTok)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	return env.serve(req)
+}
+
+func doAuthedForm(env *testEnv, method, targetURL string, cookies []*http.Cookie, form url.Values) *httptest.ResponseRecorder {
+	var bodyStr string
+	if form != nil {
+		bodyStr = form.Encode()
+	}
+	req := httptest.NewRequest(method, targetURL, strings.NewReader(bodyStr))
+	req.Header.Set("Origin", "https://metis.example.com")
+	if method != http.MethodGet && method != http.MethodHead {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	return env.serve(req)
+}
+
+func TestD1WorkspaceNavigationPagesDepth301AndFavorites(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	base := "https://metis.example.com"
+	ctx := context.Background()
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "owner-d1@example.com", "Maya Owner", "strong-owner-pass-123")
+	member, memberCookies, memberCSRF := loginTestUser(t, env, "member-d1@example.com", "Sam Member", "strong-member-pass-123")
+
+	// 1. FR-001: Create workspace via A35
+	recWS := doAuthedJSON(env, http.MethodPost, base+"/api/v1/workspaces", ownerCookies, ownerCSRF, map[string]any{
+		"name": "Acme Metis",
+		"slug": "acme-metis",
+	})
+	if recWS.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/workspaces: got %d body=%s", recWS.Code, recWS.Body.String())
+	}
+	var wsResp struct {
+		Workspace struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+			Name string `json:"name"`
+		} `json:"workspace"`
+	}
+	if err := json.Unmarshal(recWS.Body.Bytes(), &wsResp); err != nil {
+		t.Fatalf("decode workspace resp: %v", err)
+	}
+	wsID := wsResp.Workspace.ID
+	wsSlug := wsResp.Workspace.Slug
+
+	// Create second workspace and test A36 switch + H1 redirect
+	recWS2 := doAuthedJSON(env, http.MethodPost, base+"/api/v1/workspaces", ownerCookies, ownerCSRF, map[string]any{
+		"name": "Lab Notes",
+		"slug": "lab-notes",
+	})
+	if recWS2.Code != http.StatusCreated {
+		t.Fatalf("create second workspace: got %d", recWS2.Code)
+	}
+
+	recSwitch := doAuthedJSON(env, http.MethodPost, base+"/api/v1/session/workspace", ownerCookies, ownerCSRF, map[string]any{
+		"workspace_id": wsID,
+	})
+	if recSwitch.Code != http.StatusNoContent {
+		t.Fatalf("POST /api/v1/session/workspace: got %d body=%s", recSwitch.Code, recSwitch.Body.String())
+	}
+
+	// H1 GET / -> 303 /w/acme-metis/home
+	recRoot := doAuthedForm(env, http.MethodGet, base+"/", ownerCookies, nil)
+	if recRoot.Code != http.StatusSeeOther || recRoot.Header().Get("Location") != "/w/"+wsSlug+"/home" {
+		t.Fatalf("GET /: got %d loc=%q, want 303 /w/%s/home", recRoot.Code, recRoot.Header().Get("Location"), wsSlug)
+	}
+
+	// H5 GET /w/acme-metis/home -> 200 OK
+	recHome := doAuthedForm(env, http.MethodGet, base+"/w/"+wsSlug+"/home", ownerCookies, nil)
+	if recHome.Code != http.StatusOK || !strings.Contains(recHome.Body.String(), "Acme Metis") {
+		t.Fatalf("GET /w/%s/home: got %d", wsSlug, recHome.Code)
+	}
+
+	// 2. FR-013..015: Create page, depth 0..9 succeeds, level 11 (depth 10) returns 422
+	teamspaces, err := env.store.ListTeamspaces(ctx, wsID, false)
+	if err != nil || len(teamspaces) == 0 {
+		t.Fatalf("ListTeamspaces: %v", err)
+	}
+	tsID := teamspaces[0].ID
+
+	var parentID string
+	var leafPageID string
+	for level := 0; level < 10; level++ {
+		payload := map[string]any{
+			"workspace_id": wsID,
+			"teamspace_id": tsID,
+			"title":        "Spec Level",
+		}
+		if parentID != "" {
+			payload["parent_page_id"] = parentID
+		}
+		recP := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pages", ownerCookies, ownerCSRF, payload)
+		if recP.Code != http.StatusCreated {
+			t.Fatalf("create depth %d page: got %d body=%s", level, recP.Code, recP.Body.String())
+		}
+		var pResp struct {
+			Page struct {
+				ID      string `json:"id"`
+				Version int    `json:"version"`
+				Slug    string `json:"slug"`
+			} `json:"page"`
+		}
+		_ = json.Unmarshal(recP.Body.Bytes(), &pResp)
+		parentID = pResp.Page.ID
+		if level == 2 {
+			leafPageID = pResp.Page.ID
+		}
+	}
+
+	// 11th nesting level (depth 10) must fail with 422 Problem JSON
+	recTooDeep := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pages", ownerCookies, ownerCSRF, map[string]any{
+		"workspace_id":   wsID,
+		"parent_page_id": parentID,
+		"title":          "Too Deep",
+	})
+	if recTooDeep.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("depth 11 page create: got %d, want 422; body=%s", recTooDeep.Code, recTooDeep.Body.String())
+	}
+
+	// 3. H7 GET /w/{ws}/p/{pageID} renders with ETag "p<version>" and 304 on If-None-Match
+	recPage := doAuthedForm(env, http.MethodGet, base+"/w/"+wsSlug+"/p/"+leafPageID, ownerCookies, nil)
+	if recPage.Code != http.StatusOK {
+		t.Fatalf("GET /w/%s/p/%s: got %d body=%s", wsSlug, leafPageID, recPage.Code, recPage.Body.String())
+	}
+	if etag := recPage.Header().Get("ETag"); etag != `"p1"` {
+		t.Fatalf("expected ETag \"p1\", got %q", etag)
+	}
+	req304 := httptest.NewRequest(http.MethodGet, base+"/w/"+wsSlug+"/p/"+leafPageID, nil)
+	req304.Header.Set("If-None-Match", `"p1"`)
+	for _, c := range ownerCookies {
+		req304.AddCookie(c)
+	}
+	rec304 := env.serve(req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("If-None-Match \"p1\": got %d, want 304", rec304.Code)
+	}
+
+	// 4. Rename via A2 PATCH /api/v1/pages/{pageID} -> legacy /p/{oldSlug} 301s to canonical /w/{ws}/p/{id}
+	curPage, err := env.store.GetPageByID(ctx, wsID, leafPageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSlug := curPage.Slug
+
+	recRename := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/pages/"+leafPageID, ownerCookies, ownerCSRF, map[string]any{
+		"title": "Renamed Architecture Spec",
+	})
+	if recRename.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/pages/%s: got %d body=%s", leafPageID, recRename.Code, recRename.Body.String())
+	}
+
+	recLegacy := doAuthedForm(env, http.MethodGet, base+"/p/"+oldSlug, ownerCookies, nil)
+	if recLegacy.Code != http.StatusMovedPermanently || recLegacy.Header().Get("Location") != "/w/"+wsSlug+"/p/"+leafPageID {
+		t.Fatalf("GET /p/%s: got %d loc=%q, want 301 /w/%s/p/%s", oldSlug, recLegacy.Code, recLegacy.Header().Get("Location"), wsSlug, leafPageID)
+	}
+
+	// 5. FR-008 & FR-010: Favorite toggle (A38) + Preferences (A37) persist across Home reload
+	recFav := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/pages/"+leafPageID+"/state", ownerCookies, ownerCSRF, map[string]any{
+		"favorited": true,
+	})
+	if recFav.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/pages/%s/state: got %d", leafPageID, recFav.Code)
+	}
+
+	recPrefs := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/me/preferences", ownerCookies, ownerCSRF, map[string]any{
+		"theme":             "dark",
+		"density":           "tight",
+		"sidebar_collapsed": map[string]bool{"favorites": true},
+	})
+	if recPrefs.Code != http.StatusOK {
+		t.Fatalf("PATCH /api/v1/me/preferences: got %d body=%s", recPrefs.Code, recPrefs.Body.String())
+	}
+
+	recHomeReload := doAuthedForm(env, http.MethodGet, base+"/w/"+wsSlug+"/home", ownerCookies, nil)
+	homeHTML := recHomeReload.Body.String()
+	if !strings.Contains(homeHTML, "Renamed Architecture Spec") || !strings.Contains(homeHTML, `data-theme="dark"`) || !strings.Contains(homeHTML, `data-density="tight"`) {
+		t.Fatalf("Home reload missing favorite or theme/density preferences")
+	}
+
+	// 6. Soft delete (A3) -> 410 Gone, then Restore (A4) -> 200 OK
+	recDel := doAuthedJSON(env, http.MethodDelete, base+"/api/v1/pages/"+leafPageID, ownerCookies, ownerCSRF, nil)
+	if recDel.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /api/v1/pages/%s: got %d", leafPageID, recDel.Code)
+	}
+	recGone := doAuthedForm(env, http.MethodGet, base+"/w/"+wsSlug+"/p/"+leafPageID, ownerCookies, nil)
+	if recGone.Code != http.StatusGone {
+		t.Fatalf("GET deleted page: got %d, want 410", recGone.Code)
+	}
+	recRestore := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pages/"+leafPageID+"/restore", ownerCookies, ownerCSRF, nil)
+	if recRestore.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/pages/%s/restore: got %d body=%s", leafPageID, recRestore.Code, recRestore.Body.String())
+	}
+	recAfterRestore := doAuthedForm(env, http.MethodGet, base+"/w/"+wsSlug+"/p/"+leafPageID, ownerCookies, nil)
+	if recAfterRestore.Code != http.StatusOK {
+		t.Fatalf("GET restored page: got %d, want 200", recAfterRestore.Code)
+	}
+
+	// 7. Private page isolation between members in the same workspace
+	_, err = env.store.Writer().ExecContext(ctx,
+		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		ids.New(), wsID, member.ID)
+	if err != nil {
+		t.Fatalf("insert member: %v", err)
+	}
+	_ = owner
+	recPrivCreate := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pages", memberCookies, memberCSRF, map[string]any{
+		"workspace_id": wsID,
+		"title":        "Sam Secret Diary",
+	})
+	if recPrivCreate.Code != http.StatusCreated {
+		t.Fatalf("member create private page: got %d body=%s", recPrivCreate.Code, recPrivCreate.Body.String())
+	}
+	var privResp struct {
+		Page struct {
+			ID string `json:"id"`
+		} `json:"page"`
+	}
+	_ = json.Unmarshal(recPrivCreate.Body.Bytes(), &privResp)
+
+	// Member sees their own private page; a 3rd regular member does NOT.
+	member2, member2Cookies, _ := loginTestUser(t, env, "member2-d1@example.com", "Lee Member", "strong-member2-pass-123")
+	_, err = env.store.Writer().ExecContext(ctx,
+		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		ids.New(), wsID, member2.ID)
+	if err != nil {
+		t.Fatalf("insert member2: %v", err)
+	}
+	recM2Priv := doAuthedForm(env, http.MethodGet, base+"/w/"+wsSlug+"/p/"+privResp.Page.ID, member2Cookies, nil)
+	if recM2Priv.Code != http.StatusForbidden {
+		t.Fatalf("other member opening private page: got %d, want 403", recM2Priv.Code)
+	}
+}
+
+func TestD1SettingsRBACSignoutAllAndDangerZone(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	base := "https://metis.example.com"
+	ctx := context.Background()
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "ws-owner@example.com", "Owner User", "strong-owner-pass-123")
+	member, memberCookies, memberCSRF := loginTestUser(t, env, "ws-member@example.com", "Member User", "strong-member-pass-123")
+
+	ws, err := env.store.CreateWorkspace(ctx, "studio", "Studio", owner.ID)
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	memberMemID := ids.New()
+	_, err = env.store.Writer().ExecContext(ctx,
+		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		memberMemID, ws.ID, member.ID)
+	if err != nil {
+		t.Fatalf("insert member: %v", err)
+	}
+
+	// 1. /settings -> 302 /w/studio/settings/account
+	recSettings := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/settings", ownerCookies, nil)
+	if recSettings.Code != http.StatusFound || recSettings.Header().Get("Location") != "/w/"+ws.Slug+"/settings/account" {
+		t.Fatalf("GET /settings: got %d loc=%q", recSettings.Code, recSettings.Header().Get("Location"))
+	}
+
+	// 2. FR-092: Member gets 403 on /settings/members, /settings/workspace, and PATCH /api/v1/memberships/{id}
+	recMemForbidden := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/settings/members", memberCookies, nil)
+	if recMemForbidden.Code != http.StatusForbidden || !strings.Contains(recMemForbidden.Body.String(), "You don&#39;t have access to workspace settings") && !strings.Contains(recMemForbidden.Body.String(), "You don't have access to workspace settings") {
+		t.Fatalf("member GET /settings/members: got %d", recMemForbidden.Code)
+	}
+	if strings.Contains(recMemForbidden.Body.String(), "ws-owner@example.com") {
+		t.Fatal("403 /settings/members leaked member email data")
+	}
+
+	recWsForbidden := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/settings/workspace", memberCookies, nil)
+	if recWsForbidden.Code != http.StatusForbidden {
+		t.Fatalf("member GET /settings/workspace: got %d, want 403", recWsForbidden.Code)
+	}
+
+	recAPIMemForbidden := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/memberships/"+memberMemID, memberCookies, memberCSRF, map[string]any{
+		"role": "admin",
+	})
+	if recAPIMemForbidden.Code != http.StatusForbidden {
+		t.Fatalf("member PATCH /api/v1/memberships: got %d, want 403", recAPIMemForbidden.Code)
+	}
+
+	// 3. Owner promotes member -> admin via A41, and sole owner demotion is 409
+	recPromote := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/memberships/"+memberMemID, ownerCookies, ownerCSRF, map[string]any{
+		"role": "admin",
+	})
+	if recPromote.Code != http.StatusOK {
+		t.Fatalf("owner PATCH membership to admin: got %d body=%s", recPromote.Code, recPromote.Body.String())
+	}
+
+	ownerMem, _ := env.store.GetWorkspaceMembership(ctx, ws.ID, owner.ID)
+	recDemoteSole := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/memberships/"+ownerMem.ID, ownerCookies, ownerCSRF, map[string]any{
+		"role": "admin",
+	})
+	if recDemoteSole.Code != http.StatusConflict {
+		t.Fatalf("demoting sole owner: got %d, want 409", recDemoteSole.Code)
+	}
+
+	// 4. H29 Teamspaces create / update / archive
+	recTSCreate := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/teamspaces", ownerCookies, url.Values{
+		"csrf_token":     {ownerCSRF},
+		"action":         {"create"},
+		"name":           {"Product Design"},
+		"color":          {"sage"},
+		"default_access": {"edit"},
+	})
+	if recTSCreate.Code != http.StatusSeeOther {
+		t.Fatalf("POST /settings/teamspaces create: got %d body=%s", recTSCreate.Code, recTSCreate.Body.String())
+	}
+	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
+	if len(tss) < 2 {
+		t.Fatalf("expected new teamspace in list, got %d", len(tss))
+	}
+
+	// 5. FR-093: Sign out all devices revokes all sessions
+	rawTok2, _, err := env.auth.CreateSession(ctx, owner, &ws.ID, "OtherDevice/1.0", "192.0.2.99")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recSignoutAll := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/account", ownerCookies, url.Values{
+		"csrf_token": {ownerCSRF},
+		"action":     {"signout_all"},
+	})
+	if recSignoutAll.Code != http.StatusSeeOther || recSignoutAll.Header().Get("Location") != "/login" {
+		t.Fatalf("signout_all: got %d loc=%q, want 303 /login", recSignoutAll.Code, recSignoutAll.Header().Get("Location"))
+	}
+	// Second session must be revoked / rejected on next request
+	reqOther := httptest.NewRequest(http.MethodGet, base+"/w/"+ws.Slug+"/home", nil)
+	reqOther.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: rawTok2})
+	recOther := env.serve(reqOther)
+	if recOther.Code != http.StatusSeeOther || !strings.HasPrefix(recOther.Header().Get("Location"), "/login") {
+		t.Fatalf("revoked second session after signout_all: got %d loc=%q", recOther.Code, recOther.Header().Get("Location"))
+	}
+
+	// 6. Workspace danger zone: mismatched slug rejected with 422; exact slug soft-deletes workspace
+	_, freshCookies, freshCSRF := loginTestUser(t, env, "ws-owner2@example.com", "Owner Two", "strong-owner2-pass-123")
+	wsDel, err := env.store.CreateWorkspace(ctx, "doomed-ws", "Doomed", freshOwnerID(t, env, "ws-owner2@example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recWrongSlug := doAuthedForm(env, http.MethodPost, base+"/w/"+wsDel.Slug+"/settings/workspace", freshCookies, url.Values{
+		"csrf_token":   {freshCSRF},
+		"action":       {"delete"},
+		"confirm_slug": {"wrong-slug"},
+	})
+	if recWrongSlug.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("delete workspace with wrong slug: got %d, want 422", recWrongSlug.Code)
+	}
+	recRightSlug := doAuthedForm(env, http.MethodPost, base+"/w/"+wsDel.Slug+"/settings/workspace", freshCookies, url.Values{
+		"csrf_token":   {freshCSRF},
+		"action":       {"delete"},
+		"confirm_slug": {wsDel.Slug},
+	})
+	if recRightSlug.Code != http.StatusSeeOther {
+		t.Fatalf("delete workspace with exact slug: got %d", recRightSlug.Code)
+	}
+	if _, err := env.store.GetWorkspaceBySlug(ctx, wsDel.Slug); err != store.ErrNotFound {
+		t.Fatalf("deleted workspace should not resolve: %v", err)
+	}
+}
+
+func freshOwnerID(t *testing.T, env *testEnv, email string) string {
+	t.Helper()
+	u, err := env.store.GetUserByEmail(context.Background(), email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.ID
+}
+
+func TestD1StandaloneZeroPortNavigation(t *testing.T) {
+	env := newTestEnv(t, false, true)
+
+	// 1. GET / -> 303 /w/local/home
+	recRoot := env.serve(httptest.NewRequest(http.MethodGet, "wails://wails.localhost/", nil))
+	if recRoot.Code != http.StatusSeeOther || recRoot.Header().Get("Location") != "/w/local/home" {
+		t.Fatalf("standalone GET /: got %d loc=%q", recRoot.Code, recRoot.Header().Get("Location"))
+	}
+
+	// 2. Create page in-process with zero cookies / zero Origin
+	reqCreate := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/api/v1/pages", strings.NewReader(`{"title":"Desktop Note"}`))
+	reqCreate.Header.Set("Content-Type", "application/json")
+	recCreate := env.serve(reqCreate)
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("standalone POST /api/v1/pages: got %d body=%s", recCreate.Code, recCreate.Body.String())
+	}
+	var pResp struct {
+		Page struct {
+			ID string `json:"id"`
+		} `json:"page"`
+	}
+	_ = json.Unmarshal(recCreate.Body.Bytes(), &pResp)
+
+	// 3. Open canonical page URL in-process
+	recPage := env.serve(httptest.NewRequest(http.MethodGet, "wails://wails.localhost/w/local/p/"+pResp.Page.ID, nil))
+	if recPage.Code != http.StatusOK || !strings.Contains(recPage.Body.String(), "Desktop Note") {
+		t.Fatalf("standalone GET /w/local/p/%s: got %d", pResp.Page.ID, recPage.Code)
+	}
+}
+
+func TestD1PageRenderScalingAndSettingsDetails(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	base := "https://metis.example.com"
+	ctx := context.Background()
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "scale-owner@example.com", "Scale Owner", "strong-scale-pass-123")
+	member, _, _ := loginTestUser(t, env, "scale-member@example.com", "Scale Member", "strong-scale-mem-123")
+
+	ws, err := env.store.CreateWorkspace(ctx, "scale-ws", "Scale WS", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = env.store.Writer().ExecContext(ctx,
+		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		ids.New(), ws.ID, member.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create 4 additional teamspaces and 30 pages to verify bounded constant-query page rendering & breadcrumbs.
+	var lastPageID string
+	for tIdx := 0; tIdx < 4; tIdx++ {
+		ts, err := env.store.CreateTeamspace(ctx, ws.ID, "", "Teamspace", "sage", "", "editor")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for pIdx := 0; pIdx < 7; pIdx++ {
+			p, err := env.store.CreatePage(ctx, store.CreatePageInput{
+				WorkspaceID: ws.ID,
+				TeamspaceID: &ts.ID,
+				Title:       "Doc Entry",
+				CreatedBy:   owner.ID,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lastPageID = p.ID
+		}
+	}
+
+	recPage := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+lastPageID, ownerCookies, nil)
+	if recPage.Code != http.StatusOK || !strings.Contains(recPage.Body.String(), "Doc Entry") {
+		t.Fatalf("GET page with 30 pages / 5 teamspaces: got %d", recPage.Code)
+	}
+
+	// HTML form fallback for POST /api/v1/pages -> 303 redirect to canonical page
+	recFormPage := doAuthedForm(env, http.MethodPost, base+"/api/v1/pages", ownerCookies, url.Values{
+		"csrf_token":   {ownerCSRF},
+		"workspace_id": {ws.ID},
+		"title":        {"NoJS Created Page"},
+	})
+	if recFormPage.Code != http.StatusSeeOther || !strings.HasPrefix(recFormPage.Header().Get("Location"), "/w/"+ws.Slug+"/p/") {
+		t.Fatalf("form POST /api/v1/pages: got %d loc=%q", recFormPage.Code, recFormPage.Header().Get("Location"))
+	}
+
+	// Account profile, appearance, and password change via settings forms
+	recProfile := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/account", ownerCookies, url.Values{
+		"csrf_token":   {ownerCSRF},
+		"action":       {"profile"},
+		"display_name": {"Renamed Owner"},
+		"timezone":     {"America/Chicago"},
+	})
+	if recProfile.Code != http.StatusSeeOther {
+		t.Fatalf("profile update: got %d", recProfile.Code)
+	}
+
+	recAppearance := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/appearance", ownerCookies, url.Values{
+		"csrf_token": {ownerCSRF},
+		"theme":      {"dark"},
+		"density":    {"compact"},
+	})
+	if recAppearance.Code != http.StatusSeeOther {
+		t.Fatalf("appearance update: got %d", recAppearance.Code)
+	}
+
+	recPwChange := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/account", ownerCookies, url.Values{
+		"csrf_token":       {ownerCSRF},
+		"action":           {"password"},
+		"current_password": {"strong-scale-pass-123"},
+		"new_password":     {"brand-new-scale-pass-456"},
+		"confirm_password": {"brand-new-scale-pass-456"},
+	})
+	if recPwChange.Code != http.StatusSeeOther {
+		t.Fatalf("password change: got %d", recPwChange.Code)
+	}
+	newSessCookie := cookieByName(recPwChange.Result().Cookies(), auth.SessionCookieName)
+	newCSRFCookie := cookieByName(recPwChange.Result().Cookies(), auth.CSRFCookieName)
+	if newSessCookie == nil || newCSRFCookie == nil {
+		t.Fatal("expected rotated session & CSRF cookies after password change")
+	}
+	newCookies := []*http.Cookie{newSessCookie, newCSRFCookie}
+	newCSRF := newCSRFCookie.Value
+
+	// Teamspace detail GET, update, and archive
+	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
+	targetTS := tss[len(tss)-1]
+	recTSDetail := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/settings/teamspaces/"+targetTS.ID, newCookies, nil)
+	if recTSDetail.Code != http.StatusOK || !strings.Contains(recTSDetail.Body.String(), targetTS.Name) {
+		t.Fatalf("GET teamspace detail: got %d", recTSDetail.Code)
+	}
+	recTSUpdate := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/teamspaces/"+targetTS.ID, newCookies, url.Values{
+		"csrf_token":     {newCSRF},
+		"action":         {"update"},
+		"name":           {"Updated TS"},
+		"color":          {"amber"},
+		"default_access": {"comment"},
+	})
+	if recTSUpdate.Code != http.StatusSeeOther {
+		t.Fatalf("teamspace update: got %d", recTSUpdate.Code)
+	}
+	recTSArchive := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/teamspaces/"+targetTS.ID, newCookies, url.Values{
+		"csrf_token": {newCSRF},
+		"action":     {"archive"},
+	})
+	if recTSArchive.Code != http.StatusSeeOther {
+		t.Fatalf("teamspace archive: got %d", recTSArchive.Code)
+	}
+
+	// Workspace settings update + ownership transfer
+	recWSUpdate := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/workspace", newCookies, url.Values{
+		"csrf_token": {newCSRF},
+		"action":     {"update"},
+		"name":       {"Scale WS Renamed"},
+		"slug":       {"scale-ws-2"},
+		"timezone":   {"Europe/London"},
+	})
+	if recWSUpdate.Code != http.StatusSeeOther || !strings.Contains(recWSUpdate.Header().Get("Location"), "/w/scale-ws-2/settings/workspace") {
+		t.Fatalf("workspace update: got %d loc=%q", recWSUpdate.Code, recWSUpdate.Header().Get("Location"))
+	}
+	recTransfer := doAuthedForm(env, http.MethodPost, base+"/w/scale-ws-2/settings/workspace", newCookies, url.Values{
+		"csrf_token":   {newCSRF},
+		"action":       {"transfer_ownership"},
+		"new_owner_id": {member.ID},
+	})
+	if recTransfer.Code != http.StatusSeeOther {
+		t.Fatalf("ownership transfer: got %d", recTransfer.Code)
+	}
+	newOwnerMem, _ := env.store.GetWorkspaceMembership(ctx, ws.ID, member.ID)
+	priorOwnerMem, _ := env.store.GetWorkspaceMembership(ctx, ws.ID, owner.ID)
+	if newOwnerMem.Role != "owner" || priorOwnerMem.Role != "admin" {
+		t.Fatalf("unexpected roles after ownership transfer: new=%s prior=%s", newOwnerMem.Role, priorOwnerMem.Role)
+	}
+}

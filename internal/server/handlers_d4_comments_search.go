@@ -1,0 +1,885 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/block"
+	"git.packden.us/crueber/metis/internal/comment"
+	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/search"
+	"git.packden.us/crueber/metis/internal/store"
+	"git.packden.us/crueber/metis/internal/view"
+)
+
+func (s *Server) makeCanViewFunc(ctx context.Context, ws store.Workspace, mem store.Membership, prefetched map[string]store.Page) func(pageID string) bool {
+	cache := make(map[string]store.Page, len(prefetched))
+	for id, p := range prefetched {
+		cache[id] = p
+	}
+	return func(pageID string) bool {
+		if pageID == "" {
+			return false
+		}
+		p, ok := cache[pageID]
+		if !ok {
+			var err error
+			p, err = s.deps.Store.GetPageByID(ctx, ws.ID, pageID)
+			if err != nil {
+				cache[pageID] = store.Page{DeletedAt: &time.Time{}}
+				return false
+			}
+			cache[pageID] = p
+		}
+		if p.DeletedAt != nil {
+			return false
+		}
+		return s.canViewPageACL(ctx, nil, nil, ws, mem, p)
+	}
+}
+
+func (s *Server) resolveAccessibleThread(ctx context.Context, userID, threadID string) (store.Workspace, store.Membership, store.Thread, store.Page, error) {
+	workspaces, err := s.deps.Store.ListUserWorkspaces(ctx, userID)
+	if err != nil {
+		return store.Workspace{}, store.Membership{}, store.Thread{}, store.Page{}, err
+	}
+	for _, ws := range workspaces {
+		th, err := s.deps.Store.GetThread(ctx, ws.ID, threadID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Thread{}, store.Page{}, err
+		}
+		mem, err := s.deps.Store.GetWorkspaceMembership(ctx, ws.ID, userID)
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Thread{}, store.Page{}, err
+		}
+		pg, err := s.deps.Store.GetPageByID(ctx, ws.ID, th.PageID)
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Thread{}, store.Page{}, err
+		}
+		return ws, mem, th, pg, nil
+	}
+	return store.Workspace{}, store.Membership{}, store.Thread{}, store.Page{}, comment.ErrNotFound
+}
+
+func (s *Server) resolveAccessibleComment(ctx context.Context, userID, commentID string) (store.Workspace, store.Membership, store.Comment, store.Page, error) {
+	workspaces, err := s.deps.Store.ListUserWorkspaces(ctx, userID)
+	if err != nil {
+		return store.Workspace{}, store.Membership{}, store.Comment{}, store.Page{}, err
+	}
+	for _, ws := range workspaces {
+		cm, err := s.deps.Store.GetComment(ctx, ws.ID, commentID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Comment{}, store.Page{}, err
+		}
+		mem, err := s.deps.Store.GetWorkspaceMembership(ctx, ws.ID, userID)
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Comment{}, store.Page{}, err
+		}
+		pg, err := s.deps.Store.GetPageByID(ctx, ws.ID, cm.PageID)
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Comment{}, store.Page{}, err
+		}
+		return ws, mem, cm, pg, nil
+	}
+	return store.Workspace{}, store.Membership{}, store.Comment{}, store.Page{}, comment.ErrNotFound
+}
+
+func (s *Server) resolveSearchWorkspace(ctx context.Context, userID, requestedWSID, fallbackWSID string) (store.Workspace, store.Membership, error) {
+	workspaces, err := s.deps.Store.ListUserWorkspaces(ctx, userID)
+	if err != nil {
+		return store.Workspace{}, store.Membership{}, err
+	}
+	if len(workspaces) == 0 {
+		return store.Workspace{}, store.Membership{}, store.ErrNotFound
+	}
+	target := strings.TrimSpace(requestedWSID)
+	if target == "" {
+		target = strings.TrimSpace(fallbackWSID)
+	}
+	var matched store.Workspace
+	found := false
+	for _, ws := range workspaces {
+		if ws.ID == target || ws.Slug == target {
+			matched = ws
+			found = true
+			break
+		}
+	}
+	if !found {
+		if target != "" && target == requestedWSID {
+			return store.Workspace{}, store.Membership{}, store.ErrNotFound
+		}
+		matched = workspaces[0]
+	}
+	mem, err := s.deps.Store.GetWorkspaceMembership(ctx, matched.ID, userID)
+	if err != nil {
+		return store.Workspace{}, store.Membership{}, err
+	}
+	return matched, mem, nil
+}
+
+func (s *Server) writeCommentError(w http.ResponseWriter, r *http.Request, err error, fallbackDetail string) {
+	switch {
+	case errors.Is(err, comment.ErrNotFound) || errors.Is(err, store.ErrNotFound):
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Resource not found.", false, nil)
+	case errors.Is(err, comment.ErrForbidden):
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to perform this comment action.", false, nil)
+	case errors.Is(err, comment.ErrEmptyComment):
+		writeProblem(w, r, http.StatusUnprocessableEntity, "empty_comment", "Validation Failed", "Comment text cannot be empty.", false, []FieldError{{Field: "body", Code: "required"}})
+	case errors.Is(err, comment.ErrInvalidComment):
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, nil)
+	default:
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", fallbackDetail, true, nil)
+	}
+}
+
+func parseCommentBody(rawBody json.RawMessage, spans []block.Span, rawText string) ([]block.Span, string) {
+	if len(spans) > 0 {
+		return spans, rawText
+	}
+	trimmed := strings.TrimSpace(string(rawBody))
+	if trimmed != "" && trimmed != "null" {
+		if strings.HasPrefix(trimmed, "[") {
+			var parsed []block.Span
+			if json.Unmarshal([]byte(trimmed), &parsed) == nil {
+				return parsed, rawText
+			}
+		}
+		var asStr string
+		if json.Unmarshal([]byte(trimmed), &asStr) == nil {
+			return nil, asStr
+		}
+	}
+	return nil, rawText
+}
+
+func (s *Server) buildRecentPagesForShell(ctx context.Context, wctx workspaceContext, teamspaces []store.Teamspace, pageByID map[string]store.Page) []view.RecentPageItem {
+	tsNames := make(map[string]string, len(teamspaces))
+	for _, ts := range teamspaces {
+		tsNames[ts.ID] = ts.Name
+	}
+	canView := s.makeCanViewFunc(ctx, wctx.ws, wctx.mem, pageByID)
+	recent, err := s.searchSvc.RecentPages(ctx, wctx.principal.UserID, wctx.ws.ID, 6, canView)
+	if err != nil {
+		return nil
+	}
+	now := s.nowFn().UTC()
+	out := make([]view.RecentPageItem, 0, len(recent))
+	for _, rp := range recent {
+		container := "Private"
+		if rp.TeamspaceID != nil && tsNames[*rp.TeamspaceID] != "" {
+			container = tsNames[*rp.TeamspaceID]
+		}
+		meta := "Opened " + formatRelativeTime(now, rp.UpdatedAt)
+		if rp.LastOpenedAt != nil {
+			meta = "Opened " + formatRelativeTime(now, *rp.LastOpenedAt)
+		}
+		out = append(out, view.RecentPageItem{
+			ID:            rp.ID,
+			Title:         fallbackTitle(rp.Title),
+			Slug:          rp.Slug,
+			Icon:          ptrString(rp.Icon),
+			ContainerName: container,
+			MetaLabel:     meta,
+			Href:          fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, rp.ID),
+		})
+	}
+	return out
+}
+
+func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext, pg store.Page, activeTab string, teamspaces []store.Teamspace, pageByID map[string]store.Page) view.DrawerData {
+	if activeTab != "backlinks" {
+		activeTab = "comments"
+	}
+	now := s.nowFn().UTC()
+	canView := s.makeCanViewFunc(ctx, wctx.ws, wctx.mem, pageByID)
+
+	res, err := s.commentSvc.ListThreads(ctx, wctx.ws.ID, pg.ID, "", comment.DefaultThreadLimit)
+	if err != nil {
+		return view.DrawerData{
+			PageID:        pg.ID,
+			WorkspaceSlug: wctx.ws.Slug,
+			ActiveTab:     activeTab,
+			CanComment:    s.canCommentPageACL(ctx, nil, nil, wctx.ws, wctx.mem, pg),
+			Error:         "Unable to load comments.",
+		}
+	}
+
+	backlinks, blErr := s.commentSvc.ListBacklinks(ctx, wctx.ws.ID, pg.ID, canView)
+	if blErr != nil {
+		backlinks = nil
+	}
+
+	tsNames := make(map[string]string, len(teamspaces))
+	for _, ts := range teamspaces {
+		tsNames[ts.ID] = ts.Name
+	}
+
+	isAdmin := isWorkspaceAdmin(wctx.mem.Role)
+	threadItems := make([]view.ThreadItem, 0, len(res.Threads))
+	for _, th := range res.Threads {
+		commentItems := make([]view.CommentItem, 0, len(th.Comments))
+		for _, cm := range th.Comments {
+			authorName := cm.AuthorName
+			if authorName == "" {
+				authorName = "Member"
+			}
+			commentItems = append(commentItems, view.CommentItem{
+				ID:             cm.ID,
+				AuthorID:       cm.AuthorID,
+				AuthorName:     authorName,
+				AuthorInitials: initialsOf(authorName),
+				AuthorColor:    cm.AuthorColor,
+				CreatedLabel:   formatRelativeTime(now, cm.CreatedAt),
+				RichHTML:       block.RenderSpansHTML(cm.Spans),
+				BodyText:       cm.BodyText,
+				IsDeleted:      cm.IsDeleted,
+				IsEdited:       cm.EditedAt != nil,
+				CanEdit:        !cm.IsDeleted && (cm.AuthorID == wctx.principal.UserID || isAdmin),
+			})
+		}
+		blockID := ""
+		if th.BlockID != nil {
+			blockID = *th.BlockID
+		}
+		threadItems = append(threadItems, view.ThreadItem{
+			ID:          th.ID,
+			BlockID:     blockID,
+			AnchorLabel: th.AnchorLabel,
+			Status:      th.Status,
+			IsResolved:  th.Status == comment.StatusResolved,
+			IsOrphaned:  th.Orphaned,
+			Comments:    commentItems,
+		})
+	}
+
+	blItems := make([]view.BacklinkItem, 0, len(backlinks))
+	for _, bl := range backlinks {
+		pathLabel := bl.TeamspaceName
+		if pathLabel == "" && bl.TeamspaceID != nil && tsNames[*bl.TeamspaceID] != "" {
+			pathLabel = tsNames[*bl.TeamspaceID]
+		}
+		if pathLabel == "" {
+			pathLabel = "My Docs"
+		}
+		href := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, bl.SourcePageID)
+		if bl.BlockID != "" {
+			href += "#block-" + bl.BlockID
+		}
+		blItems = append(blItems, view.BacklinkItem{
+			SourcePageID: bl.SourcePageID,
+			SourceTitle:  fallbackTitle(bl.SourceTitle),
+			PathLabel:    pathLabel,
+			Href:         href,
+			SnippetParts: view.ParseMarkedSnippet(bl.Snippet),
+		})
+	}
+
+	return view.DrawerData{
+		PageID:        pg.ID,
+		WorkspaceSlug: wctx.ws.Slug,
+		ActiveTab:     activeTab,
+		OpenCount:     res.OpenCount,
+		BacklinkCount: len(blItems),
+		CanComment:    s.canCommentPageACL(ctx, nil, nil, wctx.ws, wctx.mem, pg),
+		Threads:       threadItems,
+		Backlinks:     blItems,
+		NextCursor:    res.NextCursor,
+		HasMore:       res.HasMore,
+	}
+}
+
+// H8: GET /w/{ws}/p/{pageID}/comments
+func (s *Server) handleWorkspacePageComments(w http.ResponseWriter, r *http.Request) {
+	s.handleWorkspacePageDrawerFragment(w, r, "comments", "drawer_comments")
+}
+
+// H9: GET /w/{ws}/p/{pageID}/backlinks
+func (s *Server) handleWorkspacePageBacklinks(w http.ResponseWriter, r *http.Request) {
+	s.handleWorkspacePageDrawerFragment(w, r, "backlinks", "drawer_backlinks")
+}
+
+func (s *Server) handleWorkspacePageDrawerFragment(w http.ResponseWriter, r *http.Request, activeTab, fragmentName string) {
+	wctx, ok := s.resolveWorkspace(w, r)
+	if !ok {
+		return
+	}
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	pg, err := s.deps.Store.GetPageByID(r.Context(), wctx.ws.ID, pageID)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, wctx.ws, wctx.mem, pg) {
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false)
+		return
+	}
+
+	teamspaces, _ := s.deps.Store.ListTeamspaces(r.Context(), wctx.ws.ID, false)
+	sidebarPages, _ := s.deps.Store.ListSidebarPages(r.Context(), wctx.ws.ID, wctx.principal.UserID)
+	pageByID := make(map[string]store.Page, len(sidebarPages))
+	for _, sp := range sidebarPages {
+		pageByID[sp.ID] = sp
+	}
+	drawer := s.buildPageDrawerData(r.Context(), wctx, pg, activeTab, teamspaces, pageByID)
+	if err := s.deps.View.RenderFragment(w, http.StatusOK, fragmentName, &drawer); err != nil {
+		s.logger.Error("drawer fragment render error", "request_id", RequestIDFromContext(r.Context()), "error", err)
+	}
+}
+
+// A9: GET /api/v1/pages/{pageID}/threads
+func (s *Server) handleAPIPageThreadsList(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to load page.")
+		return
+	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		return
+	}
+
+	limit := comment.DefaultThreadLimit
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		if n, perr := strconv.Atoi(rawLim); perr == nil && n > 0 {
+			limit = n
+		}
+	}
+	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
+	res, err := s.commentSvc.ListThreads(r.Context(), ws.ID, pg.ID, cursor, limit)
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to list threads.")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
+}
+
+// A10: POST /api/v1/pages/{pageID}/threads
+func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to load page.")
+		return
+	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Commenting requires comment access or higher.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		BlockID    *string         `json:"block_id"`
+		Anchor     json.RawMessage `json:"anchor"`
+		Body       json.RawMessage `json:"body"`
+		Spans      []block.Span    `json:"spans"`
+		Text       string          `json:"text"`
+		BodyText   string          `json:"body_text"`
+		ClientOpID *string         `json:"client_op_id"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+			return
+		}
+	}
+
+	rawText := body.Text
+	if rawText == "" {
+		rawText = body.BodyText
+	}
+	spans, parsedText := parseCommentBody(body.Body, body.Spans, rawText)
+	anchorJSON := "{}"
+	if len(body.Anchor) > 0 {
+		var sStr string
+		if json.Unmarshal(body.Anchor, &sStr) == nil {
+			anchorJSON = sStr
+		} else {
+			anchorJSON = string(body.Anchor)
+		}
+	}
+
+	th, err := s.commentSvc.CreateThread(r.Context(), comment.CreateThreadInput{
+		WorkspaceID: ws.ID,
+		PageID:      pg.ID,
+		BlockID:     body.BlockID,
+		AnchorJSON:  anchorJSON,
+		Spans:       spans,
+		RawText:     parsedText,
+		AuthorID:    p.UserID,
+		ClientOpID:  body.ClientOpID,
+	})
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to create thread.")
+		return
+	}
+
+	var firstComment *comment.CommentView
+	if len(th.Comments) > 0 {
+		firstComment = &th.Comments[0]
+	}
+	s.recordAudit(r.Context(), r, p.UserID, "user", "thread_create", "page", pg.ID, "allow", ws.ID, map[string]any{"thread_id": th.ID})
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
+		for _, uid := range block.ExtractMentions(spans) {
+			s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
+		}
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"thread":  th,
+		"comment": firstComment,
+	})
+}
+
+// A11: POST /api/v1/threads/{threadID}/comments
+func (s *Server) handleAPIThreadCommentCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	threadID := strings.TrimSpace(r.PathValue("threadID"))
+	ws, mem, th, pg, err := s.resolveAccessibleThread(r.Context(), p.UserID, threadID)
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to load thread.")
+		return
+	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Commenting requires comment access or higher.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Body       json.RawMessage `json:"body"`
+		Spans      []block.Span    `json:"spans"`
+		Text       string          `json:"text"`
+		BodyText   string          `json:"body_text"`
+		ClientOpID *string         `json:"client_op_id"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+			return
+		}
+	}
+
+	rawText := body.Text
+	if rawText == "" {
+		rawText = body.BodyText
+	}
+	spans, parsedText := parseCommentBody(body.Body, body.Spans, rawText)
+	cm, replayed, err := s.commentSvc.Reply(r.Context(), comment.ReplyInput{
+		WorkspaceID: ws.ID,
+		ThreadID:    th.ID,
+		PageID:      pg.ID,
+		AuthorID:    p.UserID,
+		Spans:       spans,
+		RawText:     parsedText,
+		ClientOpID:  body.ClientOpID,
+	})
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to post comment.")
+		return
+	}
+
+	status := http.StatusCreated
+	if replayed {
+		w.Header().Set("Idempotent-Replayed", "true")
+		status = http.StatusOK
+	} else {
+		s.recordAudit(r.Context(), r, p.UserID, "user", "comment_create", "thread", th.ID, "allow", ws.ID, map[string]any{"comment_id": cm.ID})
+		if s.hub != nil {
+			s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
+			if th.CreatedBy != "" && th.CreatedBy != p.UserID {
+				s.hub.PublishInv(ws.ID, "inbox:"+th.CreatedBy, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
+			}
+			for _, uid := range block.ExtractMentions(spans) {
+				s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
+			}
+		}
+	}
+	writeJSON(w, status, map[string]any{
+		"comment":  cm,
+		"replayed": replayed,
+	})
+}
+
+// A12: PATCH /api/v1/threads/{threadID}
+func (s *Server) handleAPIThreadPatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	threadID := strings.TrimSpace(r.PathValue("threadID"))
+	ws, mem, th, pg, err := s.resolveAccessibleThread(r.Context(), p.UserID, threadID)
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to load thread.")
+		return
+	}
+	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Resolving threads requires comment access or higher.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+
+	updated, err := s.commentSvc.SetThreadStatus(r.Context(), ws.ID, th.ID, strings.TrimSpace(body.Status), p.UserID)
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to update thread status.")
+		return
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "thread_status_update", "thread", th.ID, "allow", ws.ID, map[string]any{"status": updated.Status})
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"thread": updated,
+	})
+}
+
+// A13: PATCH /api/v1/comments/{commentID}
+func (s *Server) handleAPICommentPatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	commentID := strings.TrimSpace(r.PathValue("commentID"))
+	ws, mem, cm, pg, err := s.resolveAccessibleComment(r.Context(), p.UserID, commentID)
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to load comment.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Action   string          `json:"action"`
+		Delete   bool            `json:"delete"`
+		Body     json.RawMessage `json:"body"`
+		Spans    []block.Span    `json:"spans"`
+		Text     string          `json:"text"`
+		BodyText string          `json:"body_text"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+
+	isAdmin := isWorkspaceAdmin(mem.Role)
+	if body.Delete || strings.EqualFold(strings.TrimSpace(body.Action), "delete") {
+		if err := s.commentSvc.DeleteComment(r.Context(), ws.ID, cm.ID, p.UserID, isAdmin); err != nil {
+			s.writeCommentError(w, r, err, "Unable to delete comment.")
+			return
+		}
+		s.recordAudit(r.Context(), r, p.UserID, "user", "comment_delete", "comment", cm.ID, "allow", ws.ID, nil)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"comment": map[string]any{
+				"id":         cm.ID,
+				"is_deleted": true,
+				"body_text":  "deleted",
+			},
+		})
+		return
+	}
+
+	rawText := body.Text
+	if rawText == "" {
+		rawText = body.BodyText
+	}
+	spans, parsedText := parseCommentBody(body.Body, body.Spans, rawText)
+	updated, err := s.commentSvc.EditComment(r.Context(), comment.EditCommentInput{
+		WorkspaceID: ws.ID,
+		CommentID:   cm.ID,
+		ActorID:     p.UserID,
+		IsAdmin:     isAdmin,
+		Spans:       spans,
+		RawText:     parsedText,
+	})
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to edit comment.")
+		return
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "comment_edit", "comment", cm.ID, "allow", ws.ID, nil)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"comment": updated,
+	})
+}
+
+func parseSinceParam(raw string) (int, *time.Time) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	if strings.HasSuffix(strings.ToLower(raw), "d") {
+		if days, err := strconv.Atoi(strings.TrimSuffix(strings.ToLower(raw), "d")); err == nil && days > 0 {
+			return days, nil
+		}
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		u := t.UTC()
+		return 0, &u
+	}
+	return 0, nil
+}
+
+// H11: GET /w/{ws}/search
+func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
+	wctx, ok := s.resolveWorkspace(w, r)
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	q := r.URL.Query()
+	queryText := strings.TrimSpace(q.Get("q"))
+	titleOnly := q.Get("title_only") == "1" || q.Get("title_only") == "true" || strings.EqualFold(strings.TrimSpace(q.Get("scope")), "title")
+	teamspaceSlug := strings.TrimSpace(q.Get("in"))
+	authorID := strings.TrimSpace(q.Get("by"))
+	sinceStr := strings.TrimSpace(q.Get("since"))
+	sinceDays, sinceTime := parseSinceParam(sinceStr)
+
+	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
+	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
+	pageByID := make(map[string]store.Page, len(sidebarPages))
+	for _, sp := range sidebarPages {
+		pageByID[sp.ID] = sp
+	}
+	canView := s.makeCanViewFunc(ctx, wctx.ws, wctx.mem, pageByID)
+	recentItems := s.buildRecentPagesForShell(ctx, wctx, teamspaces, pageByID)
+
+	var results []view.SearchResultItem
+	var tookMS int64
+	var searchErr string
+
+	if queryText != "" {
+		res, err := s.searchSvc.Search(ctx, search.Query{
+			WorkspaceID:   wctx.ws.ID,
+			Q:             queryText,
+			TitleOnly:     titleOnly,
+			TeamspaceSlug: teamspaceSlug,
+			AuthorID:      authorID,
+			SinceDays:     sinceDays,
+			Since:         sinceTime,
+			Limit:         search.DefaultLimit,
+		}, canView)
+		if err != nil {
+			searchErr = "Search failed. Please refine your query."
+		} else {
+			tookMS = res.TookMS
+			results = make([]view.SearchResultItem, 0, len(res.Hits))
+			for _, h := range res.Hits {
+				pathLabel := h.TeamspaceName
+				if pathLabel == "" {
+					pathLabel = "My Docs"
+				}
+				href := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, h.PageID)
+				if h.BlockID != "" {
+					href += "#block-" + h.BlockID
+				}
+				results = append(results, view.SearchResultItem{
+					PageID:       h.PageID,
+					BlockID:      h.BlockID,
+					Title:        fallbackTitle(h.Title),
+					PathLabel:    pathLabel,
+					Href:         href,
+					SnippetParts: view.ParseMarkedSnippet(h.Snippet),
+					UpdatedLabel: formatRelativeTime(s.nowFn().UTC(), h.UpdatedAt),
+				})
+			}
+		}
+	}
+
+	recentResults := make([]view.SearchResultItem, 0, len(recentItems))
+	for _, rp := range recentItems {
+		recentResults = append(recentResults, view.SearchResultItem{
+			PageID:    rp.ID,
+			Title:     rp.Title,
+			PathLabel: rp.ContainerName,
+			Href:      rp.Href,
+		})
+	}
+
+	crumbs := []view.Breadcrumb{
+		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
+		{Label: "Search", IsCurrent: true},
+	}
+	shell := s.buildShellData(ctx, w, r, wctx, "search", "Search", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell.RecentPages = recentItems
+
+	s.renderHTML(w, http.StatusOK, "search", view.SearchData{
+		Shell:     shell,
+		Query:     queryText,
+		TitleOnly: titleOnly,
+		Teamspace: teamspaceSlug,
+		Author:    authorID,
+		Since:     sinceStr,
+		Results:   results,
+		Recent:    recentResults,
+		TookMS:    tookMS,
+		Error:     searchErr,
+	})
+}
+
+// A21: GET /api/v1/search?q=&scope=&in=&by=&since=&limit=
+func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+
+	rateKey := p.SessionID
+	if rateKey == "" {
+		rateKey = p.UserID
+	}
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicySearch, rateKey); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
+		return
+	}
+
+	q := r.URL.Query()
+	ws, mem, err := s.resolveSearchWorkspace(r.Context(), p.UserID, q.Get("workspace_id"), p.WorkspaceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
+		return
+	}
+
+	queryText := strings.TrimSpace(q.Get("q"))
+	titleOnly := q.Get("title_only") == "1" || q.Get("title_only") == "true" || strings.EqualFold(strings.TrimSpace(q.Get("scope")), "title")
+	limit := search.DefaultLimit
+	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+		if n, perr := strconv.Atoi(rawLim); perr == nil && n > 0 {
+			limit = n
+		}
+	}
+	sinceDays, sinceTime := parseSinceParam(q.Get("since"))
+	canView := s.makeCanViewFunc(r.Context(), ws, mem, nil)
+
+	res, err := s.searchSvc.Search(r.Context(), search.Query{
+		WorkspaceID:   ws.ID,
+		Q:             queryText,
+		TitleOnly:     titleOnly,
+		TeamspaceSlug: strings.TrimSpace(q.Get("in")),
+		AuthorID:      strings.TrimSpace(q.Get("by")),
+		SinceDays:     sinceDays,
+		Since:         sinceTime,
+		Limit:         limit,
+	}, canView)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Search query failed.", true, nil)
+		return
+	}
+
+	type searchHitOut struct {
+		PageID    string         `json:"page_id"`
+		BlockID   string         `json:"block_id,omitempty"`
+		Title     string         `json:"title"`
+		Path      string         `json:"path"`
+		Snippet   string         `json:"snippet"`
+		MatchKind string         `json:"match_kind"`
+		Href      string         `json:"href"`
+		Page      map[string]any `json:"page"`
+		Block     map[string]any `json:"block,omitempty"`
+	}
+
+	out := make([]searchHitOut, 0, len(res.Hits))
+	for _, h := range res.Hits {
+		pathLabel := h.TeamspaceName
+		if pathLabel == "" {
+			pathLabel = "My Docs"
+		}
+		href := fmt.Sprintf("/w/%s/p/%s", ws.Slug, h.PageID)
+		if h.BlockID != "" {
+			href += "#block-" + h.BlockID
+		}
+		var blk map[string]any
+		if h.BlockID != "" {
+			blk = map[string]any{"id": h.BlockID}
+		}
+		out = append(out, searchHitOut{
+			PageID:    h.PageID,
+			BlockID:   h.BlockID,
+			Title:     fallbackTitle(h.Title),
+			Path:      pathLabel,
+			Snippet:   h.Snippet,
+			MatchKind: h.MatchKind,
+			Href:      href,
+			Page: map[string]any{
+				"id":    h.PageID,
+				"title": fallbackTitle(h.Title),
+				"slug":  h.Slug,
+			},
+			Block: blk,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results": out,
+		"took_ms": res.TookMS,
+	})
+}

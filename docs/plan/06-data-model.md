@@ -62,15 +62,19 @@ create table workspace (
   id text primary key, slug text not null unique
     check (length(slug) between 2 and 39 and slug glob '[a-z0-9]*' and slug not glob '*[^a-z0-9-]*'),
   name text not null, plan text not null default 'standard',
-  acl_epoch integer not null default 1, settings text not null default '{}' check (json_valid(settings)),
+  acl_epoch integer not null default 1,
+  tree_version integer not null default 1,
+  settings text not null default '{}' check (json_valid(settings)),
   created_at text not null default (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   updated_at text not null default (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   deleted_at text
 );
 create table app_user (
   id text primary key, email text not null, password_hash text,
+  email_verified_at text,
   display_name text not null, avatar_color text not null default '#5B6068',
   timezone text not null default 'UTC',
+  preferences text not null default '{}' check (json_valid(preferences)),
   is_instance_admin integer not null default 0 check (is_instance_admin in (0,1)),
   session_version integer not null default 1,
   last_seen_at text,
@@ -302,6 +306,8 @@ create table share_link (
   kind text not null check (kind in ('page','publish')), slug text not null unique,
   token_hash text unique, role text not null default 'view' check (role in ('view','comment')),
   password_hash text, allow_index integer not null default 0 check (allow_index in (0,1)),
+  max_uses integer check (max_uses is null or max_uses > 0),
+  use_count integer not null default 0 check (use_count >= 0),
   expires_at text, revoked_at text,
   created_by text not null references app_user(id),
   created_at text not null default (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
@@ -310,15 +316,52 @@ create table share_link (
 );
 create table audit_event (
   id text primary key, workspace_id text not null, actor_id text references app_user(id),
+  actor_kind text not null default 'user' check (actor_kind in ('user','system','share_link','anonymous')),
   action text not null, target_type text not null, target_id text,
+  outcome text not null default 'allow' check (outcome in ('allow','deny','error')),
+  request_id text,
   metadata text not null default '{}' check (json_valid(metadata)), ip text, user_agent text,
   prev_hash text, hash text not null unique,
   created_at text not null default (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   foreign key (prev_hash) references audit_event(hash)
 );
 -- Append-only triggers reject UPDATE/DELETE; the hash chain covers the prior row (ADR-021).
+create trigger audit_event_no_update before update on audit_event begin
+  select raise(abort, 'audit_event is append-only');
+end;
+create trigger audit_event_no_delete before delete on audit_event begin
+  select raise(abort, 'audit_event is append-only');
+end;
 create index audit_ws_idx on audit_event (workspace_id, created_at desc);
 create index audit_target_idx on audit_event (target_type, target_id, created_at desc);
+create table email_verification_token (
+  id text primary key, user_id text not null references app_user(id) on delete cascade,
+  token_hash text not null unique, expires_at text not null, used_at text,
+  created_at text not null default (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+create table password_reset_token (
+  id text primary key, user_id text not null references app_user(id) on delete cascade,
+  token_hash text not null unique, expires_at text not null, used_at text,
+  created_at text not null default (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+create table workspace_invite (
+  id text primary key, workspace_id text not null references workspace(id) on delete cascade,
+  email text not null, workspace_role text not null default 'member' check (workspace_role in ('admin','member')),
+  teamspace_id text, teamspace_role text check (teamspace_role in ('admin','editor','commenter','viewer')),
+  page_id text, page_role text check (page_role in ('full','edit','comment','view')),
+  token_hash text not null unique, invited_by text not null references app_user(id),
+  expires_at text not null, accepted_at text, revoked_at text,
+  created_at text not null default (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+create index workspace_invite_email_idx on workspace_invite (workspace_id, lower(email)) where accepted_at is null and revoked_at is null;
+create table page_slug_alias (
+  id text primary key, workspace_id text not null references workspace(id) on delete cascade,
+  slug text not null, page_id text not null,
+  created_at text not null default (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  expires_at text not null,
+  unique (workspace_id, slug),
+  foreign key (workspace_id, page_id) references page(workspace_id, id) on delete cascade
+);
 create table page_link (
   id text primary key, workspace_id text not null, source_page_id text not null,
   target_page_id text, target_title text, block_id text,

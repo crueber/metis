@@ -1,0 +1,104 @@
+{{define "title"}}Inbox — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="inbox-shell" data-island="inbox" data-ws-slug="{{.Shell.Workspace.Slug}}" data-filter="{{.Filter}}" data-selected-id="{{if .Selected}}{{.Selected.ID}}{{end}}">
+  <div class="inbox-list-pane">
+    <div class="inbox-pane-header">
+      <div class="inbox-title-row">
+        <h1 class="doc-h2">Inbox</h1>
+        <form method="POST" action="/api/v1/notifications/read-all" class="inline-form" id="mark-all-read-form">
+          <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+          <button class="btn btn-ghost btn-xs" id="mark-all-read-btn" type="submit">Mark all read</button>
+        </form>
+      </div>
+      <div class="inbox-filter-tabs" role="tablist" aria-label="Inbox filters">
+        <a class="inbox-tab{{if or (eq .Filter "all") (eq .Filter "")}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/inbox?filter=all" data-inbox-filter="all" role="tab" aria-selected="{{if or (eq .Filter "all") (eq .Filter "")}}true{{else}}false{{end}}">All</a>
+        <a class="inbox-tab{{if eq .Filter "unread"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/inbox?filter=unread" data-inbox-filter="unread" role="tab" aria-selected="{{if eq .Filter "unread"}}true{{else}}false{{end}}">Unread (<span id="inbox-tab-unread-count">{{.UnreadCount}}</span>)</a>
+        <a class="inbox-tab{{if eq .Filter "mentions"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/inbox?filter=mentions" data-inbox-filter="mentions" role="tab" aria-selected="{{if eq .Filter "mentions"}}true{{else}}false{{end}}">Mentions</a>
+      </div>
+    </div>
+
+    {{if .Error}}
+    <div class="form-error" role="alert">{{.Error}}</div>
+    {{end}}
+
+    <div class="inbox-items" id="inbox-list">
+      {{range .Items}}
+      <div class="notif-item{{if not .Unread}} is-read{{end}}{{if .IsSelected}} selected{{end}}" data-notif-id="{{.ID}}">
+        <a class="notif-row-link" href="/w/{{$.Shell.Workspace.Slug}}/inbox?item={{.ID}}&filter={{$.Filter}}">
+          <div class="notif-top">
+            <div class="notif-actor-row">
+              <span class="unread-dot" aria-hidden="true"></span>
+              <span class="notif-headline">{{.Headline}}</span>
+            </div>
+            <span class="notif-time">{{.TimeLabel}}</span>
+          </div>
+          {{if .Snippet}}
+          <div class="notif-sub">{{.Snippet}}</div>
+          {{end}}
+        </a>
+        {{if eq .Type "access_request"}}
+        <div class="notif-actions">
+          {{if eq .RequestStatus "pending"}}
+          <button class="btn btn-accent btn-xs" type="button" data-req-action="approve" data-req-id="{{.AccessRequestID}}" data-notif-id="{{.ID}}">Approve</button>
+          <button class="btn btn-xs" type="button" data-req-action="decline" data-req-id="{{.AccessRequestID}}" data-notif-id="{{.ID}}">Decline</button>
+          {{else if eq .RequestStatus "approved"}}
+          <span class="status-pill st-done">Approved · {{.DesiredRole}}</span>
+          {{else}}
+          <span class="status-pill st-todo">Declined</span>
+          {{end}}
+        </div>
+        {{end}}
+      </div>
+      {{else}}
+      <div class="empty-state" id="inbox-empty-state">{{if eq .Filter "unread"}}You're all caught up.{{else}}No notifications in this view.{{end}}</div>
+      {{end}}
+
+      {{if .HasMore}}
+      <div class="inbox-load-more-wrap">
+        <button class="btn btn-secondary btn-xs" id="inbox-load-more" type="button" data-next-cursor="{{.NextCursor}}">Load more</button>
+      </div>
+      {{end}}
+    </div>
+  </div>
+
+  <div class="inbox-preview-pane" id="inbox-preview">
+    {{if .Selected}}
+    <div class="preview-toolbar">
+      <div class="breadcrumbs">
+        <span>{{.Selected.Breadcrumb}}</span>
+      </div>
+      <div class="settings-inline-row">
+        <button class="btn btn-xs" id="preview-toggle-read" type="button" data-notif-id="{{.Selected.ID}}" data-unread="{{if .Selected.Unread}}true{{else}}false{{end}}">{{if .Selected.Unread}}Mark as read{{else}}Mark unread{{end}}</button>
+        {{if .Selected.PageHref}}
+        <a class="btn btn-accent btn-xs" href="{{.Selected.PageHref}}">Open page ↗</a>
+        {{end}}
+      </div>
+    </div>
+
+    <div class="preview-card">
+      <div class="section-kicker">Referenced block</div>
+      <h2 class="doc-h2">{{.Selected.PageTitle}}</h2>
+      <div class="doc-callout">
+        <div>{{if .Selected.BlockPreview}}{{.Selected.BlockPreview}}{{else}}Original block is no longer available.{{end}}</div>
+      </div>
+    </div>
+
+    <div class="preview-thread-card">
+      <div class="section-kicker">Activity detail</div>
+      <div class="comment-card">
+        <div class="comment-meta">
+          <span class="comment-author">
+            <span class="owner-mini {{avatarClass .Selected.ActorColor}}" aria-hidden="true">{{.Selected.ActorInitials}}</span>
+            <span>{{.Selected.ActorName}}</span>
+          </span>
+          <span class="comment-time">{{.Selected.TimeLabel}}</span>
+        </div>
+        <div class="comment-text">{{.Selected.Snippet}}</div>
+      </div>
+    </div>
+    {{else}}
+    <div class="empty-card">Select a notification</div>
+    {{end}}
+  </div>
+</div>
+{{end}}

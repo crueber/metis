@@ -1,0 +1,73 @@
+{{define "title"}}{{.Title}}{{end}}
+{{define "content"}}
+<article class="public-canvas">
+  {{if .Notice}}<div class="form-notice" role="status">{{.Notice}}</div>{{end}}
+  {{if .Error}}<div class="form-error" role="alert">{{.Error}}</div>{{end}}
+
+  {{if .PasswordRequired}}
+  <div class="auth-card public-password-card">
+    <h1 class="auth-brand">{{if .Title}}{{.Title}}{{else}}Protected Page{{end}}</h1>
+    <p class="auth-desc">Enter the password to view this shared page.</p>
+    <form method="POST" action="{{.ActionURL}}">
+      {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+      <div class="form-field">
+        <label for="share_password">Password</label>
+        <input class="input-compact" id="share_password" name="password" type="password" required autocomplete="current-password">
+      </div>
+      <button class="btn btn-primary btn-submit-full" type="submit">Continue</button>
+    </form>
+  </div>
+  {{else}}
+  <header class="page-header">
+    <div class="page-title-row">
+      {{if .Icon}}
+      <span class="page-icon" aria-hidden="true"><span>{{.Icon}}</span></span>
+      {{end}}
+      <h1 class="page-h1">{{.Title}}</h1>
+    </div>
+  </header>
+
+  <div class="block-stack">
+    {{range .BlockTree}}
+      {{template "block_node" .}}
+    {{else}}
+      <p class="doc-empty-hint">This page has no content yet.</p>
+    {{end}}
+  </div>
+
+  {{if .AllowComment}}
+  <section class="public-comments" aria-label="Comments">
+    <h2 class="doc-h2">Comments</h2>
+    {{if .Comments}}
+    <div class="comment-thread">
+      {{range .Comments}}
+      <div class="comment-card">
+        <div class="comment-meta">
+          <span class="comment-author">
+            <span class="owner-mini {{avatarClass .AuthorColor}}" aria-hidden="true">{{.AuthorInitials}}</span>
+            <span>{{.AuthorName}}</span>
+          </span>
+          <span class="comment-time">{{.CreatedLabel}}</span>
+        </div>
+        <div class="comment-text">{{if .RichHTML}}{{.RichHTML}}{{else}}{{.BodyText}}{{end}}</div>
+      </div>
+      {{end}}
+    </div>
+    {{else}}
+    <p class="auth-desc">No comments yet.</p>
+    {{end}}
+
+    <form class="reply-form public-comment-form" method="POST" action="{{.CommentActionURL}}">
+      {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+      <input class="input-compact" name="body" type="text" required placeholder="Add a comment..." aria-label="Comment">
+      <button class="btn btn-primary btn-xs" type="submit">Post</button>
+    </form>
+  </section>
+  {{end}}
+
+  <footer class="public-footer">
+    <span>{{if eq .Kind "share"}}Shared read-only view{{else}}Published with Metis{{end}}</span>
+  </footer>
+  {{end}}
+</article>
+{{end}}

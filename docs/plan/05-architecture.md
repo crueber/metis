@@ -8,11 +8,14 @@ Labels used throughout: **Decision** (committed for v1), **Proposal** (recommend
 
 Metis is a hosted workspace: pages made of blocks, embedded databases, comments, an inbox, search, sharing, and a page tree. v1 is one Go binary and one database. The desktop shell arrives later and speaks the same HTTP and WebSocket contract.
 
-- **D1 (Decision)** One deployable artifact: `metis` with subcommands `serve`, `migrate`, `backup`, `restore`, `user`, `doctor`. No sidecars, no broker, no cache server.
+- **D1 (Decision)** One shared Go codebase (`internal/*` + embedded `web/*`) with two thin entry points (ADR-025):
+  - `cmd/metis` (`CGO_ENABLED=0` static sharing server & CLI with `serve`, `migrate`, `backup`, `restore`, `user`, `doctor`): deployable anywhere as a bare binary, `.deb`/`.rpm` server package, or Docker Compose stack.
+  - `cmd/metis-desktop` (Wails v3 standalone desktop app): embeds the **exact same `internal/app` + `internal/server` (`http.Handler`) directly in-process** via Wails `AssetOptions.Handler` (`wails://`) and bridges `internal/realtime.Hub` over Wails' native in-process event bus — **binding zero TCP ports**, requiring zero external sharing server and zero SMTP relay.
+  No sidecars, no broker, no cache server.
 - **D2 (Decision)** Server-rendered HTML via `html/template`; routes and authorization live on the server. The browser receives a complete document before any script runs.
 - **D3 (Decision)** Small hand-written ES modules ("islands"). No framework, no bundler, no transpiler, no node in the build.
 - **D4 (Decision)** SQLite in WAL mode is the v1 system of record and ships the canonical DDL. Postgres is the v2/scale path behind the same repository interfaces; paired migrations are prepared but are not a GA gate (ADR-002).
-- **D5 (Decision)** Minimal dependency set: stdlib router, `modernc.org/sqlite` (pure Go, FTS5), `github.com/coder/websocket`, `golang.org/x/crypto` (argon2id), `github.com/google/uuid` (UUIDv7). Everything else is stdlib.
+- **D5 (Decision)** Minimal dependency set: stdlib router, `modernc.org/sqlite` (pure Go, FTS5), `github.com/coder/websocket`, `golang.org/x/crypto` (argon2id), `github.com/google/uuid` (UUIDv7), plus `github.com/wailsapp/wails/v3` imported **exclusively** by `cmd/metis-desktop` (so `cmd/metis` stays `CGO_ENABLED=0` with zero GUI dependency). Everything else is stdlib.
 - **A1 (Assumption)** One region, TLS terminated by a reverse proxy. The binary trusts `X-Forwarded-*` only when `METIS_TRUST_PROXY=1`.
 - **A2 (Assumption)** Reference host: 2 vCPU / 4 GB. Product targets: 50 concurrent editors, 1,000,000 blocks per workspace, 50 read requests/second at launch, 99.5% availability. The 250-editor / 1,000 rps figures are load-test headroom, not launch commitments. The 5k-blocks-per-page render cap is unchanged; the 100k-block corpus is the search benchmark.
 - **A3 (Assumption)** Multi-workspace schema, usually one workspace per deployment. `workspace_id` is present on every tenant row from day one.
@@ -50,8 +53,8 @@ flowchart LR
     BL["blob store<br/>sha256 paths"]
   end
   B["Browser<br/>SSR + six JS islands"] --> P["TLS reverse proxy"]
-  D["Desktop shell (later)<br/>Wails over same routes"] --> P
   P --> A
+  DW["cmd/metis-desktop (Wails v3)<br/>In-process AssetOptions.Handler<br/>Zero TCP port"] -. "direct in-process ServeHTTP + events" .-> H
   H --> V
   H --> S
   H --> W
@@ -121,7 +124,8 @@ The first limit to break is write serialization under long transactions. The op 
 
 | Path | Responsibility (one line) |
 |---|---|
-| `cmd/metis` | `main`, subcommand dispatch, build version, exit codes. |
+| `cmd/metis` | `CGO_ENABLED=0` sharing server & CLI: `main`, subcommand dispatch (`serve`, `migrate`, `backup`, `restore`, `user`, `doctor`), build version, exit codes. |
+| `cmd/metis-desktop` | Wails v3 standalone desktop shell: wires `internal/app`'s `http.Handler` into Wails `AssetOptions.Handler` and `internal/realtime.Hub` into Wails events with zero TCP port. |
 | `internal/app` | Wiring, startup order, listeners, signal handling, graceful shutdown. |
 | `internal/config` | Env/flag parsing, defaults, validation, redacted dump. |
 | `internal/server` | `http.ServeMux` routes, middleware chain, HTML and JSON handlers, problem responses. |
@@ -139,6 +143,7 @@ The first limit to break is write serialization under long transactions. The op 
 | `internal/store/migrations` | Embedded numbered SQLite DDL (canonical), plus prepared Postgres pairs; no other package writes DDL. |
 | `internal/blob` | Content-addressed writes, reads, integrity checks, GC. |
 | `internal/jobs` | Durable queue claim/complete, retry policy, worker pool, handlers. |
+| `internal/mailer` | `Mailer` interface, SMTP implementation, console/no-op dev & standalone mailers, verification/reset/invite templates. |
 | `internal/audit` | Append-only security and sharing events. |
 | `internal/ids` | UUIDv7, opaque cursor encoding, request ids. |
 | `internal/metrics` | Counters and histograms, Prometheus text exposition. |
@@ -246,8 +251,8 @@ FTS is updated in the same transaction as the content, not by a separate indexer
 ### 6.3 Files, email, configuration
 
 - **Files.** Upload streams to `data/tmp`, hashes while writing, fsyncs, then renames to `data/blobs/<aa>/<bb>/<sha256>`. A `file` row points at the blob. Max 25 MiB per file, 10 GiB per workspace (config), 20 uploads/minute/session, MIME sniffed and allowlisted for inline display; everything else is `Content-Disposition: attachment`. Access always re-checks page ACL; there are no public blob URLs.
-- **Email.** A `mailer.Mailer` interface with an SMTP implementation and a console mailer for development, driven by the durable `send_email` job. v1 sends address verification, password reset, and workspace invite messages. If SMTP is unconfigured in production the app refuses to start; in dev `METIS_MAILER=console` writes messages to the log/data dir. There are no notification or digest emails in v1.
-- **Configuration.** Precedence: flag > env > default. Required in production: `METIS_BASE_URL`, `METIS_DATA_DIR`, `METIS_DB_URL`, and SMTP (`METIS_SMTP_ADDR`, `METIS_SMTP_FROM`; optional `METIS_SMTP_USERNAME`/`METIS_SMTP_PASSWORD`). Others: `METIS_ADDR` (default `:8080`), `METIS_ADMIN_ADDR` (`127.0.0.1:9090`), `METIS_TRUST_PROXY`, `METIS_LOG_LEVEL`, `METIS_MAX_UPLOAD_BYTES`, `METIS_SESSION_IDLE`, `METIS_SESSION_ABSOLUTE`, `METIS_MAILER` (`smtp` or `console`), `METIS_DEV`. `metis doctor` prints the effective config with secrets redacted.
+- **Email.** A `mailer.Mailer` interface with an SMTP implementation and a console/no-op mailer for development and standalone mode, driven by the durable `send_email` job. v1 sends address verification, password reset, and workspace invite messages in server mode. If SMTP is unconfigured in production `--mode=server` the app refuses to start; in `--mode=standalone` or dev (`METIS_MAILER=console`), no SMTP relay is required. There are no notification or digest emails in v1.
+- **Configuration.** Precedence: flag > env > `metis.env` > default. Mode: `METIS_MODE` (`standalone` in `cmd/metis-desktop` with **zero TCP listener** and OS user data dir by default; `server` in `cmd/metis serve` for multi-user sharing servers). Standalone mode opens no network port, auto-bootstraps a local Owner + workspace on first run, and requires zero external services or SMTP. Required in production `server` mode: `METIS_BASE_URL`, `METIS_DATA_DIR`, `METIS_DB_URL`, `METIS_SECRET_KEY`, and SMTP (`METIS_SMTP_ADDR`, `METIS_SMTP_FROM`; optional `METIS_SMTP_USERNAME`/`METIS_SMTP_PASSWORD`). Others: `METIS_ADDR` (default `127.0.0.1:8080`, server mode only), `METIS_ADMIN_ADDR` (`127.0.0.1:9090`, server mode only), `METIS_TRUST_PROXY`, `METIS_LOG_LEVEL`, `METIS_MAX_UPLOAD_BYTES`, `METIS_SESSION_IDLE`, `METIS_SESSION_ABSOLUTE`, `METIS_MAILER` (`smtp` or `console`), `METIS_DEV`. `metis doctor` prints the effective config with secrets redacted.
 
 ### 6.4 Logging, metrics, security
 

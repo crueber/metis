@@ -1,0 +1,31 @@
+{{define "title"}}Access Denied — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="screen-scroll">
+  <div class="page-canvas">
+    <div class="denied-panel">
+      <h1>You don't have access to this page.</h1>
+      <p>{{if .PageTitle}}“{{.PageTitle}}” requires permission from an editor or workspace administrator.{{else}}Ask a page owner or workspace administrator for access.{{end}}</p>
+
+      {{if .Notice}}<div class="form-notice" role="status">{{.Notice}}</div>{{end}}
+      {{if .Error}}<div class="form-error" role="alert">{{.Error}}</div>{{end}}
+
+      {{if .AlreadyRequested}}
+      <div class="form-notice" role="status">Your access request is pending review.</div>
+      {{else if .CanRequest}}
+      <form class="access-request-form" method="POST" action="/api/v1/pages/{{.PageID}}/access-requests">
+        <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+        <div class="settings-inline-row">
+          <label for="desired_role">Requested level</label>
+          <select class="select-compact" id="desired_role" name="desired_role">
+            <option value="view"{{if eq .DesiredRole "view"}} selected{{end}}>Can view</option>
+            <option value="comment"{{if eq .DesiredRole "comment"}} selected{{end}}>Can comment</option>
+            <option value="edit"{{if eq .DesiredRole "edit"}} selected{{end}}>Can edit</option>
+          </select>
+          <button class="btn btn-primary" type="submit">Request access</button>
+        </div>
+      </form>
+      {{end}}
+    </div>
+  </div>
+</div>
+{{end}}

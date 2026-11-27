@@ -28,18 +28,18 @@ flowchart LR
 
 ## 2. Phases
 
-### D0 — Walking skeleton and identity
+### D0 — Repo baseline, dual-mode walking skeleton, and identity
 
 | Field | Detail |
 |---|---|
-| Goal | A fresh host runs one signed binary that migrates, authenticates, backs up, and reports health. |
+| Goal | A harnessed repository (`make check` & `make repo-check` green on Forgejo + GitHub workflows) whose shared Go codebase builds both `cmd/metis-desktop` (Wails v3 standalone app running 100% in-process with **no listening port** and zero external backend) and `cmd/metis` (`CGO_ENABLED=0` sharing server & CLI with auth, backups, and health). |
 | Scope (P0) | FR-089, FR-091, FR-094, FR-095 |
-| Deliverables | `cmd/metis` with `serve`, `migrate`, `backup`, `restore`, `doctor`, `user`; config precedence and redacted dump; numbered migrations + checksum ledger; UUIDv7; slog JSON + RED metrics + `/healthz`/`/readyz`; argon2id; signup/verify/login/logout; reset tokens; session cookie + CSRF; login/reset/invite rate limits; SMTP mailer + verification/reset/invite templates, console mailer in dev (production refuses to start unconfigured); CI stages 1–5; systemd unit + proxy example |
-| Acceptance gate | Fresh data dir: migrate → serve → signup → verify (console mailer in dev) → login → logout. Cookie is `__Host-metis_session` with `Secure; HttpOnly; SameSite=Lax`. Used or expired reset token returns 410. 11th failed sign-in in a minute returns 429 + `Retry-After`. Verification and reset mail render from the console mailer with working links; the invite template renders a signed token (acceptance is D5). `go test -race ./...` green; backup produces a snapshot that `doctor --verify` accepts. |
+| Deliverables | Full `REPO-BASELINE.md` tree (`LICENSE` MIT, `CODE_OF_CONDUCT.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `NOTICE`, `.env.example`, `.editorconfig`, `.gitattributes`, `.dockerignore`, `docs/{ARCHITECTURE,OPERATIONS,DECISIONS/0001-*.md}`, `Makefile` sole entry point, `scripts/check-repo.sh`, `scripts/release.sh`, `.forgejo/workflows/{ci,nightly,release,publish-github}.yml`, `.github/workflows/{ci,nightly,release,docker-image}.yml`, PR/issue templates, `CODEOWNERS`, `dependabot.yml`); `Dockerfile`, `compose.yaml` (sharing server + optional `caddy` TLS & `mailpit` dev-mail profiles), `deploy/nfpm.yaml`, systemd unit + Caddy/nginx proxy configs; `cmd/metis` (`serve`, `migrate`, `backup`, `restore`, `doctor`, `user`) + `cmd/metis-desktop` (Wails v3.1.0 wiring `internal/server.Handler` into `AssetOptions.Handler` + in-process event bus with **zero TCP port**); config precedence and redacted dump; numbered migrations + checksum ledger; UUIDv7; slog JSON + RED metrics + `/healthz`/`/readyz`; argon2id; signup/verify/login/logout; reset tokens; session cookie + CSRF; login/reset/invite rate limits; SMTP mailer + verification/reset/invite templates, console/no-op mailer in dev & standalone (production server mode refuses to start unconfigured) |
+| Acceptance gate | `make check` (`fmt-check`, `lint`, `test`, `repo-check`) green; `docker compose config` valid. Standalone desktop smoke: `cmd/metis-desktop` boots on a fresh data dir via Wails v3 `AssetOptions.Handler` with **zero listening TCP ports** and zero SMTP/backend dependency, rendering the authenticated shell in-process. Server smoke: `cmd/metis` migrate → serve → signup → verify (console mailer) → login → logout. Cookie is `__Host-metis_session` with `Secure; HttpOnly; SameSite=Lax`. Used or expired reset token returns 410. 11th failed sign-in in a minute returns 429 + `Retry-After`. Verification and reset mail render from the console mailer with working links; the invite template renders a signed token (acceptance is D5). `go test -race ./...` green; backup produces a snapshot that `doctor --verify` accepts. |
 | Depends on | — |
 | Estimate | **3.5 pw** |
 | Stretch (P1) | FR-093 sign-out-all-devices |
-| Demo | Delete the data dir, start the binary, create an account, reset a password, show audit rows and a verified backup. |
+| Demo | Run `make check`; start standalone with zero config; start server mode on a fresh data dir, create an account, reset a password, show audit rows and a verified backup. |
 
 ### D1 — Workspace shell and navigation
 
@@ -112,8 +112,8 @@ flowchart LR
 |---|---|
 | Goal | Multi-client state is honest, the product passes its audits, and it can be run and restored. |
 | Scope (P0) | FR-104, FR-105, FR-108 |
-| Deliverables | WS tickets + hub; `inv` frames and `resync`; page presence + avatar stack; lease frames; stale-client "Updated elsewhere · Reload" with buffer preserved; four sync states (`synced/saving/offline/conflict`) with `aria-live`; browser offline read-only + 5-minute transient retry (no service worker); CSP/Trusted Types; security review fixes; accessibility remediation; performance tuning; off-host backup shipping; restore drill; N→N+1 upgrade and N−1 rollback rehearsal |
-| Acceptance gate | Presence adds ≤5s and removes ≤10s. Invalidation fanout p95 ≤150ms. All four pill states are reachable in a harness and announced. CSP has no `unsafe-inline`; Trusted Types enforced. WCAG 2.2 AA audit has zero critical/serious issues and 10 keyboard paths pass. Budgets hold at the 250-editor / 1,000-rps headroom on 2 vCPU / 4 GB. Off-host backup + quarterly restore drill meets RPO ≤15 min / RTO ≤60 min and is signed. Upgrade and rollback rehearsed in staging. |
+| Deliverables | WS tickets + hub + Wails v3 in-process event bus adapter (zero port in desktop); `inv` frames and `resync`; page presence + avatar stack; lease frames; stale-client "Updated elsewhere · Reload" with buffer preserved; four sync states (`synced/saving/offline/conflict`) with `aria-live`; browser offline read-only + 5-minute transient retry (no service worker); CSP/Trusted Types; security review fixes; accessibility remediation; performance tuning; off-host backup shipping; restore drill; N→N+1 upgrade and N−1 rollback rehearsal; finalized `Dockerfile`, `compose.yaml` end-to-end sharing server verification, `make release` multi-arch Wails desktop standalone bundles + server `.tar.gz`/`.deb`/`.rpm` packages + `SHA256SUMS`, Forgejo + GitHub release workflow verification |
+| Acceptance gate | Presence adds ≤5s and removes ≤10s. Invalidation fanout p95 ≤150ms. All four pill states are reachable in a harness and announced. CSP has no `unsafe-inline`; Trusted Types enforced. WCAG 2.2 AA audit has zero critical/serious issues and 10 keyboard paths pass. Budgets hold at the 250-editor / 1,000-rps headroom on 2 vCPU / 4 GB. Off-host backup + quarterly restore drill meets RPO ≤15 min / RTO ≤60 min and is signed. Upgrade and rollback rehearsed in staging. `make check`, `make release` checksums, Wails zero-port standalone smoke, and `docker compose` sharing-server smoke all pass. |
 | Depends on | D5 |
 | Estimate | **6 pw** |
 | Stretch (P1) | FR-097 upload UI; FR-099 image alt/caption; FR-100 file block; FR-106 offline read-only + 5-minute transient retry; FR-107 conflict card |
@@ -273,7 +273,7 @@ Two weeks of contingency bring the calendar to the **20 weeks** in §1. If D2 ov
 | Criterion | Evidence |
 |---|---|
 | Acceptance gate | Every phase criterion green on the exact commit |
-| Test layers | Unit/golden/HTTP/authz/protocol coverage at 10 §2 thresholds; 100% branch in `internal/authz` |
+| Test layers | Unit/golden/HTTP/authz/protocol coverage at 10 §2 thresholds; 100% branch in `internal/acl` |
 | Accessibility | Zero axe critical/serious on touched routes; keyboard path for each new flow |
 | Performance | No p95 regression >10% against the 14-day baseline |
 | Operability | Metrics/logs added; runbook delta; backup unaffected or re-verified |
@@ -356,7 +356,7 @@ Never cut: idempotent op protocol, lease enforcement, permission matrix, `acl_ep
 
 ## 8. Explicitly deferred (not in v1)
 
-Native mobile apps; desktop shell and durable offline outbox; public API, tokens, webhooks; AI features; calendar and meeting-note integrations; automations, formulas, relations/rollups; CRDT, live cursors, per-keystroke presence; guest accounts (`guest_access` flag off); SSO/SAML/SCIM; billing/metering; version-history browse/diff/restore UI; forms, whiteboards, slides; plugin marketplace; notification email and digests; saved-search alerts; timeline/calendar/gallery views; comment attachments and reactions; custom domains; audit UI; per-property encryption; SQLCipher by default; tight density by default; multi-region replication; cross-workspace search or move.
+Native mobile apps; desktop-to-remote-server durable offline sync outbox (the zero-port Wails v3 standalone desktop app IS in v1); public API, tokens, webhooks; AI features; calendar and meeting-note integrations; automations, formulas, relations/rollups; CRDT, live cursors, per-keystroke presence; guest accounts (`guest_access` flag off); SSO/SAML/SCIM; billing/metering; version-history browse/diff/restore UI; forms, whiteboards, slides; plugin marketplace; notification email and digests; saved-search alerts; timeline/calendar/gallery views; comment attachments and reactions; custom domains; audit UI; per-property encryption; SQLCipher by default; tight density by default; multi-region replication; cross-workspace search or move.
 
 P1/P2 FRs not mapped above (FR-007, 009–012, 016, 021, 026, 028, 032, 034, 047–050, 058, 068, 073, 075, 083–086, 093, 096, 097, 099–101, 106, 107) are scheduled only if the phase holds; otherwise they follow v1 in the order listed in 01 §Traceability notes.
 

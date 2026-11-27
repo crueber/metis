@@ -1,0 +1,158 @@
+{{define "title"}}{{.Page.Title}} — Metis{{end}}
+{{define "content"}}
+<div class="page-split" data-island="editor" data-page-id="{{.Page.ID}}" data-page-version="{{.Page.Version}}" data-can-edit="{{if and .Page.CanEdit (not .Page.IsArchived) (not .Shell.IsOffline)}}true{{else}}false{{end}}">
+  <div class="page-canvas-wrap">
+    <article class="page-canvas" data-page-id="{{.Page.ID}}" data-page-version="{{.Page.Version}}">
+      <noscript>
+        <div class="form-notice" role="status">Editing needs JavaScript.</div>
+      </noscript>
+      {{if .Notice}}
+      <div class="form-notice" role="status">{{.Notice}}</div>
+      {{end}}
+      {{if .Error}}
+      <div class="form-error" role="alert">{{.Error}}</div>
+      {{end}}
+      {{if .Page.IsArchived}}
+      <div class="form-notice" role="status">This page is archived and read-only.</div>
+      {{end}}
+      {{if .Shell.IsOffline}}
+      <div class="form-notice" role="status">Offline. Read-only until the connection returns.</div>
+      {{end}}
+
+      {{if .Page.AccessDenied}}
+      <div class="denied-panel">
+        <h2>You don't have access to this page.</h2>
+        <p>Contact a workspace or page administrator to request access.</p>
+      </div>
+      {{else}}
+      <div class="page-header">
+        <div class="page-title-row">
+          <span class="page-icon" aria-hidden="true">
+            {{if .Page.Icon}}
+              <span>{{.Page.Icon}}</span>
+            {{else}}
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+            {{end}}
+          </span>
+          {{if and .Page.CanEdit (not .Page.IsArchived) (not .Shell.IsOffline)}}
+          <h1 class="page-h1" id="page-title-h1" contenteditable="plaintext-only" spellcheck="false" data-page-id="{{.Page.ID}}" data-initial-title="{{.Page.Title}}" aria-label="Page title">{{.Page.Title}}</h1>
+          {{else}}
+          <h1 class="page-h1" id="page-title-h1">{{.Page.Title}}</h1>
+          {{end}}
+        </div>
+
+        <div class="page-meta">
+          <span>{{.Page.UpdatedLabel}}</span>
+          {{if .Page.TeamspaceName}}
+          <span aria-hidden="true">·</span>
+          <span>{{.Page.TeamspaceName}}</span>
+          {{end}}
+          <span class="meta-pill" id="page-version-pill" aria-live="polite">v{{.Page.Version}} · {{if .Page.SyncState}}{{.Page.SyncState}}{{else}}synced{{end}}</span>
+        </div>
+      </div>
+
+      <div class="editor-status-banner hidden" id="editor-status-banner" role="status" aria-live="assertive"></div>
+      <div class="conflict-card hidden" id="editor-conflict-card" role="alert" aria-live="assertive"></div>
+
+      <div class="block-stack" id="page-blocks" data-page-id="{{.Page.ID}}" data-page-version="{{.Page.Version}}">
+        {{if .BlockTree}}
+          {{range .BlockTree}}
+            {{template "block_node" .}}
+          {{end}}
+        {{else if .Blocks}}
+          {{range .Blocks}}
+          <p class="doc-paragraph" data-block-id="{{.ID}}">{{.Text}}</p>
+          {{end}}
+        {{else if not .Database}}
+          <p class="doc-empty-hint" id="page-empty-hint">Type below or press <code>/</code> to add a block.</p>
+        {{end}}
+      </div>
+
+      {{if .Database}}
+        {{template "blocks/database.html" (dict "AriaLabel" .Database.Title "CollectionID" .Database.CollectionID "ViewID" .Database.ActiveViewID "Database" .Database)}}
+      {{end}}
+
+      {{if .HasMoreBlocks}}
+      <div class="add-block-wrap">
+        <button class="btn btn-secondary btn-xs" id="load-more-blocks" type="button">Load more blocks</button>
+      </div>
+      {{end}}
+
+      {{if and .Page.CanEdit (not .Page.IsArchived) (not .Shell.IsOffline)}}
+      <div class="add-block-wrap">
+        <button class="add-block-btn" id="slash-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="slash-popover">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          <span>Add block or press <span class="kbd">/</span></span>
+        </button>
+
+        <div class="slash-popover" id="slash-popover" role="listbox" aria-label="Insert block" hidden>
+          <div class="slash-header">Basic Blocks</div>
+          <button class="slash-item" id="slash-opt-paragraph" role="option" aria-selected="false" data-insert="paragraph" type="button">
+            <span class="slash-item-left"><span class="slash-icon">T</span><span>Text</span></span>
+            <span class="kbd">⌘⌥0</span>
+          </button>
+          <button class="slash-item" id="slash-opt-h2" role="option" aria-selected="false" data-insert="heading-2" type="button">
+            <span class="slash-item-left"><span class="slash-icon">H2</span><span>Heading 2</span></span>
+            <span class="kbd">##</span>
+          </button>
+          <button class="slash-item" id="slash-opt-h3" role="option" aria-selected="false" data-insert="heading-3" type="button">
+            <span class="slash-item-left"><span class="slash-icon">H3</span><span>Heading 3</span></span>
+            <span class="kbd">###</span>
+          </button>
+          <button class="slash-item" id="slash-opt-todo" role="option" aria-selected="false" data-insert="todo" type="button">
+            <span class="slash-item-left"><span class="slash-icon">☐</span><span>To-do list</span></span>
+            <span class="kbd">[]</span>
+          </button>
+          <button class="slash-item" id="slash-opt-callout" role="option" aria-selected="false" data-insert="callout" type="button">
+            <span class="slash-item-left"><span class="slash-icon">i</span><span>Callout</span></span>
+            <span class="kbd">&gt;</span>
+          </button>
+          <button class="slash-item" id="slash-opt-code" role="option" aria-selected="false" data-insert="code" type="button">
+            <span class="slash-item-left"><span class="slash-icon">&lt;/&gt;</span><span>Code block</span></span>
+            <span class="kbd">```</span>
+          </button>
+          <button class="slash-item" id="slash-opt-divider" role="option" aria-selected="false" data-insert="divider" type="button">
+            <span class="slash-item-left"><span class="slash-icon">—</span><span>Divider</span></span>
+            <span class="kbd">---</span>
+          </button>
+          <button class="slash-item" id="slash-opt-table" role="option" aria-selected="false" data-insert="table" type="button">
+            <span class="slash-item-left"><span class="slash-icon">⊞</span><span>Table</span></span>
+            <span class="kbd">/tbl</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="format-toolbar" id="format-toolbar" role="toolbar" aria-label="Text formatting" hidden>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="b" aria-pressed="false" title="Bold (⌘B)">B</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="i" aria-pressed="false" title="Italic (⌘I)">I</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="s" aria-pressed="false" title="Strikethrough">S</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="code" aria-pressed="false" title="Inline code (⌘E)">&lt;/&gt;</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="link" aria-pressed="false" title="Link (⌘K)">Link</button>
+      </div>
+
+      <div class="mention-popover" id="mention-popover" role="listbox" aria-label="Mention a person" hidden></div>
+
+      <div class="block-menu" id="block-menu" role="menu" aria-label="Block actions" hidden>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-paragraph">Turn into Text</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-heading">Turn into Heading 2</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-todo">Turn into To-do</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-callout">Turn into Callout</button>
+        <div class="ws-menu-sep" role="separator"></div>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="move-up">Move up (⌥↑)</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="move-down">Move down (⌥↓)</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="duplicate">Duplicate (⌘D)</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="copy-link">Copy block link</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="delete">Delete</button>
+      </div>
+      {{end}}
+      {{end}}
+      <div class="sr-only" id="editor-live" aria-live="polite"></div>
+    </article>
+  </div>
+
+  <aside class="right-drawer{{if not .Drawer}} hidden{{end}}" id="right-drawer" aria-label="Page inspector">
+    {{if .Drawer}}{{template "drawer" .Drawer}}{{end}}
+  </aside>
+</div>
+{{if .ShareModal}}{{template "share_modal" .ShareModal}}{{end}}
+{{end}}

@@ -1,0 +1,179 @@
+{{define "title"}}Account Settings — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="settings-shell">
+  {{template "settings_nav" .}}
+  <div class="settings-content-wrap">
+    <div class="settings-content">
+      <div class="settings-header">
+        <h1 class="settings-title">Settings</h1>
+        <p class="settings-subtitle">Manage your profile, appearance, password, and active sessions.</p>
+      </div>
+
+      {{if .Notice}}
+      <div class="form-notice" role="status">{{.Notice}}</div>
+      {{end}}
+      {{if .Error}}
+      <div class="form-error" role="alert">{{.Error}}</div>
+      {{end}}
+
+      <section class="settings-section" aria-labelledby="sec-profile">
+        <h2 class="settings-section-title" id="sec-profile">Profile</h2>
+        <p class="settings-section-desc">Your display name and timezone apply across workspaces.</p>
+        <div class="settings-card">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/account">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="profile">
+
+            <div class="form-field">
+              <div class="settings-inline-row">
+                <span class="avatar-pill {{avatarClass .Shell.User.AvatarColor}}" aria-hidden="true">{{if .Shell.User.Initials}}{{.Shell.User.Initials}}{{else}}U{{end}}</span>
+                <span>{{.Email}}</span>
+                {{if .EmailVerified}}
+                <span class="badge-verified">Verified</span>
+                {{else}}
+                <span class="badge-neutral">Unverified</span>
+                {{end}}
+              </div>
+            </div>
+
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="display_name">Display name</label>
+                <input class="input-compact" id="display_name" name="display_name" type="text" required value="{{.DisplayName}}">
+              </div>
+              <div class="form-field">
+                <label for="timezone">Timezone</label>
+                <select class="select-compact" id="timezone" name="timezone">
+                  {{range .Timezones}}
+                  <option value="{{.Value}}"{{if eq .Value $.Timezone}} selected{{end}}>{{.Label}}</option>
+                  {{else}}
+                  <option value="{{if .Timezone}}{{.Timezone}}{{else}}UTC{{end}}" selected>{{if .Timezone}}{{.Timezone}}{{else}}UTC{{end}}</option>
+                  {{end}}
+                </select>
+              </div>
+            </div>
+
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Save profile</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="sec-appearance">
+        <h2 class="settings-section-title" id="sec-appearance">Appearance</h2>
+        <p class="settings-section-desc">Choose Editorial Paper (Light), Evening Study (Dark), or follow your system preference.</p>
+        <div class="settings-card">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/appearance">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="pref_theme">Theme</label>
+                <select class="select-compact" id="pref_theme" name="theme">
+                  <option value="light"{{if eq .Theme "light"}} selected{{end}}>Light (Editorial Paper)</option>
+                  <option value="dark"{{if eq .Theme "dark"}} selected{{end}}>Dark (Evening Study)</option>
+                  <option value="system"{{if or (eq .Theme "system") (eq .Theme "")}} selected{{end}}>System</option>
+                </select>
+              </div>
+              {{if .TightDensityFlag}}
+              <div class="form-field">
+                <label for="pref_density">Density</label>
+                <select class="select-compact" id="pref_density" name="density">
+                  <option value="compact"{{if ne .Density "tight"}} selected{{end}}>Compact</option>
+                  <option value="tight"{{if eq .Density "tight"}} selected{{end}}>Tight</option>
+                </select>
+              </div>
+              {{end}}
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Save appearance</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      {{if not .Shell.User.IsStandalone}}
+      <section class="settings-section" aria-labelledby="sec-password">
+        <h2 class="settings-section-title" id="sec-password">Password</h2>
+        <p class="settings-section-desc">Use a passphrase of 12 to 128 characters. No composition rules apply.</p>
+        <div class="settings-card">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/account">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="password">
+            <div class="form-field">
+              <label for="current_password">Current password</label>
+              <input class="input-compact" id="current_password" name="current_password" type="password" required autocomplete="current-password">
+            </div>
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="new_password">New password</label>
+                <input class="input-compact" id="new_password" name="new_password" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+              </div>
+              <div class="form-field">
+                <label for="confirm_password">Confirm new password</label>
+                <input class="input-compact" id="confirm_password" name="confirm_password" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+              </div>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Change password</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="sec-sessions">
+        <h2 class="settings-section-title" id="sec-sessions">Sessions</h2>
+        <p class="settings-section-desc">Active browser sessions signed into your account.</p>
+        <div class="db-table-wrap">
+          <table class="db-table">
+            <thead>
+              <tr>
+                <th>Device</th>
+                <th>IP</th>
+                <th>Last active</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{range .Sessions}}
+              <tr>
+                <td>{{.DeviceLabel}}</td>
+                <td class="task-id">{{.MaskedIP}}</td>
+                <td>{{.LastActiveLabel}}</td>
+                <td>{{if .IsCurrent}}<span class="badge-verified">This device</span>{{else}}<span class="badge-neutral">Active</span>{{end}}</td>
+              </tr>
+              {{else}}
+              <tr>
+                <td colspan="4">No active sessions recorded.</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+        <div class="settings-actions">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/account">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="signout_all">
+            <button class="btn btn-danger" type="submit">Sign out all devices</button>
+          </form>
+        </div>
+      </section>
+
+      {{if .MFAEnabledFlag}}
+      <section class="settings-section" aria-labelledby="sec-mfa">
+        <h2 class="settings-section-title" id="sec-mfa">Two-factor authentication</h2>
+        <p class="settings-section-desc">Protect your account with an authenticator app and single-use recovery codes.</p>
+        <div class="settings-card">
+          {{if .MFAEnrolled}}
+          <p class="settings-section-desc">TOTP multi-factor authentication is active on your account.</p>
+          {{else}}
+          <p class="settings-section-desc">TOTP enrollment is available when configured by your administrator.</p>
+          {{end}}
+        </div>
+      </section>
+      {{end}}
+      {{end}}
+    </div>
+  </div>
+</div>
+{{end}}

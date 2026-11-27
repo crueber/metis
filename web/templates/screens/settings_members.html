@@ -1,0 +1,144 @@
+{{define "title"}}Members — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="settings-shell">
+  {{template "settings_nav" .}}
+  <div class="settings-content-wrap">
+    <div class="settings-content">
+      <div class="settings-header">
+        <h1 class="settings-title">Members</h1>
+        <p class="settings-subtitle">Manage workspace members, roles, and pending invitations.</p>
+      </div>
+
+      {{if .Forbidden}}
+      <div class="denied-panel" role="alert">
+        <h2>You don't have access to workspace settings</h2>
+        <p>Only workspace Owners and Admins can view or manage workspace members.</p>
+      </div>
+      {{else}}
+      {{if .Notice}}
+      <div class="form-notice" role="status">{{.Notice}}</div>
+      {{end}}
+      {{if .Error}}
+      <div class="form-error" role="alert">{{.Error}}</div>
+      {{end}}
+
+      <section class="settings-section" aria-labelledby="sec-invite-member">
+        <h2 class="settings-section-title" id="sec-invite-member">Invite member</h2>
+        <p class="settings-section-desc">Add a teammate to {{.Shell.Workspace.Name}} by email.</p>
+        <div class="settings-card">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/members">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="invite">
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="invite_email">Email address</label>
+                <input class="input-compact" id="invite_email" name="email" type="email" required placeholder="teammate@example.com">
+              </div>
+              <div class="form-field">
+                <label for="invite_role">Role</label>
+                <select class="select-compact" id="invite_role" name="role">
+                  <option value="member" selected>Member</option>
+                  <option value="admin">Admin</option>
+                  {{if .IsOwner}}<option value="owner">Owner</option>{{end}}
+                </select>
+              </div>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Send invite</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="sec-members-list">
+        <h2 class="settings-section-title" id="sec-members-list">Workspace members</h2>
+        <div class="db-table-wrap">
+          <table class="db-table">
+            <thead>
+              <tr>
+                <th>Member</th>
+                <th>Email</th>
+                <th>Role</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{range .Members}}
+              <tr>
+                <td>
+                  <span class="settings-inline-row">
+                    <span class="avatar-pill {{avatarClass .AvatarColor}}" aria-hidden="true">{{.Initials}}</span>
+                    <span>{{.DisplayName}}{{if .IsSelf}} (You){{end}}</span>
+                  </span>
+                </td>
+                <td>{{.Email}}</td>
+                <td>
+                  <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/settings/members" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                    <input type="hidden" name="action" value="change_role">
+                    <input type="hidden" name="membership_id" value="{{.MembershipID}}">
+                    <select class="select-compact" name="role" aria-label="Role for {{.DisplayName}}" data-member-role-select data-membership-id="{{.MembershipID}}" data-current-role="{{.Role}}"{{if .IsSoleOwner}} disabled{{end}}>
+                      <option value="owner"{{if eq .Role "owner"}} selected{{end}}>Owner</option>
+                      <option value="admin"{{if eq .Role "admin"}} selected{{end}}>Admin</option>
+                      <option value="member"{{if eq .Role "member"}} selected{{end}}>Member</option>
+                    </select>
+                    {{if not .IsSoleOwner}}
+                    <button class="btn btn-xs" type="submit">Update</button>
+                    {{end}}
+                  </form>
+                </td>
+                <td>
+                  {{if not .IsSoleOwner}}
+                  <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/settings/members" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                    <input type="hidden" name="action" value="remove">
+                    <input type="hidden" name="membership_id" value="{{.MembershipID}}">
+                    <button class="btn btn-danger btn-xs" type="submit">Remove</button>
+                  </form>
+                  {{else}}
+                  <span class="badge-neutral">Sole owner</span>
+                  {{end}}
+                </td>
+              </tr>
+              {{else}}
+              <tr>
+                <td colspan="4">No members found.</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {{if .Invites}}
+      <section class="settings-section" aria-labelledby="sec-pending-invites">
+        <h2 class="settings-section-title" id="sec-pending-invites">Pending invites</h2>
+        <div class="db-table-wrap">
+          <table class="db-table">
+            <thead>
+              <tr>
+                <th>Email</th>
+                <th>Role</th>
+                <th>Expires</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{range .Invites}}
+              <tr>
+                <td>{{.Email}}</td>
+                <td>{{.Role}}</td>
+                <td>{{.ExpiresLabel}}</td>
+                <td><span class="badge-neutral">{{.Status}}</span></td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {{end}}
+      {{end}}
+    </div>
+  </div>
+</div>
+{{end}}

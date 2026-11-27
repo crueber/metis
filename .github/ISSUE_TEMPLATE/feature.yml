@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a new capability or improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Describe the user problem or workflow gap, not a specific implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context & Constraints
+      description: Relevant workspace size, deployment mode (standalone vs server), or constraints.
+    validations:
+      required: false

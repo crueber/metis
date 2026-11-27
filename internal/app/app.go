@@ -1,0 +1,329 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/audit"
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/config"
+	"git.packden.us/crueber/metis/internal/jobs"
+	"git.packden.us/crueber/metis/internal/mailer"
+	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/realtime"
+	"git.packden.us/crueber/metis/internal/server"
+	"git.packden.us/crueber/metis/internal/store"
+	"git.packden.us/crueber/metis/internal/view"
+)
+
+type Options struct {
+	Build     string
+	Commit    string
+	NoMigrate bool
+	Logger    *slog.Logger
+	Mailer    mailer.Mailer // Optional override (primarily for tests)
+}
+
+// App owns the initialized runtime services for either standalone desktop or sharing server mode.
+type App struct {
+	cfg            config.Config
+	store          *store.Store
+	auth           *auth.Service
+	audit          *audit.Service
+	mailer         mailer.Mailer
+	jobs           *jobs.Runner
+	view           *view.Renderer
+	server         *server.Server
+	metrics        *metrics.Registry
+	logger         *slog.Logger
+	ownerPrincipal *auth.Principal
+	ownerWorkspace *store.Workspace
+
+	jobsCancel context.CancelFunc
+	closeOnce  sync.Once
+}
+
+// NewStandaloneApp boots Metis in zero-port in-process standalone mode, auto-bootstrapping
+// the local Owner + workspace and exposing an http.Handler without opening any TCP ports.
+func NewStandaloneApp(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
+	cfg.Mode = config.ModeStandalone
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid standalone config: %w", err)
+	}
+	return newApp(ctx, cfg, opts, true)
+}
+
+// NewServerApp boots Metis in multi-user sharing server mode.
+func NewServerApp(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
+	cfg.Mode = config.ModeServer
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid server config: %w", err)
+	}
+	return newApp(ctx, cfg, opts, false)
+}
+
+func newApp(ctx context.Context, cfg config.Config, opts Options, standalone bool) (*App, error) {
+	logger := opts.Logger
+	if logger == nil {
+		level := slog.LevelInfo
+		switch cfg.LogLevel {
+		case "debug":
+			level = slog.LevelDebug
+		case "warn":
+			level = slog.LevelWarn
+		case "error":
+			level = slog.LevelError
+		}
+		logger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	}
+
+	build := opts.Build
+	if build == "" {
+		build = "dev"
+	}
+	commit := opts.Commit
+	if commit == "" {
+		commit = "unknown"
+	}
+
+	reg := metrics.DefaultRegistry
+	reg.SetGaugeWithLabels("metis_build_info", metrics.Labels{"version": build, "commit": commit}, 1)
+
+	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{NoMigrate: opts.NoMigrate})
+	if err != nil {
+		return nil, fmt.Errorf("store open: %w", err)
+	}
+
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = st.Close()
+		}
+	}()
+
+	if err := st.VerifyFTS5(ctx); err != nil {
+		return nil, fmt.Errorf("fts5 check: %w", err)
+	}
+
+	m := opts.Mailer
+	if m == nil {
+		m, err = mailer.NewFromConfig(cfg.Mailer, cfg.SMTPAddr, cfg.SMTPFrom, cfg.SMTPUsername, cfg.SMTPPassword)
+		if err != nil {
+			return nil, fmt.Errorf("mailer init: %w", err)
+		}
+	}
+
+	auditSvc := audit.NewService(st)
+	authSvc := auth.NewService(st, auth.Config{
+		SecretKey:   []byte(cfg.SecretKey),
+		BaseURL:     cfg.BaseURL,
+		Dev:         cfg.Dev,
+		AbsoluteTTL: cfg.SessionAbsolute,
+		IdleTTL:     cfg.SessionIdle,
+	})
+
+	var blobSvc *blob.Service
+	if cfg.DataDir != "" {
+		bs, berr := blob.NewStore(cfg.DataDir, cfg.MaxUploadBytes, cfg.WorkspaceQuotaBytes)
+		if berr != nil {
+			return nil, fmt.Errorf("blob store init: %w", berr)
+		}
+		blobSvc = blob.NewService(st, bs, time.Now)
+	}
+
+	runner := jobs.NewRunner(st, m, jobs.Options{
+		Workers:         jobs.DefaultWorkers,
+		BackupDir:       filepath.Join(cfg.DataDir, "backups"),
+		ExportDir:       filepath.Join(cfg.DataDir, "exports"),
+		SessionIdleTTL:  cfg.SessionIdle,
+		Blobs:           blobSvc,
+		EnableScheduler: true,
+	})
+
+	renderer, err := view.NewRenderer(build)
+	if err != nil {
+		return nil, fmt.Errorf("view renderer init: %w", err)
+	}
+
+	var standaloneOwner *auth.Principal
+	var ownerWS *store.Workspace
+	if standalone {
+		ownerUser, ws, err := st.EnsureStandaloneOwner(ctx, "local@metis.local", "", "Local Owner")
+		if err != nil {
+			return nil, fmt.Errorf("bootstrap standalone owner: %w", err)
+		}
+		p := auth.StandalonePrincipal(ownerUser.ID, ownerUser.Email, ownerUser.DisplayName, ws.ID)
+		standaloneOwner = &p
+		ownerWS = &ws
+	}
+
+	srv, err := server.New(server.Deps{
+		Config:          cfg,
+		Store:           st,
+		Auth:            authSvc,
+		Audit:           auditSvc,
+		View:            renderer,
+		Jobs:            runner,
+		Mailer:          m,
+		Metrics:         reg,
+		Logger:          logger,
+		Build:           build,
+		Blob:            blobSvc,
+		StandaloneOwner: standaloneOwner,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("server init: %w", err)
+	}
+
+	jobsCtx, jobsCancel := context.WithCancel(context.Background())
+	runner.Start(jobsCtx)
+
+	cleanup = false
+	return &App{
+		cfg:            cfg,
+		store:          st,
+		auth:           authSvc,
+		audit:          auditSvc,
+		mailer:         m,
+		jobs:           runner,
+		view:           renderer,
+		server:         srv,
+		metrics:        reg,
+		logger:         logger,
+		ownerPrincipal: standaloneOwner,
+		ownerWorkspace: ownerWS,
+		jobsCancel:     jobsCancel,
+	}, nil
+}
+
+func (a *App) Config() config.Config            { return a.cfg }
+func (a *App) Store() *store.Store              { return a.store }
+func (a *App) Auth() *auth.Service              { return a.auth }
+func (a *App) Audit() *audit.Service            { return a.audit }
+func (a *App) Jobs() *jobs.Runner               { return a.jobs }
+func (a *App) Mailer() mailer.Mailer            { return a.mailer }
+func (a *App) Metrics() *metrics.Registry       { return a.metrics }
+func (a *App) Handler() http.Handler            { return a.server.Handler() }
+func (a *App) AdminHandler() http.Handler       { return a.server.AdminHandler() }
+func (a *App) Hub() *realtime.Hub               { return a.server.Hub() }
+func (a *App) OwnerPrincipal() *auth.Principal  { return a.ownerPrincipal }
+func (a *App) OwnerWorkspace() *store.Workspace { return a.ownerWorkspace }
+
+// RegisterLocalRealtimeSink attaches an in-process event callback (e.g. Wails v3 app.Event.Emit)
+// delivering all realtime frames on the "metis:realtime" event channel with zero TCP ports.
+func (a *App) RegisterLocalRealtimeSink(emit func(event string, payload any)) func() {
+	if a.server == nil || a.server.Hub() == nil || emit == nil {
+		return func() {}
+	}
+	wsID, userID := "", ""
+	if a.ownerWorkspace != nil {
+		wsID = a.ownerWorkspace.ID
+	}
+	if a.ownerPrincipal != nil {
+		userID = a.ownerPrincipal.UserID
+	}
+	return a.server.Hub().RegisterLocalSink(wsID, userID, func(_ string, payload any) {
+		emit("metis:realtime", payload)
+	})
+}
+
+// Close gracefully closes the realtime hub, stops background job workers,
+// checkpoints the WAL, and closes the store.
+func (a *App) Close(ctx context.Context) error {
+	var closeErr error
+	a.closeOnce.Do(func() {
+		if a.server != nil && a.server.Hub() != nil {
+			_ = a.server.Hub().Close()
+		}
+		if a.jobsCancel != nil {
+			a.jobsCancel()
+		}
+		if a.jobs != nil {
+			a.jobs.Stop()
+		}
+		if a.store != nil {
+			_ = a.store.CheckpointWAL(ctx)
+			closeErr = a.store.Close()
+		}
+	})
+	return closeErr
+}
+
+// Run starts the HTTP and admin listeners for server mode, blocks until ctx is canceled,
+// and performs a graceful 10s HTTP drain followed by job shutdown and WAL checkpoint.
+func (a *App) Run(ctx context.Context) error {
+	if a.cfg.Mode == config.ModeStandalone {
+		return errors.New("standalone app does not bind TCP listeners; use Handler() in-process")
+	}
+
+	appLn, err := net.Listen("tcp", a.cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen app addr %s: %w", a.cfg.Addr, err)
+	}
+	adminLn, err := net.Listen("tcp", a.cfg.AdminAddr)
+	if err != nil {
+		_ = appLn.Close()
+		return fmt.Errorf("listen admin addr %s: %w", a.cfg.AdminAddr, err)
+	}
+
+	return a.ServeListeners(ctx, appLn, adminLn)
+}
+
+// ServeListeners serves HTTP on pre-bound app and admin listeners until ctx is canceled.
+func (a *App) ServeListeners(ctx context.Context, appLn, adminLn net.Listener) error {
+	appSrv := &http.Server{
+		Handler:           a.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	adminSrv := &http.Server{
+		Handler:           a.AdminHandler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errCh := make(chan error, 2)
+	go func() {
+		a.logger.Info("metis server listening", "addr", appLn.Addr().String(), "mode", a.cfg.Mode)
+		if err := appSrv.Serve(appLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("app server: %w", err)
+		}
+	}()
+	go func() {
+		a.logger.Info("metis admin listening", "addr", adminLn.Addr().String())
+		if err := adminSrv.Serve(adminLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- fmt.Errorf("admin server: %w", err)
+		}
+	}()
+
+	var serveErr error
+	select {
+	case <-ctx.Done():
+	case err := <-errCh:
+		serveErr = err
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	_ = appSrv.Shutdown(shutdownCtx)
+	_ = adminSrv.Shutdown(shutdownCtx)
+
+	if err := a.Close(shutdownCtx); err != nil && serveErr == nil {
+		serveErr = err
+	}
+	return serveErr
+}

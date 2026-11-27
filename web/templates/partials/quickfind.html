@@ -1,0 +1,42 @@
+{{define "quickfind"}}
+<dialog class="modal" id="quickfind-modal" aria-label="Quick Find" data-ws-slug="{{.Workspace.Slug}}">
+  <div class="qf-input-row">
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+    <input class="qf-input" id="qf-input" type="search" placeholder="Search pages, blocks, or people..." autocomplete="off" aria-label="Search workspace">
+    <span class="kbd">Esc</span>
+  </div>
+
+  <div class="qf-chips" id="qf-chips">
+    <button class="filter-chip" data-chip="title" aria-pressed="false" type="button">Title only</button>
+    <button class="filter-chip" data-chip="in" data-chip-value="{{.QuickFindTeamspace}}" aria-pressed="false" type="button">{{if .QuickFindTeamspace}}In: {{.QuickFindTeamspace}}{{else}}In: Current space{{end}}</button>
+    <button class="filter-chip" data-chip="by" data-chip-value="{{.User.ID}}" aria-pressed="false" type="button">{{if .User.FirstName}}By: {{.User.FirstName}}{{else}}By: Me{{end}}</button>
+    <button class="filter-chip" data-chip="recent" aria-pressed="false" type="button">Last 30 Days</button>
+  </div>
+
+  <div class="qf-body" id="qf-results" role="listbox" aria-label="Search results">
+    {{if .RecentPages}}
+    <div class="qf-group-label">Recent</div>
+    {{range .RecentPages}}
+    <a class="qf-result" href="{{.Href}}" role="option">
+      <div class="qf-result-main">
+        <div class="qf-result-title">{{.Title}}</div>
+        <div class="qf-result-path">{{.ContainerName}} · {{.MetaLabel}}</div>
+      </div>
+      <span class="kbd">↵</span>
+    </a>
+    {{end}}
+    {{else}}
+    <div class="qf-empty">Type to search pages and blocks.</div>
+    {{end}}
+  </div>
+
+  <div class="qf-footer">
+    <div class="qf-hints">
+      <span><span class="kbd">↑↓</span> Navigate</span>
+      <span><span class="kbd">↵</span> Open</span>
+      <span><span class="kbd">Esc</span> Close</span>
+    </div>
+    <span id="qf-latency">SQLite FTS5 · —</span>
+  </div>
+</dialog>
+{{end}}

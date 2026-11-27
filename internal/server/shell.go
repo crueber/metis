@@ -1,0 +1,517 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/audit"
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/store"
+	"git.packden.us/crueber/metis/internal/view"
+)
+
+type workspaceContext struct {
+	ws         store.Workspace
+	workspaces []store.Workspace
+	mem        store.Membership
+	prefs      store.UserPreferences
+	principal  auth.Principal
+}
+
+func (s *Server) resolveWorkspace(w http.ResponseWriter, r *http.Request) (workspaceContext, bool) {
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
+		s.denyUnauthorized(w, r)
+		return workspaceContext{}, false
+	}
+
+	wsSlug := strings.TrimSpace(r.PathValue("ws"))
+	if wsSlug == "" {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
+		return workspaceContext{}, false
+	}
+
+	workspaces, err := s.deps.Store.ListUserWorkspaces(r.Context(), p.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace.", true)
+		return workspaceContext{}, false
+	}
+
+	var matched store.Workspace
+	found := false
+	for _, ws := range workspaces {
+		if ws.Slug == wsSlug {
+			matched = ws
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
+		return workspaceContext{}, false
+	}
+
+	mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), matched.ID, p.UserID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
+			return workspaceContext{}, false
+		}
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace membership.", true)
+		return workspaceContext{}, false
+	}
+
+	prefs, err := s.deps.Store.GetUserPreferences(r.Context(), p.UserID)
+	if err != nil {
+		prefs = store.UserPreferences{Theme: "light", Density: "compact", CollapsedSections: map[string]bool{}}
+	}
+
+	p.WorkspaceID = matched.ID
+	p.WorkspaceRole = mem.Role
+	p.IsWorkspaceMember = true
+
+	return workspaceContext{
+		ws:         matched,
+		workspaces: workspaces,
+		mem:        mem,
+		prefs:      prefs,
+		principal:  p,
+	}, true
+}
+
+func (s *Server) buildShellData(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	wctx workspaceContext,
+	screen, title, activePageID string,
+	crumbs []view.Breadcrumb,
+	pageDetail *view.PageDetail,
+	teamspaces []store.Teamspace,
+	sidebarPages []store.Page,
+	favoriteSummaries []store.PageSummary,
+) view.ShellData {
+	csrfTok := ""
+	if !wctx.principal.IsStandalone {
+		csrfTok = s.ensureCSRFCookie(w, r, wctx.principal.SessionID)
+	}
+
+	theme := wctx.prefs.Theme
+	if theme == "" {
+		theme = "light"
+	}
+	resolvedTheme := theme
+	if resolvedTheme != "dark" {
+		resolvedTheme = "light"
+	}
+	density := wctx.prefs.Density
+	if density != "tight" {
+		density = "compact"
+	}
+
+	collapsed := view.SidebarCollapseState{
+		Favorites:  wctx.prefs.CollapsedSections["favorites"],
+		Teamspaces: wctx.prefs.CollapsedSections["teamspaces"],
+		Private:    wctx.prefs.CollapsedSections["private"],
+	}
+
+	wsSummaries := make([]view.WorkspaceSummary, 0, len(wctx.workspaces))
+	var activeWSSummary view.WorkspaceSummary
+	for _, ws := range wctx.workspaces {
+		role := ""
+		if ws.ID == wctx.ws.ID {
+			role = wctx.mem.Role
+		}
+		summary := view.WorkspaceSummary{
+			ID:       ws.ID,
+			Slug:     ws.Slug,
+			Name:     ws.Name,
+			Plan:     ws.Plan,
+			Initials: initialsOf(ws.Name),
+			Role:     role,
+			IsActive: ws.ID == wctx.ws.ID,
+		}
+		wsSummaries = append(wsSummaries, summary)
+		if summary.IsActive {
+			activeWSSummary = summary
+		}
+	}
+
+	favSet := make(map[string]bool, len(favoriteSummaries))
+	favNav := make([]view.NavPage, 0, len(favoriteSummaries))
+	for _, f := range favoriteSummaries {
+		favSet[f.ID] = true
+		favNav = append(favNav, view.NavPage{
+			ID:          f.ID,
+			Title:       fallbackTitle(f.Title),
+			Slug:        f.Slug,
+			Icon:        ptrString(f.Icon),
+			IsFavorited: true,
+			IsActive:    f.ID == activePageID,
+		})
+	}
+
+	visibleSidebar := make([]store.Page, 0, len(sidebarPages))
+	for _, sp := range sidebarPages {
+		if s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, sp) {
+			visibleSidebar = append(visibleSidebar, sp)
+		}
+	}
+	navTeamspaces, privateNav := buildSidebarTrees(teamspaces, visibleSidebar, favSet, activePageID)
+	unreadCount := 0
+	if s.notifySvc != nil {
+		if cnt, uerr := s.notifySvc.UnreadCount(ctx, wctx.ws.ID, wctx.principal.UserID); uerr == nil {
+			unreadCount = cnt
+		}
+	}
+
+	pageVersion := 0
+	showPageControls := false
+	isPageFavorited := false
+	canShare := false
+	canEdit := false
+	if pageDetail != nil && !pageDetail.AccessDenied {
+		showPageControls = true
+		pageVersion = pageDetail.Version
+		isPageFavorited = pageDetail.IsFavorited
+		canShare = pageDetail.CanShare
+		canEdit = pageDetail.CanEdit
+	}
+
+	userSummary := view.UserSummary{
+		ID:            wctx.principal.UserID,
+		Email:         wctx.principal.Email,
+		EmailVerified: true,
+		DisplayName:   wctx.principal.DisplayName,
+		FirstName:     firstNameOf(wctx.principal.DisplayName),
+		Initials:      initialsOf(wctx.principal.DisplayName),
+		AvatarColor:   "av-l",
+		Timezone:      "UTC",
+		Role:          wctx.principal.Role,
+		IsStandalone:  wctx.principal.IsStandalone,
+	}
+
+	return view.ShellData{
+		Title:            title,
+		Screen:           screen,
+		Theme:            theme,
+		ResolvedTheme:    resolvedTheme,
+		Density:          density,
+		TightDensityFlag: false,
+		CSRFToken:        csrfTok,
+		Workspace:        activeWSSummary,
+		Workspaces:       wsSummaries,
+		User:             userSummary,
+		InboxUnreadCount: unreadCount,
+		ActivePageID:     activePageID,
+		Breadcrumbs:      crumbs,
+		Favorites:        favNav,
+		Teamspaces:       navTeamspaces,
+		PrivatePages:     privateNav,
+		SidebarCollapsed: collapsed,
+		ShowPageControls: showPageControls,
+		IsPageFavorited:  isPageFavorited,
+		PageID:           activePageID,
+		CanShare:         canShare,
+		CanEdit:          canEdit,
+		Bootstrap: view.BootstrapData{
+			WorkspaceID:      wctx.ws.ID,
+			WorkspaceSlug:    wctx.ws.Slug,
+			UserID:           wctx.principal.UserID,
+			Screen:           screen,
+			PageID:           activePageID,
+			PageVersion:      pageVersion,
+			Theme:            theme,
+			Density:          density,
+			SidebarCollapsed: collapsed,
+			IsStandalone:     wctx.principal.IsStandalone,
+		},
+	}
+}
+
+func buildSidebarTrees(teamspaces []store.Teamspace, pages []store.Page, favSet map[string]bool, activePageID string) ([]view.NavTeamspace, []view.NavPage) {
+	tsByID := make(map[string]store.Teamspace, len(teamspaces))
+	for _, ts := range teamspaces {
+		tsByID[ts.ID] = ts
+	}
+
+	byParent := make(map[string][]store.Page)
+	var rootTeamspacePages = make(map[string][]store.Page)
+	var rootPrivatePages []store.Page
+
+	pageExists := make(map[string]bool, len(pages))
+	for _, p := range pages {
+		pageExists[p.ID] = true
+	}
+
+	for _, p := range pages {
+		if p.ParentPageID != nil && *p.ParentPageID != "" && pageExists[*p.ParentPageID] {
+			byParent[*p.ParentPageID] = append(byParent[*p.ParentPageID], p)
+			continue
+		}
+		if p.OwnerMemberID != nil && *p.OwnerMemberID != "" {
+			rootPrivatePages = append(rootPrivatePages, p)
+			continue
+		}
+		if p.TeamspaceID != nil && *p.TeamspaceID != "" {
+			rootTeamspacePages[*p.TeamspaceID] = append(rootTeamspacePages[*p.TeamspaceID], p)
+		}
+	}
+
+	var buildBranch func(p store.Page, tsSlug string) view.NavPage
+	buildBranch = func(p store.Page, tsSlug string) view.NavPage {
+		np := view.NavPage{
+			ID:            p.ID,
+			Title:         fallbackTitle(p.Title),
+			Slug:          p.Slug,
+			Icon:          ptrString(p.Icon),
+			TeamspaceID:   ptrString(p.TeamspaceID),
+			TeamspaceSlug: tsSlug,
+			ParentPageID:  ptrString(p.ParentPageID),
+			IsFavorited:   favSet[p.ID],
+			IsActive:      p.ID == activePageID,
+		}
+		for _, child := range byParent[p.ID] {
+			np.Children = append(np.Children, buildBranch(child, tsSlug))
+		}
+		return np
+	}
+
+	navTS := make([]view.NavTeamspace, 0, len(teamspaces))
+	for _, ts := range teamspaces {
+		if ts.ArchivedAt != nil {
+			continue
+		}
+		nts := view.NavTeamspace{
+			ID:    ts.ID,
+			Name:  ts.Name,
+			Slug:  ts.Slug,
+			Color: ts.Color,
+			Icon:  ptrString(ts.Icon),
+		}
+		for _, p := range rootTeamspacePages[ts.ID] {
+			branch := buildBranch(p, ts.Slug)
+			if branchContainsActive(branch) {
+				nts.IsActive = true
+			}
+			nts.Pages = append(nts.Pages, branch)
+		}
+		navTS = append(navTS, nts)
+	}
+
+	navPriv := make([]view.NavPage, 0, len(rootPrivatePages))
+	for _, p := range rootPrivatePages {
+		navPriv = append(navPriv, buildBranch(p, ""))
+	}
+	return navTS, navPriv
+}
+
+func branchContainsActive(np view.NavPage) bool {
+	if np.IsActive {
+		return true
+	}
+	for _, c := range np.Children {
+		if branchContainsActive(c) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWorkspaceAdmin(role string) bool {
+	return role == "owner" || role == "admin"
+}
+
+func canAccessPage(mem store.Membership, p store.Page) bool {
+	if p.OwnerMemberID != nil && *p.OwnerMemberID != "" && *p.OwnerMemberID != mem.ID {
+		return isWorkspaceAdmin(mem.Role)
+	}
+	return true
+}
+
+func canEditPage(mem store.Membership, p store.Page) bool {
+	if p.ArchivedAt != nil || p.DeletedAt != nil {
+		return false
+	}
+	if p.OwnerMemberID != nil && *p.OwnerMemberID != "" && *p.OwnerMemberID != mem.ID {
+		return isWorkspaceAdmin(mem.Role)
+	}
+	return mem.Role == "owner" || mem.Role == "admin" || mem.Role == "member"
+}
+
+func canCommentPage(mem store.Membership, p store.Page) bool {
+	if p.ArchivedAt != nil || p.DeletedAt != nil {
+		return false
+	}
+	if p.OwnerMemberID != nil && *p.OwnerMemberID != "" && *p.OwnerMemberID != mem.ID {
+		return isWorkspaceAdmin(mem.Role)
+	}
+	return mem.Role == "owner" || mem.Role == "admin" || mem.Role == "member"
+}
+
+func canSharePage(mem store.Membership, p store.Page) bool {
+	if isWorkspaceAdmin(mem.Role) {
+		return true
+	}
+	return p.OwnerMemberID != nil && *p.OwnerMemberID == mem.ID
+}
+
+func (s *Server) resolveAccessiblePage(ctx context.Context, userID, pageID string) (store.Workspace, store.Membership, store.Page, error) {
+	workspaces, err := s.deps.Store.ListUserWorkspaces(ctx, userID)
+	if err != nil {
+		return store.Workspace{}, store.Membership{}, store.Page{}, err
+	}
+	for _, ws := range workspaces {
+		page, err := s.deps.Store.GetPageByID(ctx, ws.ID, pageID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Page{}, err
+		}
+		mem, err := s.deps.Store.GetWorkspaceMembership(ctx, ws.ID, userID)
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Page{}, err
+		}
+		return ws, mem, page, nil
+	}
+	return store.Workspace{}, store.Membership{}, store.Page{}, store.ErrNotFound
+}
+
+func workspaceTimezoneFromSettings(settings string) string {
+	if strings.TrimSpace(settings) == "" {
+		return "UTC"
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(settings), &m); err != nil {
+		return "UTC"
+	}
+	if tz, ok := m["timezone"].(string); ok && tz != "" {
+		return tz
+	}
+	return "UTC"
+}
+
+func updateWorkspaceSettingsTimezone(existingSettings, tz string) string {
+	m := make(map[string]any)
+	if strings.TrimSpace(existingSettings) != "" {
+		_ = json.Unmarshal([]byte(existingSettings), &m)
+	}
+	if strings.TrimSpace(tz) != "" {
+		m["timezone"] = strings.TrimSpace(tz)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return existingSettings
+	}
+	return string(b)
+}
+
+func fallbackTitle(t string) string {
+	if strings.TrimSpace(t) == "" {
+		return "Untitled"
+	}
+	return t
+}
+
+func ptrString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func firstNameOf(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "there"
+	}
+	if idx := strings.IndexByte(trimmed, ' '); idx > 0 {
+		return trimmed[:idx]
+	}
+	return trimmed
+}
+
+func initialsOf(name string) string {
+	fields := strings.Fields(strings.TrimSpace(name))
+	if len(fields) == 0 {
+		return "M"
+	}
+	if len(fields) == 1 {
+		r := []rune(fields[0])
+		return strings.ToUpper(string(r[0]))
+	}
+	r1 := []rune(fields[0])
+	r2 := []rune(fields[len(fields)-1])
+	return strings.ToUpper(string(r1[0]) + string(r2[0]))
+}
+
+func greetingForTime(now time.Time, displayName string) string {
+	first := firstNameOf(displayName)
+	h := now.Hour()
+	switch {
+	case h < 12:
+		return "Good morning, " + first
+	case h < 17:
+		return "Good afternoon, " + first
+	default:
+		return "Good evening, " + first
+	}
+}
+
+func formatRelativeTime(now, target time.Time) string {
+	if target.IsZero() {
+		return "Just now"
+	}
+	d := now.Sub(target)
+	switch {
+	case d < time.Minute:
+		return "Just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	case d < 48*time.Hour:
+		return "Yesterday"
+	default:
+		return target.Format("Jan 2")
+	}
+}
+
+func maskSessionIP(ip *string) string {
+	if ip == nil || strings.TrimSpace(*ip) == "" {
+		return "—"
+	}
+	masked := audit.TruncateIP(*ip)
+	if masked == "" {
+		return "—"
+	}
+	return masked
+}
+
+func standardTimezones(current string) []view.TimezoneOption {
+	base := []view.TimezoneOption{
+		{Value: "UTC", Label: "UTC"},
+		{Value: "America/New_York", Label: "America/New_York"},
+		{Value: "America/Chicago", Label: "America/Chicago"},
+		{Value: "America/Denver", Label: "America/Denver"},
+		{Value: "America/Los_Angeles", Label: "America/Los_Angeles"},
+		{Value: "Europe/London", Label: "Europe/London"},
+		{Value: "Europe/Berlin", Label: "Europe/Berlin"},
+		{Value: "Asia/Tokyo", Label: "Asia/Tokyo"},
+	}
+	if current == "" {
+		return base
+	}
+	for _, opt := range base {
+		if opt.Value == current {
+			return base
+		}
+	}
+	return append([]view.TimezoneOption{{Value: current, Label: current}}, base...)
+}

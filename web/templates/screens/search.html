@@ -1,0 +1,78 @@
+{{define "title"}}Search — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="screen-scroll home-wrap">
+  <div class="home-inner">
+    <div class="settings-header">
+      <h1 class="settings-title">Search</h1>
+      <p class="settings-subtitle">Full-text search across {{.Shell.Workspace.Name}} pages and blocks.</p>
+    </div>
+
+    {{if .Error}}
+    <div class="form-error" role="alert">{{.Error}}</div>
+    {{end}}
+
+    <form class="search-page-form settings-card" method="GET" action="/w/{{.Shell.Workspace.Slug}}/search">
+      <div class="search-bar-row">
+        <input class="input-compact" type="search" name="q" value="{{.Query}}" placeholder="Search pages, blocks, or people..." aria-label="Search query">
+        <button class="btn btn-primary" type="submit">Search</button>
+      </div>
+      <div class="search-filters-row">
+        <label class="todo-item">
+          <input type="checkbox" name="title_only" value="1"{{if .TitleOnly}} checked{{end}}>
+          <span>Title only</span>
+        </label>
+        <label class="todo-item">
+          <input type="checkbox" name="since" value="30d"{{if eq .Since "30d"}} checked{{end}}>
+          <span>Last 30 days</span>
+        </label>
+        {{if .Shell.Teamspaces}}
+        <select class="select-compact" name="in" aria-label="Filter by teamspace">
+          <option value="">All teamspaces</option>
+          {{range .Shell.Teamspaces}}
+          <option value="{{.Slug}}"{{if eq .Slug $.Teamspace}} selected{{end}}>In: {{.Name}}</option>
+          {{end}}
+        </select>
+        {{end}}
+      </div>
+    </form>
+
+    <div class="section-label-row search-meta-row">
+      <span class="section-kicker">{{if .Query}}Results ({{len .Results}}){{else}}Recent Pages{{end}}</span>
+      {{if .Query}}<span class="home-date">SQLite FTS5 · {{.TookMS}}ms</span>{{end}}
+    </div>
+
+    {{if .Query}}
+      {{if .Results}}
+      <div class="search-results-list">
+        {{range .Results}}
+        <a class="qf-result search-result-card" href="{{.Href}}">
+          <div class="qf-result-main">
+            <div class="qf-result-title">{{.Title}}</div>
+            <div class="qf-result-path">{{.PathLabel}}</div>
+            {{if .SnippetParts}}
+            <div class="qf-result-snippet">{{range .SnippetParts}}{{if .Highlight}}<mark class="kw">{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</div>
+            {{end}}
+          </div>
+          <span class="kbd">↵</span>
+        </a>
+        {{end}}
+      </div>
+      {{else}}
+      <div class="empty-card">No matching blocks found.</div>
+      {{end}}
+    {{else if .Recent}}
+      <div class="search-results-list">
+        {{range .Recent}}
+        <a class="qf-result search-result-card" href="{{.Href}}">
+          <div class="qf-result-main">
+            <div class="qf-result-title">{{.Title}}</div>
+            <div class="qf-result-path">{{.PathLabel}}</div>
+          </div>
+          <span class="kbd">↵</span>
+        </a>
+        {{end}}
+      </div>
+    {{end}}
+  </div>
+</div>
+{{end}}

@@ -1,0 +1,1274 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/acl"
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/block"
+	"git.packden.us/crueber/metis/internal/comment"
+	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/jobs"
+	"git.packden.us/crueber/metis/internal/notify"
+	"git.packden.us/crueber/metis/internal/store"
+	"git.packden.us/crueber/metis/internal/view"
+)
+
+func isValidPageACLRole(role string) bool {
+	switch role {
+	case "full", "edit", "comment", "view", "none":
+		return true
+	default:
+		return false
+	}
+}
+
+func mapShareLinkRoleToACL(role string) acl.Role {
+	if role == "comment" {
+		return acl.RoleShareLinkComment
+	}
+	return acl.RoleShareLinkView
+}
+
+func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx workspaceContext, pg store.Page, canShare bool, teamspaces []store.Teamspace) view.ShareModalData {
+	grantsRaw, err := s.deps.Store.ListPageACL(ctx, wctx.ws.ID, pg.ID)
+	if err != nil {
+		grantsRaw = nil
+	}
+	grants := make([]view.ShareGrantRow, 0, len(grantsRaw))
+	for _, g := range grantsRaw {
+		if g.Role == "none" {
+			continue
+		}
+		name := g.UserDisplayName
+		if name == "" {
+			name = g.UserEmail
+		}
+		grants = append(grants, view.ShareGrantRow{
+			GrantID:     g.ID,
+			UserID:      g.UserID,
+			DisplayName: name,
+			Email:       g.UserEmail,
+			Initials:    initialsOf(name),
+			AvatarColor: g.UserAvatarColor,
+			Role:        g.Role,
+			IsSelf:      g.UserID == wctx.principal.UserID,
+		})
+	}
+
+	var inherited []view.ShareInheritedRow
+	if pg.TeamspaceID != nil && *pg.TeamspaceID != "" {
+		for _, ts := range teamspaces {
+			if ts.ID == *pg.TeamspaceID {
+				inherited = append(inherited, view.ShareInheritedRow{
+					TeamspaceID:   ts.ID,
+					TeamspaceName: ts.Name,
+					Initials:      initialsOf(ts.Name),
+					Role:          ts.DefaultRole,
+					SettingsHref:  fmt.Sprintf("/w/%s/settings/teamspaces/%s", wctx.ws.Slug, ts.ID),
+				})
+				break
+			}
+		}
+	}
+
+	linksRaw, err := s.deps.Store.ListPageShareLinks(ctx, wctx.ws.ID, pg.ID)
+	if err != nil {
+		linksRaw = nil
+	}
+	var published, allowIndex bool
+	var publicURL string
+	var shareLinks []view.ShareLinkItem
+	base := s.effectiveBaseURL(r)
+	for _, l := range linksRaw {
+		if l.Kind == "publish" {
+			published = true
+			allowIndex = l.AllowIndex
+			publicURL = base + "/pub/" + l.Slug
+			continue
+		}
+		exp := ""
+		if l.ExpiresAt != nil {
+			exp = l.ExpiresAt.UTC().Format("2006-01-02")
+		}
+		shareLinks = append(shareLinks, view.ShareLinkItem{
+			ID:        l.ID,
+			Kind:      l.Kind,
+			Role:      l.Role,
+			URL:       base + "/s/" + l.Slug,
+			ExpiresAt: exp,
+			HasPass:   l.PasswordHash != nil && *l.PasswordHash != "",
+		})
+	}
+
+	csrfTok := ""
+	if !wctx.principal.IsStandalone {
+		csrfTok = auth.CSRFCookieName
+		if c, cerr := r.Cookie(auth.CSRFCookieName); cerr == nil {
+			csrfTok = c.Value
+		} else {
+			csrfTok = ""
+		}
+	}
+
+	return view.ShareModalData{
+		PageID:        pg.ID,
+		PageTitle:     fallbackTitle(pg.Title),
+		WorkspaceID:   wctx.ws.ID,
+		WorkspaceSlug: wctx.ws.Slug,
+		WorkspaceName: wctx.ws.Name,
+		CanonicalURL:  fmt.Sprintf("%s/w/%s/p/%s", base, wctx.ws.Slug, pg.ID),
+		CSRFToken:     csrfTok,
+		CanShare:      canShare,
+		IsStandalone:  wctx.principal.IsStandalone,
+		GeneralRole:   ptrString(pg.GeneralRole),
+		Restricted:    pg.Restricted,
+		Published:     published,
+		AllowIndex:    allowIndex,
+		PublicURL:     publicURL,
+		Inherited:     inherited,
+		Grants:        grants,
+		Links:         shareLinks,
+	}
+}
+
+func (s *Server) resolveAccessibleShareLink(ctx context.Context, userID, linkID string) (store.Workspace, store.Membership, store.Page, store.ShareLink, error) {
+	workspaces, err := s.deps.Store.ListUserWorkspaces(ctx, userID)
+	if err != nil {
+		return store.Workspace{}, store.Membership{}, store.Page{}, store.ShareLink{}, err
+	}
+	for _, ws := range workspaces {
+		pages, err := s.deps.Store.ListSidebarPages(ctx, ws.ID, userID)
+		if err != nil {
+			continue
+		}
+		for _, pg := range pages {
+			links, err := s.deps.Store.ListPageShareLinks(ctx, ws.ID, pg.ID)
+			if err != nil {
+				continue
+			}
+			for _, l := range links {
+				if l.ID == linkID {
+					mem, err := s.deps.Store.GetWorkspaceMembership(ctx, ws.ID, userID)
+					if err != nil {
+						return store.Workspace{}, store.Membership{}, store.Page{}, store.ShareLink{}, err
+					}
+					return ws, mem, pg, l, nil
+				}
+			}
+		}
+	}
+	return store.Workspace{}, store.Membership{}, store.Page{}, store.ShareLink{}, store.ErrNotFound
+}
+
+// A26: GET /api/v1/pages/{pageID}/share
+func (s *Server) handleAPIPageShareGet(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+
+	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapEditContent)
+	if !dec.Allowed {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Edit permission is required to view share settings.", false, nil)
+		return
+	}
+
+	teamspaces, _ := s.deps.Store.ListTeamspaces(r.Context(), ws.ID, false)
+	wctx := workspaceContext{ws: ws, mem: mem, principal: p}
+	modal := s.buildShareModalData(r.Context(), r, wctx, pg, dec.Caps.Has(acl.CapShare), teamspaces)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"page_id":      pg.ID,
+		"can_share":    modal.CanShare,
+		"general_role": modal.GeneralRole,
+		"restricted":   modal.Restricted,
+		"published":    modal.Published,
+		"allow_index":  modal.AllowIndex,
+		"public_url":   modal.PublicURL,
+		"inherited":    modal.Inherited,
+		"grants":       modal.Grants,
+		"links":        modal.Links,
+	})
+}
+
+// A27: POST /api/v1/pages/{pageID}/share/links
+func (s *Server) handleAPIPageShareLinkCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if !s.canSharePageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access users or workspace admins can create share links.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Role           string `json:"role"`
+		Password       string `json:"password"`
+		ExpiresInHours int    `json:"expires_in_hours"`
+		MaxUses        *int   `json:"max_uses"`
+		AllowIndex     bool   `json:"allow_index"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+			return
+		}
+	}
+
+	role := strings.TrimSpace(body.Role)
+	if role == "" {
+		role = "view"
+	}
+	if role != "view" && role != "comment" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Share link role must be view or comment.", false, []FieldError{{Field: "role", Code: "invalid"}})
+		return
+	}
+
+	rawTok, tokHash, err := auth.GenerateOpaqueToken()
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate share token.", true, nil)
+		return
+	}
+
+	var pwHash *string
+	if body.Password != "" {
+		h, herr := auth.HashPassword(r.Context(), body.Password)
+		if herr != nil {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid share link password.", false, nil)
+			return
+		}
+		pwHash = &h
+	}
+	var expAt *time.Time
+	now := s.nowFn().UTC()
+	if body.ExpiresInHours > 0 {
+		t := now.Add(time.Duration(body.ExpiresInHours) * time.Hour)
+		expAt = &t
+	}
+
+	sl, err := s.deps.Store.CreateShareLink(r.Context(), store.CreateShareLinkInput{
+		WorkspaceID:  ws.ID,
+		PageID:       &pg.ID,
+		Kind:         "page",
+		Slug:         "s-" + ids.New()[:10],
+		TokenHash:    &tokHash,
+		Role:         role,
+		PasswordHash: pwHash,
+		AllowIndex:   body.AllowIndex,
+		MaxUses:      body.MaxUses,
+		ExpiresAt:    expAt,
+		CreatedBy:    p.UserID,
+		Now:          now,
+	})
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to create share link.", true, nil)
+		return
+	}
+
+	linkURL := s.effectiveBaseURL(r) + "/s/" + rawTok
+	s.recordAudit(r.Context(), r, p.UserID, "user", "share_link_create", "page", pg.ID, "allow", ws.ID, map[string]any{"link_id": sl.ID, "role": sl.Role})
+	s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"link": map[string]any{
+			"id":           sl.ID,
+			"role":         sl.Role,
+			"url":          linkURL,
+			"token":        rawTok,
+			"expires_at":   sl.ExpiresAt,
+			"has_password": sl.PasswordHash != nil,
+		},
+	})
+}
+
+// A28: DELETE /api/v1/share-links/{linkID}
+func (s *Server) handleAPIShareLinkDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	linkID := strings.TrimSpace(r.PathValue("linkID"))
+	ws, mem, pg, link, err := s.resolveAccessibleShareLink(r.Context(), p.UserID, linkID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Share link not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve share link.", true, nil)
+		return
+	}
+	if !s.canSharePageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access users or workspace admins can revoke share links.", false, nil)
+		return
+	}
+
+	if err := s.deps.Store.RevokeShareLink(r.Context(), ws.ID, link.ID, s.nowFn().UTC()); err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to revoke share link.", true, nil)
+		return
+	}
+	if link.Kind == "publish" && link.Slug != "" {
+		w.Header().Set("X-Metis-Purge-Tag", "pub:"+link.Slug)
+	}
+	s.recordAudit(r.Context(), r, p.UserID, "user", "share_link_revoke", "page", pg.ID, "allow", ws.ID, map[string]any{"link_id": link.ID})
+	s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// A29: PATCH /api/v1/pages/{pageID}/share
+func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if !s.canSharePageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access users or workspace admins can change sharing settings.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		GeneralRole *string `json:"general_role"`
+		Restricted  *bool   `json:"restricted"`
+		Published   *bool   `json:"published"`
+		AllowIndex  *bool   `json:"allow_index"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &body); err != nil {
+			writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+			return
+		}
+	}
+	var rawMap map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &rawMap)
+	_, hasGeneralRole := rawMap["general_role"]
+
+	var generalRole *string
+	var clearGeneralRole bool
+	if hasGeneralRole {
+		if body.GeneralRole == nil || strings.TrimSpace(*body.GeneralRole) == "" {
+			clearGeneralRole = true
+		} else {
+			gr := strings.TrimSpace(*body.GeneralRole)
+			if gr != "view" && gr != "comment" && gr != "edit" {
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid general_role.", false, []FieldError{{Field: "general_role", Code: "invalid"}})
+				return
+			}
+			generalRole = &gr
+		}
+	}
+
+	now := s.nowFn().UTC()
+	updatedPg, err := s.deps.Store.UpdatePageShareSettings(r.Context(), ws.ID, pg.ID, generalRole, clearGeneralRole, body.Restricted, body.AllowIndex, now)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update share settings.", true, nil)
+		return
+	}
+
+	var pubSlug, pubURL string
+	var isPublished, allowIdx bool
+	if body.AllowIndex != nil {
+		allowIdx = *body.AllowIndex
+	}
+
+	existingLinks, _ := s.deps.Store.ListPageShareLinks(r.Context(), ws.ID, pg.ID)
+	var activePub *store.ShareLink
+	for i := range existingLinks {
+		if existingLinks[i].Kind == "publish" {
+			activePub = &existingLinks[i]
+			break
+		}
+	}
+
+	if body.Published != nil {
+		if *body.Published {
+			isPublished = true
+			if activePub == nil {
+				pubSlug = updatedPg.Slug
+				createdPub, cerr := s.deps.Store.CreateShareLink(r.Context(), store.CreateShareLinkInput{
+					WorkspaceID: ws.ID,
+					PageID:      &pg.ID,
+					Kind:        "publish",
+					Slug:        pubSlug,
+					Role:        "view",
+					AllowIndex:  allowIdx,
+					CreatedBy:   p.UserID,
+					Now:         now,
+				})
+				if cerr != nil {
+					writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to publish page.", true, nil)
+					return
+				}
+				pubSlug = createdPub.Slug
+				allowIdx = createdPub.AllowIndex
+			} else {
+				pubSlug = activePub.Slug
+				if body.AllowIndex == nil {
+					allowIdx = activePub.AllowIndex
+				}
+			}
+			pubURL = s.effectiveBaseURL(r) + "/pub/" + pubSlug
+		} else {
+			isPublished = false
+			for _, l := range existingLinks {
+				if l.Kind == "publish" {
+					_ = s.deps.Store.RevokeShareLink(r.Context(), ws.ID, l.ID, now)
+					pubSlug = l.Slug
+				}
+			}
+		}
+	} else if activePub != nil {
+		isPublished = true
+		pubSlug = activePub.Slug
+		if body.AllowIndex == nil {
+			allowIdx = activePub.AllowIndex
+		}
+		pubURL = s.effectiveBaseURL(r) + "/pub/" + pubSlug
+	}
+
+	purgeSlug := pubSlug
+	if purgeSlug == "" {
+		purgeSlug = updatedPg.Slug
+	}
+	w.Header().Set("X-Metis-Purge-Tag", "pub:"+purgeSlug)
+	s.recordAudit(r.Context(), r, p.UserID, "user", "page_share_update", "page", pg.ID, "allow", ws.ID, map[string]any{"published": isPublished, "restricted": updatedPg.Restricted})
+	s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"page": map[string]any{
+			"id":           updatedPg.ID,
+			"acl_epoch":    updatedPg.ACLEpoch,
+			"general_role": ptrString(updatedPg.GeneralRole),
+			"restricted":   updatedPg.Restricted,
+		},
+		"publish": map[string]any{
+			"published":   isPublished,
+			"slug":        pubSlug,
+			"url":         pubURL,
+			"allow_index": allowIdx,
+		},
+	})
+}
+
+// A30: POST /api/v1/pages/{pageID}/invite
+func (s *Server) handleAPIPageInvite(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+
+	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
+	if !dec.Allowed {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access users or workspace admins can invite people.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Email string `json:"email"`
+		Role  string `json:"role"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(body.Email))
+	if !isValidEmailBasic(email) {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Valid email is required.", false, []FieldError{{Field: "email", Code: "invalid"}})
+		return
+	}
+	role := strings.TrimSpace(body.Role)
+	if role == "" {
+		role = "edit"
+	}
+	if !isValidPageACLRole(role) || role == "none" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Role must be full, edit, comment, or view.", false, []FieldError{{Field: "role", Code: "invalid"}})
+		return
+	}
+
+	okGrant, reason := acl.CanGrant(acl.GrantorInfo{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     acl.Role(mem.Role),
+		EffectivePageCaps: dec.Caps,
+	}, acl.ScopePage, acl.Role(role))
+	if !okGrant {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Cannot grant requested permission level ("+reason+").", false, nil)
+		return
+	}
+
+	now := s.nowFn().UTC()
+	if existingUser, uerr := s.deps.Store.GetUserByEmail(r.Context(), email); uerr == nil && existingUser.DeactivatedAt == nil {
+		if _, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), ws.ID, existingUser.ID); merr == nil {
+			grant, gerr := s.deps.Store.UpsertPageACL(r.Context(), ws.ID, pg.ID, existingUser.ID, role, p.UserID, now)
+			if gerr != nil {
+				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to grant page access.", true, nil)
+				return
+			}
+			s.recordAudit(r.Context(), r, p.UserID, "user", "page_acl_grant", "page", pg.ID, "allow", ws.ID, map[string]any{"target_user_id": existingUser.ID, "role": role})
+			s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
+			writeJSON(w, http.StatusCreated, map[string]any{"grant": grant})
+			return
+		}
+	}
+
+	rawTok, tokHash, err := auth.GenerateOpaqueToken()
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate invite token.", true, nil)
+		return
+	}
+	inv, err := s.deps.Store.CreateWorkspaceInvite(r.Context(), store.CreateWorkspaceInviteInput{
+		WorkspaceID:   ws.ID,
+		Email:         email,
+		WorkspaceRole: "member",
+		PageID:        &pg.ID,
+		PageRole:      &role,
+		TokenHash:     tokHash,
+		InvitedBy:     p.UserID,
+		ExpiresAt:     now.Add(7 * 24 * time.Hour),
+		Now:           now,
+	})
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to create invitation.", true, nil)
+		return
+	}
+
+	invURL := s.effectiveBaseURL(r) + "/invites/" + url.PathEscape(rawTok)
+	_ = s.enqueueOrSendEmail(r.Context(), jobs.EmailJobPayload{
+		Template:      "invite",
+		To:            email,
+		InviterName:   p.DisplayName,
+		WorkspaceName: ws.Name,
+		URL:           invURL,
+	})
+	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_invite_create", "page", pg.ID, "allow", ws.ID, map[string]any{"invite_id": inv.ID, "role": role})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"invite":     inv,
+		"invite_url": invURL,
+	})
+}
+
+// A42: PATCH /api/v1/pages/{pageID}/share/grants/{grantID}
+func (s *Server) handleAPIPageShareGrantPatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	grantID := strings.TrimSpace(r.PathValue("grantID"))
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+
+	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
+	if !dec.Allowed {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access users or workspace admins can modify grants.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Role *string `json:"role"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+
+	now := s.nowFn().UTC()
+	if body.Role == nil || strings.TrimSpace(*body.Role) == "" {
+		if err := s.deps.Store.DeletePageACL(r.Context(), ws.ID, pg.ID, grantID, now); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Grant not found.", false, nil)
+				return
+			}
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to remove grant.", true, nil)
+			return
+		}
+		s.recordAudit(r.Context(), r, p.UserID, "user", "page_acl_remove", "page", pg.ID, "allow", ws.ID, map[string]any{"grant_id": grantID})
+		s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
+		writeJSON(w, http.StatusOK, map[string]any{"removed": true, "grant_id": grantID})
+		return
+	}
+
+	newRole := strings.TrimSpace(*body.Role)
+	if !isValidPageACLRole(newRole) {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid role.", false, []FieldError{{Field: "role", Code: "invalid"}})
+		return
+	}
+	okGrant, reason := acl.CanGrant(acl.GrantorInfo{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     acl.Role(mem.Role),
+		EffectivePageCaps: dec.Caps,
+	}, acl.ScopePage, acl.Role(newRole))
+	if !okGrant {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Cannot grant role ("+reason+").", false, nil)
+		return
+	}
+
+	grants, err := s.deps.Store.ListPageACL(r.Context(), ws.ID, pg.ID)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load grants.", true, nil)
+		return
+	}
+	var targetUserID string
+	for _, g := range grants {
+		if g.ID == grantID {
+			targetUserID = g.UserID
+			break
+		}
+	}
+	if targetUserID == "" {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Grant not found.", false, nil)
+		return
+	}
+
+	updated, err := s.deps.Store.UpsertPageACL(r.Context(), ws.ID, pg.ID, targetUserID, newRole, p.UserID, now)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update grant.", true, nil)
+		return
+	}
+	s.recordAudit(r.Context(), r, p.UserID, "user", "page_acl_update", "page", pg.ID, "allow", ws.ID, map[string]any{"grant_id": grantID, "role": newRole})
+	s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"grant": updated})
+}
+
+// A39: POST /api/v1/pages/{pageID}/access-requests
+func (s *Server) handleAPIAccessRequestCreate(w http.ResponseWriter, r *http.Request) {
+	isJSON := strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json")
+	if !isJSON {
+		if !s.parseLimitedForm(w, r) {
+			return
+		}
+	}
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, _, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true)
+		return
+	}
+
+	desiredRole := "view"
+	if isJSON {
+		raw, ok := s.readLimitedJSON(w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			DesiredRole string `json:"desired_role"`
+		}
+		if len(raw) > 0 && json.Unmarshal(raw, &body) == nil && strings.TrimSpace(body.DesiredRole) != "" {
+			desiredRole = strings.TrimSpace(body.DesiredRole)
+		}
+	} else if dr := strings.TrimSpace(r.FormValue("desired_role")); dr != "" {
+		desiredRole = dr
+	}
+
+	reqRow, err := s.notifySvc.RequestAccess(r.Context(), ws.ID, pg.ID, p.UserID, desiredRole)
+	if err != nil {
+		switch {
+		case errors.Is(err, notify.ErrInvalidDesiredRole):
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, nil)
+		case errors.Is(err, store.ErrConflict):
+			if !isJSON && !wantsJSON(r) {
+				http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s?requested=1", ws.Slug, pg.ID), http.StatusSeeOther)
+				return
+			}
+			writeProblem(w, r, http.StatusConflict, "conflict", "Conflict", "Pending access request already exists.", false, nil)
+		default:
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to create access request.", true)
+		}
+		return
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "access_request_create", "page", pg.ID, "allow", ws.ID, map[string]any{"desired_role": desiredRole})
+	if !isJSON && !wantsJSON(r) {
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s?requested=1", ws.Slug, pg.ID), http.StatusSeeOther)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"access_request": reqRow})
+}
+
+// A40: POST /api/v1/workspaces/{workspaceID}/invites
+func (s *Server) handleAPIWorkspaceInviteCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	wsID := strings.TrimSpace(r.PathValue("workspaceID"))
+	ws, err := s.deps.Store.GetWorkspaceByID(r.Context(), wsID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace.", true, nil)
+		return
+	}
+	mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), ws.ID, p.UserID)
+	if err != nil || !isWorkspaceAdmin(mem.Role) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace admin access required.", false, nil)
+		return
+	}
+
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Email         string  `json:"email"`
+		Role          string  `json:"role"`
+		TeamspaceID   *string `json:"teamspace_id"`
+		TeamspaceRole *string `json:"teamspace_role"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(body.Email))
+	if !isValidEmailBasic(email) {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Valid email is required.", false, []FieldError{{Field: "email", Code: "invalid"}})
+		return
+	}
+	role := strings.TrimSpace(body.Role)
+	if role == "" {
+		role = "member"
+	}
+	if okGrant, reason := acl.CanGrant(acl.GrantorInfo{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     acl.Role(mem.Role),
+	}, acl.ScopeWorkspace, acl.Role(role)); !okGrant {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Invalid workspace invite role ("+reason+").", false, nil)
+		return
+	}
+
+	rawTok, tokHash, err := auth.GenerateOpaqueToken()
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate invite token.", true, nil)
+		return
+	}
+	now := s.nowFn().UTC()
+	inv, err := s.deps.Store.CreateWorkspaceInvite(r.Context(), store.CreateWorkspaceInviteInput{
+		WorkspaceID:   ws.ID,
+		Email:         email,
+		WorkspaceRole: role,
+		TeamspaceID:   body.TeamspaceID,
+		TeamspaceRole: body.TeamspaceRole,
+		TokenHash:     tokHash,
+		InvitedBy:     p.UserID,
+		ExpiresAt:     now.Add(7 * 24 * time.Hour),
+		Now:           now,
+	})
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to create workspace invite.", true, nil)
+		return
+	}
+	invURL := s.effectiveBaseURL(r) + "/invites/" + url.PathEscape(rawTok)
+	_ = s.enqueueOrSendEmail(r.Context(), jobs.EmailJobPayload{
+		Template:      "invite",
+		To:            email,
+		InviterName:   p.DisplayName,
+		WorkspaceName: ws.Name,
+		URL:           invURL,
+	})
+	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_invite_create", "workspace", ws.ID, "allow", ws.ID, map[string]any{"invite_id": inv.ID, "role": role})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"invite":     inv,
+		"invite_url": invURL,
+	})
+}
+
+func (s *Server) renderInvitePage(w http.ResponseWriter, r *http.Request, token string) (store.WorkspaceInvite, store.Workspace, *store.User, bool) {
+	inv, err := s.deps.Store.GetInviteByTokenHash(r.Context(), auth.HashToken(token))
+	now := s.nowFn().UTC()
+	if errors.Is(err, store.ErrNotFound) || inv.RevokedAt != nil || inv.AcceptedAt != nil || !now.Before(inv.ExpiresAt) {
+		s.renderHTML(w, http.StatusGone, "invite_accept", view.InviteAcceptData{
+			Token:   token,
+			Expired: true,
+		})
+		return store.WorkspaceInvite{}, store.Workspace{}, nil, false
+	}
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load invitation.", true)
+		return store.WorkspaceInvite{}, store.Workspace{}, nil, false
+	}
+
+	ws, err := s.deps.Store.GetWorkspaceByID(r.Context(), inv.WorkspaceID)
+	if err != nil {
+		s.renderHTML(w, http.StatusGone, "invite_accept", view.InviteAcceptData{Token: token, Expired: true})
+		return store.WorkspaceInvite{}, store.Workspace{}, nil, false
+	}
+	inviterName := ""
+	if inviter, uerr := s.deps.Store.GetUserByID(r.Context(), inv.InvitedBy); uerr == nil {
+		inviterName = inviter.DisplayName
+	}
+
+	roleLabel := inv.WorkspaceRole
+	if inv.PageRole != nil && *inv.PageRole != "" {
+		roleLabel = *inv.PageRole
+	}
+
+	p, hasAuth := auth.PrincipalFromContext(r.Context())
+	if !hasAuth || p.UserID == "" {
+		s.renderHTML(w, http.StatusOK, "invite_accept", view.InviteAcceptData{
+			Token:         token,
+			WorkspaceName: ws.Name,
+			WorkspaceSlug: ws.Slug,
+			InviterName:   inviterName,
+			InviteEmail:   inv.Email,
+			Role:          roleLabel,
+			NeedsAuth:     true,
+		})
+		return inv, ws, nil, false
+	}
+
+	u, uerr := s.deps.Store.GetUserByID(r.Context(), p.UserID)
+	if uerr != nil {
+		s.renderHTML(w, http.StatusOK, "invite_accept", view.InviteAcceptData{
+			Token:         token,
+			WorkspaceName: ws.Name,
+			WorkspaceSlug: ws.Slug,
+			InviterName:   inviterName,
+			InviteEmail:   inv.Email,
+			Role:          roleLabel,
+			NeedsAuth:     true,
+		})
+		return inv, ws, nil, false
+	}
+	if u.EmailVerifiedAt == nil {
+		s.renderHTML(w, http.StatusOK, "invite_accept", view.InviteAcceptData{
+			Token:         token,
+			WorkspaceName: ws.Name,
+			WorkspaceSlug: ws.Slug,
+			InviterName:   inviterName,
+			InviteEmail:   inv.Email,
+			Role:          roleLabel,
+			NeedsVerify:   true,
+		})
+		return inv, ws, &u, false
+	}
+
+	csrfTok := s.ensureCSRFCookie(w, r, p.SessionID)
+	if r.Method == http.MethodGet {
+		s.renderHTML(w, http.StatusOK, "invite_accept", view.InviteAcceptData{
+			Token:         token,
+			WorkspaceName: ws.Name,
+			WorkspaceSlug: ws.Slug,
+			InviterName:   inviterName,
+			InviteEmail:   inv.Email,
+			Role:          roleLabel,
+			CSRFToken:     csrfTok,
+		})
+		return inv, ws, &u, false
+	}
+	return inv, ws, &u, true
+}
+
+// H22: GET /invites/{token}
+func (s *Server) handleInviteAcceptGet(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" {
+		s.renderHTML(w, http.StatusGone, "invite_accept", view.InviteAcceptData{Expired: true})
+		return
+	}
+	_, _, _, _ = s.renderInvitePage(w, r, token)
+}
+
+// H22: POST /invites/{token}
+func (s *Server) handleInviteAcceptPost(w http.ResponseWriter, r *http.Request) {
+	if !s.parseLimitedForm(w, r) {
+		return
+	}
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" {
+		s.renderHTML(w, http.StatusGone, "invite_accept", view.InviteAcceptData{Expired: true})
+		return
+	}
+
+	p, _ := auth.PrincipalFromContext(r.Context())
+	u, err := s.deps.Store.GetUserByID(r.Context(), p.UserID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Invalid user account.", false)
+		return
+	}
+	if u.EmailVerifiedAt == nil {
+		s.renderHTML(w, http.StatusForbidden, "invite_accept", view.InviteAcceptData{
+			Token:       token,
+			NeedsVerify: true,
+			Error:       "Verify your email address before accepting invitations.",
+		})
+		return
+	}
+
+	inv, err := s.deps.Store.GetInviteByTokenHash(r.Context(), auth.HashToken(token))
+	if errors.Is(err, store.ErrNotFound) || inv.RevokedAt != nil || inv.AcceptedAt != nil || !s.nowFn().UTC().Before(inv.ExpiresAt) {
+		s.renderHTML(w, http.StatusGone, "invite_accept", view.InviteAcceptData{Token: token, Expired: true})
+		return
+	}
+	if !strings.EqualFold(u.Email, inv.Email) {
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Signed-in account email does not match this invitation.", false)
+		return
+	}
+
+	accepted, err := s.deps.Store.AcceptWorkspaceInviteTx(r.Context(), auth.HashToken(token), u.ID, s.nowFn().UTC())
+	if err != nil {
+		if errors.Is(err, store.ErrTokenExpired) || errors.Is(err, store.ErrTokenUsed) || errors.Is(err, store.ErrNotFound) {
+			s.renderHTML(w, http.StatusGone, "invite_accept", view.InviteAcceptData{Token: token, Expired: true})
+			return
+		}
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to accept invitation.", true)
+		return
+	}
+
+	ws, err := s.deps.Store.GetWorkspaceByID(r.Context(), accepted.WorkspaceID)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace.", true)
+		return
+	}
+	if p.SessionID != "" {
+		_ = s.deps.Store.SetSessionActiveWorkspace(r.Context(), p.SessionID, ws.ID)
+	}
+	s.recordAudit(r.Context(), r, u.ID, "user", "workspace_invite_accept", "workspace", ws.ID, "allow", ws.ID, map[string]any{"invite_id": accepted.ID})
+
+	target := fmt.Sprintf("/w/%s/home", ws.Slug)
+	if accepted.PageID != nil && *accepted.PageID != "" {
+		target = fmt.Sprintf("/w/%s/p/%s", ws.Slug, *accepted.PageID)
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, pageID string) ([]view.BlockView, error) {
+	rawBlocks, err := s.deps.Store.ListLiveBlocksWindow(ctx, pageID, initialPageBlockLimit, 0)
+	if err != nil {
+		return nil, err
+	}
+	inputs := make([]view.BlockInput, 0, len(rawBlocks))
+	for _, b := range rawBlocks {
+		inputs = append(inputs, view.BlockInput{
+			ID:        b.ID,
+			ParentID:  ptrString(b.ParentBlockID),
+			Depth:     b.Depth,
+			Type:      b.Type,
+			OrderKey:  b.OrderKey,
+			Version:   b.Version,
+			Props:     json.RawMessage(b.Props),
+			PlainText: b.PlainText,
+		})
+	}
+	tree, _, _, err := view.BuildBlockTree(inputs, false, nil)
+	return tree, err
+}
+
+func (s *Server) evalShareLinkDecision(ctx context.Context, sl store.ShareLink, pg store.Page) acl.Decision {
+	ws, err := s.deps.Store.GetWorkspaceByID(ctx, sl.WorkspaceID)
+	if err != nil || ws.DeletedAt != nil {
+		return acl.Decision{Allowed: false, Reason: "workspace_missing"}
+	}
+	creatorUser, uerr := s.deps.Store.GetUserByID(ctx, sl.CreatedBy)
+	creatorMem, merr := s.deps.Store.GetWorkspaceMembership(ctx, sl.WorkspaceID, sl.CreatedBy)
+	creatorActive := uerr == nil && creatorUser.DeactivatedAt == nil && merr == nil
+
+	var creatorRole acl.Role
+	if creatorActive {
+		creatorDec := acl.Authorize(s.buildPageEvalInput(ctx, ws, creatorMem, pg), acl.CapView)
+		creatorRole = roleFromCaps(creatorDec.Caps)
+		if creatorDec.AdminOverride {
+			creatorRole = acl.RoleOwner
+		}
+	}
+
+	// Share-link target checks restriction (R9) without a user grant unless creator is active.
+	in := acl.EvalInput{
+		PrincipalKind:          acl.PrincipalShareLink,
+		WorkspaceSuspended:     ws.DeletedAt != nil,
+		PageTrashed:            pg.DeletedAt != nil,
+		ShareLinkInvalid:       sl.RevokedAt != nil || (sl.ExpiresAt != nil && !s.nowFn().UTC().Before(*sl.ExpiresAt)) || (sl.MaxUses != nil && sl.UseCount >= *sl.MaxUses),
+		ShareLinkTargetMatches: sl.PageID != nil && *sl.PageID == pg.ID,
+		ShareLinkRole:          mapShareLinkRoleToACL(sl.Role),
+		ShareLinkCreatorActive: creatorActive,
+		ShareLinkCreatorRole:   creatorRole,
+		PageRestricted:         pg.Restricted,
+		HasRestrictedGrant:     creatorActive && creatorRole != acl.RoleNone,
+		RestrictedGrantRole:    creatorRole,
+	}
+	return acl.Authorize(in, acl.CapView)
+}
+
+// H13: GET /pub/{slug} (separate chrome-free public renderer; zero session cookies)
+func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	if slug == "" {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
+		return
+	}
+
+	now := s.nowFn().UTC()
+	sl, pg, err := s.deps.Store.GetPublishedPageBySlug(r.Context(), slug, now)
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
+		return
+	}
+	if err != nil {
+		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to load published page.")
+		return
+	}
+
+	// Verify R10 creator attenuation
+	dec := s.evalShareLinkDecision(r.Context(), sl, pg)
+	if !dec.Allowed {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
+		return
+	}
+
+	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), pg.ID)
+	if err != nil {
+		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to render published page.")
+		return
+	}
+
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "public, max-age=60, s-maxage=300")
+	if !sl.AllowIndex {
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	}
+
+	if err := s.deps.View.Render(w, http.StatusOK, "public_page", view.PublicPageData{
+		Title:      fallbackTitle(pg.Title),
+		Icon:       ptrString(pg.Icon),
+		Kind:       "publish",
+		AllowIndex: sl.AllowIndex,
+		BlockTree:  tree,
+	}); err != nil {
+		s.logger.Error("public page render error", "request_id", RequestIDFromContext(r.Context()), "error", err)
+	}
+}
+
+// H23: GET /s/{token}
+func (s *Server) handleShareLinkGet(w http.ResponseWriter, r *http.Request) {
+	s.serveShareLink(w, r, false)
+}
+
+// H23: POST /s/{token} (password unlock and/or share-link comment; NEVER sets a session cookie)
+func (s *Server) handleShareLinkPost(w http.ResponseWriter, r *http.Request) {
+	s.serveShareLink(w, r, true)
+}
+
+func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost bool) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+
+	token := strings.TrimSpace(r.PathValue("token"))
+	if token == "" {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Share link not found.")
+		return
+	}
+
+	sl, err := s.deps.Store.GetShareLinkByTokenHash(r.Context(), auth.HashToken(token))
+	if errors.Is(err, store.ErrNotFound) {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Share link not found.")
+		return
+	}
+	if err != nil {
+		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to load share link.")
+		return
+	}
+
+	now := s.nowFn().UTC()
+	if sl.RevokedAt != nil || (sl.ExpiresAt != nil && !now.Before(*sl.ExpiresAt)) || (sl.MaxUses != nil && sl.UseCount >= *sl.MaxUses) || sl.PageID == nil {
+		s.renderErrorPage(w, http.StatusGone, "Link Expired", "This share link is no longer active.")
+		return
+	}
+
+	pg, err := s.deps.Store.GetPageByID(r.Context(), sl.WorkspaceID, *sl.PageID)
+	if err != nil || pg.DeletedAt != nil {
+		s.renderErrorPage(w, http.StatusGone, "Link Unavailable", "The shared page is no longer available.")
+		return
+	}
+
+	dec := s.evalShareLinkDecision(r.Context(), sl, pg)
+	if !dec.Allowed {
+		s.renderErrorPage(w, http.StatusGone, "Link Unavailable", "This share link is no longer authorized.")
+		return
+	}
+
+	actionURL := "/s/" + url.PathEscape(token)
+	var notice, errMsg string
+
+	if isPost {
+		if !s.parseLimitedForm(w, r) {
+			return
+		}
+	}
+
+	if sl.PasswordHash != nil && *sl.PasswordHash != "" {
+		if !isPost {
+			_ = s.deps.View.Render(w, http.StatusOK, "public_page", view.PublicPageData{
+				Title:            fallbackTitle(pg.Title),
+				Kind:             "share",
+				PasswordRequired: true,
+				ActionURL:        actionURL,
+			})
+			return
+		}
+		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharepw:"+s.clientIP(r)); !allowed {
+			s.writeRateLimited(w, r, retryAfter, "error", nil)
+			return
+		}
+		pw := r.FormValue("password")
+		matched, _, verr := auth.VerifyPassword(r.Context(), pw, *sl.PasswordHash)
+		if verr != nil || !matched {
+			_ = s.deps.View.Render(w, http.StatusForbidden, "public_page", view.PublicPageData{
+				Title:            fallbackTitle(pg.Title),
+				Kind:             "share",
+				PasswordRequired: true,
+				ActionURL:        actionURL,
+				Error:            "Incorrect password.",
+			})
+			return
+		}
+	}
+
+	allowComment := dec.Caps.Has(acl.CapComment)
+	if isPost && strings.TrimSpace(r.FormValue("body")) != "" {
+		if !allowComment {
+			s.renderErrorPage(w, http.StatusForbidden, "Forbidden", "Commenting is disabled on this share link.")
+			return
+		}
+		actorID := sl.CreatedBy
+		if p, ok := auth.PrincipalFromContext(r.Context()); ok && p.UserID != "" {
+			actorID = p.UserID
+		}
+		if _, cerr := s.commentSvc.CreateThread(r.Context(), comment.CreateThreadInput{
+			WorkspaceID: sl.WorkspaceID,
+			PageID:      pg.ID,
+			RawText:     r.FormValue("body"),
+			AuthorID:    actorID,
+		}); cerr != nil {
+			errMsg = cerr.Error()
+		} else {
+			notice = "Comment posted."
+		}
+	}
+
+	if err := s.deps.Store.IncrementShareLinkUse(r.Context(), sl.ID, now); err != nil && errors.Is(err, store.ErrTokenExpired) {
+		s.renderErrorPage(w, http.StatusGone, "Link Expired", "This share link has expired.")
+		return
+	}
+
+	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), pg.ID)
+	if err != nil {
+		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to render shared page.")
+		return
+	}
+
+	var commentsView []view.CommentItem
+	if allowComment {
+		if thRes, terr := s.commentSvc.ListThreads(r.Context(), sl.WorkspaceID, pg.ID, "", 20); terr == nil {
+			for _, th := range thRes.Threads {
+				for _, cm := range th.Comments {
+					if cm.IsDeleted {
+						continue
+					}
+					commentsView = append(commentsView, view.CommentItem{
+						ID:             cm.ID,
+						AuthorID:       cm.AuthorID,
+						AuthorName:     "Share visitor",
+						AuthorInitials: "S",
+						AuthorColor:    "av-l",
+						CreatedLabel:   formatRelativeTime(now, cm.CreatedAt),
+						RichHTML:       block.RenderSpansHTML(cm.Spans),
+						BodyText:       cm.BodyText,
+					})
+				}
+			}
+		}
+	}
+
+	if err := s.deps.View.Render(w, http.StatusOK, "public_page", view.PublicPageData{
+		Title:            fallbackTitle(pg.Title),
+		Icon:             ptrString(pg.Icon),
+		Kind:             "share",
+		AllowComment:     allowComment,
+		ActionURL:        actionURL,
+		CommentActionURL: actionURL,
+		Notice:           notice,
+		Error:            errMsg,
+		BlockTree:        tree,
+		Comments:         commentsView,
+	}); err != nil {
+		s.logger.Error("share link render error", "request_id", RequestIDFromContext(r.Context()), "error", err)
+	}
+}

@@ -1,0 +1,1130 @@
+package realtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/metrics"
+)
+
+const (
+	Subprotocol = "metis.v1"
+
+	DefaultHeartbeat       = 30 * time.Second
+	DefaultIdleTimeout     = 90 * time.Second
+	DefaultSubTimeout      = 5 * time.Second
+	DefaultWriteTimeout    = 10 * time.Second
+	DefaultSubCooldown     = 2 * time.Second
+	DefaultOutboundBuf     = 64
+	DefaultSlowCutoff      = 256
+	DefaultMaxConnsPerUser = 5
+	DefaultReadLimit       = 64 * 1024
+	ReplayBufferMaxFrames  = 4096
+	ReplayBufferTTL        = 5 * time.Minute
+	PresenceTTL            = 10 * time.Second
+
+	CloseSubTimeout websocket.StatusCode = 4408
+)
+
+// Frame types on the wire and over the Wails in-process event bus.
+const (
+	FrameHello      = "hello"
+	FrameSub        = "sub"
+	FrameSubscribed = "subscribed"
+	FrameInv        = "inv"
+	FramePresence   = "presence"
+	FrameLease      = "lease"
+	FrameResync     = "resync"
+	FrameError      = "error"
+	FrameACLChanged = "acl.changed"
+)
+
+// Frame represents a WebSocket or Wails local-sink JSON frame.
+type Frame struct {
+	Type        string           `json:"type"`
+	ConnID      string           `json:"conn_id,omitempty"`
+	Epoch       string           `json:"epoch,omitempty"`
+	Seq         int64            `json:"seq,omitempty"`
+	HeartbeatMS int64            `json:"heartbeat_ms,omitempty"`
+	User        *UserRef         `json:"user,omitempty"`
+	Topics      []string         `json:"topics,omitempty"`
+	Denied      []string         `json:"denied,omitempty"`
+	Versions    map[string]int64 `json:"versions,omitempty"`
+	Topic       string           `json:"topic,omitempty"`
+	Version     int64            `json:"version,omitempty"`
+	Parts       []string         `json:"parts,omitempty"`
+	OriginConn  string           `json:"origin_conn,omitempty"`
+	Users       []PresenceEntry  `json:"users,omitempty"`
+	BlockID     string           `json:"block_id,omitempty"`
+	Field       string           `json:"field,omitempty"`
+	Holder      *UserRef         `json:"holder,omitempty"`
+	ExpiresAt   string           `json:"expires_at,omitempty"`
+	State       string           `json:"state,omitempty"`
+	Reason      string           `json:"reason,omitempty"`
+	SnapshotURL string           `json:"snapshot_url,omitempty"`
+	Code        string           `json:"code,omitempty"`
+	Message     string           `json:"message,omitempty"`
+	Retryable   bool             `json:"retryable,omitempty"`
+	PageID      string           `json:"page_id,omitempty"`
+	WorkspaceID string           `json:"workspace_id,omitempty"`
+	ACLEpoch    int64            `json:"acl_epoch,omitempty"`
+	Revoked     bool             `json:"revoked,omitempty"`
+}
+
+type UserRef struct {
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"`
+	Color string `json:"color,omitempty"`
+}
+
+type PresenceEntry struct {
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
+	Color   string `json:"color,omitempty"`
+	BlockID string `json:"block_id,omitempty"`
+	TS      string `json:"ts"`
+}
+
+type subPayload struct {
+	Type   string   `json:"type"`
+	Topics []string `json:"topics"`
+	Since  int64    `json:"since"`
+	Epoch  string   `json:"epoch,omitempty"`
+}
+
+type HubOptions struct {
+	Tickets           *TicketManager
+	AllowedOrigins    []string
+	AuthorizeTopic    func(ctx context.Context, userID, workspaceID, topic string) bool
+	TopicVersion      func(ctx context.Context, topic string) int64
+	LookupUser        func(ctx context.Context, userID string) UserRef
+	SnapshotURL       func(topic string) string
+	HeartbeatInterval time.Duration
+	IdleTimeout       time.Duration
+	SubTimeout        time.Duration
+	WriteTimeout      time.Duration
+	SubCooldown       time.Duration
+	OutboundBufSize   int
+	SlowCutoff        int
+	MaxConnsPerUser   int
+	ReadLimit         int64
+	Now               func() time.Time
+	Metrics           *metrics.Registry
+}
+
+type bufferedFrame struct {
+	seq   int64
+	ts    time.Time
+	frame Frame
+}
+
+type wsWorkspaceState struct {
+	seq    int64
+	buffer []bufferedFrame
+}
+
+type localSink struct {
+	id          string
+	workspaceID string
+	userID      string
+	emit        func(event string, payload any)
+}
+
+type presenceKey struct {
+	workspaceID string
+	topic       string
+	userID      string
+}
+
+type presenceRecord struct {
+	entry     PresenceEntry
+	expiresAt time.Time
+}
+
+type clientConn struct {
+	id          string
+	hub         *Hub
+	ws          *websocket.Conn
+	userID      string
+	workspaceID string
+	sessionID   string
+
+	mu        sync.Mutex
+	topics    map[string]bool
+	hasSubbed bool
+	lastSubAt time.Time
+	queue     []Frame
+	closed    bool
+	wakeCh    chan struct{}
+	closeCode websocket.StatusCode
+	closeMsg  string
+}
+
+// Hub manages WebSocket connections, workspace replay buffers, coalescing,
+// presence, and zero-port Wails v3 in-process event sinks.
+type Hub struct {
+	epoch          string
+	tickets        *TicketManager
+	allowedOrigins map[string]bool
+	authorizeTopic func(ctx context.Context, userID, workspaceID, topic string) bool
+	topicVersion   func(ctx context.Context, topic string) int64
+	lookupUser     func(ctx context.Context, userID string) UserRef
+	snapshotURL    func(topic string) string
+	heartbeat      time.Duration
+	idleTimeout    time.Duration
+	subTimeout     time.Duration
+	writeTimeout   time.Duration
+	subCooldown    time.Duration
+	outboundBuf    int
+	slowCutoff     int
+	maxConnsUser   int
+	readLimit      int64
+	nowFn          func() time.Time
+	metrics        *metrics.Registry
+
+	mu          sync.Mutex
+	workspaces  map[string]*wsWorkspaceState
+	conns       map[string]*clientConn
+	userConns   map[string]map[string]*clientConn
+	sinks       map[string]localSink
+	presence    map[presenceKey]presenceRecord
+	activeCount int64
+}
+
+// NewHub constructs an in-process realtime Hub.
+func NewHub(opts HubOptions) *Hub {
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	tickets := opts.Tickets
+	if tickets == nil {
+		tickets = NewTicketManager(nil, nowFn)
+	}
+	m := opts.Metrics
+	if m == nil {
+		m = metrics.DefaultRegistry
+	}
+
+	origins := make(map[string]bool, len(opts.AllowedOrigins))
+	for _, o := range opts.AllowedOrigins {
+		if norm := NormalizeOrigin(o); norm != "" {
+			origins[norm] = true
+		}
+	}
+
+	hb := opts.HeartbeatInterval
+	if hb <= 0 {
+		hb = DefaultHeartbeat
+	}
+	idle := opts.IdleTimeout
+	if idle <= 0 {
+		idle = DefaultIdleTimeout
+	}
+	subTO := opts.SubTimeout
+	if subTO <= 0 {
+		subTO = DefaultSubTimeout
+	}
+	writeTO := opts.WriteTimeout
+	if writeTO <= 0 {
+		writeTO = DefaultWriteTimeout
+	}
+	subCool := opts.SubCooldown
+	if subCool <= 0 {
+		subCool = DefaultSubCooldown
+	}
+	outBuf := opts.OutboundBufSize
+	if outBuf <= 0 {
+		outBuf = DefaultOutboundBuf
+	}
+	slowCut := opts.SlowCutoff
+	if slowCut <= 0 {
+		slowCut = DefaultSlowCutoff
+	}
+	maxConns := opts.MaxConnsPerUser
+	if maxConns <= 0 {
+		maxConns = DefaultMaxConnsPerUser
+	}
+	readLim := opts.ReadLimit
+	if readLim <= 0 {
+		readLim = DefaultReadLimit
+	}
+
+	authFn := opts.AuthorizeTopic
+	if authFn == nil {
+		authFn = func(context.Context, string, string, string) bool { return false }
+	}
+	snapFn := opts.SnapshotURL
+	if snapFn == nil {
+		snapFn = defaultSnapshotURL
+	}
+
+	return &Hub{
+		epoch:          ids.New(),
+		tickets:        tickets,
+		allowedOrigins: origins,
+		authorizeTopic: authFn,
+		topicVersion:   opts.TopicVersion,
+		lookupUser:     opts.LookupUser,
+		snapshotURL:    snapFn,
+		heartbeat:      hb,
+		idleTimeout:    idle,
+		subTimeout:     subTO,
+		writeTimeout:   writeTO,
+		subCooldown:    subCool,
+		outboundBuf:    outBuf,
+		slowCutoff:     slowCut,
+		maxConnsUser:   maxConns,
+		readLimit:      readLim,
+		nowFn:          nowFn,
+		metrics:        m,
+		workspaces:     make(map[string]*wsWorkspaceState),
+		conns:          make(map[string]*clientConn),
+		userConns:      make(map[string]map[string]*clientConn),
+		sinks:          make(map[string]localSink),
+		presence:       make(map[presenceKey]presenceRecord),
+	}
+}
+
+func defaultSnapshotURL(topic string) string {
+	if strings.HasPrefix(topic, "page:") {
+		return "/api/v1/pages/" + strings.TrimPrefix(topic, "page:") + "/snapshot"
+	}
+	return ""
+}
+
+// Epoch returns the random per-process hub epoch.
+func (h *Hub) Epoch() string { return h.epoch }
+
+// Tickets returns the hub's TicketManager.
+func (h *Hub) Tickets() *TicketManager { return h.tickets }
+
+// CurrentSeq returns the current workspace monotonic sequence number.
+func (h *Hub) CurrentSeq(wsID string) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if st, ok := h.workspaces[wsID]; ok {
+		return st.seq
+	}
+	return 0
+}
+
+// ActiveConnections returns the count of active WebSocket connections.
+func (h *Hub) ActiveConnections() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.conns)
+}
+
+// Close closes all active WebSocket connections and clears local sinks for graceful shutdown.
+func (h *Hub) Close() error {
+	h.mu.Lock()
+	conns := make([]*clientConn, 0, len(h.conns))
+	for _, c := range h.conns {
+		conns = append(conns, c)
+	}
+	h.sinks = make(map[string]localSink)
+	h.mu.Unlock()
+
+	for _, c := range conns {
+		c.closeWith(websocket.StatusGoingAway, "server shutting down")
+	}
+	return nil
+}
+
+// RegisterLocalSink registers a zero-port in-process event sink (e.g., Wails v3 app.Event.Emit)
+// receiving identical JSON frames for workspaceID/userID without opening any TCP socket.
+func (h *Hub) RegisterLocalSink(wsID, userID string, emit func(event string, payload any)) (unsubscribe func()) {
+	if emit == nil {
+		return func() {}
+	}
+	id := ids.New()
+	h.mu.Lock()
+	h.sinks[id] = localSink{
+		id:          id,
+		workspaceID: wsID,
+		userID:      userID,
+		emit:        emit,
+	}
+	h.mu.Unlock()
+	return func() {
+		h.mu.Lock()
+		delete(h.sinks, id)
+		h.mu.Unlock()
+	}
+}
+
+// HandleWS upgrades an authenticated WebSocket connection using a single-use ticket,
+// validates Origin and Sec-WebSocket-Protocol (metis.v1), enforces per-user connection limits,
+// and runs the read/write/heartbeat loops. Cookie-only upgrades without a valid ticket are rejected.
+func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
+	ticket := r.URL.Query().Get("ticket")
+	if ticket == "" {
+		http.Error(w, "missing websocket ticket", http.StatusUnauthorized)
+		return
+	}
+
+	origin := r.Header.Get("Origin")
+	if !h.isOriginAllowed(r, origin) {
+		http.Error(w, "origin not allowed", http.StatusForbidden)
+		return
+	}
+
+	if !offersSubprotocol(r.Header.Get("Sec-WebSocket-Protocol"), Subprotocol) {
+		http.Error(w, "missing required subprotocol metis.v1", http.StatusBadRequest)
+		return
+	}
+
+	claims, err := h.tickets.ConsumeTicket(ticket, origin)
+	if err != nil {
+		if errors.Is(err, ErrTicketOriginMismatch) {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if !h.reserveUserSlot(claims.UserID) {
+		http.Error(w, "too many concurrent websocket connections", http.StatusTooManyRequests)
+		return
+	}
+
+	var acceptOpts websocket.AcceptOptions
+	acceptOpts.Subprotocols = []string{Subprotocol}
+	if origin == "" {
+		acceptOpts.InsecureSkipVerify = true
+	} else {
+		// Origin already strictly validated above.
+		acceptOpts.InsecureSkipVerify = true
+	}
+
+	wsConn, err := websocket.Accept(w, r, &acceptOpts)
+	if err != nil {
+		h.releasePendingSlot(claims.UserID)
+		return
+	}
+	if wsConn.Subprotocol() != Subprotocol {
+		h.releasePendingSlot(claims.UserID)
+		_ = wsConn.Close(websocket.StatusPolicyViolation, "missing metis.v1 subprotocol")
+		return
+	}
+	wsConn.SetReadLimit(h.readLimit)
+
+	conn := &clientConn{
+		id:          ids.New(),
+		hub:         h,
+		ws:          wsConn,
+		userID:      claims.UserID,
+		workspaceID: claims.WorkspaceID,
+		sessionID:   claims.SessionID,
+		topics:      make(map[string]bool),
+		wakeCh:      make(chan struct{}, 1),
+	}
+
+	if !h.registerConn(conn) {
+		_ = wsConn.Close(websocket.StatusTryAgainLater, "too many concurrent websocket connections")
+		return
+	}
+
+	var uref UserRef
+	if h.lookupUser != nil {
+		uref = h.lookupUser(r.Context(), claims.UserID)
+	}
+	if uref.ID == "" {
+		uref.ID = claims.UserID
+	}
+
+	// Send initial hello frame.
+	conn.enqueue(Frame{
+		Type:        FrameHello,
+		ConnID:      conn.id,
+		Epoch:       h.epoch,
+		Seq:         h.CurrentSeq(claims.WorkspaceID),
+		HeartbeatMS: h.heartbeat.Milliseconds(),
+		User:        &uref,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		conn.writeLoop(ctx, cancel)
+	}()
+
+	conn.readLoop(ctx, cancel)
+	cancel()
+	conn.closeQueue(websocket.StatusNormalClosure, "")
+	wg.Wait()
+	h.unregisterConn(conn)
+}
+
+func (h *Hub) isOriginAllowed(r *http.Request, origin string) bool {
+	if origin == "" {
+		return len(h.allowedOrigins) == 0
+	}
+	norm := NormalizeOrigin(origin)
+	if len(h.allowedOrigins) > 0 {
+		return h.allowedOrigins[norm]
+	}
+	// Default: allow same host when AllowedOrigins is unset.
+	if r.Host != "" {
+		hostLower := strings.ToLower(r.Host)
+		if norm == "https://"+hostLower || norm == "http://"+hostLower {
+			return true
+		}
+	}
+	return false
+}
+
+func offersSubprotocol(headerVal, want string) bool {
+	for _, p := range strings.Split(headerVal, ",") {
+		if strings.TrimSpace(p) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) reserveUserSlot(userID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.userConns[userID]) < h.maxConnsUser
+}
+
+func (h *Hub) releasePendingSlot(string) {}
+
+func (h *Hub) registerConn(c *clientConn) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.userConns[c.userID]) >= h.maxConnsUser {
+		return false
+	}
+	h.conns[c.id] = c
+	if h.userConns[c.userID] == nil {
+		h.userConns[c.userID] = make(map[string]*clientConn)
+	}
+	h.userConns[c.userID][c.id] = c
+	h.activeCount = int64(len(h.conns))
+	h.metrics.SetGaugeWithLabels("metis_ws_connections", metrics.Labels{"state": "open"}, h.activeCount)
+	return true
+}
+
+func (h *Hub) unregisterConn(c *clientConn) {
+	h.mu.Lock()
+	delete(h.conns, c.id)
+	if m := h.userConns[c.userID]; m != nil {
+		delete(m, c.id)
+		if len(m) == 0 {
+			delete(h.userConns, c.userID)
+		}
+	}
+	h.activeCount = int64(len(h.conns))
+	h.metrics.SetGaugeWithLabels("metis_ws_connections", metrics.Labels{"state": "open"}, h.activeCount)
+	h.mu.Unlock()
+	_ = c.ws.CloseNow()
+}
+
+func (c *clientConn) readLoop(ctx context.Context, cancel context.CancelFunc) {
+	subTimer := time.NewTimer(c.hub.subTimeout)
+	defer subTimer.Stop()
+
+	idleTimer := time.NewTimer(c.hub.idleTimeout)
+	defer idleTimer.Stop()
+
+	type readRes struct {
+		msg []byte
+		err error
+	}
+	readCh := make(chan readRes, 1)
+	go func() {
+		for {
+			_, data, err := c.ws.Read(ctx)
+			select {
+			case readCh <- readRes{msg: data, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-subTimer.C:
+			c.mu.Lock()
+			subbed := c.hasSubbed
+			c.mu.Unlock()
+			if !subbed {
+				c.closeWith(CloseSubTimeout, "sub timeout")
+				cancel()
+				return
+			}
+		case <-idleTimer.C:
+			c.closeWith(websocket.StatusNormalClosure, "idle timeout")
+			cancel()
+			return
+		case res := <-readCh:
+			if res.err != nil {
+				return
+			}
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+			idleTimer.Reset(c.hub.idleTimeout)
+			c.handleInbound(ctx, res.msg)
+		}
+	}
+}
+
+func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
+	var msg subPayload
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		c.enqueue(Frame{
+			Type:      FrameError,
+			Code:      "bad_frame",
+			Message:   "invalid JSON frame",
+			Retryable: false,
+		})
+		return
+	}
+	if msg.Type != "" && msg.Type != FrameSub {
+		c.enqueue(Frame{
+			Type:      FrameError,
+			Code:      "unknown_frame",
+			Message:   "unsupported client frame type",
+			Retryable: false,
+		})
+		return
+	}
+
+	now := c.hub.nowFn()
+	c.mu.Lock()
+	if c.hasSubbed && now.Sub(c.lastSubAt) < c.hub.subCooldown {
+		c.mu.Unlock()
+		c.enqueue(Frame{
+			Type:      FrameError,
+			Code:      "rate_limited",
+			Message:   "sub rate limit exceeded",
+			Retryable: true,
+		})
+		return
+	}
+	c.hasSubbed = true
+	c.lastSubAt = now
+	c.mu.Unlock()
+
+	allowed := make([]string, 0, len(msg.Topics))
+	denied := make([]string, 0)
+	versions := make(map[string]int64)
+	topicSet := make(map[string]bool, len(msg.Topics))
+
+	for _, topic := range msg.Topics {
+		topic = strings.TrimSpace(topic)
+		if topic == "" || topicSet[topic] {
+			continue
+		}
+		if c.hub.authorizeTopic(ctx, c.userID, c.workspaceID, topic) {
+			topicSet[topic] = true
+			allowed = append(allowed, topic)
+			if c.hub.topicVersion != nil {
+				versions[topic] = c.hub.topicVersion(ctx, topic)
+			}
+		} else {
+			denied = append(denied, topic)
+		}
+	}
+
+	c.mu.Lock()
+	c.topics = topicSet
+	c.mu.Unlock()
+
+	curSeq, replay, needResync, resyncReason := c.hub.collectReplay(c.workspaceID, topicSet, msg.Since, msg.Epoch)
+	c.enqueue(Frame{
+		Type:     FrameSubscribed,
+		Topics:   allowed,
+		Denied:   denied,
+		Versions: versions,
+		Seq:      curSeq,
+	})
+
+	if needResync {
+		snapTopic := ""
+		if len(allowed) > 0 {
+			snapTopic = allowed[0]
+		}
+		c.enqueue(Frame{
+			Type:        FrameResync,
+			Reason:      resyncReason,
+			SnapshotURL: c.hub.snapshotURL(snapTopic),
+		})
+		return
+	}
+
+	for _, f := range replay {
+		c.enqueue(f)
+	}
+}
+
+func (c *clientConn) writeLoop(ctx context.Context, cancel context.CancelFunc) {
+	pingTicker := time.NewTicker(c.hub.heartbeat)
+	defer pingTicker.Stop()
+
+	missedDeadlines := 0
+	for {
+		c.mu.Lock()
+		if c.closed {
+			code := c.closeCode
+			reason := c.closeMsg
+			c.mu.Unlock()
+			if code != 0 {
+				_ = c.ws.Close(code, reason)
+			}
+			return
+		}
+		if len(c.queue) > 0 {
+			frame := c.queue[0]
+			c.queue = c.queue[1:]
+			c.mu.Unlock()
+
+			raw, err := json.Marshal(frame)
+			if err != nil {
+				continue
+			}
+			wctx, wcancel := context.WithTimeout(ctx, c.hub.writeTimeout)
+			err = c.ws.Write(wctx, websocket.MessageText, raw)
+			wcancel()
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					missedDeadlines++
+					if missedDeadlines >= 2 {
+						_ = c.ws.Close(websocket.StatusTryAgainLater, "write timeout")
+						cancel()
+						return
+					}
+					continue
+				}
+				cancel()
+				return
+			}
+			missedDeadlines = 0
+			continue
+		}
+		c.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-c.wakeCh:
+		case <-pingTicker.C:
+			pctx, pcancel := context.WithTimeout(ctx, c.hub.writeTimeout)
+			err := c.ws.Ping(pctx)
+			pcancel()
+			if err != nil {
+				missedDeadlines++
+				if missedDeadlines >= 2 {
+					_ = c.ws.Close(websocket.StatusTryAgainLater, "ping timeout")
+					cancel()
+					return
+				}
+			} else {
+				missedDeadlines = 0
+			}
+		}
+	}
+}
+
+func (c *clientConn) enqueue(frame Frame) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+
+	// Coalesce invalidations with matching (topic, parts): keep highest version.
+	if frame.Type == FrameInv {
+		for i := len(c.queue) - 1; i >= 0; i-- {
+			q := c.queue[i]
+			if q.Type == FrameInv && q.Topic == frame.Topic && slices.Equal(q.Parts, frame.Parts) {
+				if frame.Version >= q.Version {
+					c.queue[i] = frame
+				}
+				c.mu.Unlock()
+				c.signalWriter()
+				return
+			}
+		}
+	}
+
+	// Backpressure handling: drop presence/lease frames first above outboundBuf (64).
+	if len(c.queue) >= c.hub.outboundBuf {
+		if frame.Type == FramePresence || frame.Type == FrameLease {
+			c.hub.metrics.IncCounterWithLabels("metis_ws_frames_dropped_total", metrics.Labels{"reason": "backpressure"})
+			c.mu.Unlock()
+			return
+		}
+		// Evict oldest presence or lease frame in the queue before appending inv/control frames.
+		evicted := false
+		for i, q := range c.queue {
+			if q.Type == FramePresence || q.Type == FrameLease {
+				c.queue = append(c.queue[:i], c.queue[i+1:]...)
+				c.hub.metrics.IncCounterWithLabels("metis_ws_frames_dropped_total", metrics.Labels{"reason": "backpressure"})
+				evicted = true
+				break
+			}
+		}
+		if !evicted && len(c.queue) >= c.hub.slowCutoff {
+			c.hub.metrics.IncCounterWithLabels("metis_ws_frames_dropped_total", metrics.Labels{"reason": "slow_consumer"})
+			c.closed = true
+			c.closeCode = websocket.StatusTryAgainLater
+			c.closeMsg = "slow consumer"
+			c.queue = nil
+			c.mu.Unlock()
+			c.signalWriter()
+			_ = c.ws.Close(websocket.StatusTryAgainLater, "slow consumer")
+			return
+		}
+	}
+
+	c.queue = append(c.queue, frame)
+	c.mu.Unlock()
+	c.signalWriter()
+}
+
+func (c *clientConn) signalWriter() {
+	select {
+	case c.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (c *clientConn) closeWith(code websocket.StatusCode, reason string) {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		c.closeCode = code
+		c.closeMsg = reason
+	}
+	c.mu.Unlock()
+	c.signalWriter()
+	_ = c.ws.Close(code, reason)
+}
+
+func (c *clientConn) closeQueue(code websocket.StatusCode, reason string) {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		c.closeCode = code
+		c.closeMsg = reason
+	}
+	c.mu.Unlock()
+	c.signalWriter()
+}
+
+func (h *Hub) collectReplay(wsID string, topicSet map[string]bool, since int64, sinceEpoch string) (int64, []Frame, bool, string) {
+	now := h.nowFn()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	st := h.workspaces[wsID]
+	if st == nil {
+		if since > 0 {
+			return 0, nil, true, "cursor_too_old"
+		}
+		if sinceEpoch != "" && sinceEpoch != h.epoch {
+			return 0, nil, true, "epoch_changed"
+		}
+		return 0, nil, false, ""
+	}
+
+	h.pruneBufferLocked(st, now)
+	if since <= 0 {
+		if sinceEpoch != "" && sinceEpoch != h.epoch {
+			return st.seq, nil, true, "epoch_changed"
+		}
+		return st.seq, nil, false, ""
+	}
+	if sinceEpoch != "" && sinceEpoch != h.epoch {
+		return st.seq, nil, true, "epoch_changed"
+	}
+	if since > st.seq {
+		return st.seq, nil, true, "cursor_too_old"
+	}
+	if since == st.seq {
+		return st.seq, nil, false, ""
+	}
+	if len(st.buffer) == 0 || since < st.buffer[0].seq-1 {
+		return st.seq, nil, true, "cursor_too_old"
+	}
+
+	var out []Frame
+	for _, bf := range st.buffer {
+		if bf.seq > since && topicSet[bf.frame.Topic] {
+			out = append(out, bf.frame)
+		}
+	}
+	return st.seq, out, false, ""
+}
+
+func (h *Hub) pruneBufferLocked(st *wsWorkspaceState, now time.Time) {
+	cutoff := now.Add(-ReplayBufferTTL)
+	dropIdx := 0
+	for dropIdx < len(st.buffer) && st.buffer[dropIdx].ts.Before(cutoff) {
+		dropIdx++
+	}
+	if dropIdx > 0 {
+		st.buffer = st.buffer[dropIdx:]
+	}
+	if len(st.buffer) > ReplayBufferMaxFrames {
+		st.buffer = st.buffer[len(st.buffer)-ReplayBufferMaxFrames:]
+	}
+}
+
+// PublishInv broadcasts an invalidation frame for (workspaceID, topic, version, parts)
+// to subscribed WebSocket connections and local Wails event sinks, recording it in the replay buffer.
+func (h *Hub) PublishInv(workspaceID, topic string, version int64, parts []string, originConn string) int64 {
+	now := h.nowFn()
+	var targets []*clientConn
+	var sinks []localSink
+
+	h.mu.Lock()
+	st := h.workspaces[workspaceID]
+	if st == nil {
+		st = &wsWorkspaceState{}
+		h.workspaces[workspaceID] = st
+	}
+	st.seq++
+	seq := st.seq
+	frame := Frame{
+		Type:       FrameInv,
+		Seq:        seq,
+		Topic:      topic,
+		Version:    version,
+		Parts:      slices.Clone(parts),
+		OriginConn: originConn,
+	}
+	st.buffer = append(st.buffer, bufferedFrame{seq: seq, ts: now, frame: frame})
+	h.pruneBufferLocked(st, now)
+
+	for _, c := range h.conns {
+		if c.workspaceID == workspaceID {
+			targets = append(targets, c)
+		}
+	}
+	for _, s := range h.sinks {
+		if s.workspaceID == workspaceID {
+			sinks = append(sinks, s)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, c := range targets {
+		c.mu.Lock()
+		subbed := c.topics[topic]
+		c.mu.Unlock()
+		if subbed {
+			c.enqueue(frame)
+		}
+	}
+	for _, s := range sinks {
+		if h.authorizeTopic(context.Background(), s.userID, workspaceID, topic) {
+			s.emit(FrameInv, frame)
+		}
+	}
+	return seq
+}
+
+// PublishLease broadcasts an ephemeral lease state frame ("granted", "released", "expired").
+func (h *Hub) PublishLease(workspaceID, topic, blockID, field string, holder UserRef, expiresAt time.Time, state string) {
+	frame := Frame{
+		Type:      FrameLease,
+		Topic:     topic,
+		BlockID:   blockID,
+		Field:     field,
+		Holder:    &holder,
+		ExpiresAt: expiresAt.UTC().Format("2006-01-02T15:04:05.000Z"),
+		State:     state,
+	}
+	h.broadcastEphemeral(workspaceID, topic, frame)
+}
+
+// UpdatePresence records a user's presence on a topic (10s TTL) and broadcasts active users.
+func (h *Hub) UpdatePresence(workspaceID, topic string, user UserRef, blockID string) {
+	now := h.nowFn()
+	pk := presenceKey{workspaceID: workspaceID, topic: topic, userID: user.ID}
+
+	h.mu.Lock()
+	h.presence[pk] = presenceRecord{
+		entry: PresenceEntry{
+			ID:      user.ID,
+			Name:    user.Name,
+			Color:   user.Color,
+			BlockID: blockID,
+			TS:      now.Format("2006-01-02T15:04:05.000Z"),
+		},
+		expiresAt: now.Add(PresenceTTL),
+	}
+
+	var active []PresenceEntry
+	for k, rec := range h.presence {
+		if !now.Before(rec.expiresAt) {
+			delete(h.presence, k)
+			continue
+		}
+		if k.workspaceID == workspaceID && k.topic == topic {
+			active = append(active, rec.entry)
+		}
+	}
+	h.mu.Unlock()
+
+	slices.SortFunc(active, func(a, b PresenceEntry) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+
+	frame := Frame{
+		Type:  FramePresence,
+		Topic: topic,
+		Users: active,
+	}
+	h.broadcastEphemeral(workspaceID, topic, frame)
+}
+
+// ListPresence returns currently live presence entries for (workspaceID, topic).
+func (h *Hub) ListPresence(workspaceID, topic string) []PresenceEntry {
+	now := h.nowFn()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	var active []PresenceEntry
+	for k, rec := range h.presence {
+		if !now.Before(rec.expiresAt) {
+			delete(h.presence, k)
+			continue
+		}
+		if k.workspaceID == workspaceID && k.topic == topic {
+			active = append(active, rec.entry)
+		}
+	}
+	slices.SortFunc(active, func(a, b PresenceEntry) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	return active
+}
+
+// PublishACLChanged notifies subscribers of an ACL epoch change on pageID and immediately
+// revokes subscriptions for any connected client no longer authorized for page:<pageID>.
+func (h *Hub) PublishACLChanged(ctx context.Context, workspaceID, pageID string, aclEpoch int64) int64 {
+	topic := "page:" + pageID
+	now := h.nowFn()
+
+	var targets []*clientConn
+	var sinks []localSink
+
+	h.mu.Lock()
+	st := h.workspaces[workspaceID]
+	if st == nil {
+		st = &wsWorkspaceState{}
+		h.workspaces[workspaceID] = st
+	}
+	st.seq++
+	seq := st.seq
+	baseFrame := Frame{
+		Type:        FrameACLChanged,
+		Seq:         seq,
+		Topic:       topic,
+		PageID:      pageID,
+		WorkspaceID: workspaceID,
+		ACLEpoch:    aclEpoch,
+	}
+	st.buffer = append(st.buffer, bufferedFrame{seq: seq, ts: now, frame: baseFrame})
+	h.pruneBufferLocked(st, now)
+
+	for _, c := range h.conns {
+		if c.workspaceID == workspaceID {
+			targets = append(targets, c)
+		}
+	}
+	for _, s := range h.sinks {
+		if s.workspaceID == workspaceID {
+			sinks = append(sinks, s)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, c := range targets {
+		c.mu.Lock()
+		wasSubbed := c.topics[topic]
+		c.mu.Unlock()
+		if !wasSubbed {
+			continue
+		}
+
+		authorized := h.authorizeTopic(ctx, c.userID, workspaceID, topic)
+		f := baseFrame
+		if !authorized {
+			c.mu.Lock()
+			delete(c.topics, topic)
+			c.mu.Unlock()
+			f.Revoked = true
+		}
+		c.enqueue(f)
+	}
+
+	for _, s := range sinks {
+		f := baseFrame
+		f.Revoked = !h.authorizeTopic(ctx, s.userID, workspaceID, topic)
+		s.emit(FrameACLChanged, f)
+	}
+	return seq
+}
+
+func (h *Hub) broadcastEphemeral(workspaceID, topic string, frame Frame) {
+	var targets []*clientConn
+	var sinks []localSink
+
+	h.mu.Lock()
+	for _, c := range h.conns {
+		if c.workspaceID == workspaceID {
+			targets = append(targets, c)
+		}
+	}
+	for _, s := range h.sinks {
+		if s.workspaceID == workspaceID {
+			sinks = append(sinks, s)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, c := range targets {
+		c.mu.Lock()
+		subbed := c.topics[topic]
+		c.mu.Unlock()
+		if subbed {
+			c.enqueue(frame)
+		}
+	}
+	for _, s := range sinks {
+		if h.authorizeTopic(context.Background(), s.userID, workspaceID, topic) {
+			s.emit(frame.Type, frame)
+		}
+	}
+}

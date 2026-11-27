@@ -2,7 +2,7 @@
 
 ## Product definition
 
-Metis is a compact, server-rendered workspace for small product and engineering teams: long-form pages composed of blocks, lightweight databases embedded in those pages, threaded comments, and an inbox that turns mentions, replies, and access requests into a single review queue. It is designed for teams of roughly 5–100 people who write specifications, track work, and review each other's writing in the same surface, and who value density, keyboard speed, and calm typography over dashboards, automation, and growth mechanics. One Go binary, one SQLite file, and a blob directory constitute a complete deployment.
+Metis is a compact, server-rendered workspace for individuals and small product/engineering teams: long-form pages composed of blocks, lightweight databases embedded in those pages, threaded comments, and an inbox that turns mentions, replies, and access requests into a single review queue. It runs both as a **standalone Wails v3 desktop application** (completely in-process with **no listening port**, zero backend sharing server, and zero SMTP dependency) and as a **self-hosted multi-user sharing server** for teams of roughly 5–100 people running the **exact same Go codebase** anywhere (bare binary, `.deb`/`.rpm` package, or Docker Compose). One Go codebase, one SQLite file, and a blob directory constitute a complete deployment.
 
 ## Who it is for
 
@@ -52,7 +52,7 @@ A new member can complete this path on day one without documentation:
 | Not in v1 | Rationale | Revisit when |
 |---|---|---|
 | Native mobile apps (iOS/Android) | Editing model and review flow are desktop-first; a phone build doubles surface area | After v1 export and read-only web usage show demand |
-| Native desktop shell / installer | Browser + SSR covers the promise; packaging adds an update channel and a second runtime | After v1 sync semantics are proven in browsers |
+| Desktop-to-server durable offline sync outbox | Standalone zero-port Wails v3 desktop mode ships in v1 (ADR-025), but multi-device offline sync against a remote sharing server adds conflict/outbox complexity | After v1 standalone and server sync semantics are proven |
 | Public REST/GraphQL API, API tokens, and webhooks | No external contract to version yet; every endpoint would become permanent | After the internal transaction format is stable for two releases |
 | AI features (summaries, drafting, Q&A) | Not required by any screen; adds cost, latency, and a data-processing surface | After explicit opt-in and retention policy exist |
 | Email notifications, digests, calendars, or meeting notes | Transactional email is limited to verification, reset, and invites; Inbox owns notification triage | Never in the core editor; integrations can come later |
@@ -78,10 +78,10 @@ A new member can complete this path on day one without documentation:
 
 | Dependency | Required? | Constraint |
 |---|---|---|
-| Transactional email | Yes | Invites, verification, password reset only; no content notifications in v1 |
+| Transactional email | Server mode only | Invites, verification, password reset in sharing-server mode; not required in standalone mode; no content notifications in v1 |
 | Blob storage | Local disk by default | S3-compatible backend is optional; backups must pair blob manifest with the DB snapshot |
 | Fonts | Self-hosted | Newsreader, Inter, JetBrains Mono served from the binary; no third-party font CDN in production |
-| Reverse proxy / TLS | Yes | Terminates TLS, sets HSTS; the app never serves plaintext beyond localhost |
+| Reverse proxy / TLS | Server mode only | Terminates TLS, sets HSTS in sharing-server mode (included as an optional Caddy profile in Docker Compose); standalone Wails desktop opens no port at all |
 | External identity provider | No | Local accounts only in v1; SSO is a later tier |
 | Analytics | No | First-party, privacy-preserving counters only; no third-party SDK in the page |
 
@@ -103,7 +103,7 @@ A new member can complete this path on day one without documentation:
 
 | # | Assumption | Impact if wrong |
 |---|---|---|
-| A1 | The v1 client is the browser; no native desktop or mobile shell ships | A desktop shell adds packaging, auto-update, and a second test matrix to every release |
+| A1 | One shared Go codebase builds both `cmd/metis-desktop` (Wails v3 standalone app, zero TCP port, in-process `http.Handler` + native events) and `cmd/metis` (`CGO_ENABLED=0` sharing server for browsers/Docker); native mobile apps remain out of v1 | Separating desktop and server codebases would create drift; keeping both over one `http.Handler` avoids duplication |
 | A2 | Authentication is email + password with verification; invites are email links | Magic-link or SSO-only auth changes onboarding and the invite flow in FR-089–FR-095 |
 | A3 | A workspace is addressed by subdomain, with a path fallback for single-domain installs | A shared host changes cookie scoping and every canonical URL |
 | A4 | Reference workspace is ≤250 members, 10k pages, 1M blocks, 50 concurrent editors | Larger workspaces force sharding or a different storage engine before launch |
@@ -145,7 +145,7 @@ A new member can complete this path on day one without documentation:
 
 ## Open questions
 
-1. Is a native desktop shell in v1, or strictly the browser client? (Assumption: browser only.)
+1. Is a native desktop shell in v1, or strictly the browser client? (Resolved in ADR-025: zero-port Wails v3 standalone desktop shell `cmd/metis-desktop` ships in v1 over the shared codebase; multi-device remote sync outbox deferred to v2.)
 2. Do guests outside the workspace ever get accounts in v1, or only share links and public pages?
 3. Is the embedded "Task Tracker" a first-class database page or always an embedded block? (Assumption: both, one collection object.)
 4. Is version history a v1 user-facing feature or storage-only? (Assumption: storage-only.)
