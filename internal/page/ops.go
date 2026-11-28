@@ -1208,6 +1208,21 @@ func (s *Service) applyUpdatePropsTx(
 	if err := json.Unmarshal(op.Patch, &patch); err != nil {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
 	}
+	_, patchHasText := patch["text"]
+	_, patchHasCode := patch["code"]
+	if (patchHasText || patchHasCode) && (bs == nil || !bs.createdInBatch[op.BlockID]) {
+		field := op.Field
+		if field == "" {
+			field = "text"
+		}
+		if err := s.leases.ValidateHeldForConn(ctx, req.PageID, op.BlockID, field, req.ActorID, op.LeaseID, req.ConnID); err != nil {
+			code := "lease_held"
+			if errors.Is(err, ErrLeaseRequired) {
+				code = "lease_required"
+			}
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, code, err.Error(), err), err
+		}
+	}
 
 	// If editing a static table row with row_id + row_version, verify and bump row version.
 	if cur.Type == block.TypeTable && op.RowID != nil && op.RowVersion != nil {
@@ -1939,13 +1954,32 @@ func (s *Service) applyConvertTx(
 		// Merge supplied props onto converted props so omitted text/code fields are preserved instead of wiped.
 		var baseMap, overrideMap map[string]json.RawMessage
 		if json.Unmarshal(convertedProps, &baseMap) == nil && json.Unmarshal(op.Props, &overrideMap) == nil {
+			overridesTextOrCode := false
 			for k, v := range overrideMap {
 				if (k == "text" || k == "code") && (string(bytes.TrimSpace(v)) == "null" || string(bytes.TrimSpace(v)) == `""` || string(bytes.TrimSpace(v)) == "[]") {
 					if _, hasExisting := baseMap[k]; hasExisting {
 						continue
 					}
 				}
+				if k == "text" || k == "code" {
+					if !bytes.Equal(bytes.TrimSpace(baseMap[k]), bytes.TrimSpace(v)) {
+						overridesTextOrCode = true
+					}
+				}
 				baseMap[k] = v
+			}
+			if overridesTextOrCode && (bs == nil || !bs.createdInBatch[op.BlockID]) {
+				field := op.Field
+				if field == "" {
+					field = "text"
+				}
+				if err := s.leases.ValidateHeldForConn(ctx, req.PageID, op.BlockID, field, req.ActorID, op.LeaseID, req.ConnID); err != nil {
+					code := "lease_held"
+					if errors.Is(err, ErrLeaseRequired) {
+						code = "lease_required"
+					}
+					return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, code, err.Error(), err), err
+				}
 			}
 			if merged, merr := json.Marshal(baseMap); merr == nil {
 				nextProps = merged

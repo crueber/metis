@@ -59,12 +59,15 @@ func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext,
 
 		breadcrumb := wctx.ws.Name
 		pageHref := ""
+		canViewTarget := true
 		if pageID != "" {
 			pageHref = fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, pageID)
 			if blockID != "" {
 				pageHref += "#b-" + blockID
 			}
-			if pg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID); perr == nil {
+			pg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID)
+			canViewTarget = perr == nil && pg.DeletedAt == nil && s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, pg)
+			if canViewTarget {
 				if pageTitle == "" {
 					pageTitle = fallbackTitle(pg.Title)
 				}
@@ -73,6 +76,9 @@ func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext,
 				} else {
 					breadcrumb = wctx.ws.Name + " / " + pageTitle
 				}
+			} else {
+				pageTitle = "Restricted page"
+				breadcrumb = wctx.ws.Name + " / Restricted page"
 			}
 		}
 		if pageTitle == "" {
@@ -90,10 +96,13 @@ func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext,
 		case "system":
 			headline = "Access updated for " + pageTitle
 		}
-		snippet, _ := it.Payload["snippet"].(string)
-		if snippet == "" {
-			if msg, ok := it.Payload["message"].(string); ok {
-				snippet = msg
+		snippet := ""
+		if canViewTarget {
+			snippet, _ = it.Payload["snippet"].(string)
+			if snippet == "" {
+				if msg, ok := it.Payload["message"].(string); ok {
+					snippet = msg
+				}
 			}
 		}
 

@@ -217,7 +217,9 @@ body {
 html:not(.js) .add-block-wrap,
 html:not(.js) .block-gutter,
 html:not(.js) .table-actions,
-html:not(.js) .doc-image-meta {
+html:not(.js) .doc-image-meta,
+html:not(.js) .db-tools,
+html:not(.js) [data-db-add-row] {
   display: none;
 }
 

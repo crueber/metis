@@ -5,11 +5,11 @@ Quarterly disaster-recovery verification procedure for Metis (`RPO <= 15m`, `RTO
 ## 1. Capture Snapshot & Manifest
 
 ```sh
-metis backup --data-dir /srv/metis/data --out /tmp/metis-drill/backups
+metis backup --data-dir /srv/metis/data --dest /tmp/metis-drill/backups
 ls -la /tmp/metis-drill/backups
 ```
 
-Verify both the snapshot (`metis-<timestamp>.db`) and its paired per-snapshot manifest (`manifest-metis-<timestamp>.db.json`) are present. If `age` encryption was enabled (`METIS_BACKUP_AGE_RECIPIENT`), decrypt the `.age` archive to a private (`0700`) staging directory before step 2.
+Verify both the snapshot (`metis-<timestamp>.db`) and its paired per-snapshot manifest (`metis-<timestamp>.manifest.json`, plus the latest `manifest.json` pointer) are present. If encryption was enabled (`METIS_BACKUP_AGE_RECIPIENT` producing `.db.age` or `METIS_BACKUP_ENCRYPTION_KEY` producing `.db.enc`), decrypt the archive to a private (`0700`) staging directory before step 2 (or pass the encrypted snapshot directly to `store.DecryptBackupFile` / `age -d`).
 
 ## 2. Restore Into Clean Target Directory
 

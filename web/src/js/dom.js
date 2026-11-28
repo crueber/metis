@@ -1,6 +1,6 @@
 // Safe DOM helpers: query selectors, event delegation, focus utilities, and textContent builders.
-export const $ = (s, r = document) => r.querySelector(s);
-export const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+export const $ = (s, r = document) => r?.querySelector(s) || null;
+export const $$ = (s, r = document) => (r ? [...r.querySelectorAll(s)] : []);
 
 export function on(root, ev, sel, fn) {
   root.addEventListener(ev, (e) => {

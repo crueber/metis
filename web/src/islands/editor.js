@@ -152,6 +152,10 @@ function initEditor() {
     );
   }
 
+  const opNeedsLease = (o) => o.op === 'update_text' || o.op === 'split' || o.op === 'merge'
+    || (o.op === 'update_props' && o.patch && ('text' in o.patch || 'code' in o.patch))
+    || (o.op === 'convert' && o.props && ('text' in o.props || 'code' in o.props));
+
   function queueOp(op) {
     if (!isEditableNow()) { if (!navigator.onLine) setOfflineReadOnly(); return; }
     const nextOp = { op_id: uuidv7(), ...op }, id = nextOp.block_id;
@@ -178,7 +182,7 @@ function initEditor() {
       if (id && nextOp.op !== 'insert' && nextOp.op !== 'delete') {
         const mod = blockMap.get(id);
         if (mod) { nextOp.block_version = mod.version || 1; mod.version = nextOp.block_version + 1; }
-        if ((nextOp.op === 'update_text' || nextOp.op === 'split' || nextOp.op === 'merge') && (leasedBlockId === id || leasedBlockId === nextOp.into_id) && leasedLeaseId) nextOp.lease_id = leasedLeaseId;
+        if (opNeedsLease(nextOp) && (leasedBlockId === id || leasedBlockId === nextOp.into_id) && leasedLeaseId) nextOp.lease_id = leasedLeaseId;
       }
       if (nextOp.op === 'merge' && nextOp.into_id) {
         const intoMod = blockMap.get(nextOp.into_id);
@@ -213,7 +217,7 @@ function initEditor() {
         const o = pendingOps[i];
         if (o.op === 'insert' && o.client_block_id) created.add(o.client_block_id);
         if (o.op === 'split' && o.into_id) created.add(o.into_id);
-        if ((o.op === 'update_text' || o.op === 'split' || o.op === 'merge') && !o.lease_id && o.block_id && !created.has(o.block_id) && !created.has(o.into_id)) return i;
+        if (opNeedsLease(o) && !o.lease_id && o.block_id && !created.has(o.block_id) && !created.has(o.into_id)) return i;
       }
       return -1;
     };
@@ -225,7 +229,7 @@ function initEditor() {
         if (!ok && leasedBlockId !== tid) return;
       }
       for (const o of pendingOps) {
-        if ((o.op === 'update_text' || o.op === 'split' || o.op === 'merge') && (o.block_id === tid || o.into_id === tid) && !o.lease_id && leasedLeaseId) o.lease_id = leasedLeaseId;
+        if (opNeedsLease(o) && (o.block_id === tid || o.into_id === tid) && !o.lease_id && leasedLeaseId) o.lease_id = leasedLeaseId;
       }
     }
     if (!pendingOps.length) return;
@@ -305,7 +309,7 @@ function initEditor() {
         leasedBlockId = blockId;
         leasedLeaseId = res?.lease?.id || res?.id || '';
         for (const o of pendingOps) {
-          if ((o.op === 'update_text' || o.op === 'split') && o.block_id === blockId && !o.lease_id && leasedLeaseId) o.lease_id = leasedLeaseId;
+          if (opNeedsLease(o) && o.block_id === blockId && !o.lease_id && leasedLeaseId) o.lease_id = leasedLeaseId;
         }
         const bEl = blockElById(blockId);
         if (bEl) bEl.dataset.editorState = 'leased';

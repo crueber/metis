@@ -248,9 +248,9 @@ func TestWave5AccessibilityAndEditorContracts(t *testing.T) {
 		t.Errorf("expected todo checkbox aria-labelledby to reference todo-txt-%s", todoID)
 	}
 
-	// FE-A8: Editable code block language selector is a focusable <button>.
-	if !strings.Contains(html, `<button class="code-lang" type="button" aria-label="Change code language">go</button>`) {
-		t.Errorf("expected keyboard-accessible <button class=\"code-lang\">")
+	// FE-A8: Editable code block language selector is a focusable <button> whose aria-label includes visible text (WCAG 2.5.3).
+	if !strings.Contains(html, `<button class="code-lang" type="button" aria-label="go, change code language">go</button>`) {
+		t.Errorf("expected keyboard-accessible <button class=\"code-lang\"> with label-in-name")
 	}
 
 	// FE-A3: Quick Find combobox attributes.

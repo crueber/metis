@@ -107,7 +107,11 @@ test.describe('S1 Audit Verification Suite', () => {
       await page1.keyboard.press('Escape');
       await expect(modal).not.toBeVisible();
 
-      // 4. FE-02: No-JS browser context renders strictly read-only with notice & hidden add-block
+      // 4. FE-02: No-JS browser context renders strictly read-only with notice & hidden add-block + hidden DB controls
+      await page1.locator('#slash-trigger').click();
+      await page1.locator('#slash-opt-database').click();
+      await expect(page1.locator('[data-island="dbview"]').first()).toBeVisible({ timeout: 6000 });
+      await expect(page1.locator('#page-version-pill')).toHaveText('Saved', { timeout: 6000 });
       const cookies = await ctx1.cookies();
       const noJsCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, javaScriptEnabled: false });
       await noJsCtx.addCookies(cookies);
@@ -117,6 +121,8 @@ test.describe('S1 Audit Verification Suite', () => {
       await expect(noJsPage.locator('noscript .form-notice')).toContainText('Read-only mode');
       expect(await noJsPage.locator('[contenteditable="plaintext-only"]').count()).toBe(0);
       await expect(noJsPage.locator('#slash-trigger')).not.toBeVisible();
+      await expect(noJsPage.locator('.db-tools').first()).not.toBeVisible();
+      await expect(noJsPage.locator('[data-db-add-row]').first()).not.toBeVisible();
       await noJsCtx.close();
 
       // 5. BE-01 & BE-02: Two-browser presence & realtime snapshot sync without b-undefined

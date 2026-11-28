@@ -122,7 +122,8 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     content.appendChild(el('aside', { className: `doc-callout tone-${props.tone || 'neutral'}`, role: 'note' }, icon, body));
   } else if (type === 'code') {
     const codeEl = el('code', { className: 'block-editable', ...edAttrs(canEdit, 'Code block', 'code'), textContent: props.code || '' });
-    const langNode = canEdit ? el('button', { className: 'code-lang', type: 'button', 'aria-label': 'Change code language', textContent: props.language || 'text' }) : el('span', { className: 'code-lang', textContent: props.language || 'text' });
+    const langTxt = props.language || 'text';
+    const langNode = canEdit ? el('button', { className: 'code-lang', type: 'button', 'aria-label': `${langTxt}, change code language`, textContent: langTxt }) : el('span', { className: 'code-lang', textContent: langTxt });
     content.appendChild(el('div', { className: 'code-block' },
       el('div', { className: 'code-header' }, langNode, btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })),
       el('pre', { className: 'code-pre' }, codeEl)));
