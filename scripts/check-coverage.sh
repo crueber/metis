@@ -17,11 +17,12 @@ import sys
 cover_file = sys.argv[1]
 out = subprocess.check_output(["go", "tool", "cover", "-func=" + cover_file], text=True)
 
-# Plan §2.1 strict floors on critical packages + ratchet floors preventing any regression.
+# Plan §2.1 & ADR-029 strict floors on critical packages + tiered ratchet floors preventing regression.
 THRESHOLDS = {
     "git.packden.us/crueber/metis/internal/acl": 100.0,
     "git.packden.us/crueber/metis/internal/block": 90.0,
     "git.packden.us/crueber/metis/internal/view": 85.0,
+    "git.packden.us/crueber/metis/internal/mailer": 85.0,
     "git.packden.us/crueber/metis/internal/ids": 80.0,
     "git.packden.us/crueber/metis/internal/search": 80.0,
     "git.packden.us/crueber/metis/internal/audit": 80.0,
@@ -29,18 +30,17 @@ THRESHOLDS = {
     "git.packden.us/crueber/metis/internal/metrics": 80.0,
     "git.packden.us/crueber/metis/internal/blob": 78.0,
     "git.packden.us/crueber/metis/internal/comment": 75.0,
-    "git.packden.us/crueber/metis/internal/jobs": 70.0,
+    "git.packden.us/crueber/metis/internal/jobs": 72.0,
     "git.packden.us/crueber/metis/internal/server": 70.0,
     "git.packden.us/crueber/metis/internal/notify": 68.0,
+    "git.packden.us/crueber/metis/internal/app": 67.0,
     "git.packden.us/crueber/metis/internal/config": 67.0,
-    "git.packden.us/crueber/metis/internal/app": 65.0,
     "git.packden.us/crueber/metis/internal/realtime": 65.0,
+    "git.packden.us/crueber/metis/cmd/metis": 65.0,
+    "git.packden.us/crueber/metis/cmd/metis-desktop": 64.0,
     "git.packden.us/crueber/metis/internal/page": 63.5,
     "git.packden.us/crueber/metis/internal/dbview": 63.0,
-    "git.packden.us/crueber/metis/internal/store": 53.0,
-    "git.packden.us/crueber/metis/internal/mailer": 85.0,
-    "git.packden.us/crueber/metis/cmd/metis": 60.0,
-    "git.packden.us/crueber/metis/cmd/metis-desktop": 60.0,
+    "git.packden.us/crueber/metis/internal/store": 54.0,
 }
 
 # Parse per-package coverage directly from coverage.out blocks for exactness.

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
@@ -49,6 +50,21 @@ func materializeRoutePattern(pattern string) (string, string) {
 		path = "/"
 	}
 	return method, path
+}
+
+func materializeRouteWithIDs(pattern string, replacements map[string]string) (string, string) {
+	parts := strings.SplitN(strings.TrimSpace(pattern), " ", 2)
+	if len(parts) != 2 {
+		return http.MethodGet, "/"
+	}
+	method, path := parts[0], strings.ReplaceAll(parts[1], "{$}", "")
+	pairs := make([]string, 0, len(replacements)*2)
+	for k, v := range replacements {
+		pairs = append(pairs, k, v)
+	}
+	path = strings.NewReplacer(pairs...).Replace(path)
+	_, fallback := materializeRoutePattern(method + " " + path)
+	return method, fallback
 }
 
 func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
@@ -115,35 +131,8 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		}
 	}
 
-	// 3) Oversized JSON payloads (>1 MiB) on JSON API mutating routes must return 413.
-	oversized := bytes.Repeat([]byte("a"), (1<<20)+128)
-	for _, path := range []string{
-		"/api/v1/pages",
-		"/api/v1/collections",
-		"/api/v1/me/preferences",
-		"/api/v1/workspaces",
-	} {
-		method := http.MethodPost
-		if path == "/api/v1/me/preferences" {
-			method = http.MethodPatch
-		}
-		req := httptest.NewRequest(method, base+path, bytes.NewReader(oversized))
-		req.Header.Set("Origin", base)
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-CSRF-Token", ownerCSRF)
-		for _, c := range ownerCookies {
-			req.AddCookie(c)
-		}
-		rec := httptest.NewRecorder()
-		env.server.Handler().ServeHTTP(rec, req)
-		if rec.Code != http.StatusRequestEntityTooLarge {
-			t.Errorf("oversized body %s %s: got %d, want 413", method, path, rec.Code)
-		}
-	}
-
-	// 4) Explicitly execute all 7 previously-untested handlers (QA-06).
-	// 4a. GET /w/{ws}/settings/account & GET /w/{ws}/settings/appearance
+	// 3) Explicitly execute all 7 previously-untested handlers (QA-06) and seed live IDs for the exhaustive 413/415/429 matrices.
+	// 3a. GET /w/{ws}/settings/account & GET /w/{ws}/settings/appearance
 	if rec := doAuthedReq(env, http.MethodGet, base+"/w/"+ws.Slug+"/settings/account", ownerCookies, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET settings/account: got %d", rec.Code)
 	}
@@ -151,7 +140,7 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		t.Fatalf("GET settings/appearance: got %d", rec.Code)
 	}
 
-	// 4b. GET /w/{ws}/settings/teamspaces/{teamspaceID}
+	// 3b. GET /w/{ws}/settings/teamspaces/{teamspaceID}
 	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "eng", "Engineering", "accent", "", "editor")
 	if err != nil {
 		t.Fatalf("CreateTeamspace: %v", err)
@@ -160,7 +149,7 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		t.Fatalf("GET settings/teamspaces/{id}: got %d", rec.Code)
 	}
 
-	// 4c. GET /api/v1/collections/{collectionID}/fragment & PATCH /api/v1/properties/{propertyID}
+	// 3c. GET /api/v1/collections/{collectionID}/fragment & PATCH /api/v1/properties/{propertyID}
 	coll, _, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
 		WorkspaceID: ws.ID,
 		Name:        "Matrix DB",
@@ -169,6 +158,10 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("CreateCollection: %v", err)
+	}
+	views, err := env.server.dbViewSvc.ListViews(ctx, ws.ID, coll.ID)
+	if err != nil {
+		t.Fatalf("ListViews: %v", err)
 	}
 	if rec := doAuthedReq(env, http.MethodGet, base+"/api/v1/collections/"+coll.ID+"/fragment", ownerCookies, "", ""); rec.Code != http.StatusOK {
 		t.Fatalf("GET collections/{id}/fragment: got %d", rec.Code)
@@ -190,7 +183,7 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		t.Fatalf("PATCH properties/{id}: got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 4d. PATCH /api/v1/notifications/{notificationID}
+	// 3d. PATCH /api/v1/notifications/{notificationID}
 	nid := ids.New()
 	if _, err := env.store.Writer().ExecContext(ctx, `
 		INSERT INTO notification (id, workspace_id, user_id, type, actor_id, is_mention, payload, created_at)
@@ -204,14 +197,15 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		t.Fatalf("PATCH notifications/{id}: got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 4e. DELETE /api/v1/share-links/{linkID}
+	// 3e. DELETE /api/v1/share-links/{linkID}
 	pgRec := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pages", ownerCookies, ownerCSRF, map[string]any{
 		"workspace_id": ws.ID,
 		"title":        "Shareable",
 	})
 	var created struct {
 		Page struct {
-			ID string `json:"id"`
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
 		} `json:"page"`
 	}
 	_ = json.Unmarshal(pgRec.Body.Bytes(), &created)
@@ -231,17 +225,71 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		t.Fatalf("DELETE share-links/{id}: got %d body=%s", delRec.Code, delRec.Body.String())
 	}
 
-	// 5) 415 Unsupported Media Type negative checks on JSON API routes.
-	for _, tc := range []struct {
-		method string
-		path   string
-	}{
-		{http.MethodPost, "/api/v1/collections"},
-		{http.MethodPatch, "/api/v1/me/preferences"},
-		{http.MethodPost, "/api/v1/workspaces"},
-		{http.MethodPatch, "/api/v1/pages/" + created.Page.ID},
-	} {
-		req := httptest.NewRequest(tc.method, base+tc.path, strings.NewReader("not-json"))
+	// Publish the page so /pub/{slug} rate-limit test hits a live published page.
+	if pubRec := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/pages/"+created.Page.ID+"/share", ownerCookies, ownerCSRF, map[string]any{
+		"published": true,
+	}); pubRec.Code != http.StatusOK {
+		t.Fatalf("publish page: got %d body=%s", pubRec.Code, pubRec.Body.String())
+	}
+
+	viewID := ""
+	if len(views) > 0 {
+		viewID = views[0].ID
+	}
+	liveIDs := map[string]string{
+		"{ws}":             ws.Slug,
+		"{workspaceID}":    ws.ID,
+		"{pageID}":         created.Page.ID,
+		"{collectionID}":   coll.ID,
+		"{viewID}":         viewID,
+		"{propertyID}":     nonTitleProp.ID,
+		"{notificationID}": nid,
+		"{teamspaceID}":    ts.ID,
+		"{slug}":           created.Page.Slug,
+	}
+
+	// 4) Exhaustive 413 Payload Too Large check across EVERY registered POST/PATCH /api/v1/ route.
+	oversizedJSON := bytes.Repeat([]byte("a"), maxJSONBodyBytes+128)
+	checked413 := 0
+	for _, rt := range env.server.routes {
+		method, path := materializeRouteWithIDs(rt.pattern, liveIDs)
+		if !strings.HasPrefix(path, "/api/v1/") || (method != http.MethodPost && method != http.MethodPatch) {
+			continue
+		}
+		var req *http.Request
+		if rt.pattern == "POST /api/v1/files" {
+			req = httptest.NewRequest(method, base+path, strings.NewReader("x"))
+			req.ContentLength = blob.DefaultMaxFileBytes + 512*1024
+			req.Header.Set("Content-Type", "multipart/form-data; boundary=metis413")
+		} else {
+			req = httptest.NewRequest(method, base+path, bytes.NewReader(oversizedJSON))
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Origin", base)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("X-CSRF-Token", ownerCSRF)
+		for _, c := range ownerCookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("exhaustive 413 %s (%s): got %d, want 413 (body=%s)", rt.pattern, path, rec.Code, rec.Body.String())
+		}
+		checked413++
+	}
+	if checked413 < 30 {
+		t.Fatalf("expected >= 30 mutating /api/v1/ routes verified for 413, got %d", checked413)
+	}
+
+	// 5) Exhaustive 415 Unsupported Media Type check across EVERY registered POST/PATCH /api/v1/ route.
+	checked415 := 0
+	for _, rt := range env.server.routes {
+		method, path := materializeRouteWithIDs(rt.pattern, liveIDs)
+		if !strings.HasPrefix(path, "/api/v1/") || (method != http.MethodPost && method != http.MethodPatch) {
+			continue
+		}
+		req := httptest.NewRequest(method, base+path, strings.NewReader("not-expected-media"))
 		req.Header.Set("Origin", base)
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set("Content-Type", "text/plain")
@@ -252,31 +300,200 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		rec := httptest.NewRecorder()
 		env.server.Handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusUnsupportedMediaType {
-			t.Errorf("415 check %s %s: got %d, want 415 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+			t.Errorf("exhaustive 415 %s (%s): got %d, want 415 (body=%s)", rt.pattern, path, rec.Code, rec.Body.String())
+		}
+		checked415++
+	}
+	if checked415 != checked413 {
+		t.Fatalf("415 route count (%d) != 413 route count (%d)", checked415, checked413)
+	}
+
+	// 6) Exhaustive 429 Too Many Requests + Retry-After checks across EVERY rate-limited endpoint family.
+	// Fetch fresh public CSRF cookies for unauthenticated form endpoints.
+	pubGet := env.serve(httptest.NewRequest(http.MethodGet, base+"/login", nil))
+	var pubCSRF string
+	pubCookies := pubGet.Result().Cookies()
+	for _, c := range pubCookies {
+		if strings.HasSuffix(c.Name, "metis_csrf") {
+			pubCSRF = c.Value
 		}
 	}
 
-	// 6) 429 Too Many Requests negative check on rate-limited auth endpoint.
-	got429 := false
-	for i := 0; i < 35; i++ {
-		req := httptest.NewRequest(http.MethodPost, base+"/login", strings.NewReader("email=nobody@acme.test&password=WrongPassword123!&csrf_token="+ownerCSRF))
-		req.RemoteAddr = "203.0.113.77:54321"
-		req.Header.Set("Origin", base)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		for _, c := range ownerCookies {
-			req.AddCookie(c)
-		}
-		rec := httptest.NewRecorder()
-		env.server.Handler().ServeHTTP(rec, req)
-		if rec.Code == http.StatusTooManyRequests {
-			if rec.Header().Get("Retry-After") == "" {
-				t.Errorf("429 response missing Retry-After header")
-			}
-			got429 = true
-			break
-		}
+	type rlCase struct {
+		name      string
+		maxReqs   int
+		makeReqFn func(i int) *http.Request
 	}
-	if !got429 {
-		t.Errorf("expected POST /login burst from single IP to trigger 429 Too Many Requests")
+	rlCases := []rlCase{
+		{
+			name:    "POST /login (PolicyLogin)",
+			maxReqs: 15,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, base+"/login", strings.NewReader("email=nobody@acme.test&password=WrongPassword123!&csrf_token="+pubCSRF))
+				req.RemoteAddr = "203.0.113.10:54321"
+				req.Header.Set("Origin", base)
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				for _, c := range pubCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "POST /signup (PolicySignup)",
+			maxReqs: 15,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, base+"/signup", strings.NewReader("email=rl-signup@acme.test&name=Test&password=short&csrf_token="+pubCSRF))
+				req.RemoteAddr = "203.0.113.11:54321"
+				req.Header.Set("Origin", base)
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				for _, c := range pubCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "POST /password-reset (PolicyReset)",
+			maxReqs: 10,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, base+"/password-reset", strings.NewReader("email=rl-reset@acme.test&csrf_token="+pubCSRF))
+				req.RemoteAddr = "203.0.113.12:54321"
+				req.Header.Set("Origin", base)
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				for _, c := range pubCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "POST /verify-email/resend (PolicyReset)",
+			maxReqs: 10,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, base+"/verify-email/resend", strings.NewReader("email=rl-verify@acme.test&csrf_token="+pubCSRF))
+				req.RemoteAddr = "203.0.113.13:54321"
+				req.Header.Set("Origin", base)
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				for _, c := range pubCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "POST /api/v1/workspaces (PolicyWorkspaceCreate)",
+			maxReqs: 15,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, base+"/api/v1/workspaces", strings.NewReader(`{}`))
+				req.Header.Set("Origin", base)
+				req.Header.Set("Accept", "application/json")
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-CSRF-Token", ownerCSRF)
+				for _, c := range ownerCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "POST /api/v1/pages/{pageID}/ops (policyOpBatch)",
+			maxReqs: 40,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, base+"/api/v1/pages/"+created.Page.ID+"/ops", strings.NewReader(`{"ops":[]}`))
+				req.Header.Set("Origin", base)
+				req.Header.Set("Accept", "application/json")
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-CSRF-Token", ownerCSRF)
+				for _, c := range ownerCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "POST /api/v1/pages/{pageID}/threads (PolicyComment)",
+			maxReqs: 20,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, base+"/api/v1/pages/"+created.Page.ID+"/threads", strings.NewReader(`{}`))
+				req.Header.Set("Origin", base)
+				req.Header.Set("Accept", "application/json")
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-CSRF-Token", ownerCSRF)
+				for _, c := range ownerCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "GET /api/v1/search (PolicySearch)",
+			maxReqs: 30,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodGet, base+"/api/v1/search?workspace_id="+ws.ID+"&q=shareable", nil)
+				req.Header.Set("Accept", "application/json")
+				for _, c := range ownerCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "POST /api/v1/files (PolicyUploads)",
+			maxReqs: 15,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, base+"/api/v1/files", strings.NewReader("--b--\r\n"))
+				req.Header.Set("Origin", base)
+				req.Header.Set("Accept", "application/json")
+				req.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+				req.Header.Set("X-CSRF-Token", ownerCSRF)
+				for _, c := range ownerCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "POST /api/v1/workspaces/{workspaceID}/invites (PolicyInvite)",
+			maxReqs: 20,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, base+"/api/v1/workspaces/"+ws.ID+"/invites", strings.NewReader(`{}`))
+				req.Header.Set("Origin", base)
+				req.Header.Set("Accept", "application/json")
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-CSRF-Token", ownerCSRF)
+				for _, c := range ownerCookies {
+					req.AddCookie(c)
+				}
+				return req
+			},
+		},
+		{
+			name:    "GET /pub/{slug} (PolicyPublicPage)",
+			maxReqs: 50,
+			makeReqFn: func(i int) *http.Request {
+				req := httptest.NewRequest(http.MethodGet, base+"/pub/"+created.Page.Slug, nil)
+				req.RemoteAddr = "203.0.113.14:54321"
+				return req
+			},
+		},
+	}
+
+	for _, tc := range rlCases {
+		got429 := false
+		for i := 0; i < tc.maxReqs; i++ {
+			rec := httptest.NewRecorder()
+			env.server.Handler().ServeHTTP(rec, tc.makeReqFn(i))
+			if rec.Code == http.StatusTooManyRequests {
+				if rec.Header().Get("Retry-After") == "" {
+					t.Errorf("%s: 429 response missing Retry-After header", tc.name)
+				}
+				got429 = true
+				break
+			}
+		}
+		if !got429 {
+			t.Errorf("%s: burst of %d requests did not trigger 429 Too Many Requests", tc.name, tc.maxReqs)
+		}
 	}
 }

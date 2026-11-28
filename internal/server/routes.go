@@ -10,6 +10,7 @@ import (
 
 	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/metrics"
 	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/internal/view"
@@ -68,12 +69,64 @@ func (s *Server) handle(pattern string, cap routeCapability, h http.Handler) err
 		if !allowed {
 			return
 		}
+		if !s.enforceAPIBodyLimits(w, nextReq, pattern, cap) {
+			return
+		}
 		h.ServeHTTP(w, nextReq)
 	})
 
 	s.mux.Handle(pattern, wrapped)
 	s.routes = append(s.routes, registeredRoute{pattern: pattern, cap: cap})
 	return nil
+}
+
+// enforceAPIBodyLimits enforces uniform CSRF (403), Content-Type (415), and payload-size (413)
+// checks across all mutating /api/v1/ routes before handler dispatch.
+func (s *Server) enforceAPIBodyLimits(w http.ResponseWriter, r *http.Request, pattern string, cap routeCapability) bool {
+	if !strings.HasPrefix(r.URL.Path, "/api/v1/") {
+		return true
+	}
+	if r.Method != http.MethodPost && r.Method != http.MethodPatch {
+		return true
+	}
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	isFormCapableAPI := pattern == "POST /api/v1/pages" || pattern == "POST /api/v1/pages/{pageID}/access-requests"
+	isFormSubmission := isFormCapableAPI && strings.HasPrefix(ct, "application/x-www-form-urlencoded")
+	if isFormSubmission {
+		if !s.parseLimitedForm(w, r) {
+			return false
+		}
+	}
+	if cap != CapPublic && cap != CapShareLink {
+		if !s.requireCSRF(w, r) {
+			return false
+		}
+	}
+	if isFormSubmission {
+		return true
+	}
+	if pattern == "POST /api/v1/files" {
+		if ct != "" && !strings.HasPrefix(ct, "multipart/form-data") {
+			writeProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be multipart/form-data.", false, nil)
+			return false
+		}
+		if r.ContentLength > blob.DefaultMaxFileBytes+256*1024 {
+			writeProblem(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "Payload Too Large", "Uploaded file exceeds 25 MiB limit.", false, nil)
+			return false
+		}
+		return true
+	}
+	if ct != "" && r.ContentLength != 0 {
+		if !strings.HasPrefix(ct, "application/json") && !strings.HasPrefix(ct, "application/problem+json") {
+			writeProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be application/json.", false, nil)
+			return false
+		}
+	}
+	if r.ContentLength > maxJSONBodyBytes {
+		writeProblem(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload Too Large", "Request body exceeds 256 KB limit.", false, nil)
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleFunc(pattern string, cap routeCapability, fn http.HandlerFunc) error {

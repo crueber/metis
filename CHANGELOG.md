@@ -6,12 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
-- **Security & Supply-Chain Hardening (F1–F4, U4, CLI)**:
-  - Blocked duplicating restricted pages without `share` capability and atomically cloned page restriction/ACL grants (`copyPageACLTx`); preserved ancestor restriction/ACL grants when restoring a page whose parent is trashed + bumped `acl_epoch` and broadcast `acl.changed`.
-  - Enforced bounded `1..2160` hour expiry on `/api/v1/pages/{id}/share/links` (default 7d) and removed the "Never expires" option from the Share modal.
-  - Allowed Chromium's `Origin: null` (emitted under `Referrer-Policy: no-referrer`) on same-origin `/s/{token}` comment POSTs while preserving strict `Sec-Fetch-Site`/cross-origin/HMAC CSRF checks, and added stateless HMAC `unlock_token` for password-protected commentable share links.
+- **Security & Supply-Chain Hardening (F1–F4, F6–F14, U4, CLI)**:
+  - Blocked duplicating restricted pages without `share` capability and atomically cloned page restriction/ACL grants (`copyPageACLTx`); preserved ancestor restriction/ACL grants when restoring a page whose parent is trashed or moving a page out of a restricted ancestor (requiring admin or `confirm_restricted_move: true`) + bumped `acl_epoch` and broadcast `acl.changed` (F1, F2, F11).
+  - Enforced bounded `1..2160` hour expiry on `/api/v1/pages/{id}/share/links` (default 7d) and removed the "Never expires" option from the Share modal (F3).
+  - Gated `GET /api/v1/pages/{id}/history` and `/history/{version}` on `CapPageEdit` (F6), gated `GET /api/v1/pages/{id}/share` on `CapPageFull` and omitted grantee emails/links when `!canShare` (F10), and restricted `POST /w/{ws}/home/pin` to `CapWorkspaceAdmin` (F14).
+  - Aligned audit pruning retention to 400 days, truncated client IPs to `/24` (IPv4) / `/48` (IPv6) before persistence, added forward migration `0004_audit_checkpoint` with permanent append-only triggers and checkpoint-anchored O(1) streaming `VerifyAuditChain` without hash re-sealing (F7, F8).
+  - Enforced same-origin + CSRF validation on desktop `/_desktop/{print,open-url,open-file}` bridges, switched workspace export downloads from URL `?token=` to a one-time `HttpOnly; SameSite=Strict` cookie with query-token rejection and replay invalidation, and omitted internal `StorageKey` from export archives (F12, F13).
+  - Allowed Chromium's `Origin: null` (emitted under `Referrer-Policy: no-referrer`) on same-origin `/s/{token}` comment POSTs while preserving strict `Sec-Fetch-Site`/cross-origin/HMAC CSRF checks, and added stateless HMAC `unlock_token` for password-protected commentable share links (U4).
   - Enforced HTTPS for non-loopback `metis` CLI remote connections, revoked server sessions via `POST /logout` on `metis auth logout`, and documented local OS trust boundaries in `metis --skill`.
-  - Replaced mutable CI Trivy install script (`| sudo sh`) with checksum-verified pinned binary (`v0.76.2`) and vendored offline Semgrep rules in `.semgrep/rules.yml` across both `.github/workflows/ci.yml` and `.forgejo/workflows/ci.yml`.
+  - Replaced mutable CI Trivy install script (`| sudo sh`) with checksum-verified pinned binary (`v0.76.2`) and vendored offline Semgrep rules in `.semgrep/rules.yml` across both `.github/workflows/ci.yml` and `.forgejo/workflows/ci.yml` (F4).
+- **Backups, Coverage & Route Matrix**:
+  - Added `METIS_BACKUP_ENCRYPTION_KEY` (`--backup-encryption-key`), `metis backup --encrypt`, and `metis restore --decrypt --key/--key-file/--age-identity` CLI flags, updated operational runbooks, and refreshed the live encrypted restore drill record (`docs/runbooks/restore-drill-record.md`).
+  - Added central mutating `/api/v1/` CSRF/Content-Type (415)/payload-limit (413) enforcement in `internal/server/routes.go` and upgraded `TestRouteMatrixNegativesAndAllHandlers` to exhaustively verify 413 and 415 across every registered mutating `/api/v1/` route plus 429 + `Retry-After` across every rate-limited endpoint family.
+  - Codified **ADR-029** in `docs/plan/13-decisions.md` and amended `docs/plan/10-quality.md` §2.1 to match the tiered per-package coverage ratchet policy enforced by `scripts/check-coverage.sh` (`make cover-check`).
 - **Editor, Database & UI Polish (`U7`)**:
   - Added Callout icon picker popover, interactive Image drag resize handle (`160..720px`), empty-page batch-delete focus recovery (`#slash-trigger`) with `Mod+Z` restore, Notes and Reading list database templates in the sidebar `+ ▾` split menu, custom `<dialog>` confirm/prompt modals, preserved block text during "Turn into" conversions, and fixed `#block-menu` viewport clamping/flip-above plus `.page-canvas` scroll attachment.
   - Isolated `e2e/tests/usability.spec.js` into independent J1–J8, J9 (recipient-scoped verification + Inbox WCAG 2.2 AA), and J10 (Settings + responsive <=1024px WCAG 2.2 AA) tests.

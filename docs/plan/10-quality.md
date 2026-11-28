@@ -28,7 +28,12 @@ Total PR wall-clock target: **≤25 minutes**; nightly **≤45 minutes**; weekly
 
 ### 2.1 Unit tests
 
-Table-driven tests live beside each package. Required coverage: `internal/block` ≥90%, `internal/acl` **100% branch**, `internal/view` ≥85%, everything else ≥80%. Fuzz targets: `order_key` (monotonicity, uniqueness, 48-byte cap), `spans` (canonicalization idempotence, no panic on arbitrary UTF-8), `url` (scheme allowlist, credential rejection), and `acl` (no escalation from random grant sets). Fuzz runs 60 s per target nightly; a crash or invariant failure is a P1.
+Table-driven tests live beside each package and are gated by `make cover-check` (`scripts/check-coverage.sh`) using the tiered per-package ratchet policy defined in **ADR-029**:
+
+- **Strict critical/pure floors**: `internal/acl` **100%**, `internal/block` ≥90%, `internal/view` ≥85%, `internal/mailer` ≥85%, and `internal/audit`, `internal/auth`, `internal/ids`, `internal/metrics`, `internal/search` ≥80%.
+- **Tiered I/O, HTTP, orchestration & entrypoint ratchet floors**: `internal/blob` ≥78%, `internal/comment` ≥75%, `internal/jobs` ≥72%, `internal/server` ≥70%, `internal/notify` ≥68%, `internal/app` ≥67%, `internal/config` ≥67%, `internal/realtime` ≥65%, `cmd/metis` ≥65%, `cmd/metis-desktop` ≥64%, `internal/page` ≥63.5%, `internal/dbview` ≥63%, `internal/store` ≥54%. Floors may be ratcheted upward as suites grow and must never be lowered without a superseding ADR.
+
+Fuzz targets: `order_key` (monotonicity, uniqueness, 48-byte cap), `spans` (canonicalization idempotence, no panic on arbitrary UTF-8), `url` (scheme allowlist, credential rejection), and `acl` (no escalation from random grant sets). Fuzz runs 60 s per target nightly via `make fuzz`; a crash or invariant failure is a P1.
 
 ### 2.2 Golden-file block rendering
 
