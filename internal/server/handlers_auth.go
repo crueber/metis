@@ -39,6 +39,8 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.URL.Query().Get("verify") == "sent":
 		notice = "verify_sent"
+	case r.URL.Query().Get("verify") == "resent":
+		notice = "verify_resent"
 	case r.URL.Query().Get("reset") == "sent":
 		notice = "reset_sent"
 	case r.URL.Query().Get("reset") == "done" || r.URL.Query().Get("reset") == "success":
@@ -258,6 +260,7 @@ func (s *Server) handleSignupPost(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleVerifyEmailGet(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	next := sanitizeNext(r.URL.Query().Get("next"))
+	csrfTok := s.ensureCSRFCookie(w, r, "")
 	userID, err := s.deps.Auth.VerifyEmail(r.Context(), token)
 	if err != nil {
 		status := auth.TokenErrorHTTPStatus(err)
@@ -266,17 +269,70 @@ func (s *Server) handleVerifyEmailGet(w http.ResponseWriter, r *http.Request) {
 			templateStatus = "expired"
 		}
 		s.renderHTML(w, status, "verify_email", map[string]any{
-			"Status": templateStatus,
-			"Next":   next,
+			"Status":    templateStatus,
+			"Next":      next,
+			"CSRFToken": csrfTok,
 		})
 		return
 	}
 
 	s.recordAudit(r.Context(), r, userID, "user", "email_verified", "user", userID, "allow", "", nil)
 	s.renderHTML(w, http.StatusOK, "verify_email", map[string]any{
-		"Status": "success",
-		"Next":   next,
+		"Status":    "success",
+		"Next":      next,
+		"CSRFToken": csrfTok,
 	})
+}
+
+func (s *Server) handleVerifyEmailResendPost(w http.ResponseWriter, r *http.Request) {
+	if !s.parseLimitedForm(w, r) {
+		return
+	}
+	if !s.requireCSRF(w, r) {
+		return
+	}
+
+	email := strings.TrimSpace(strings.ToLower(r.FormValue("email")))
+	next := sanitizeNext(r.FormValue("next"))
+	ip := s.clientIP(r)
+	rateKey := auth.HashToken("verify_resend|" + email + "|" + ip)
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyReset, rateKey); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "login", map[string]any{
+			"CSRFToken": s.ensureCSRFCookie(w, r, ""),
+			"Email":     email,
+			"Next":      next,
+			"Error":     "Too many verification requests. Please try again later.",
+		})
+		return
+	}
+
+	if email != "" && isValidEmailBasic(email) {
+		user, err := s.deps.Store.GetUserByEmail(r.Context(), email)
+		if err == nil && user.DeactivatedAt == nil && user.EmailVerifiedAt == nil {
+			if verifyTok, tokErr := s.deps.Auth.CreateEmailVerificationToken(r.Context(), user.ID); tokErr == nil {
+				verifyURL := s.effectiveBaseURL(r) + "/verify-email?token=" + url.QueryEscape(verifyTok)
+				if next != "" {
+					verifyURL += "&next=" + url.QueryEscape(next)
+				}
+				if mailErr := s.enqueueOrSendEmail(r.Context(), jobs.EmailJobPayload{
+					Template:    "verification",
+					To:          user.Email,
+					DisplayName: user.DisplayName,
+					URL:         verifyURL,
+				}); mailErr != nil {
+					s.logger.Error("failed to enqueue/send verification resend email", "request_id", RequestIDFromContext(r.Context()), "error", mailErr)
+				}
+				s.recordAudit(r.Context(), r, user.ID, "user", "email_verification_resend", "user", user.ID, "allow", "", nil)
+			}
+		}
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	redir := "/login?verify=resent"
+	if next != "" {
+		redir += "&next=" + url.QueryEscape(next)
+	}
+	http.Redirect(w, r, redir, http.StatusSeeOther)
 }
 
 func (s *Server) handlePasswordResetGet(w http.ResponseWriter, r *http.Request) {

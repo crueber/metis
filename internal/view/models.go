@@ -119,6 +119,7 @@ type ShellData struct {
 	SidebarCollapsed         SidebarCollapseState
 	ShowPageControls         bool
 	IsPageFavorited          bool
+	IsPagePinned             bool
 	PageID                   string
 	PageCommentCount         int
 	CanShare                 bool
@@ -156,9 +157,13 @@ type HomeTaskItem struct {
 
 // HomeChecklistItem represents an item in the Home My Tasks checklist card.
 type HomeChecklistItem struct {
-	ID   string
-	Text string
-	Done bool
+	ID        string
+	PageID    string
+	PageTitle string
+	PageHref  string
+	Text      string
+	Done      bool
+	CanToggle bool
 }
 
 // FavoriteRowItem represents a row in the Home Favorites list.
@@ -177,6 +182,8 @@ type HomeData struct {
 	Greeting        string
 	DateLabel       string
 	RecentPages     []RecentPageItem
+	PinnedPages     []FavoriteRowItem
+	PinCandidates   []FavoriteRowItem
 	Tasks           []HomeTaskItem
 	Checklist       []HomeChecklistItem
 	TaskTrackerHref string
@@ -325,25 +332,26 @@ type BoardColumn struct {
 
 // DatabaseViewData holds the complete SSR/JS projection for an embedded or full-page database.
 type DatabaseViewData struct {
-	CollectionID  string             `json:"collection_id"`
-	PageID        string             `json:"page_id"`
-	WorkspaceSlug string             `json:"workspace_slug,omitempty"`
-	Title         string             `json:"title"`
-	ActiveViewID  string             `json:"active_view_id"`
-	ActiveKind    string             `json:"active_kind"` // "table" | "board" | "list"
-	ActiveFilter  string             `json:"active_filter"`
-	ActiveSort    string             `json:"active_sort"`
-	ActiveSortDir string             `json:"active_sort_dir,omitempty"`
-	CanEdit       bool               `json:"can_edit"`
-	TotalCount    int                `json:"total_count"`
-	BoardCounts   map[string]int     `json:"board_counts,omitempty"`
-	HasMore       bool               `json:"has_more"`
-	NextCursor    string             `json:"next_cursor,omitempty"`
-	Tabs          []DatabaseViewTab  `json:"tabs"`
-	Properties    []DatabaseProperty `json:"properties"`
-	Rows          []DatabaseRow      `json:"rows"`
-	Members       []DatabaseMember   `json:"members,omitempty"`
-	BoardColumns  []BoardColumn      `json:"-"`
+	CollectionID       string             `json:"collection_id"`
+	PageID             string             `json:"page_id"`
+	WorkspaceSlug      string             `json:"workspace_slug,omitempty"`
+	Title              string             `json:"title"`
+	ActiveViewID       string             `json:"active_view_id"`
+	ActiveKind         string             `json:"active_kind"` // "table" | "board" | "list"
+	ActiveFilter       string             `json:"active_filter"`
+	ActiveSort         string             `json:"active_sort"`
+	ActiveSortDir      string             `json:"active_sort_dir,omitempty"`
+	CanEdit            bool               `json:"can_edit"`
+	TotalCount         int                `json:"total_count"`
+	BoardCounts        map[string]int     `json:"board_counts,omitempty"`
+	HasMore            bool               `json:"has_more"`
+	NextCursor         string             `json:"next_cursor,omitempty"`
+	Tabs               []DatabaseViewTab  `json:"tabs"`
+	Properties         []DatabaseProperty `json:"properties"`
+	VisiblePropertyIDs []string           `json:"visible_property_ids,omitempty"`
+	Rows               []DatabaseRow      `json:"rows"`
+	Members            []DatabaseMember   `json:"members,omitempty"`
+	BoardColumns       []BoardColumn      `json:"-"`
 }
 
 // RowPropertyField holds a property editor field in S10 Row detail.

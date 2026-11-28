@@ -2,7 +2,7 @@
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
 import { del, errMsg, get, patch, post, withRetry } from '../js/api.js';
-import { $, $$, btn, clearChildren, el, emit, enc, focusElement, getFocusable, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
+import { $, $$, btn, clearChildren, el, emit, enc, focusElement, getFocusable, hit, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
@@ -103,23 +103,21 @@ function initWorkspaceSwitcher() {
 }
 
 function initNewPage() {
-  const form = $('#new-page-form');
-  if (!form) return;
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = $('#btn-new-page');
-    if (btn) btn.disabled = true;
+  const mkPage = async (extra = {}, btnEl = null) => {
+    if (btnEl) btnEl.disabled = true;
     try {
-      const payload = { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled' };
+      const payload = { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled', ...extra };
       if (bootstrap.active_teamspace_id) payload.teamspace_id = bootstrap.active_teamspace_id;
       if (bootstrap.active_parent_page_id) payload.parent_page_id = bootstrap.active_parent_page_id;
       const res = await post('/api/v1/pages', payload);
       const pageId = res?.page?.id || res?.id;
       if (pageId && bootstrap.workspace_slug) { location.assign(pageHref(bootstrap.workspace_slug, pageId)); return; }
-      showToast('Created new page');
+      showToast('Created');
     } catch (err) { fail(err); }
-    finally { if (btn) btn.disabled = false; }
-  });
+    finally { if (btnEl) btnEl.disabled = false; }
+  };
+  $('#new-page-form')?.addEventListener('submit', (e) => { e.preventDefault(); mkPage({}, $('#btn-new-page')); });
+  $('#btn-new-db')?.addEventListener('click', (e) => mkPage({ title: 'Untitled Database', kind: 'collection', template: 'blank' }, e.currentTarget));
 }
 
 function initFavoriteToggle() {

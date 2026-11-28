@@ -26,15 +26,20 @@
       <span class="brand-mark" aria-hidden="true">M</span>
       <span>Metis</span>
     </a>
-    <form method="POST" action="/api/v1/pages" class="inline-form" id="new-page-form">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <input type="hidden" name="workspace_id" value="{{.Workspace.ID}}">
-      {{if .NewPageTeamspaceID}}<input type="hidden" name="teamspace_id" value="{{.NewPageTeamspaceID}}">{{end}}
-      {{if .NewPageParentPageID}}<input type="hidden" name="parent_page_id" value="{{.NewPageParentPageID}}">{{end}}
-      <button class="btn btn-ghost btn-xs icon-btn" id="btn-new-page" type="submit" title="New page" aria-label="Create new page">
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+    <div class="sidebar-brand-actions">
+      <button class="btn btn-ghost btn-xs icon-btn" id="btn-new-db" type="button" title="New database" aria-label="Create new database">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M6.5 6.5V13"/></svg>
       </button>
-    </form>
+      <form method="POST" action="/api/v1/pages" class="inline-form" id="new-page-form">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="workspace_id" value="{{.Workspace.ID}}">
+        {{if .NewPageTeamspaceID}}<input type="hidden" name="teamspace_id" value="{{.NewPageTeamspaceID}}">{{end}}
+        {{if .NewPageParentPageID}}<input type="hidden" name="parent_page_id" value="{{.NewPageParentPageID}}">{{end}}
+        <button class="btn btn-ghost btn-xs icon-btn" id="btn-new-page" type="submit" title="New page" aria-label="Create new page">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+        </button>
+      </form>
+    </div>
   </div>
 
   <div class="sidebar-quickfind">

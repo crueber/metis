@@ -121,6 +121,7 @@
                 <th>Role</th>
                 <th>Expires</th>
                 <th>Status</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -130,6 +131,20 @@
                 <td>{{.Role}}</td>
                 <td>{{.ExpiresLabel}}</td>
                 <td><span class="badge-neutral">{{.Status}}</span></td>
+                <td>
+                  <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/settings/members" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                    <input type="hidden" name="action" value="resend_invite">
+                    <input type="hidden" name="invite_id" value="{{.ID}}">
+                    <button class="btn btn-ghost btn-xs" type="submit">Resend</button>
+                  </form>
+                  <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/settings/members" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                    <input type="hidden" name="action" value="revoke_invite">
+                    <input type="hidden" name="invite_id" value="{{.ID}}">
+                    <button class="btn btn-danger btn-xs" type="submit">Revoke</button>
+                  </form>
+                </td>
               </tr>
               {{end}}
             </tbody>

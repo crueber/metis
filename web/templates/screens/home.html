@@ -43,10 +43,18 @@
         <div class="todo-card">
           <div class="todo-list">
             {{range .Checklist}}
-            <label class="todo-item{{if .Done}} done{{end}}">
+            <div class="todo-item{{if .Done}} done{{end}}">
+              {{if .CanToggle}}
+              <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/home/todo/{{.ID}}" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                <button class="home-todo-btn{{if .Done}} checked{{end}}" type="submit" role="checkbox" aria-checked="{{if .Done}}true{{else}}false{{end}}" aria-label="{{if .Done}}Mark incomplete{{else}}Mark complete{{end}}: {{.Text}}"></button>
+              </form>
+              {{else}}
               <input type="checkbox"{{if .Done}} checked{{end}} disabled>
+              {{end}}
               <span class="todo-text">{{.Text}}</span>
-            </label>
+              {{if .PageHref}}<a class="home-todo-src" href="{{.PageHref}}">{{.PageTitle}}</a>{{end}}
+            </div>
             {{end}}
           </div>
         </div>
@@ -81,6 +89,44 @@
       </div>
 
       <div class="home-panel">
+        <div class="section-label-row">
+          <span class="section-kicker">Pinned Pages</span>
+        </div>
+
+        {{if .PinnedPages}}
+        <div class="fav-links-card">
+          {{range .PinnedPages}}
+          <div class="fav-link-row">
+            <a class="fav-link-left" href="{{.Href}}">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
+              <span class="nav-label">{{.Title}}</span>
+            </a>
+            <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/home/pin" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+              <input type="hidden" name="page_id" value="{{.ID}}">
+              <input type="hidden" name="action" value="unpin">
+              <button class="btn btn-ghost btn-xs" type="submit" aria-label="Unpin {{.Title}}">Unpin</button>
+            </form>
+          </div>
+          {{end}}
+        </div>
+        {{else}}
+        <div class="empty-card">No pinned pages yet. Pin key docs from the page menu or below.</div>
+        {{end}}
+        {{if .PinCandidates}}
+        <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/home/pin" class="home-pin-form">
+          <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+          <input type="hidden" name="action" value="pin">
+          <label class="sr-only" for="home-pin-select">Pin page to Home</label>
+          <select class="select-compact" id="home-pin-select" name="page_id">
+            {{range .PinCandidates}}
+            <option value="{{.ID}}">{{.Title}}</option>
+            {{end}}
+          </select>
+          <button class="btn btn-xs" type="submit">Pin</button>
+        </form>
+        {{end}}
+
         <div class="section-label-row">
           <span class="section-kicker">Favorites</span>
         </div>

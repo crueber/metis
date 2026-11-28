@@ -10,6 +10,8 @@
 
     {{if eq .Notice "verify_sent"}}
     <div class="form-notice" role="status">Verification email sent. Please check your inbox.</div>
+    {{else if eq .Notice "verify_resent"}}
+    <div class="form-notice" role="status">If an unverified account exists for that email, a new verification link has been sent.</div>
     {{else if eq .Notice "reset_sent"}}
     <div class="form-notice" role="status">Password reset instructions sent if email exists.</div>
     {{else if eq .Notice "reset_success"}}
@@ -36,6 +38,16 @@
     <div class="auth-links">
       <p>Don't have an account? <a href="/signup">Sign up</a></p>
       <p><a href="/password-reset">Forgot password?</a></p>
+      <details class="auth-resend-details">
+        <summary>Resend verification email</summary>
+        <form method="POST" action="/verify-email/resend" class="auth-resend-form">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
+          <label class="sr-only" for="resend-email">Email for verification</label>
+          <input type="email" id="resend-email" name="email" class="input-compact" required placeholder="you@example.com" value="{{.Email}}">
+          <button type="submit" class="btn btn-secondary btn-xs">Resend</button>
+        </form>
+      </details>
     </div>
   </div>
 </div>

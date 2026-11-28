@@ -693,6 +693,33 @@ func (s *Store) ListPendingWorkspaceInvites(ctx context.Context, workspaceID str
 	return invites, rows.Err()
 }
 
+func (s *Store) GetWorkspaceInviteByID(ctx context.Context, workspaceID, inviteID string) (WorkspaceInvite, error) {
+	inv, err := scanWorkspaceInvite(s.reader.QueryRowContext(ctx, selectInviteCols+`
+		WHERE workspace_id = ? AND id = ?;`, workspaceID, inviteID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return WorkspaceInvite{}, ErrNotFound
+	}
+	return inv, err
+}
+
+func (s *Store) RevokeWorkspaceInvite(ctx context.Context, workspaceID, inviteID string, now time.Time) error {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	res, err := s.writer.ExecContext(ctx, `
+		UPDATE workspace_invite
+		SET revoked_at = ?
+		WHERE workspace_id = ? AND id = ? AND accepted_at IS NULL AND revoked_at IS NULL;`,
+		formatTime(now), workspaceID, inviteID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // EnsureShareVisitorUser returns a dedicated, deactivated system user identity
 // used to attribute anonymous share-link comments without impersonating link creators or logged-in users.
 func (s *Store) EnsureShareVisitorUser(ctx context.Context) (User, error) {

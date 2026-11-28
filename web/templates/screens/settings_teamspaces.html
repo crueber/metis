@@ -114,6 +114,14 @@
             <button class="btn btn-danger" type="submit">Archive teamspace</button>
           </form>
         </div>
+        {{else}}
+        <div class="settings-actions">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/teamspaces/{{.SelectedTeamspace.ID}}">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="unarchive">
+            <button class="btn btn-secondary" type="submit">Restore teamspace</button>
+          </form>
+        </div>
         {{end}}
         {{else}}
         <div class="settings-card">

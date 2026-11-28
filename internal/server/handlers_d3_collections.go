@@ -347,26 +347,32 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		})
 	}
 
+	var visiblePropIDs []string
+	if strings.TrimSpace(proj.View.VisiblePropertyIDs) != "" && proj.View.VisiblePropertyIDs != "[]" {
+		_ = json.Unmarshal([]byte(proj.View.VisiblePropertyIDs), &visiblePropIDs)
+	}
+
 	return view.DatabaseViewData{
-		CollectionID:  proj.Collection.ID,
-		PageID:        proj.Collection.PageID,
-		WorkspaceSlug: ws.Slug,
-		Title:         proj.Collection.Name,
-		ActiveViewID:  proj.View.ID,
-		ActiveKind:    proj.View.Kind,
-		ActiveFilter:  proj.QuickFilter,
-		ActiveSort:    proj.SortBy,
-		ActiveSortDir: proj.SortDir,
-		CanEdit:       canEdit,
-		TotalCount:    proj.TotalCount,
-		BoardCounts:   boardCounts,
-		HasMore:       proj.HasMore,
-		NextCursor:    proj.NextCursor,
-		Tabs:          tabs,
-		Properties:    props,
-		Rows:          rows,
-		Members:       dbMembers,
-		BoardColumns:  boardCols,
+		CollectionID:       proj.Collection.ID,
+		PageID:             proj.Collection.PageID,
+		WorkspaceSlug:      ws.Slug,
+		Title:              proj.Collection.Name,
+		ActiveViewID:       proj.View.ID,
+		ActiveKind:         proj.View.Kind,
+		ActiveFilter:       proj.QuickFilter,
+		ActiveSort:         proj.SortBy,
+		ActiveSortDir:      proj.SortDir,
+		CanEdit:            canEdit,
+		TotalCount:         proj.TotalCount,
+		BoardCounts:        boardCounts,
+		HasMore:            proj.HasMore,
+		NextCursor:         proj.NextCursor,
+		Tabs:               tabs,
+		Properties:         props,
+		VisiblePropertyIDs: visiblePropIDs,
+		Rows:               rows,
+		Members:            dbMembers,
+		BoardColumns:       boardCols,
 	}, nil
 }
 
@@ -631,6 +637,58 @@ func (s *Server) handleWorkspaceRowValuesPost(w http.ResponseWriter, r *http.Req
 	}
 
 	http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s?saved=1", wctx.ws.Slug, page.ID), http.StatusSeeOther)
+}
+
+// GET /api/v1/collections?workspace_id=...
+func (s *Server) handleAPICollectionList(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	wsID := strings.TrimSpace(r.URL.Query().Get("workspace_id"))
+	ws, mem, err := s.resolveAPIWorkspace(r.Context(), p.UserID, wsID, p.WorkspaceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
+		return
+	}
+	colls, err := s.deps.Store.ListCollections(r.Context(), ws.ID)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list collections.", true, nil)
+		return
+	}
+	type collItem struct {
+		ID            string `json:"id"`
+		PageID        string `json:"page_id"`
+		Name          string `json:"name"`
+		Slug          string `json:"slug"`
+		DefaultViewID string `json:"default_view_id"`
+		Href          string `json:"href"`
+	}
+	items := make([]collItem, 0, len(colls))
+	for _, c := range colls {
+		hostPg, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, c.PageID)
+		if perr != nil || hostPg.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPg) {
+			continue
+		}
+		defView := ""
+		if views, verr := s.dbViewSvc.ListViews(r.Context(), ws.ID, c.ID); verr == nil && len(views) > 0 {
+			defView = views[0].ID
+		}
+		name := strings.TrimSpace(hostPg.Title)
+		if name == "" {
+			name = c.Name
+		}
+		items = append(items, collItem{
+			ID:            c.ID,
+			PageID:        c.PageID,
+			Name:          fallbackTitle(name),
+			Slug:          hostPg.Slug,
+			DefaultViewID: defView,
+			Href:          fmt.Sprintf("/w/%s/p/%s", ws.Slug, hostPg.ID),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"collections": items})
 }
 
 // POST /api/v1/collections

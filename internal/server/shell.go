@@ -223,6 +223,16 @@ func (s *Server) buildShellData(
 		qfTeamspaceSlug = teamspaces[0].Slug
 	}
 
+	isPagePinned := false
+	if activePageID != "" {
+		for _, pid := range workspacePinnedPageIDs(wctx.ws.Settings) {
+			if pid == activePageID {
+				isPagePinned = true
+				break
+			}
+		}
+	}
+
 	return view.ShellData{
 		Title:                    title,
 		Screen:                   screen,
@@ -248,6 +258,7 @@ func (s *Server) buildShellData(
 		SidebarCollapsed:         collapsed,
 		ShowPageControls:         showPageControls,
 		IsPageFavorited:          isPageFavorited,
+		IsPagePinned:             isPagePinned,
 		PageID:                   activePageID,
 		CanShare:                 canShare,
 		CanEdit:                  canEdit,
@@ -439,6 +450,41 @@ func updateWorkspaceSettingsTimezone(existingSettings, tz string) string {
 	if strings.TrimSpace(tz) != "" {
 		m["timezone"] = strings.TrimSpace(tz)
 	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return existingSettings
+	}
+	return string(b)
+}
+
+func workspacePinnedPageIDs(settings string) []string {
+	if strings.TrimSpace(settings) == "" {
+		return nil
+	}
+	var m struct {
+		PinnedPageIDs []string `json:"pinned_page_ids"`
+	}
+	if err := json.Unmarshal([]byte(settings), &m); err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(m.PinnedPageIDs))
+	seen := make(map[string]bool, len(m.PinnedPageIDs))
+	for _, id := range m.PinnedPageIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func updateWorkspacePinnedPageIDs(existingSettings string, ids []string) string {
+	m := make(map[string]any)
+	if strings.TrimSpace(existingSettings) != "" {
+		_ = json.Unmarshal([]byte(existingSettings), &m)
+	}
+	m["pinned_page_ids"] = ids
 	b, err := json.Marshal(m)
 	if err != nil {
 		return existingSettings

@@ -43,6 +43,13 @@
           {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="duplicate">Duplicate page</button>{{end}}
           {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="move">Move page…</button>{{end}}
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="history">Version history</button>
+          <form method="POST" action="/w/{{.Workspace.Slug}}/home/pin">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <input type="hidden" name="page_id" value="{{.PageID}}">
+            <input type="hidden" name="action" value="{{if .IsPagePinned}}unpin{{else}}pin{{end}}">
+            <input type="hidden" name="next" value="/w/{{.Workspace.Slug}}/p/{{.PageID}}">
+            <button class="ws-menu-item" role="menuitem" type="submit">{{if .IsPagePinned}}Unpin from Home{{else}}Pin to Home{{end}}</button>
+          </form>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="copy-link">Copy page link</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="print">Print / Save PDF</button>
           {{if .CanEdit}}<div class="ws-menu-sep" role="separator"></div><button class="ws-menu-item danger" role="menuitem" type="button" data-paction="delete">Delete page</button>{{end}}

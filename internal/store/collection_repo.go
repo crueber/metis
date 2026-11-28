@@ -355,6 +355,28 @@ func (s *Store) GetCollectionBySlug(ctx context.Context, workspaceID, slug strin
 	return c, p, nil
 }
 
+func (s *Store) ListCollections(ctx context.Context, workspaceID string) ([]Collection, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT c.id, c.workspace_id, c.page_id, c.name, c.schema_version, c.row_id_prefix, c.row_seq, c.created_at, c.updated_at, c.deleted_at
+		FROM collection c
+		JOIN page p ON p.id = c.page_id AND p.workspace_id = c.workspace_id
+		WHERE c.workspace_id = ? AND c.deleted_at IS NULL AND p.deleted_at IS NULL
+		ORDER BY c.updated_at DESC, c.id DESC;`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Collection
+	for rows.Next() {
+		c, err := scanCollection(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // Properties
 
 func (s *Store) ListProperties(ctx context.Context, workspaceID, collectionID string) ([]Property, error) {

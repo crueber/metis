@@ -147,6 +147,7 @@ func isPublicFormRoute(pattern string) bool {
 	switch pattern {
 	case "GET /login", "POST /login",
 		"GET /signup", "POST /signup",
+		"POST /verify-email/resend",
 		"GET /password-reset", "POST /password-reset",
 		"GET /password-reset/confirm", "POST /password-reset/confirm",
 		"GET /invites/{token}", "POST /invites/{token}":
@@ -180,6 +181,8 @@ func (s *Server) registerRoutes() error {
 
 		{"GET /{$}", CapSession, s.handleHomeRedirect},
 		{"GET /w/{ws}/home", CapMember, s.handleWorkspaceHome},
+		{"POST /w/{ws}/home/todo/{blockID}", CapMember, s.handleWorkspaceHomeTodoTogglePost},
+		{"POST /w/{ws}/home/pin", CapMember, s.handleWorkspaceHomePinPost},
 		{"GET /w/{ws}/inbox", CapMember, s.handleWorkspaceInbox},
 		{"GET /w/{ws}/p/{pageID}", CapPageView, s.handleWorkspacePage},
 		{"GET /w/{ws}/p/{pageID}/comments", CapPageView, s.handleWorkspacePageComments},
@@ -218,6 +221,7 @@ func (s *Server) registerRoutes() error {
 		{"PATCH /api/v1/pages/{pageID}/ops", CapPageEdit, s.handleAPIPageOps},
 		{"POST /api/v1/pages/{pageID}/leases", CapPageEdit, s.handleAPILeaseAcquire},
 		{"DELETE /api/v1/pages/{pageID}/leases/{blockID}", CapPageEdit, s.handleAPILeaseRelease},
+		{"GET /api/v1/collections", CapMember, s.handleAPICollectionList},
 		{"POST /api/v1/collections", CapMember, s.handleAPICollectionCreate},
 		{"GET /api/v1/collections/{collectionID}/fragment", CapPageView, s.handleAPICollectionFragment},
 		{"GET /api/v1/collections/{collectionID}/rows", CapPageView, s.handleAPICollectionRowsList},
@@ -271,6 +275,7 @@ func (s *Server) registerRoutes() error {
 		{"GET /signup", CapPublic, s.handleSignupGet},
 		{"POST /signup", CapPublic, s.handleSignupPost},
 		{"GET /verify-email", CapPublic, s.handleVerifyEmailGet},
+		{"POST /verify-email/resend", CapPublic, s.handleVerifyEmailResendPost},
 
 		{"GET /password-reset", CapPublic, s.handlePasswordResetGet},
 		{"POST /password-reset", CapPublic, s.handlePasswordResetPost},

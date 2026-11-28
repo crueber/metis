@@ -502,6 +502,27 @@ function initEditor() {
       } catch (err) { fail(err); }
       return;
     }
+    if (kind === 'embed-db') {
+      try {
+        const list = (await get(`/api/v1/collections?workspace_id=${enc(bootstrap.workspace_id || '')}`))?.collections || [];
+        if (!list.length) { showToast('No existing databases to embed'); return; }
+        if (mentionPopover) {
+          clearChildren(mentionPopover);
+          for (const c of list) {
+            const b = el('button', { className: 'slash-item', role: 'option', type: 'button', textContent: c.name || 'Database' });
+            b.addEventListener('click', async () => {
+              mentionPopover.hidden = true;
+              const dom = insertNewBlock('database', canReplace ? removeEmptyTriggerBlock(tEl) : afterId, { collection_id: c.id, view_id: c.default_view_id || '' });
+              if (dom) await mountInlineDatabase($('.block-content', dom), c.id, c.default_view_id || '', pageId);
+            });
+            mentionPopover.appendChild(b);
+          }
+          mentionPopover.hidden = false;
+          positionPopover(mentionPopover, tEl || slashTrigger, !tEl);
+        }
+      } catch (err) { fail(err); }
+      return;
+    }
     if (kind === 'database') {
       try {
         const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, title: 'Untitled Database', kind: 'collection', template: 'blank' });

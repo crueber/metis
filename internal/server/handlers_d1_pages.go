@@ -14,6 +14,7 @@ import (
 	"git.packden.us/crueber/metis/internal/dbview"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/page"
 	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/internal/view"
 )
@@ -212,6 +213,71 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	pinnedIDs := workspacePinnedPageIDs(wctx.ws.Settings)
+	pinnedSet := make(map[string]bool, len(pinnedIDs))
+	pinnedPages := make([]view.FavoriteRowItem, 0, len(pinnedIDs))
+	for _, pid := range pinnedIDs {
+		pinnedSet[pid] = true
+		pg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pid)
+		if perr != nil || pg.DeletedAt != nil || !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, pg) {
+			continue
+		}
+		pinnedPages = append(pinnedPages, view.FavoriteRowItem{
+			ID:    pg.ID,
+			Title: fallbackTitle(pg.Title),
+			Kind:  "page",
+			Icon:  ptrString(pg.Icon),
+			Href:  fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, pg.ID),
+		})
+	}
+	pinCandidates := make([]view.FavoriteRowItem, 0, len(sidebarPages))
+	for _, sp := range sidebarPages {
+		if sp.Kind == "row" || pinnedSet[sp.ID] {
+			continue
+		}
+		if !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, sp) {
+			continue
+		}
+		pinCandidates = append(pinCandidates, view.FavoriteRowItem{
+			ID:    sp.ID,
+			Title: fallbackTitle(sp.Title),
+			Kind:  "page",
+			Href:  fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, sp.ID),
+		})
+		if len(pinCandidates) >= 25 {
+			break
+		}
+	}
+
+	rawTodos, _ := s.deps.Store.ListWorkspaceTodoBlocks(ctx, wctx.ws.ID, 20)
+	checklist := make([]view.HomeChecklistItem, 0, len(rawTodos))
+	for _, tb := range rawTodos {
+		pg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, tb.PageID)
+		if perr != nil || pg.DeletedAt != nil || !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, pg) {
+			continue
+		}
+		var props struct {
+			Checked bool `json:"checked"`
+		}
+		_ = json.Unmarshal([]byte(tb.Props), &props)
+		txt := strings.TrimSpace(tb.PlainText)
+		if txt == "" {
+			continue
+		}
+		checklist = append(checklist, view.HomeChecklistItem{
+			ID:        tb.BlockID,
+			PageID:    tb.PageID,
+			PageTitle: fallbackTitle(tb.PageTitle),
+			PageHref:  fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, tb.PageID),
+			Text:      txt,
+			Done:      props.Checked,
+			CanToggle: s.canEditPageACL(ctx, w, r, wctx.ws, wctx.mem, pg) && pg.ArchivedAt == nil,
+		})
+		if len(checklist) >= 10 {
+			break
+		}
+	}
+
 	shell := s.buildShellData(ctx, w, r, wctx, "home", "Home", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
 	shell.RecentPages = recentItems
 	data := view.HomeData{
@@ -219,13 +285,134 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 		Greeting:        greetingForTime(now, wctx.principal.DisplayName),
 		DateLabel:       now.Format("Monday, Jan 2, 2006"),
 		RecentPages:     recentItems,
+		PinnedPages:     pinnedPages,
+		PinCandidates:   pinCandidates,
 		Tasks:           homeTasks,
+		Checklist:       checklist,
 		TaskTrackerHref: taskTrackerHref,
 		Favorites:       favRows,
 		CalloutLead:     "Workspace ready.",
 		CalloutBody:     "Create pages from the sidebar (+) or press ⌘K to jump anywhere.",
 	}
 	s.renderHTML(w, http.StatusOK, "home", data)
+}
+
+func (s *Server) handleWorkspaceHomeTodoTogglePost(w http.ResponseWriter, r *http.Request) {
+	wctx, ok := s.resolveWorkspace(w, r)
+	if !ok {
+		return
+	}
+	if !s.parseLimitedForm(w, r) {
+		return
+	}
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	ctx := r.Context()
+	blockID := strings.TrimSpace(r.PathValue("blockID"))
+	blk, err := s.deps.Store.GetBlockByIDWorkspace(ctx, wctx.ws.ID, blockID)
+	if errors.Is(err, store.ErrNotFound) || blk.Type != "todo" {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Checklist item not found.", false)
+		return
+	}
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load checklist item.", true)
+		return
+	}
+	pg, err := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, blk.PageID)
+	if err != nil || pg.DeletedAt != nil || pg.ArchivedAt != nil {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
+	if !s.canEditPageACL(ctx, w, r, wctx.ws, wctx.mem, pg) {
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this checklist item.", false)
+		return
+	}
+	var props struct {
+		Checked bool `json:"checked"`
+	}
+	_ = json.Unmarshal([]byte(blk.Props), &props)
+	patchRaw, _ := json.Marshal(map[string]any{"checked": !props.Checked})
+	resp, err := s.pageSvc.ApplyBatch(ctx, page.BatchRequest{
+		WorkspaceID: wctx.ws.ID,
+		PageID:      pg.ID,
+		ActorID:     wctx.principal.UserID,
+		BaseVersion: int64(pg.Version),
+		Ops: []page.Op{{
+			OpID:         ids.New(),
+			Kind:         "update_props",
+			BlockID:      blk.ID,
+			BlockVersion: blk.Version,
+			Patch:        patchRaw,
+		}},
+	})
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusConflict, "conflict", "Conflict", "Unable to update checklist item.", false)
+		return
+	}
+	if s.hub != nil {
+		s.hub.PublishInv(wctx.ws.ID, "page:"+pg.ID, int64(resp.PageVersion), []string{"blocks"}, "")
+	}
+	http.Redirect(w, r, fmt.Sprintf("/w/%s/home", wctx.ws.Slug), http.StatusSeeOther)
+}
+
+func (s *Server) handleWorkspaceHomePinPost(w http.ResponseWriter, r *http.Request) {
+	wctx, ok := s.resolveWorkspace(w, r)
+	if !ok {
+		return
+	}
+	if !s.parseLimitedForm(w, r) {
+		return
+	}
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	ctx := r.Context()
+	pageID := strings.TrimSpace(r.FormValue("page_id"))
+	action := strings.TrimSpace(r.FormValue("action"))
+	next := sanitizeNext(r.FormValue("next"))
+	if next == "" {
+		next = fmt.Sprintf("/w/%s/home", wctx.ws.Slug)
+	}
+	if pageID == "" {
+		http.Redirect(w, r, next, http.StatusSeeOther)
+		return
+	}
+
+	cur := workspacePinnedPageIDs(wctx.ws.Settings)
+	var updated []string
+	if action == "unpin" {
+		for _, id := range cur {
+			if id != pageID {
+				updated = append(updated, id)
+			}
+		}
+	} else {
+		pg, err := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID)
+		if err != nil || pg.DeletedAt != nil || !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, pg) {
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Cannot pin this page.", false)
+			return
+		}
+		updated = append(updated, cur...)
+		found := false
+		for _, id := range updated {
+			if id == pageID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			updated = append(updated, pageID)
+		}
+	}
+
+	newSettings := updateWorkspacePinnedPageIDs(wctx.ws.Settings, updated)
+	if _, err := s.deps.Store.UpdateWorkspace(ctx, wctx.ws.ID, wctx.ws.Name, wctx.ws.Slug, newSettings, s.nowFn().UTC()); err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update pinned pages.", true)
+		return
+	}
+	s.recordAudit(ctx, r, wctx.principal.UserID, "user", "workspace_pin_"+action, "page", pageID, "allow", wctx.ws.ID, nil)
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 // handleWorkspacePage implements H7 (GET /w/{ws}/p/{pageID}) with <= 6 page-render SQL queries.

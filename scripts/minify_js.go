@@ -618,7 +618,14 @@ func lexJS(src string) []jsTok {
 			i = j
 			continue
 		}
-		// Two-char punct for => and ?.
+		// Multi-char punct for ..., =>, and ?.
+		if c == '.' && i+2 < n && src[i+1] == '.' && src[i+2] == '.' {
+			toks = append(toks, jsTok{kind: tokPunct, val: "..."})
+			prevSig = '.'
+			prevWord = "..."
+			i += 3
+			continue
+		}
 		if c == '=' && i+1 < n && src[i+1] == '>' {
 			toks = append(toks, jsTok{kind: tokPunct, val: "=>"})
 			prevSig = '>'
@@ -828,13 +835,15 @@ func shortenPrivateIdents(src string) string {
 				inImportExport = false
 			}
 		}
-		if prev == "." || prev == "?." || next == ":" {
+		if next == ":" {
 			unsafe[name] = true
 		}
 		// Inside a non-block { ... } (object literal, destructuring, class body):
-		// protect shorthand properties, destructuring bindings, and class method names.
+		// protect shorthand properties, destructuring bindings, class fields, and method names.
 		if len(braceIsBlock) > 0 && !braceIsBlock[len(braceIsBlock)-1] {
-			if prev == "{" || prev == "," || next == "," || next == "}" || next == "=" || next == "(" {
+			isMethod := next == "(" && (prev == "{" || prev == "," || prev == ";" || prev == "async" || prev == "get" || prev == "set" || prev == "static" || prev == "*")
+			isShorthandOrField := (prev == "{" || prev == "," || prev == ";" || prev == "static") && (next == "," || next == "}" || next == "=" || next == ";")
+			if isMethod || isShorthandOrField {
 				unsafe[name] = true
 			}
 		}
@@ -908,14 +917,21 @@ func shortenPrivateIdents(src string) string {
 
 	var out bytes.Buffer
 	out.Grow(len(src))
+	lastSig := ""
 	for _, t := range toks {
 		if t.kind == tokIdent {
-			if r, ok := renames[t.val]; ok {
-				out.WriteString(r)
-				continue
+			if lastSig != "." && lastSig != "?." {
+				if r, ok := renames[t.val]; ok {
+					out.WriteString(r)
+					lastSig = r
+					continue
+				}
 			}
 		}
 		out.WriteString(t.val)
+		if t.kind != tokSpace {
+			lastSig = t.val
+		}
 	}
 	return out.String()
 }
@@ -985,7 +1001,9 @@ func shortenInternalExports(rels []string, files map[string]string) {
 			}
 			isImportSpec := inImport && len(braceIsBlock) == 1 && !braceIsBlock[0]
 			if !isImportSpec && len(braceIsBlock) > 0 && !braceIsBlock[len(braceIsBlock)-1] {
-				if prev == "{" || prev == "," || next == "," || next == "}" || next == "=" || next == "(" {
+				isMethod := next == "(" && (prev == "{" || prev == "," || prev == ";" || prev == "async" || prev == "get" || prev == "set" || prev == "static" || prev == "*")
+				isShorthandOrField := (prev == "{" || prev == "," || prev == ";" || prev == "static") && (next == "," || next == "}" || next == "=" || next == ";")
+				if isMethod || isShorthandOrField {
 					unsafe[name] = true
 				}
 			}

@@ -135,6 +135,51 @@ func (s *Store) GetBlockTx(ctx context.Context, tx *sql.Tx, pageID, blockID stri
 	return b, err
 }
 
+func (s *Store) GetBlockByIDWorkspace(ctx context.Context, workspaceID, blockID string) (Block, error) {
+	query := `SELECT ` + blockSelectCols + ` FROM block WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`
+	b, err := scanBlock(s.reader.QueryRowContext(ctx, query, workspaceID, blockID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Block{}, ErrNotFound
+	}
+	return b, err
+}
+
+type TodoBlockSummary struct {
+	BlockID   string
+	PageID    string
+	PageTitle string
+	Props     string
+	PlainText string
+	Version   int64
+}
+
+func (s *Store) ListWorkspaceTodoBlocks(ctx context.Context, workspaceID string, limit int) ([]TodoBlockSummary, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT b.id, b.page_id, p.title, b.props, b.plain_text, b.version
+		FROM block b
+		JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
+		WHERE b.workspace_id = ? AND b.type = 'todo' AND b.deleted_at IS NULL
+			AND p.deleted_at IS NULL AND p.archived_at IS NULL
+		ORDER BY b.updated_at DESC, b.id DESC
+		LIMIT ?;`, workspaceID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TodoBlockSummary
+	for rows.Next() {
+		var item TodoBlockSummary
+		if err := rows.Scan(&item.BlockID, &item.PageID, &item.PageTitle, &item.Props, &item.PlainText, &item.Version); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) InsertBlockTx(ctx context.Context, tx *sql.Tx, b Block) (Block, error) {
 	if b.ID == "" {
 		b.ID = ids.New()

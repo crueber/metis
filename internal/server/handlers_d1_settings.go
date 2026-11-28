@@ -282,6 +282,18 @@ func (s *Server) renderSettingsMembers(w http.ResponseWriter, r *http.Request, w
 		})
 	}
 
+	rawInvites, _ := s.deps.Store.ListPendingWorkspaceInvites(ctx, wctx.ws.ID, s.nowFn().UTC())
+	invites := make([]view.InviteItem, 0, len(rawInvites))
+	for _, inv := range rawInvites {
+		invites = append(invites, view.InviteItem{
+			ID:           inv.ID,
+			Email:        inv.Email,
+			Role:         inv.WorkspaceRole,
+			ExpiresLabel: inv.ExpiresAt.Format("Jan 2, 2006"),
+			Status:       "Pending",
+		})
+	}
+
 	crumbs := []view.Breadcrumb{
 		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
 		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
@@ -294,6 +306,7 @@ func (s *Server) renderSettingsMembers(w http.ResponseWriter, r *http.Request, w
 		CanManageWorkspace: true,
 		IsOwner:            wctx.mem.Role == "owner",
 		Members:            members,
+		Invites:            invites,
 		Notice:             notice,
 		Error:              errMsg,
 	})
@@ -385,6 +398,33 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/members?notice=invite_sent", wctx.ws.Slug), http.StatusSeeOther)
+
+	case "revoke_invite":
+		inviteID := strings.TrimSpace(r.FormValue("invite_id"))
+		if err := s.deps.Store.RevokeWorkspaceInvite(ctx, wctx.ws.ID, inviteID, now); err != nil {
+			s.renderSettingsMembers(w, r, wctx, http.StatusNotFound, "", "Invitation not found.")
+			return
+		}
+		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "invite_revoke", "workspace_invite", inviteID, "allow", wctx.ws.ID, nil)
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/members?notice=invite_revoked", wctx.ws.Slug), http.StatusSeeOther)
+
+	case "resend_invite":
+		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyInvite, wctx.ws.ID); !allowed {
+			s.writeRateLimited(w, r, retryAfter, "error", nil)
+			return
+		}
+		inviteID := strings.TrimSpace(r.FormValue("invite_id"))
+		inv, err := s.deps.Store.GetWorkspaceInviteByID(ctx, wctx.ws.ID, inviteID)
+		if err != nil || inv.AcceptedAt != nil || inv.RevokedAt != nil {
+			s.renderSettingsMembers(w, r, wctx, http.StatusNotFound, "", "Pending invitation not found.")
+			return
+		}
+		_ = s.deps.Store.RevokeWorkspaceInvite(ctx, wctx.ws.ID, inv.ID, now)
+		if _, _, err := s.createWorkspaceInviteAndNotify(ctx, r, wctx.ws, wctx.mem.Role, wctx.principal.UserID, wctx.principal.DisplayName, inv.Email, inv.WorkspaceRole, inv.TeamspaceID, inv.TeamspaceRole); err != nil {
+			s.renderSettingsMembers(w, r, wctx, http.StatusInternalServerError, "", "Unable to resend invitation.")
+			return
+		}
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/members?notice=invite_resent", wctx.ws.Slug), http.StatusSeeOther)
 
 	default:
 		s.renderSettingsMembers(w, r, wctx, http.StatusBadRequest, "", "Unknown action.")
@@ -787,6 +827,15 @@ func (s *Server) handleSettingsTeamspaceDetailPost(w http.ResponseWriter, r *htt
 		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces?notice=teamspace_archived", wctx.ws.Slug), http.StatusSeeOther)
 
+	case "unarchive":
+		if err := s.deps.Store.ArchiveTeamspace(ctx, wctx.ws.ID, ts.ID, false, now); err != nil {
+			s.renderSettingsTeamspaces(w, r, wctx, http.StatusInternalServerError, &ts, "", "Unable to restore teamspace.")
+			return
+		}
+		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_unarchive", "teamspace", ts.ID, "allow", wctx.ws.ID, nil)
+		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces/%s?notice=teamspace_unarchived", wctx.ws.Slug, ts.ID), http.StatusSeeOther)
+
 	case "add_member", "update_member_role":
 		userID := strings.TrimSpace(r.FormValue("user_id"))
 		role := strings.TrimSpace(r.FormValue("role"))
@@ -992,6 +1041,10 @@ func settingsNoticeFromQuery(r *http.Request) string {
 		return "Member removed."
 	case "invite_sent":
 		return "Invitation sent."
+	case "invite_revoked":
+		return "Invitation revoked."
+	case "invite_resent":
+		return "Invitation resent."
 	case "workspace_saved":
 		return "Workspace settings saved."
 	case "ownership_transferred":
@@ -1002,6 +1055,8 @@ func settingsNoticeFromQuery(r *http.Request) string {
 		return "Teamspace updated."
 	case "teamspace_archived":
 		return "Teamspace archived."
+	case "teamspace_unarchived":
+		return "Teamspace restored."
 	default:
 		return ""
 	}
