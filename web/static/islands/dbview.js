@@ -31,6 +31,20 @@ function capitalizeSort(s) {
   return 'ID';
 }
 
+function unwrapCellValue(raw) {
+  if (raw == null) return '';
+  if (typeof raw !== 'string') return String(raw);
+  const trimmed = raw.trim();
+  if (trimmed === 'null') return '';
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return parsed == null ? '' : String(parsed);
+    } catch { /* fall through */ }
+  }
+  return raw;
+}
+
 function filterAndSortRows(rows, filter, sort) {
   let list = (rows || []).slice();
   if (filter === 'active') list = list.filter((r) => r.status !== 'Done');
@@ -61,6 +75,8 @@ function renderPriorityTag(prio) {
 }
 
 function initDatabaseIsland(section) {
+  if (section.dataset.dbMounted === '1') return;
+  section.dataset.dbMounted = '1';
   const bootEl = $('.db-bootstrap', section);
   if (!bootEl) return;
 
@@ -148,10 +164,23 @@ function initDatabaseIsland(section) {
 
     // Table view
     if (rows.length === 0) {
-      container.appendChild(el('div', { className: 'empty-card', textContent: model.rows?.length ? 'No items' : 'No tasks yet' }));
+      const emptyBox = el('div', { className: 'empty-card' },
+        el('span', { textContent: model.rows?.length ? 'No items' : 'No tasks yet.' }),
+        !model.rows?.length && canEdit
+          ? el('button', { className: 'btn btn-primary btn-xs', type: 'button', textContent: 'New task', dataset: { dbAddRow: '' } })
+          : null
+      );
+      container.appendChild(emptyBox);
       return;
     }
     const tbody = el('tbody');
+    const prioProp = (model.properties || []).find((p) => p.type === 'select' || (p.name || '').toLowerCase() === 'priority');
+    const dueProp = (model.properties || []).find((p) => p.type === 'date' || (p.name || '').toLowerCase() === 'due');
+    const prioOpts = prioProp?.options?.length
+      ? ['', ...prioProp.options.map((o) => o.label || o.name || o.id)]
+      : ['', 'P0', 'P1', 'P2'];
+    const extraProps = (model.properties || []).filter((p) => !['title', 'status', 'person'].includes(p.type) && p.id !== prioProp?.id && p.id !== dueProp?.id);
+
     for (const r of rows) {
       const titleCell = canEdit
         ? el('td', { className: 'task-title-cell' },
@@ -173,6 +202,46 @@ function initDatabaseIsland(section) {
             ))
         : el('td', null, renderStatusPill(r.status));
 
+      const curPrio = unwrapCellValue(r.priority || '');
+      const rowPrioOpts = curPrio && !prioOpts.includes(curPrio) ? [...prioOpts, curPrio] : prioOpts;
+      const prioCell = canEdit && prioProp
+        ? el('td', null,
+            el('select', { className: 'select-compact', 'aria-label': `Priority for ${r.row_code}`, dataset: { rowPropSelect: r.page_id, propId: prioProp.id, prevVal: curPrio } },
+              rowPrioOpts.map((opt) => el('option', { value: opt, selected: curPrio === opt, textContent: opt || '—' }))
+            ))
+        : el('td', null, renderPriorityTag(curPrio));
+
+      const dueExisting = dueProp ? r.cells?.find((c) => c.property_id === dueProp.id) : null;
+      const dueVal = unwrapCellValue(dueExisting?.raw_value || '');
+      const dueCell = canEdit && dueProp
+        ? el('td', null, el('input', { className: 'db-cell-input', type: 'date', value: dueVal, 'aria-label': `Due date for ${r.row_code}`, dataset: { rowPropInput: r.page_id, propId: dueProp.id, propType: 'date', prevVal: dueVal } }))
+        : (canEdit ? el('td', { className: 'task-due-cell', textContent: r.due_label || '—' }) : null);
+
+      const extraCells = extraProps.map((ep) => {
+        const cell = r.cells?.find((c) => c.property_id === ep.id);
+        const val = unwrapCellValue(cell?.raw_value || '');
+        if (!canEdit) return el('td', { textContent: cell?.display_text || '—' });
+        if (ep.type === 'checkbox') {
+          return el('td', null, el('input', { className: 'db-cell-check', type: 'checkbox', checked: Boolean(cell?.checked || val === 'true'), 'aria-label': `${ep.name} for ${r.row_code}`, dataset: { rowPropCheck: r.page_id, propId: ep.id } }));
+        }
+        if (ep.type === 'select') {
+          const baseOpts = ep.options?.length ? ['', ...ep.options.map((o) => o.label || o.name || o.id)] : [''];
+          const opts = val && !baseOpts.includes(val) ? [...baseOpts, val] : baseOpts;
+          return el('td', null, el('select', {
+            className: 'select-compact',
+            'aria-label': `${ep.name} for ${r.row_code}`,
+            dataset: { rowPropSelect: r.page_id, propId: ep.id, prevVal: val },
+          }, opts.map((opt) => el('option', { value: opt, selected: val === opt, textContent: opt || '—' }))));
+        }
+        return el('td', null, el('input', {
+          className: 'db-cell-input',
+          type: ep.type === 'number' ? 'number' : (ep.type === 'date' ? 'date' : 'text'),
+          value: val,
+          'aria-label': `${ep.name} for ${r.row_code}`,
+          dataset: { rowPropInput: r.page_id, propId: ep.id, propType: ep.type, prevVal: val },
+        }));
+      });
+
       const tr = el('tr', { dataset: { rowPageId: r.page_id } },
         el('td', { className: 'task-id' }, el('a', { href: r.href, textContent: r.row_code })),
         titleCell,
@@ -182,13 +251,14 @@ function initDatabaseIsland(section) {
               el('span', { className: `owner-mini ${r.owner_color || 'av-l'}`, 'aria-hidden': 'true', textContent: r.owner_initials }),
               el('span', { textContent: r.owner_name }))
           : el('span', { className: 'task-due-cell', textContent: '—' })),
-        el('td', null, renderPriorityTag(r.priority)),
-        canEdit ? el('td', { className: 'task-due-cell', textContent: r.due_label || '—' }) : null
+        prioCell,
+        dueCell,
+        ...extraCells
       );
       tbody.appendChild(tr);
     }
 
-    container.appendChild(el('div', { className: 'db-table-wrap' },
+    container.appendChild(el('div', { className: 'db-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Database table' },
       el('table', { className: 'db-table' },
         el('thead', null, el('tr', null,
           el('th', { textContent: 'ID' }),
@@ -196,16 +266,42 @@ function initDatabaseIsland(section) {
           el('th', { textContent: 'Status' }),
           el('th', { textContent: 'Owner' }),
           el('th', { textContent: 'Priority' }),
-          canEdit ? el('th', { textContent: 'Due' }) : null
+          canEdit ? el('th', { textContent: 'Due' }) : null,
+          ...extraProps.map((ep) => el('th', { textContent: ep.name }))
         )),
         tbody
       )
     ));
   }
 
+  function syncRowCellCache(rowPageId, values, res) {
+    const row = (model.rows || []).find((r) => r.page_id === rowPageId);
+    if (!row) return;
+    row.cells = row.cells || [];
+    const updatedMap = new Map((res?.values || []).map((v) => [v.property_id, v]));
+    for (const item of values) {
+      let cell = row.cells.find((c) => c.property_id === item.property_id);
+      if (!cell) {
+        cell = { property_id: item.property_id, version: 0 };
+        row.cells.push(cell);
+      }
+      const srv = updatedMap.get(item.property_id);
+      cell.version = srv?.version ?? ((cell.version || 0) + 1);
+      if (typeof item.value === 'boolean') {
+        cell.checked = item.value;
+        cell.raw_value = item.value ? 'true' : 'false';
+        cell.display_text = item.value ? 'Yes' : 'No';
+      } else {
+        cell.raw_value = item.value == null ? '' : String(item.value);
+        cell.display_text = cell.raw_value;
+      }
+    }
+  }
+
   async function patchRowValues(rowPageId, values, onRollback) {
     try {
-      await patch(`/api/v1/rows/${encodeURIComponent(rowPageId)}/values`, { values });
+      const res = await patch(`/api/v1/rows/${encodeURIComponent(rowPageId)}/values`, { values });
+      syncRowCellCache(rowPageId, values, res);
       showToast('Updated row');
     } catch (err) {
       if (onRollback) onRollback();
@@ -218,12 +314,18 @@ function initDatabaseIsland(section) {
     if (tab) {
       e.preventDefault();
       activeKind = tab.dataset.dbViewKind || 'table';
+      const viewId = tab.dataset.dbViewId || '';
+      if (viewId) model.active_view_id = viewId;
       $$('.view-tab', section).forEach((t) => {
         const isAct = t === tab;
         t.classList.toggle('active', isAct);
         t.setAttribute('aria-selected', isAct ? 'true' : 'false');
       });
       renderView();
+      const embedBlock = section.closest?.('[data-block-id]');
+      if (embedBlock && viewId) {
+        document.dispatchEvent(new CustomEvent('metis:db-view-change', { detail: { blockId: embedBlock.dataset.blockId, viewId } }));
+      }
       return;
     }
 
@@ -269,18 +371,48 @@ function initDatabaseIsland(section) {
 
   section.addEventListener('keydown', (e) => {
     const cell = e.target.closest?.('.db-cell-editable');
-    if (!cell) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      cell.blur();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      cell.textContent = cell.dataset.initialValue || '';
-      cell.blur();
+    if (cell) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        cell.blur();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        cell.textContent = cell.dataset.initialValue || '';
+        cell.blur();
+      }
+      return;
+    }
+    const inp = e.target.closest?.('[data-row-prop-input]');
+    if (inp) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        inp.blur();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        inp.value = inp.dataset.prevVal || '';
+        inp.blur();
+      }
     }
   });
 
   section.addEventListener('focusout', (e) => {
+    const inp = e.target.closest?.('[data-row-prop-input]');
+    if (inp && canEdit) {
+      const rowId = inp.dataset.rowPropInput;
+      const propId = inp.dataset.propId;
+      const prev = inp.dataset.prevVal || '';
+      const raw = inp.value;
+      if (raw === prev) return;
+      const val = inp.dataset.propType === 'number' ? (raw === '' ? null : Number(raw)) : (raw || null);
+      const row = (model.rows || []).find((r) => r.page_id === rowId);
+      const existing = row?.cells?.find((c) => c.property_id === propId);
+      inp.dataset.prevVal = raw;
+      patchRowValues(rowId, [{ property_id: propId, value: val, expected_version: existing?.version }], () => {
+        inp.value = prev;
+        inp.dataset.prevVal = prev;
+      });
+      return;
+    }
     const cell = e.target.closest?.('.db-cell-editable');
     if (!cell || !canEdit) return;
     const nextVal = (cell.textContent || '').trim() || 'Untitled';
@@ -304,6 +436,35 @@ function initDatabaseIsland(section) {
   });
 
   section.addEventListener('change', (e) => {
+    const propSel = e.target.closest?.('[data-row-prop-select]');
+    if (propSel && canEdit) {
+      const rowId = propSel.dataset.rowPropSelect;
+      const propId = propSel.dataset.propId;
+      const prev = propSel.dataset.prevVal || '';
+      const next = propSel.value;
+      const row = (model.rows || []).find((r) => r.page_id === rowId);
+      const existing = row?.cells?.find((c) => c.property_id === propId);
+      propSel.dataset.prevVal = next;
+      if (row) { row.priority = next; row.priority_class = next === 'P0' || next === 'High' ? 'prio-p0' : ''; }
+      patchRowValues(rowId, [{ property_id: propId, value: next || null, expected_version: existing?.version }], () => {
+        propSel.value = prev;
+        propSel.dataset.prevVal = prev;
+        if (row) row.priority = prev;
+      });
+      return;
+    }
+    const propChk = e.target.closest?.('[data-row-prop-check]');
+    if (propChk && canEdit) {
+      const rowId = propChk.dataset.rowPropCheck;
+      const propId = propChk.dataset.propId;
+      const row = (model.rows || []).find((r) => r.page_id === rowId);
+      const existing = row?.cells?.find((c) => c.property_id === propId);
+      const next = propChk.checked;
+      patchRowValues(rowId, [{ property_id: propId, value: next, expected_version: existing?.version }], () => {
+        propChk.checked = !next;
+      });
+      return;
+    }
     const sel = e.target.closest?.('[data-row-status-select]');
     if (!sel || !canEdit) return;
     const rowId = sel.dataset.rowStatusSelect;
@@ -332,12 +493,26 @@ function initDatabaseIsland(section) {
 
   section.addEventListener('dragover', (e) => {
     if (!dragRowId) return;
-    if (e.target.closest?.('.board-col[data-board-status]')) {
+    const col = e.target.closest?.('.board-col[data-board-status]');
+    if (col) {
       e.preventDefault();
+      $$('.board-col.is-drag-over', section).forEach((c) => { if (c !== col) c.classList.remove('is-drag-over'); });
+      col.classList.add('is-drag-over');
     }
   });
 
+  section.addEventListener('dragleave', (e) => {
+    const col = e.target.closest?.('.board-col[data-board-status]');
+    if (col && !col.contains(e.relatedTarget)) col.classList.remove('is-drag-over');
+  });
+
+  section.addEventListener('dragend', () => {
+    dragRowId = null;
+    $$('.board-col.is-drag-over', section).forEach((c) => c.classList.remove('is-drag-over'));
+  });
+
   section.addEventListener('drop', (e) => {
+    $$('.board-col.is-drag-over', section).forEach((c) => c.classList.remove('is-drag-over'));
     if (!dragRowId) return;
     const col = e.target.closest?.('.board-col[data-board-status]');
     const rowId = dragRowId;
@@ -366,3 +541,7 @@ function initDatabaseIsland(section) {
 for (const sec of $$('[data-island="dbview"]')) {
   initDatabaseIsland(sec);
 }
+
+document.addEventListener('metis:mount-dbview', (e) => {
+  if (e.detail?.element) initDatabaseIsland(e.detail.element);
+});

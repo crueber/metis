@@ -506,6 +506,9 @@ func (s *Server) handleAPIFileUpload(w http.ResponseWriter, r *http.Request) {
 	if declaredMIME == "" {
 		declaredMIME = header.Header.Get("Content-Type")
 	}
+	if strings.EqualFold(strings.TrimSpace(declaredMIME), "application/octet-stream") {
+		declaredMIME = ""
+	}
 
 	var blockID *string
 	if blockIDStr != "" {

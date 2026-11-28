@@ -3,117 +3,20 @@
 
 import { ApiError, del, get, getCSRFToken, post, uuidv7 } from '../js/api.js';
 import { $, $$, clearChildren, el, focusElement, readBootstrap } from '../js/dom.js';
+import { createBlockDOM, filterSlashItems, handleTableCellKeydown, matchMarkdownPrefix, mountInlineDatabase, mutateTableStructure, openMentionPopover, positionPopover, readTablePropsFromDOM, stepBlockFocus, updateFloatingToolbar, uploadEditorFile } from '../js/editor-blocks.js';
 import { loadRetryOps, onRealtimeStatus, renderConflictCard, savePageDraft, saveRetryOps, subscribeRealtime } from '../js/realtime.js';
-import { ALLOWED_SCHEMES, applyMarkToRange, normalizePasteText, parseHTMLToSpans, readSpansFromDOM, renderSpansToElement, spansLength, splitSpansAt } from '../js/spans.js';
+import { ALLOWED_SCHEMES, applyFormatToCurrentSelection, getCaretOffset, isCaretAtEdge, normalizePasteText, parseHTMLToSpans, readSpansFromDOM, renderSpansToElement, setCaretOffset, snapGraphemeOffset, spansLength, splitSpansAt } from '../js/spans.js';
 import { showToast } from '../js/toast.js';
 
 const MAX_UNDO = 200;
 const MAX_DEPTH = 4;
-const BATCH_IDLE_MS = 250;
-const BATCH_CEILING_MS = 2000;
+const BATCH_IDLE_MS = 800;
+const BATCH_CEILING_MS = 2500;
 const MAX_OPS_PER_BATCH = 100;
 const LEASE_HEARTBEAT_MS = 5000;
 const LEASE_IDLE_MS = 10000;
 const TOOLBAR_DELAY_MS = 200;
 const OFFLINE_RETRY_TTL_MS = 5 * 60 * 1000;
-
-const graphemeSeg = typeof Intl !== 'undefined' && Intl.Segmenter
-  ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-  : null;
-
-function snapGraphemeOffset(text, offset, dir = -1) {
-  if (!graphemeSeg || offset <= 0 || offset >= text.length) return Math.max(0, Math.min(text.length, offset));
-  let prev = 0;
-  for (const seg of graphemeSeg.segment(text)) {
-    const start = seg.index;
-    const end = start + seg.segment.length;
-    if (offset >= start && offset < end) {
-      return dir > 0 ? end : start;
-    }
-    prev = end;
-  }
-  return prev;
-}
-
-function getCaretOffset(root) {
-  const sel = window.getSelection();
-  if (!sel || sel.rangeCount === 0) return { anchor: 0, focus: 0, collapsed: true };
-  const range = sel.getRangeAt(0);
-  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) {
-    return { anchor: 0, focus: 0, collapsed: true };
-  }
-  const measure = (targetNode, targetOffset) => {
-    let total = 0;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-    let node;
-    while ((node = walker.nextNode())) {
-      if (node.nodeType === Node.ELEMENT_NODE) {
-        if (node.hasAttribute('data-mention')) {
-          if (node === targetNode || node.contains(targetNode)) {
-            return total + (targetOffset > 0 ? 1 : 0);
-          }
-          total += 1;
-          // Skip children of atomic mention element
-          while (walker.nextNode() && node.contains(walker.currentNode)) { /* skip */ }
-        }
-        continue;
-      }
-      if (node === targetNode) {
-        return total + Math.min(targetOffset, node.nodeValue.length);
-      }
-      total += node.nodeValue.length;
-    }
-    return total;
-  };
-  const a = measure(range.startContainer, range.startOffset);
-  const f = range.collapsed ? a : measure(range.endContainer, range.endOffset);
-  return { anchor: a, focus: f, collapsed: range.collapsed };
-}
-
-function setCaretOffset(root, startOffset, endOffset = startOffset) {
-  const locate = (target) => {
-    let remaining = Math.max(0, target);
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let lastText = null;
-    let node;
-    while ((node = walker.nextNode())) {
-      if (node.parentElement && node.parentElement.closest('[data-mention]')) {
-        if (remaining <= 1) {
-          return { node: node.parentElement, offset: remaining > 0 ? 1 : 0, isMention: true };
-        }
-        remaining -= 1;
-        continue;
-      }
-      lastText = node;
-      const len = node.nodeValue.length;
-      if (remaining <= len) {
-        return { node, offset: remaining };
-      }
-      remaining -= len;
-    }
-    if (lastText) return { node: lastText, offset: lastText.nodeValue.length };
-    return { node: root, offset: 0 };
-  };
-
-  const s = locate(startOffset);
-  const e = startOffset === endOffset ? s : locate(endOffset);
-  const range = document.createRange();
-  if (s.isMention) {
-    if (s.offset > 0) range.setStartAfter(s.node); else range.setStartBefore(s.node);
-  } else {
-    range.setStart(s.node, s.offset);
-  }
-  if (e.isMention) {
-    if (e.offset > 0) range.setEndAfter(e.node); else range.setEndBefore(e.node);
-  } else {
-    range.setEnd(e.node, e.offset);
-  }
-  const sel = window.getSelection();
-  if (sel) {
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-}
 
 function initEditor() {
   const root = $('[data-island="editor"]');
@@ -156,7 +59,9 @@ function initEditor() {
   let flushPromise = null;
   let toolbarTimer = null;
   let slashTargetBlockId = null;
+  let slashStartOffset = 0;
   let slashActiveIdx = 0;
+  let pendingMedia = null;
   let mentionTargetBlockId = null;
   let menuTargetBlockId = null;
   let leasedBlockId = null;
@@ -166,6 +71,7 @@ function initEditor() {
   let leaseHeartbeat = null;
   let leaseIdleTimer = null;
   let dragBlockId = null;
+  let titleSavePromise = null;
 
   for (const l of bootstrap.leases || []) {
     if (l.block_id) activeLeases.set(l.block_id, l);
@@ -445,6 +351,9 @@ function initEditor() {
     clearTimeout(ceilingTimer);
     flushTimer = null;
     ceilingTimer = null;
+    if (titleSavePromise) {
+      try { await titleSavePromise; } catch { /* ignore */ }
+    }
     if (flushing && flushPromise) {
       await flushPromise;
       if (pendingOps.length > 0 && !skipBlockId) return flushOps();
@@ -456,7 +365,17 @@ function initEditor() {
       return;
     }
 
-    const needIdx = pendingOps.findIndex((o) => (o.op === 'update_text' || o.op === 'split') && !o.lease_id && o.block_id);
+    const createdInBatch = new Set();
+    let needIdx = -1;
+    for (let i = 0; i < pendingOps.length; i++) {
+      const o = pendingOps[i];
+      if (o.op === 'insert' && o.client_block_id) createdInBatch.add(o.client_block_id);
+      if (o.op === 'split' && o.into_id) createdInBatch.add(o.into_id);
+      if ((o.op === 'update_text' || o.op === 'split') && !o.lease_id && o.block_id && !createdInBatch.has(o.block_id)) {
+        needIdx = i;
+        break;
+      }
+    }
     if (needIdx === 0) {
       const targetId = pendingOps[0].block_id;
       if (skipBlockId === targetId) return;
@@ -472,7 +391,17 @@ function initEditor() {
     }
     if (pendingOps.length === 0) return;
 
-    const nextNeedIdx = pendingOps.findIndex((o) => (o.op === 'update_text' || o.op === 'split') && !o.lease_id && o.block_id);
+    const scanCreated = new Set();
+    let nextNeedIdx = -1;
+    for (let i = 0; i < pendingOps.length; i++) {
+      const o = pendingOps[i];
+      if (o.op === 'insert' && o.client_block_id) scanCreated.add(o.client_block_id);
+      if (o.op === 'split' && o.into_id) scanCreated.add(o.into_id);
+      if ((o.op === 'update_text' || o.op === 'split') && !o.lease_id && o.block_id && !scanCreated.has(o.block_id)) {
+        nextNeedIdx = i;
+        break;
+      }
+    }
     if (nextNeedIdx === 0) return;
     const spliceCount = nextNeedIdx > 0 ? Math.min(nextNeedIdx, MAX_OPS_PER_BATCH) : MAX_OPS_PER_BATCH;
     flushing = true;
@@ -523,6 +452,12 @@ function initEditor() {
       flushPromise = null;
       if (pendingOps.length > 0 && navigator.onLine && conflictBatch.length === 0 && !skipBlockId) {
         flushTimer = setTimeout(flushOps, BATCH_IDLE_MS);
+      } else if (pendingOps.length === 0 && !skipBlockId) {
+        const activeEd = document.activeElement?.closest?.('.block-editable');
+        const activeBid = activeEd?.closest?.('[data-block-id]')?.dataset?.blockId;
+        if (activeBid && activeBid !== leasedBlockId && blockMap.has(activeBid)) {
+          acquireLease(activeBid);
+        }
       }
     }
     })();
@@ -641,98 +576,58 @@ function initEditor() {
   }
 
   function createLocalBlockDOM(id, type, props, depth = 0) {
-    const node = el('div', {
-      className: 'block',
-      id: `b-${id}`,
-      draggable: canEdit ? 'true' : null,
-      dataset: { blockId: id, blockType: type, blockVersion: '1', depth: String(depth), editorState: 'warm' },
-    });
-    if (canEdit) {
-      node.appendChild(el('button', {
-        className: 'block-handle',
-        type: 'button',
-        'aria-label': 'Block menu',
-        dataset: { blockMenuTrigger: id },
-        textContent: '⋮⋮',
-      }));
-    }
-    const content = el('div', { className: 'block-content' });
-    if (type === 'divider') {
-      content.appendChild(el('hr', { className: 'doc-divider', role: 'separator' }));
-    } else if (type === 'todo') {
-      const cb = el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-label': 'Toggle to-do', checked: Boolean(props.checked) });
-      const span = el('span', { className: 'todo-text block-editable', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'To-do item', dataset: { field: 'text' } });
-      renderSpansToElement(span, props.text || []);
-      content.appendChild(el('ul', { className: 'todo-list', role: 'list' }, el('li', { className: 'todo-item' }, cb, span)));
-    } else if (type === 'callout') {
-      const body = el('div', { className: 'callout-body block-editable', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Callout', dataset: { field: 'text' } });
-      renderSpansToElement(body, props.text || []);
-      content.appendChild(el('aside', { className: 'doc-callout tone-neutral', role: 'note' }, body));
-    } else if (type === 'code') {
-      const codeEl = el('code', { className: 'block-editable', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Code block', dataset: { field: 'code' }, textContent: props.code || '' });
-      content.appendChild(el('div', { className: 'code-block' },
-        el('div', { className: 'code-header' }, el('span', { className: 'code-lang', textContent: props.language || 'text' }), el('button', { className: 'btn btn-xs', type: 'button', textContent: 'Copy', dataset: { action: 'copy-code' } })),
-        el('pre', { className: 'code-pre' }, codeEl)));
-    } else if (type === 'heading') {
-      const tag = props.level === 3 ? 'h3' : 'h2';
-      const cls = props.level === 3 ? 'doc-h3 block-editable' : 'doc-h2 block-editable';
-      const h = el(tag, { className: cls, contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-multiline': 'true', 'aria-label': `Heading ${props.level || 2}`, dataset: { field: 'text' } });
-      renderSpansToElement(h, props.text || []);
-      content.appendChild(h);
-    } else {
-      const p = el('p', { className: 'doc-paragraph block-editable', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Paragraph', dataset: { field: 'text' } });
-      renderSpansToElement(p, props.text || []);
-      content.appendChild(p);
-    }
-    node.appendChild(el('div', { className: 'block-body' }, content));
-    return node;
+    return createBlockDOM(id, type, props, depth, canEdit);
   }
 
-  async function insertNewBlock(kind, afterId = null) {
-    if (!canEdit) return;
-    if (kind === 'database') {
-      try {
-        const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, title: 'Task Tracker', kind: 'collection' });
-        const pid = res?.page?.id || res?.id;
-        if (pid && bootstrap.workspace_slug) {
-          window.location.assign(`/w/${encodeURIComponent(bootstrap.workspace_slug)}/p/${encodeURIComponent(pid)}`);
-        }
-      } catch (err) {
-        showToast(err instanceof ApiError ? err.message : 'Unable to create database');
-      }
-      return;
+  function resolveAfterId(explicitAfterId) {
+    if (explicitAfterId) {
+      const b = blockElById(explicitAfterId);
+      const rootBlock = b?.closest?.('[data-depth="0"]') || b;
+      return rootBlock?.dataset?.blockId || explicitAfterId;
     }
-    let type = kind;
-    let props = { text: [] };
-    if (kind === 'heading-2') { type = 'heading'; props = { level: 2, text: [] }; }
-    else if (kind === 'heading-3') { type = 'heading'; props = { level: 3, text: [] }; }
-    else if (kind === 'todo') { props = { checked: false, text: [] }; }
-    else if (kind === 'callout') { props = { icon: 'info', tone: 'neutral', text: [] }; }
-    else if (kind === 'code') { props = { language: 'go', code: '' }; }
-    else if (kind === 'divider') { props = {}; }
-    else if (kind === 'table') { props = { header: true, rows: [[[{ t: 'text', v: 'Column 1' }], [{ t: 'text', v: 'Column 2' }]], [[{ t: 'text', v: '' }], [{ t: 'text', v: '' }]]] }; }
+    const last = blocksContainer.lastElementChild;
+    return last?.dataset?.blockId || null;
+  }
 
+  function insertNewBlock(kind, afterId = null, customProps = null) {
+    if (!canEdit) return null;
+    let type = kind;
+    let props = customProps || { text: [] };
+    if (!customProps) {
+      if (kind === 'heading-2') { type = 'heading'; props = { level: 2, text: [] }; }
+      else if (kind === 'heading-3') { type = 'heading'; props = { level: 3, text: [] }; }
+      else if (kind === 'todo') { props = { checked: false, text: [] }; }
+      else if (kind === 'callout') { props = { icon: 'info', tone: 'neutral', text: [] }; }
+      else if (kind === 'code') { props = { language: 'go', code: '' }; }
+      else if (kind === 'divider') { props = {}; }
+      else if (kind === 'table') { props = { header: true, rows: [[[{ t: 'text', v: 'Column 1' }], [{ t: 'text', v: 'Column 2' }]], [[{ t: 'text', v: '' }], [{ t: 'text', v: '' }]]] }; }
+    }
+
+    const isPrepend = afterId === '__start__';
+    const exactAfterId = isPrepend || afterId === false ? null : resolveAfterId(afterId);
     const newId = uuidv7();
-    const emptyHint = $('#page-empty-hint', blocksContainer);
-    if (emptyHint) emptyHint.remove();
+    $('#page-empty-hint', blocksContainer)?.remove();
 
     const dom = createLocalBlockDOM(newId, type, props, 0);
-    const afterEl = afterId ? blockElById(afterId) : null;
-    if (afterEl && afterEl.parentElement) {
+    const afterEl = exactAfterId ? blockElById(exactAfterId) : null;
+    if (isPrepend && blocksContainer.firstElementChild) {
+      blocksContainer.insertBefore(dom, blocksContainer.firstElementChild);
+    } else if (afterEl && afterEl.parentElement) {
       afterEl.parentElement.insertBefore(dom, afterEl.nextSibling);
     } else {
       blocksContainer.appendChild(dom);
     }
     blockMap.set(newId, { id: newId, type, depth: 0, version: 1, props });
-    pushUndo({ kind: 'insert', blockId: newId, afterId });
-    queueOp({ op: 'insert', client_block_id: newId, after_id: afterId, type, props });
+    pushUndo({ kind: 'insert', blockId: newId, afterId: exactAfterId, type, props });
+    queueOp({ op: 'insert', client_block_id: newId, after_id: exactAfterId, type, props, ...(exactAfterId ? {} : { prepend: isPrepend }) });
 
-    const ed = editableEl(dom);
+    const ed = editableEl(dom) || $('.table-cell-editable', dom);
     if (ed) {
       focusElement(ed);
-      setCaretOffset(ed, 0);
+      if (ed.classList.contains('block-editable')) setCaretOffset(ed, 0);
     }
     showToast(`Inserted ${type} block`);
+    return dom;
   }
 
   function convertBlock(blockEl, targetType, extraProps = {}) {
@@ -761,46 +656,28 @@ function initEditor() {
     if (blockEl.dataset.blockType !== 'paragraph') return false;
     const ed = editableEl(blockEl);
     if (!ed) return false;
-    const txt = ed.textContent || '';
-    const rules = [
-      ['### ', 'heading', { level: 3 }],
-      ['## ', 'heading', { level: 2 }],
-      ['# ', 'heading', { level: 2 }],
-      ['[] ', 'todo', { checked: false }],
-      ['- ', 'todo', { checked: false }],
-      ['> ', 'callout', { icon: 'info', tone: 'neutral' }],
-      ['---', 'divider', {}],
-      ['```', 'code', { language: 'text' }],
-    ];
-    for (const [prefix, target, extra] of rules) {
-      if (txt === prefix || (prefix.endsWith(' ') && txt.startsWith(prefix))) {
-        const rest = txt.slice(prefix.length);
-        const mod = blockMap.get(blockEl.dataset.blockId);
-        if (mod) mod.props = { text: rest ? [{ t: 'text', v: rest }] : [] };
-        ed.textContent = rest;
-        convertBlock(blockEl, target, extra);
-        return true;
-      }
-    }
-    return false;
+    const hit = matchMarkdownPrefix(ed.textContent || '');
+    if (!hit) return false;
+    const mod = blockMap.get(blockEl.dataset.blockId);
+    if (mod) mod.props = { text: hit.rest ? [{ t: 'text', v: hit.rest }] : [] };
+    ed.textContent = hit.rest;
+    convertBlock(blockEl, hit.target, hit.extra);
+    return true;
   }
 
-  function openSlashMenu(blockId = null) {
+  function filterSlashMenu(query) {
+    slashActiveIdx = filterSlashItems(slashPopover, query, slashTargetBlockId ? blockElById(slashTargetBlockId) : null);
+  }
+
+  function openSlashMenu(blockId = null, startOffset = 0) {
     if (!slashPopover) return;
     slashTargetBlockId = blockId;
+    slashStartOffset = startOffset;
     slashPopover.hidden = false;
     if (slashTrigger) slashTrigger.setAttribute('aria-expanded', 'true');
-    const items = $$('.slash-item', slashPopover);
-    slashActiveIdx = 0;
-    items.forEach((it, idx) => {
-      it.hidden = false;
-      it.setAttribute('aria-selected', idx === 0 ? 'true' : 'false');
-    });
-    if (items[0] && slashTargetBlockId) {
-      const bEl = blockElById(slashTargetBlockId);
-      const ed = bEl ? editableEl(bEl) : null;
-      if (ed) ed.setAttribute('aria-activedescendant', items[0].id);
-    }
+    filterSlashMenu('');
+    const anchor = blockId ? blockElById(blockId) : slashTrigger;
+    if (anchor) positionPopover(slashPopover, anchor, !blockId);
   }
 
   function closeSlashMenu() {
@@ -813,121 +690,120 @@ function initEditor() {
       if (ed) ed.removeAttribute('aria-activedescendant');
     }
     slashTargetBlockId = null;
+    slashStartOffset = 0;
   }
 
-  function selectSlashOption(kind) {
+  function stripSlashQuery(tEl, syncEmpty = false) {
+    const ed = tEl ? editableEl(tEl) : null;
+    if (!ed) return false;
+    const { anchor } = getCaretOffset(ed);
+    const spans = readSpansFromDOM(ed);
+    const [left] = splitSpansAt(spans, slashStartOffset);
+    const [, right] = splitSpansAt(spans, anchor);
+    const cleaned = [...left, ...right];
+    renderSpansToElement(ed, cleaned);
+    setCaretOffset(ed, slashStartOffset);
+    const mod = blockMap.get(tEl.dataset.blockId);
+    if (mod) {
+      mod.props = { ...mod.props, text: cleaned };
+      if (spansLength(cleaned) > 0 || syncEmpty) queueOp({ op: 'update_text', block_id: tEl.dataset.blockId, text: cleaned });
+    }
+    return spansLength(cleaned) === 0;
+  }
+
+  function removeEmptyTriggerBlock(tEl) {
+    const prevId = tEl.previousElementSibling?.dataset?.blockId || '__start__';
+    const tid = tEl.dataset.blockId;
+    tEl.remove();
+    blockMap.delete(tid);
+    if (leasedBlockId === tid) { leasedBlockId = null; leasedLeaseId = ''; }
+    queueOp({ op: 'delete', block_id: tid });
+    return prevId;
+  }
+
+  async function selectSlashOption(kind) {
     const targetId = slashTargetBlockId;
+    const tEl = targetId ? blockElById(targetId) : null;
+    const isMedia = kind === 'image' || kind === 'file';
+    const wasEmpty = tEl ? stripSlashQuery(tEl, isMedia) : false;
     closeSlashMenu();
-    if (kind !== 'database' && targetId) {
-      const tEl = blockElById(targetId);
-      if (tEl && editableEl(tEl)) editableEl(tEl).textContent = '';
-      const mod = blockMap.get(targetId);
-      if (mod) mod.props = { text: [] };
+    const afterId = targetId ? resolveAfterId(targetId) : resolveAfterId(null);
+
+    if (isMedia) {
+      const canReplace = wasEmpty && tEl && tEl.dataset.blockType === 'paragraph' && Number(tEl.dataset.depth || 0) === 0;
+      pendingMedia = { type: kind, afterId, replaceId: canReplace ? targetId : null };
+      const inp = $(kind === 'image' ? '#editor-image-input' : '#editor-file-input', root);
+      if (inp) { inp.value = ''; inp.click(); }
+      return;
+    }
+
+    if (kind === 'database') {
+      try {
+        const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, title: 'Task Tracker', kind: 'collection' });
+        const collId = res?.collection?.id || res?.collection_id;
+        const viewId = res?.collection?.default_view_id || '';
+        if (!collId) throw new Error('missing collection');
+        const insertAt = (wasEmpty && tEl && tEl.dataset.blockType === 'paragraph' && Number(tEl.dataset.depth || 0) === 0)
+          ? removeEmptyTriggerBlock(tEl)
+          : afterId;
+        const dom = insertNewBlock('database', insertAt, { collection_id: collId, view_id: viewId });
+        if (dom) await mountInlineDatabase($('.block-content', dom), collId, viewId, pageId);
+      } catch (err) {
+        showToast(err instanceof ApiError ? err.message : 'Unable to create database');
+      }
+      return;
+    }
+
+    const convertible = ['paragraph', 'heading-2', 'heading-3', 'todo', 'callout', 'code', 'divider'];
+    if (tEl && wasEmpty && tEl.dataset.blockType === 'paragraph' && convertible.includes(kind)) {
       const targetType = kind.startsWith('heading') ? 'heading' : kind;
       const extra = kind === 'heading-3' ? { level: 3 } : kind === 'heading-2' ? { level: 2 } : kind === 'todo' ? { checked: false } : kind === 'callout' ? { icon: 'info', tone: 'neutral' } : {};
       convertBlock(tEl, targetType, extra);
+    } else if (kind === 'table' && tEl && wasEmpty && tEl.dataset.blockType === 'paragraph' && Number(tEl.dataset.depth || 0) === 0) {
+      insertNewBlock('table', removeEmptyTriggerBlock(tEl));
     } else {
-      insertNewBlock(kind);
+      insertNewBlock(kind, afterId);
     }
   }
 
-  function updateToolbar() {
-    if (!toolbar || !canEdit) return;
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-      toolbar.hidden = true;
-      return;
-    }
-    const range = sel.getRangeAt(0);
-    const ed = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
-      ? range.commonAncestorContainer.closest('.block-editable')
-      : range.commonAncestorContainer.parentElement?.closest('.block-editable');
-    if (!ed || !root.contains(ed) || ed.dataset.field === 'code') {
-      toolbar.hidden = true;
-      return;
-    }
-    const rect = range.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) {
-      toolbar.hidden = true;
-      return;
-    }
-    toolbar.hidden = false;
-    toolbar.style.top = `${Math.max(8, rect.top - 34)}px`;
-    toolbar.style.left = `${Math.max(8, Math.min(window.innerWidth - 220, rect.left))}px`;
-  }
+  const updateToolbar = () => updateFloatingToolbar(toolbar, root, canEdit);
 
   function applyToolbarFormat(fmt) {
-    const sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return;
-    const range = sel.getRangeAt(0);
-    const ed = range.startContainer.parentElement?.closest('.block-editable');
-    const blockEl = ed?.closest('[data-block-id]');
-    if (!ed || !blockEl) return;
-
-    const { anchor, focus } = getCaretOffset(ed);
-    const start = Math.min(anchor, focus);
-    const end = Math.max(anchor, focus);
-    if (end <= start) return;
-
-    const spans = readSpansFromDOM(ed);
-    let nextSpans = spans;
-    if (fmt === 'link') {
-      const href = window.prompt('Link URL (https://, mailto:, or /w/...):', 'https://');
-      if (!href || !ALLOWED_SCHEMES.test(href.trim())) {
-        if (href !== null) showToast('Link must start with https://, mailto:, or /w/');
-        return;
-      }
-      const [before, rest] = splitSpansAt(spans, start);
-      const [mid, after] = splitSpansAt(rest, end - start);
-      if (mid.some((s) => s.t === 'mention')) {
-        showToast('Cannot apply link over a mention');
-        return;
-      }
-      const label = mid.map((s) => s.v || '').join('');
-      nextSpans = [...before, { t: 'link', href: href.trim(), v: label }, ...after];
-    } else if (fmt === 'code') {
-      const [before, rest] = splitSpansAt(spans, start);
-      const [mid, after] = splitSpansAt(rest, end - start);
-      const txt = mid.map((s) => s.v || '').join('');
-      nextSpans = [...before, { t: 'code', v: txt }, ...after];
-    } else {
-      nextSpans = applyMarkToRange(spans, start, end, fmt);
-    }
-
-    renderSpansToElement(ed, nextSpans);
-    setCaretOffset(ed, start, end);
-    syncBlockTextModel(blockEl, true);
+    applyFormatToCurrentSelection(fmt, (blockEl) => syncBlockTextModel(blockEl, true));
   }
 
-  async function openMentionMenu(blockEl) {
-    if (!mentionPopover) return;
+  function openMentionMenu(blockEl) {
     mentionTargetBlockId = blockEl.dataset.blockId;
-    clearChildren(mentionPopover);
-    mentionPopover.hidden = false;
-    const rect = blockEl.getBoundingClientRect();
-    mentionPopover.style.top = `${rect.bottom - root.getBoundingClientRect().top + 4}px`;
-    mentionPopover.style.left = '36px';
-    try {
-      const res = await get(`/api/v1/search?type=person&limit=5&workspace_id=${encodeURIComponent(bootstrap.workspace_id || '')}`);
-      const items = res?.results || [];
-      if (items.length === 0) {
-        mentionPopover.appendChild(el('div', { className: 'nav-empty', textContent: 'No matching members' }));
-        return;
-      }
-      for (const item of items) {
-        const uid = item.user_id || item.id || '';
-        const name = item.name || item.title || 'Member';
-        mentionPopover.appendChild(el('button', {
-          className: 'slash-item',
-          role: 'option',
-          type: 'button',
-          textContent: `@${name}`,
-          dataset: { mentionId: uid, mentionName: `@${name}` },
-        }));
-      }
-    } catch {
-      mentionPopover.hidden = true;
-    }
+    openMentionPopover(mentionPopover, blockEl, bootstrap.workspace_id);
+  }
+
+  function allBlocksInOrder() {
+    return $$('.block[data-block-id]', blocksContainer);
+  }
+
+  function stepAdjacentBlock(blockEl, dir) {
+    return stepBlockFocus(blocksContainer, blockEl, dir);
+  }
+
+  function syncTableBlock(blockEl) {
+    const id = blockEl?.dataset?.blockId;
+    const mod = blockMap.get(id);
+    if (!id || !mod) return;
+    const nextProps = readTablePropsFromDOM(blockEl, mod.props);
+    if (JSON.stringify(mod.props?.rows) === JSON.stringify(nextProps.rows)) return;
+    mod.props = nextProps;
+    queueOp({ op: 'update_props', block_id: id, patch: nextProps });
+  }
+
+  function syncImageMeta(blockEl) {
+    const id = blockEl?.dataset?.blockId;
+    const mod = blockMap.get(id);
+    if (!id || !mod) return;
+    const caption = $('[data-image-caption]', blockEl)?.textContent || '';
+    const alt = $('[data-image-alt]', blockEl)?.value || '';
+    if ((mod.props?.caption || '') === caption && (mod.props?.alt || '') === alt) return;
+    mod.props = { ...mod.props, caption, alt };
+    queueOp({ op: 'update_props', block_id: id, patch: { caption, alt } });
   }
 
   // --- Single Delegated Listeners on [data-island="editor"] ---
@@ -936,18 +812,24 @@ function initEditor() {
     const blockEl = e.target.closest?.('[data-block-id]');
     if (!blockEl || !e.target.closest('.block-editable')) return;
     blockEl.dataset.editorState = 'warm';
-    acquireLease(blockEl.dataset.blockId);
+    const bid = blockEl.dataset.blockId;
+    if (pendingOps.some((o) => o.client_block_id === bid || o.into_id === bid || o.block_id === leasedBlockId)) return;
+    acquireLease(bid);
   });
 
   root.addEventListener('focusout', (e) => {
     const blockEl = e.target.closest?.('[data-block-id]');
     if (!blockEl) return;
     if (e.relatedTarget && (blockEl.contains(e.relatedTarget) || slashPopover?.contains(e.relatedTarget))) return;
-    syncBlockTextModel(blockEl, true);
-    flushOps();
-    if (leasedBlockId === blockEl.dataset.blockId) {
-      releaseLease();
+    if (e.target.closest?.('.table-cell-editable')) {
+      syncTableBlock(blockEl);
+      return;
     }
+    if (e.target.closest?.('[data-image-caption], [data-image-alt]')) {
+      syncImageMeta(blockEl);
+      return;
+    }
+    syncBlockTextModel(blockEl, true);
   });
 
   root.addEventListener('compositionstart', (e) => {
@@ -988,19 +870,36 @@ function initEditor() {
   });
 
   root.addEventListener('input', (e) => {
+    const blockEl = e.target.closest?.('[data-block-id]');
+    if (!blockEl) return;
+    if (e.target.closest?.('.table-cell-editable')) {
+      syncTableBlock(blockEl);
+      return;
+    }
+    if (e.target.closest?.('[data-image-caption], [data-image-alt]')) {
+      syncImageMeta(blockEl);
+      return;
+    }
     const ed = e.target.closest?.('.block-editable');
-    const blockEl = ed?.closest('[data-block-id]');
-    if (!ed || !blockEl || ed.dataset.composing === 'true') return;
+    if (!ed || ed.dataset.composing === 'true') return;
     resetLeaseIdle();
 
     const txt = ed.textContent || '';
-    if (txt === '/' && blockEl.dataset.blockType === 'paragraph') {
-      openSlashMenu(blockEl.dataset.blockId);
-    } else if (txt.endsWith('@')) {
-      openMentionMenu(blockEl);
+    const { anchor } = getCaretOffset(ed);
+    const beforeCaret = txt.slice(0, anchor);
+    const slashMatch = blockEl.dataset.blockType !== 'code' ? /(?:^|\s)\/([^\s]*)$/.exec(beforeCaret) : null;
+    if (slashMatch) {
+      const startOff = slashMatch.index + (slashMatch[0].startsWith('/') ? 0 : 1);
+      if (!slashPopover || slashPopover.hidden || slashTargetBlockId !== blockEl.dataset.blockId) {
+        openSlashMenu(blockEl.dataset.blockId, startOff);
+      } else {
+        slashStartOffset = startOff;
+      }
+      filterSlashMenu(slashMatch[1]);
     } else {
       closeSlashMenu();
-      if (mentionPopover) mentionPopover.hidden = true;
+      if (txt.endsWith('@')) openMentionMenu(blockEl);
+      else if (mentionPopover) mentionPopover.hidden = true;
     }
 
     if (!tryMarkdownRule(blockEl)) {
@@ -1053,8 +952,16 @@ function initEditor() {
       const items = $$('.slash-item', slashPopover).filter((i) => !i.hidden);
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        slashActiveIdx = (slashActiveIdx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-        items.forEach((it, idx) => it.setAttribute('aria-selected', idx === slashActiveIdx ? 'true' : 'false'));
+        if (items.length > 0) {
+          slashActiveIdx = (slashActiveIdx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+          items.forEach((it, idx) => {
+            const act = idx === slashActiveIdx;
+            it.classList.toggle('active', act);
+            it.setAttribute('aria-selected', act ? 'true' : 'false');
+          });
+          items[slashActiveIdx].scrollIntoView({ block: 'nearest' });
+          if (ed) ed.setAttribute('aria-activedescendant', items[slashActiveIdx].id);
+        }
         return;
       }
       if (e.key === 'Enter' && items[slashActiveIdx]) {
@@ -1069,6 +976,17 @@ function initEditor() {
       }
     }
 
+    if (blockEl && e.target.closest?.('.table-cell-editable')) {
+      if (handleTableCellKeydown(e, blockEl, blocksContainer)) return;
+    }
+
+    if (blockEl && e.target.closest?.('[data-image-caption], [data-image-alt]')) {
+      if (!e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+        if (stepAdjacentBlock(blockEl, e.key === 'ArrowUp' ? -1 : 1)) e.preventDefault();
+        return;
+      }
+    }
+
     if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       runUndo(e.shiftKey);
@@ -1077,7 +995,15 @@ function initEditor() {
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'b') { e.preventDefault(); applyToolbarFormat('b'); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); applyToolbarFormat('i'); return; }
     if (mod && !e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); applyToolbarFormat('code'); return; }
-    if (mod && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); applyToolbarFormat('link'); return; }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'k') {
+      const sel = window.getSelection();
+      if (ed && sel && !sel.isCollapsed) {
+        e.preventDefault();
+        e.stopPropagation();
+        applyToolbarFormat('link');
+      }
+      return;
+    }
     if (e.altKey && e.key === 'F10' && toolbar && !toolbar.hidden) {
       e.preventDefault();
       const firstBtn = $('button', toolbar);
@@ -1088,14 +1014,47 @@ function initEditor() {
     if (!blockEl || !ed) return;
     const id = blockEl.dataset.blockId;
 
+    if (mod && e.altKey && (e.key === '0' || e.key === '2' || e.key === '3')) {
+      e.preventDefault();
+      if (e.key === '0') convertBlock(blockEl, 'paragraph');
+      else convertBlock(blockEl, 'heading', { level: Number(e.key) });
+      return;
+    }
+    if (mod && !e.shiftKey && e.key.toLowerCase() === 'd') {
+      e.preventDefault();
+      const modObj = blockMap.get(id);
+      if (modObj) insertNewBlock(modObj.type, id, structuredClone ? structuredClone(modObj.props) : JSON.parse(JSON.stringify(modObj.props || {})));
+      return;
+    }
+    if (mod && e.shiftKey && e.key === 'Backspace') {
+      e.preventDefault();
+      const prevEl = blockEl.previousElementSibling;
+      const nextEl = blockEl.nextElementSibling;
+      blockEl.remove();
+      blockMap.delete(id);
+      queueOp({ op: 'delete', block_id: id });
+      const target = prevEl || nextEl;
+      const ted = target ? editableEl(target) : null;
+      if (ted) focusElement(ted);
+      else if (target) stepAdjacentBlock(target, prevEl ? -1 : 1);
+      return;
+    }
+
     if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault();
       moveBlockSibling(blockEl, e.key === 'ArrowUp' ? -1 : 1);
       return;
     }
 
+    if (!e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      const dir = e.key === 'ArrowUp' ? -1 : 1;
+      if (isCaretAtEdge(ed, dir < 0 ? 'start' : 'end')) {
+        if (stepAdjacentBlock(blockEl, dir)) e.preventDefault();
+        return;
+      }
+    }
+
     if (e.key === 'Tab') {
-      if (ed.classList.contains('table-cell-editable')) return;
       e.preventDefault();
       const depth = Number(blockEl.dataset.depth || 0);
       if (!e.shiftKey) {
@@ -1128,13 +1087,28 @@ function initEditor() {
 
     if (e.key === 'Enter' && !e.shiftKey && blockEl.dataset.blockType !== 'code') {
       e.preventDefault();
+      const spans = readSpansFromDOM(ed);
+      if (blockEl.dataset.blockType === 'todo' && spansLength(spans) === 0) {
+        const depth = Number(blockEl.dataset.depth || 0);
+        if (depth > 0) {
+          const parentBlock = blockEl.parentElement?.closest('[data-block-id]');
+          if (parentBlock && parentBlock.parentElement) {
+            parentBlock.parentElement.insertBefore(blockEl, parentBlock.nextSibling);
+            blockEl.dataset.depth = String(depth - 1);
+            queueOp({ op: 'outdent', block_id: id });
+            focusElement(ed);
+          }
+        } else {
+          convertBlock(blockEl, 'paragraph');
+        }
+        return;
+      }
       const { anchor } = getCaretOffset(ed);
       const snapped = snapGraphemeOffset(ed.textContent || '', anchor, -1);
-      const spans = readSpansFromDOM(ed);
       const [left, right] = splitSpansAt(spans, snapped);
       renderSpansToElement(ed, left);
-      const mod = blockMap.get(id);
-      if (mod) mod.props = { ...mod.props, text: left };
+      const modObj = blockMap.get(id);
+      if (modObj) modObj.props = { ...modObj.props, text: left };
       const newId = uuidv7();
       const dom = createLocalBlockDOM(newId, 'paragraph', { text: right }, Number(blockEl.dataset.depth || 0));
       blockEl.parentElement.insertBefore(dom, blockEl.nextSibling);
@@ -1157,25 +1131,78 @@ function initEditor() {
           return;
         }
         const prev = blockEl.previousElementSibling;
-        if (prev && prev.dataset.blockId && editableEl(prev)) {
+        if (prev && prev.dataset.blockId) {
           e.preventDefault();
           const prevEd = editableEl(prev);
-          const prevSpans = readSpansFromDOM(prevEd);
-          const curSpans = readSpansFromDOM(ed);
-          const joinPos = spansLength(prevSpans);
-          const combined = [...prevSpans, ...curSpans];
-          renderSpansToElement(prevEd, combined);
-          blockEl.remove();
-          blockMap.delete(id);
-          queueOp({ op: 'merge', block_id: id, into_id: prev.dataset.blockId });
-          focusElement(prevEd);
-          setCaretOffset(prevEd, joinPos);
+          if (prevEd) {
+            const prevSpans = readSpansFromDOM(prevEd);
+            const curSpans = readSpansFromDOM(ed);
+            const joinPos = spansLength(prevSpans);
+            const combined = [...prevSpans, ...curSpans];
+            renderSpansToElement(prevEd, combined);
+            const prevMod = blockMap.get(prev.dataset.blockId);
+            if (prevMod) prevMod.props = { ...prevMod.props, text: combined };
+            blockEl.remove();
+            blockMap.delete(id);
+            queueOp({ op: 'merge', block_id: id, into_id: prev.dataset.blockId });
+            focusElement(prevEd);
+            setCaretOffset(prevEd, joinPos);
+          } else if (spansLength(readSpansFromDOM(ed)) === 0) {
+            blockEl.remove();
+            blockMap.delete(id);
+            queueOp({ op: 'delete', block_id: id });
+            stepAdjacentBlock(prev, -1);
+          }
+        }
+      }
+    }
+
+    if (e.key === 'Delete') {
+      const { anchor, collapsed } = getCaretOffset(ed);
+      const curSpans = readSpansFromDOM(ed);
+      if (collapsed && anchor >= spansLength(curSpans)) {
+        const next = blockEl.nextElementSibling;
+        const nextEd = next?.dataset?.blockId ? editableEl(next) : null;
+        if (next && nextEd) {
+          e.preventDefault();
+          const nextSpans = readSpansFromDOM(nextEd);
+          const combined = [...curSpans, ...nextSpans];
+          renderSpansToElement(ed, combined);
+          const curMod = blockMap.get(id);
+          if (curMod) curMod.props = { ...curMod.props, text: combined };
+          next.remove();
+          blockMap.delete(next.dataset.blockId);
+          queueOp({ op: 'merge', block_id: next.dataset.blockId, into_id: id });
+          setCaretOffset(ed, anchor);
         }
       }
     }
   });
 
-  root.addEventListener('change', (e) => {
+  root.addEventListener('change', async (e) => {
+    const fileInp = e.target.closest?.('#editor-image-input, #editor-file-input');
+    if (fileInp && fileInp.files?.length && pendingMedia) {
+      const ctx = pendingMedia;
+      pendingMedia = null;
+      try {
+        const res = await uploadEditorFile(fileInp.files[0], pageId);
+        const f = res?.file;
+        if (!f) throw new Error('missing file metadata');
+        const props = ctx.type === 'image'
+          ? { file_id: f.id, alt: '', caption: '', width: f.width || 0, height: f.height || 0 }
+          : { file_id: f.id, name: f.name || fileInp.files[0].name, mime: f.mime || 'application/octet-stream', size_bytes: f.size_bytes || fileInp.files[0].size };
+        let insertAt = ctx.afterId;
+        const replEl = ctx.replaceId ? blockElById(ctx.replaceId) : null;
+        if (replEl && spansLength(readSpansFromDOM(editableEl(replEl) || replEl)) === 0) {
+          insertAt = removeEmptyTriggerBlock(replEl);
+        }
+        insertNewBlock(ctx.type, insertAt, props);
+      } catch (err) {
+        showToast(err.message || 'Upload failed');
+      }
+      return;
+    }
+
     const cb = e.target.closest?.('.todo-checkbox');
     const blockEl = cb?.closest('[data-block-id]');
     if (!cb || !blockEl || !canEdit) return;
@@ -1187,6 +1214,20 @@ function initEditor() {
   });
 
   root.addEventListener('click', async (e) => {
+    const tableBtn = e.target.closest?.('[data-table-add-row], [data-table-add-col], [data-table-del-row]');
+    if (tableBtn && canEdit) {
+      const blockEl = tableBtn.closest('[data-block-id]');
+      const mod = blockEl ? blockMap.get(blockEl.dataset.blockId) : null;
+      if (blockEl && mod) {
+        const kind = tableBtn.hasAttribute('data-table-add-row')
+          ? 'row'
+          : (tableBtn.hasAttribute('data-table-add-col') ? 'col' : 'del-row');
+        mod.props = mutateTableStructure(blockEl, mod, kind, canEdit);
+        queueOp({ op: 'update_props', block_id: blockEl.dataset.blockId, patch: mod.props });
+      }
+      return;
+    }
+
     const copyBtn = e.target.closest?.('[data-action="copy-code"]');
     if (copyBtn) {
       const code = copyBtn.closest('.code-block')?.querySelector('pre code')?.textContent || '';
@@ -1343,6 +1384,15 @@ function initEditor() {
         mod.props = { ...mod.props, ...target };
         queueOp({ op: 'update_props', block_id: item.blockId, patch: target });
       }
+    } else if (item.kind === 'insert') {
+      if (!isRedo) {
+        const bEl = blockElById(item.blockId);
+        if (bEl) bEl.remove();
+        blockMap.delete(item.blockId);
+        queueOp({ op: 'delete', block_id: item.blockId });
+      } else {
+        insertNewBlock(item.type || 'paragraph', item.afterId, item.props || { text: [] });
+      }
     }
   }
 
@@ -1358,12 +1408,58 @@ function initEditor() {
     }
   });
 
+  document.addEventListener('metis:focus-first-block', () => {
+    const first = allBlocksInOrder()[0];
+    if (!first) {
+      insertNewBlock('paragraph', false);
+      return;
+    }
+    const ed = editableEl(first) || $('.table-cell-editable', first);
+    if (ed) {
+      focusElement(ed);
+      if (ed.classList.contains('block-editable')) setCaretOffset(ed, 0);
+    }
+  });
+
+  document.addEventListener('metis:title-saving', (e) => {
+    if (e.detail?.pageId === pageId && e.detail?.promise) {
+      titleSavePromise = e.detail.promise.finally(() => {
+        if (titleSavePromise === e.detail.promise) titleSavePromise = null;
+      });
+    }
+  });
+
+  document.addEventListener('metis:page-version', (e) => {
+    if (e.detail?.pageId === pageId && typeof e.detail?.version === 'number') {
+      pageVersion = Math.max(pageVersion, e.detail.version);
+    }
+  });
+
+  document.addEventListener('metis:db-view-change', (e) => {
+    const { blockId, viewId } = e.detail || {};
+    if (!blockId || !viewId) return;
+    const mod = blockMap.get(blockId);
+    if (mod) mod.props = { ...mod.props, view_id: viewId };
+    queueOp({ op: 'update_props', block_id: blockId, patch: { view_id: viewId } });
+  });
+
   window.addEventListener('pagehide', () => {
-    if (!leasedBlockId) return;
     const csrf = getCSRFToken();
+    const hdr = csrf ? { 'X-CSRF-Token': csrf } : {};
+    if (pendingOps.length > 0 && navigator.onLine) {
+      const batch = pendingOps.splice(0, MAX_OPS_PER_BATCH);
+      fetch(`/api/v1/pages/${encodeURIComponent(pageId)}/ops`, {
+        method: 'POST',
+        headers: { ...hdr, 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() },
+        body: JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: batch }),
+        credentials: 'same-origin',
+        keepalive: true,
+      }).catch(() => {});
+    }
+    if (!leasedBlockId) return;
     fetch(`/api/v1/pages/${encodeURIComponent(pageId)}/leases/${encodeURIComponent(leasedBlockId)}?field=text&conn_id=${encodeURIComponent(connId)}`, {
       method: 'DELETE',
-      headers: csrf ? { 'X-CSRF-Token': csrf } : {},
+      headers: hdr,
       credentials: 'same-origin',
       keepalive: true,
     }).catch(() => {});

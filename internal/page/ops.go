@@ -71,6 +71,7 @@ type Op struct {
 	BlockVersion  int64           `json:"block_version,omitempty"`
 	ParentID      *string         `json:"parent_id,omitempty"`
 	AfterID       *string         `json:"after_id,omitempty"`
+	Prepend       *bool           `json:"prepend,omitempty"`
 	Type          string          `json:"type,omitempty"`
 	Props         json.RawMessage `json:"props,omitempty"`
 	Field         string          `json:"field,omitempty"`
@@ -265,11 +266,15 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 		var batchMentions []pendingMention
 		var batchDeleted []string
 		touchedContent := false
+		batchState := &batchExecState{
+			createdInBatch:      make(map[string]bool),
+			firstVersionInBatch: make(map[string]int64),
+		}
 
 		for i := range req.Ops {
 			op := req.Ops[i]
 			kind := op.canonicalKind()
-			a, mentions, delIDs, rej, opErr := s.applyOneOpTx(ctx, tx, req, op, kind, pageTitle, newPageVersion, batchID, now)
+			a, mentions, delIDs, rej, opErr := s.applyOneOpTx(ctx, tx, req, op, kind, pageTitle, newPageVersion, batchID, now, batchState)
 			if opErr != nil {
 				if atomic {
 					if rej != nil {
@@ -633,6 +638,39 @@ func canonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
 	return b, nil
 }
 
+type batchExecState struct {
+	createdInBatch      map[string]bool
+	firstVersionInBatch map[string]int64
+}
+
+func (bs *batchExecState) recordStartVersion(blockID string, version int64) {
+	if bs == nil {
+		return
+	}
+	if _, ok := bs.firstVersionInBatch[blockID]; !ok {
+		bs.firstVersionInBatch[blockID] = version
+	}
+}
+
+func (bs *batchExecState) versionMatches(blockID string, curVersion, opVersion int64, allowZero bool) bool {
+	if allowZero && opVersion == 0 {
+		return true
+	}
+	if curVersion == opVersion {
+		return true
+	}
+	if bs == nil {
+		return false
+	}
+	if bs.createdInBatch[blockID] && (opVersion == 0 || opVersion == 1) {
+		return true
+	}
+	if startVer, ok := bs.firstVersionInBatch[blockID]; ok && opVersion == startVer {
+		return true
+	}
+	return false
+}
+
 func (s *Service) applyOneOpTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -643,26 +681,27 @@ func (s *Service) applyOneOpTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	switch kind {
 	case "insert":
-		return s.applyInsertTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+		return s.applyInsertTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now, bs)
 	case "update_text":
-		return s.applyUpdateTextTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+		return s.applyUpdateTextTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now, bs)
 	case "update_props":
-		return s.applyUpdatePropsTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+		return s.applyUpdatePropsTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now, bs)
 	case "split":
-		return s.applySplitTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+		return s.applySplitTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now, bs)
 	case "merge":
-		return s.applyMergeTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+		return s.applyMergeTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now, bs)
 	case "indent":
-		return s.applyIndentTx(ctx, tx, req, op, newPageVersion, batchID, now)
+		return s.applyIndentTx(ctx, tx, req, op, newPageVersion, batchID, now, bs)
 	case "outdent":
-		return s.applyOutdentTx(ctx, tx, req, op, newPageVersion, batchID, now)
+		return s.applyOutdentTx(ctx, tx, req, op, newPageVersion, batchID, now, bs)
 	case "move":
-		return s.applyMoveTx(ctx, tx, req, op, newPageVersion, batchID, now)
+		return s.applyMoveTx(ctx, tx, req, op, newPageVersion, batchID, now, bs)
 	case "convert":
-		return s.applyConvertTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now)
+		return s.applyConvertTx(ctx, tx, req, op, pageTitle, newPageVersion, batchID, now, bs)
 	case "delete":
 		return s.applyDeleteTx(ctx, tx, req, op, newPageVersion, batchID, now)
 	case "restore":
@@ -721,6 +760,7 @@ func (s *Service) computeOrderKeyAndInsertTx(
 	tx *sql.Tx,
 	b store.Block,
 	afterID *string,
+	prepend *bool,
 	now time.Time,
 ) (store.Block, error) {
 	afterNorm := normalizeParentPtr(afterID)
@@ -729,7 +769,12 @@ func (s *Service) computeOrderKeyAndInsertTx(
 		if err != nil {
 			return store.Block{}, err
 		}
-		key, err := s.pickAndMaybeRebalanceKeyTx(ctx, tx, b.PageID, siblings, afterNorm, now)
+		effAfter := afterNorm
+		if effAfter == nil && prepend != nil && !*prepend && len(siblings) > 0 {
+			lastID := siblings[len(siblings)-1].ID
+			effAfter = &lastID
+		}
+		key, err := s.pickAndMaybeRebalanceKeyTx(ctx, tx, b.PageID, siblings, effAfter, now)
 		if err != nil {
 			return store.Block{}, err
 		}
@@ -750,6 +795,7 @@ func (s *Service) computeOrderKeyAndUpdateTx(
 	tx *sql.Tx,
 	b store.Block,
 	afterID *string,
+	prepend *bool,
 	now time.Time,
 ) (store.Block, error) {
 	afterNorm := normalizeParentPtr(afterID)
@@ -758,7 +804,12 @@ func (s *Service) computeOrderKeyAndUpdateTx(
 		if err != nil {
 			return store.Block{}, err
 		}
-		key, err := s.pickAndMaybeRebalanceKeyTx(ctx, tx, b.PageID, siblings, afterNorm, now)
+		effAfter := afterNorm
+		if effAfter == nil && prepend != nil && !*prepend && len(siblings) > 0 {
+			lastID := siblings[len(siblings)-1].ID
+			effAfter = &lastID
+		}
+		key, err := s.pickAndMaybeRebalanceKeyTx(ctx, tx, b.PageID, siblings, effAfter, now)
 		if err != nil {
 			return store.Block{}, err
 		}
@@ -883,6 +934,7 @@ func (s *Service) applyInsertTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	bid := op.targetBlockID()
 	existing, err := s.store.GetBlockTx(ctx, tx, req.PageID, bid)
@@ -945,12 +997,15 @@ func (s *Service) applyInsertTx(
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	inserted, err := s.computeOrderKeyAndInsertTx(ctx, tx, b, op.AfterID, now)
+	inserted, err := s.computeOrderKeyAndInsertTx(ctx, tx, b, op.AfterID, op.Prepend, now)
 	if err != nil {
 		if errors.Is(err, ErrInvalidMove) {
 			return AppliedOp{}, nil, nil, reject(op.OpID, bid, "invalid_move", err.Error(), nil), err
 		}
 		return AppliedOp{}, nil, nil, nil, err
+	}
+	if bs != nil {
+		bs.createdInBatch[inserted.ID] = true
 	}
 
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
@@ -992,17 +1047,20 @@ func (s *Service) applyUpdateTextTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	field := op.Field
 	if field == "" {
 		field = "text"
 	}
-	if err := s.leases.ValidateHeld(ctx, req.PageID, op.BlockID, field, req.ActorID, op.LeaseID); err != nil {
-		code := "lease_held"
-		if errors.Is(err, ErrLeaseRequired) {
-			code = "lease_required"
+	if bs == nil || !bs.createdInBatch[op.BlockID] {
+		if err := s.leases.ValidateHeld(ctx, req.PageID, op.BlockID, field, req.ActorID, op.LeaseID); err != nil {
+			code := "lease_held"
+			if errors.Is(err, ErrLeaseRequired) {
+				code = "lease_required"
+			}
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, code, err.Error(), err), err
 		}
-		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, code, err.Error(), err), err
 	}
 
 	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
@@ -1012,9 +1070,10 @@ func (s *Service) applyUpdateTextTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	if cur.Version != op.BlockVersion {
+	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, false) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
 	}
+	bs.recordStartVersion(cur.ID, cur.Version)
 
 	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
 	updatedProps, err := replaceBlockTextProps(cur.Type, json.RawMessage(cur.Props), op.resolvedSpans())
@@ -1076,6 +1135,7 @@ func (s *Service) applyUpdatePropsTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
@@ -1084,9 +1144,10 @@ func (s *Service) applyUpdatePropsTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	if op.BlockVersion > 0 && cur.Version != op.BlockVersion {
+	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, true) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "props_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrPropsConflict
 	}
+	bs.recordStartVersion(cur.ID, cur.Version)
 
 	var existing map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(cur.Props), &existing); err != nil || existing == nil {
@@ -1121,6 +1182,36 @@ func (s *Service) applyUpdatePropsTx(
 			delete(existing, k)
 		} else {
 			existing[k] = v
+		}
+	}
+	if cur.Type == block.TypeTable {
+		if rawRows, hasRows := patch["rows"]; hasRows {
+			if _, hasRVs := patch["row_versions"]; !hasRVs {
+				var newRows []json.RawMessage
+				if bytes.Equal(bytes.TrimSpace(rawRows), []byte("null")) {
+					delete(existing, "row_versions")
+				} else if json.Unmarshal(rawRows, &newRows) == nil {
+					if len(newRows) == 0 {
+						delete(existing, "row_versions")
+					} else {
+						var oldRVs []int64
+						if rawOld, ok := existing["row_versions"]; ok {
+							_ = json.Unmarshal(rawOld, &oldRVs)
+						}
+						nextRVs := make([]int64, len(newRows))
+						for i := range nextRVs {
+							if i < len(oldRVs) && oldRVs[i] >= 1 {
+								nextRVs[i] = oldRVs[i]
+							} else {
+								nextRVs[i] = 1
+							}
+						}
+						if rvRaw, merr := json.Marshal(nextRVs); merr == nil {
+							existing["row_versions"] = rvRaw
+						}
+					}
+				}
+			}
 		}
 	}
 	mergedRaw, err := json.Marshal(existing)
@@ -1184,13 +1275,16 @@ func (s *Service) applySplitTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
-	if err := s.leases.ValidateHeld(ctx, req.PageID, op.BlockID, "text", req.ActorID, op.LeaseID); err != nil {
-		code := "lease_held"
-		if errors.Is(err, ErrLeaseRequired) {
-			code = "lease_required"
+	if bs == nil || !bs.createdInBatch[op.BlockID] {
+		if err := s.leases.ValidateHeld(ctx, req.PageID, op.BlockID, "text", req.ActorID, op.LeaseID); err != nil {
+			code := "lease_held"
+			if errors.Is(err, ErrLeaseRequired) {
+				code = "lease_required"
+			}
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, code, err.Error(), err), err
 		}
-		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, code, err.Error(), err), err
 	}
 
 	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
@@ -1200,9 +1294,10 @@ func (s *Service) applySplitTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	if op.BlockVersion > 0 && cur.Version != op.BlockVersion {
+	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, true) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
 	}
+	bs.recordStartVersion(cur.ID, cur.Version)
 
 	liveCount, err := s.store.CountLiveBlocksTx(ctx, tx, req.PageID)
 	if err != nil {
@@ -1289,9 +1384,12 @@ func (s *Service) applySplitTx(
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	insertedRight, err := s.computeOrderKeyAndInsertTx(ctx, tx, rightBlock, &afterID, now)
+	insertedRight, err := s.computeOrderKeyAndInsertTx(ctx, tx, rightBlock, &afterID, nil, now)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
+	}
+	if bs != nil {
+		bs.createdInBatch[insertedRight.ID] = true
 	}
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
@@ -1331,6 +1429,7 @@ func (s *Service) applyMergeTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	src, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && src.DeletedAt != nil) {
@@ -1361,6 +1460,7 @@ func (s *Service) applyMergeTx(
 
 	_, oldMentions, _ := block.ExtractLinksAndMentions(into.Type, json.RawMessage(into.Props))
 	beforeInto := blockJSON(into)
+	bs.recordStartVersion(into.ID, into.Version)
 	into.Props = string(normProps)
 	into.PlainText = plainText
 	into.Version++
@@ -1402,7 +1502,7 @@ func (s *Service) applyMergeTx(
 		child.UpdatedBy = req.ActorID
 		child.UpdatedAt = now
 		child.Version++
-		if _, err := s.computeOrderKeyAndUpdateTx(ctx, tx, child, nil, now); err != nil {
+		if _, err := s.computeOrderKeyAndUpdateTx(ctx, tx, child, nil, nil, now); err != nil {
 			return AppliedOp{}, nil, nil, nil, err
 		}
 	}
@@ -1447,6 +1547,7 @@ func (s *Service) applyIndentTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
@@ -1501,6 +1602,7 @@ func (s *Service) applyIndentTx(
 	}
 
 	beforeJSON := blockJSON(cur)
+	bs.recordStartVersion(cur.ID, cur.Version)
 	depthDelta := newDepth - cur.Depth
 	cur.ParentBlockID = &prevSib.ID
 	cur.Depth = newDepth
@@ -1508,7 +1610,7 @@ func (s *Service) applyIndentTx(
 	cur.UpdatedBy = req.ActorID
 	cur.UpdatedAt = now
 
-	updated, err := s.computeOrderKeyAndUpdateTx(ctx, tx, cur, afterID, now)
+	updated, err := s.computeOrderKeyAndUpdateTx(ctx, tx, cur, afterID, nil, now)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
@@ -1550,6 +1652,7 @@ func (s *Service) applyOutdentTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
@@ -1582,6 +1685,7 @@ func (s *Service) applyOutdentTx(
 	newDepth := parent.Depth
 	depthDelta := newDepth - cur.Depth
 	beforeJSON := blockJSON(cur)
+	bs.recordStartVersion(cur.ID, cur.Version)
 	cur.ParentBlockID = grandParentID
 	cur.Depth = newDepth
 	cur.Version++
@@ -1589,7 +1693,7 @@ func (s *Service) applyOutdentTx(
 	cur.UpdatedAt = now
 
 	afterID := parent.ID
-	updated, err := s.computeOrderKeyAndUpdateTx(ctx, tx, cur, &afterID, now)
+	updated, err := s.computeOrderKeyAndUpdateTx(ctx, tx, cur, &afterID, nil, now)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
@@ -1631,6 +1735,7 @@ func (s *Service) applyMoveTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
@@ -1680,6 +1785,7 @@ func (s *Service) applyMoveTx(
 	}
 
 	beforeJSON := blockJSON(cur)
+	bs.recordStartVersion(cur.ID, cur.Version)
 	depthDelta := newDepth - cur.Depth
 	cur.ParentBlockID = destParentID
 	cur.Depth = newDepth
@@ -1687,7 +1793,7 @@ func (s *Service) applyMoveTx(
 	cur.UpdatedBy = req.ActorID
 	cur.UpdatedAt = now
 
-	updated, err := s.computeOrderKeyAndUpdateTx(ctx, tx, cur, op.AfterID, now)
+	updated, err := s.computeOrderKeyAndUpdateTx(ctx, tx, cur, op.AfterID, op.Prepend, now)
 	if err != nil {
 		if errors.Is(err, ErrInvalidMove) {
 			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", err.Error(), nil), err
@@ -1733,6 +1839,7 @@ func (s *Service) applyConvertTx(
 	newPageVersion int64,
 	batchID string,
 	now time.Time,
+	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	cur, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && cur.DeletedAt != nil) {
@@ -1741,9 +1848,10 @@ func (s *Service) applyConvertTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	if op.BlockVersion > 0 && cur.Version != op.BlockVersion {
+	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, true) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
 	}
+	bs.recordStartVersion(cur.ID, cur.Version)
 
 	if !block.CanConvert(cur.Type, op.Type) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", fmt.Sprintf("cannot convert %s to %s", cur.Type, op.Type), nil), fmt.Errorf("%w: cannot convert %s to %s", ErrValidation, cur.Type, op.Type)
@@ -1835,7 +1943,7 @@ func (s *Service) applyDeleteTx(
 			ch.Version++
 			ch.UpdatedBy = req.ActorID
 			ch.UpdatedAt = now
-			updatedCh, err := s.computeOrderKeyAndUpdateTx(ctx, tx, ch, &afterID, now)
+			updatedCh, err := s.computeOrderKeyAndUpdateTx(ctx, tx, ch, &afterID, nil, now)
 			if err != nil {
 				return AppliedOp{}, nil, nil, nil, err
 			}

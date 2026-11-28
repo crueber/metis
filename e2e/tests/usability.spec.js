@@ -262,7 +262,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         // Reload and assert ALL blocks, text, and checked state persisted!
         await page.reload({ waitUntil: 'networkidle' });
         await expect(page.locator('#page-blocks .block[data-block-type="heading"]')).toContainText('System Overview');
-        await expect(page.locator('#page-blocks .block[data-block-type="paragraph"]')).toContainText('SQLite WAL with searchable FTS5');
+        await expect(page.locator('#page-blocks .block[data-block-type="paragraph"]').first()).toContainText('SQLite WAL with searchable FTS5');
         await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toContainText('Verify E2E persistence');
         await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-checkbox').first()).toBeChecked();
         await expect(page.locator('#page-blocks .block[data-block-type="callout"]')).toContainText('Important design constraint');

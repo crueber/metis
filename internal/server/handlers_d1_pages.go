@@ -367,6 +367,14 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	q := r.URL.Query()
+	qView := strings.TrimSpace(q.Get("view"))
+	qFilter := strings.TrimSpace(q.Get("filter"))
+	qSort := strings.TrimSpace(q.Get("sort"))
+	qDir := strings.TrimSpace(q.Get("dir"))
+
+	includeDBView := s.attachEmbeddedDatabases(ctx, wctx, page.ID, blockTree, qView, qFilter, qSort, qDir, editableCanvas)
+
 	if page.Kind == "row" {
 		notice := ""
 		if r.URL.Query().Get("saved") == "1" {
@@ -378,14 +386,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 
 	drawer := s.buildPageDrawerData(ctx, wctx, page, "comments", teamspaces, pageByID)
 
-	q := r.URL.Query()
-	qView := strings.TrimSpace(q.Get("view"))
-	qFilter := strings.TrimSpace(q.Get("filter"))
-	qSort := strings.TrimSpace(q.Get("sort"))
-	qDir := strings.TrimSpace(q.Get("dir"))
-
 	var pageDB *view.DatabaseViewData
-	includeDBView := s.attachEmbeddedDatabases(ctx, wctx, page.ID, blockTree, qView, qFilter, qSort, qDir, editableCanvas)
 	if page.Kind == "collection" {
 		if coll, cerr := s.dbViewSvc.GetCollectionByPageID(ctx, wctx.ws.ID, page.ID); cerr == nil {
 			hrefPath := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, page.ID)
@@ -607,22 +608,7 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s", targetWS.Slug, page.ID), http.StatusSeeOther)
 			return
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"page": map[string]any{
-				"id":      page.ID,
-				"version": page.Version,
-				"slug":    page.Slug,
-				"title":   page.Title,
-				"kind":    page.Kind,
-				"href":    fmt.Sprintf("/w/%s/p/%s", targetWS.Slug, page.ID),
-			},
-			"collection": map[string]any{
-				"id":            coll.ID,
-				"page_id":       coll.PageID,
-				"name":          coll.Name,
-				"row_id_prefix": coll.RowIDPrefix,
-			},
-		})
+		s.writeCollectionCreatedResponse(r.Context(), w, targetWS, coll, page)
 		return
 	}
 

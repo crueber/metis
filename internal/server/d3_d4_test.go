@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/page"
 	"git.packden.us/crueber/metis/internal/store"
 )
 
@@ -778,5 +779,270 @@ func TestD4StandaloneZeroPortCommentsAndSearch(t *testing.T) {
 	recSearchPage := env.serve(httptest.NewRequest(http.MethodGet, "wails://wails.localhost/w/"+ws.Slug+"/search?q=Handbook", nil))
 	if recSearchPage.Code != http.StatusOK || !strings.Contains(recSearchPage.Body.String(), "Desktop Handbook") {
 		t.Fatalf("standalone H11 failed: code=%d", recSearchPage.Code)
+	}
+}
+
+func TestDeepUXDatabaseEmbedMediaAndOrdering(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	base := "https://metis.example.com"
+	ctx := context.Background()
+
+	owner, cookies, csrf := loginTestUser(t, env, "deepux-owner@example.com", "Deep UX Owner", "strong-deepux-pass-123")
+	ws, err := env.store.CreateWorkspace(ctx, "deepux-ws", "Deep UX Workspace", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tss, err := env.store.ListTeamspaces(ctx, ws.ID, false)
+	if err != nil || len(tss) == 0 {
+		t.Fatalf("ListTeamspaces: %v", err)
+	}
+	docPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		TeamspaceID: &tss[0].ID,
+		Title:       "Embedded Dogfood Doc",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. POST /api/v1/pages with kind:"collection" returns collection + default_view_id + slug
+	createCollBody, _ := json.Marshal(map[string]any{
+		"workspace_id": ws.ID,
+		"teamspace_id": tss[0].ID,
+		"kind":         "collection",
+		"title":        "Sprint Tracker",
+	})
+	recColl := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages", cookies, csrf, nil, createCollBody)
+	if recColl.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/pages collection got %d: %s", recColl.Code, recColl.Body.String())
+	}
+	var collResp struct {
+		Page struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+			Kind string `json:"kind"`
+		} `json:"page"`
+		Collection struct {
+			ID            string `json:"id"`
+			PageID        string `json:"page_id"`
+			Name          string `json:"name"`
+			Slug          string `json:"slug"`
+			DefaultViewID string `json:"default_view_id"`
+		} `json:"collection"`
+	}
+	if err := json.Unmarshal(recColl.Body.Bytes(), &collResp); err != nil {
+		t.Fatal(err)
+	}
+	if collResp.Collection.ID == "" || collResp.Collection.DefaultViewID == "" || collResp.Collection.Slug == "" {
+		t.Fatalf("collection response missing default_view_id or slug: %+v", collResp)
+	}
+
+	// 2. Create additional properties (select, checkbox, text, number, date, person) and verify PATCH /api/v1/rows/{id}/values across all 8 types
+	addProp := func(name, ptype string, cfg map[string]any) string {
+		payload := map[string]any{"name": name, "type": ptype}
+		if cfg != nil {
+			payload["config"] = cfg
+		}
+		b, _ := json.Marshal(payload)
+		rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+collResp.Collection.ID+"/properties", cookies, csrf, nil, b)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("add prop %s (%s) got %d: %s", name, ptype, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Property struct {
+				ID string `json:"id"`
+			} `json:"property"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Property.ID
+	}
+	notesPropID := addProp("Notes", "text", nil)
+	pointsPropID := addProp("Points", "number", nil)
+	donePropID := addProp("Shipped", "checkbox", nil)
+	tagPropID := addProp("Area", "select", map[string]any{"options": []map[string]any{{"id": "editor", "label": "Editor", "color": "blue"}}})
+
+	rowCreateBody, _ := json.Marshal(map[string]any{"title": "Persist embedded database"})
+	recRowCreate := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+collResp.Collection.ID+"/rows", cookies, csrf, nil, rowCreateBody)
+	if recRowCreate.Code != http.StatusCreated {
+		t.Fatalf("create row got %d: %s", recRowCreate.Code, recRowCreate.Body.String())
+	}
+	var rowOut struct {
+		Row struct {
+			PageID  string `json:"page_id"`
+			RowCode string `json:"row_code"`
+		} `json:"row"`
+	}
+	_ = json.Unmarshal(recRowCreate.Body.Bytes(), &rowOut)
+
+	collRowsRec := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/collections/"+collResp.Collection.ID+"/rows", cookies, "", nil, nil)
+	var rowsList struct {
+		Properties []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"properties"`
+	}
+	_ = json.Unmarshal(collRowsRec.Body.Bytes(), &rowsList)
+	propByType := map[string]string{}
+	for _, pr := range rowsList.Properties {
+		if _, ok := propByType[pr.Type]; !ok {
+			propByType[pr.Type] = pr.ID
+		}
+	}
+	allTypePatchBody, _ := json.Marshal(map[string]any{
+		"values": []map[string]any{
+			{"property_id": propByType["title"], "value": "Shipped embedded database"},
+			{"property_id": propByType["status"], "value": "In Progress"},
+			{"property_id": propByType["person"], "value": owner.ID},
+			{"property_id": propByType["date"], "value": "2026-12-15"},
+			{"property_id": notesPropID, "value": "All 8 property types verified"},
+			{"property_id": pointsPropID, "value": 8},
+			{"property_id": donePropID, "value": true},
+			{"property_id": tagPropID, "value": "Editor"},
+		},
+	})
+	recPatchAll := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/rows/"+rowOut.Row.PageID+"/values", cookies, csrf, nil, allTypePatchBody)
+	if recPatchAll.Code != http.StatusOK {
+		t.Fatalf("PATCH 8 property types got %d: %s", recPatchAll.Code, recPatchAll.Body.String())
+	}
+
+	// 3. GET /api/v1/collections/{id}/fragment?view_id=...&page_id=... renders embedded HTML fragment
+	recFrag := doAuthedForm(env, http.MethodGet, base+"/api/v1/collections/"+collResp.Collection.ID+"/fragment?view_id="+collResp.Collection.DefaultViewID+"&page_id="+docPage.ID, cookies, nil)
+	if recFrag.Code != http.StatusOK || !strings.Contains(recFrag.Body.String(), `data-island="dbview"`) || !strings.Contains(recFrag.Body.String(), "Shipped embedded database") {
+		t.Fatalf("fragment render failed: code=%d body=%s", recFrag.Code, recFrag.Body.String())
+	}
+
+	// 4. Upload PNG image and .txt file (with application/octet-stream browser Content-Type) and serve via GET /f/{id}
+	recImgUp := doMultipartUpload(env, base+"/api/v1/files", cookies, csrf, "file", "diagram.png", "image/png", makeValidPNGBytes(t), map[string]string{"page_id": docPage.ID})
+	if recImgUp.Code != http.StatusCreated {
+		t.Fatalf("upload PNG got %d: %s", recImgUp.Code, recImgUp.Body.String())
+	}
+	var imgUpResp struct {
+		File struct {
+			ID  string `json:"id"`
+			URL string `json:"url"`
+		} `json:"file"`
+	}
+	_ = json.Unmarshal(recImgUp.Body.Bytes(), &imgUpResp)
+	if imgUpResp.File.URL != "/f/"+imgUpResp.File.ID {
+		t.Fatalf("unexpected image file URL: %+v", imgUpResp.File)
+	}
+
+	recTxtUp := doMultipartUpload(env, base+"/api/v1/files", cookies, csrf, "file", "notes.txt", "application/octet-stream", []byte("hello metis file\n"), map[string]string{"page_id": docPage.ID})
+	if recTxtUp.Code != http.StatusCreated {
+		t.Fatalf("upload .txt (octet-stream) got %d: %s", recTxtUp.Code, recTxtUp.Body.String())
+	}
+	var txtUpResp struct {
+		File struct {
+			ID        string `json:"id"`
+			URL       string `json:"url"`
+			MIME      string `json:"mime"`
+			SizeBytes int64  `json:"size_bytes"`
+		} `json:"file"`
+	}
+	_ = json.Unmarshal(recTxtUp.Body.Bytes(), &txtUpResp)
+	if txtUpResp.File.MIME != "text/plain" {
+		t.Fatalf("expected sniffed text/plain for .txt, got %q", txtUpResp.File.MIME)
+	}
+
+	recServeImg := doAuthedForm(env, http.MethodGet, base+imgUpResp.File.URL, cookies, nil)
+	if recServeImg.Code != http.StatusOK || recServeImg.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("GET %s failed: code=%d ct=%q", imgUpResp.File.URL, recServeImg.Code, recServeImg.Header().Get("Content-Type"))
+	}
+	recServeTxt := doAuthedForm(env, http.MethodGet, base+txtUpResp.File.URL, cookies, nil)
+	if recServeTxt.Code != http.StatusOK || !strings.Contains(recServeTxt.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("GET %s failed: code=%d cd=%q", txtUpResp.File.URL, recServeTxt.Code, recServeTxt.Header().Get("Content-Disposition"))
+	}
+
+	// 5. Insert [p1, p2, table, image, file, database] in one batch, verify order across H7 reload & view_id switch via PATCH /ops
+	p1ID, p2ID, tblID, imgBlkID, fileBlkID, dbBlkID := ids.New(), ids.New(), ids.New(), ids.New(), ids.New(), ids.New()
+	insertBatch, _ := json.Marshal(map[string]any{
+		"base_version": docPage.Version,
+		"atomic":       true,
+		"ops": []map[string]any{
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": p1ID, "type": "paragraph", "props": map[string]any{"text": []map[string]any{{"t": "text", "v": "First paragraph"}}}},
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": p2ID, "after_id": p1ID, "type": "paragraph", "props": map[string]any{"text": []map[string]any{{"t": "text", "v": "Second paragraph"}}}},
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": tblID, "after_id": p2ID, "type": "table", "props": map[string]any{
+				"header":       true,
+				"rows":         [][]any{{[]map[string]any{{"t": "text", "v": "Col A"}}}, {[]map[string]any{{"t": "text", "v": "Val A"}}}},
+				"row_versions": []int{1, 1},
+			}},
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": imgBlkID, "after_id": tblID, "type": "image", "props": map[string]any{"file_id": imgUpResp.File.ID, "alt": "Architecture diagram", "caption": "Fig 1", "width": 4, "height": 4}},
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": fileBlkID, "after_id": imgBlkID, "type": "file", "props": map[string]any{"file_id": txtUpResp.File.ID, "name": "notes.txt", "mime": "text/plain", "size_bytes": txtUpResp.File.SizeBytes}},
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": dbBlkID, "after_id": fileBlkID, "type": "database", "props": map[string]any{"collection_id": collResp.Collection.ID, "view_id": collResp.Collection.DefaultViewID}},
+		},
+	})
+	recBatch := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+docPage.ID+"/ops", cookies, csrf, map[string]string{"Idempotency-Key": ids.New()}, insertBatch)
+	if recBatch.Code != http.StatusOK {
+		t.Fatalf("insert multi-block batch got %d: %s", recBatch.Code, recBatch.Body.String())
+	}
+
+	// Switch embedded database block view_id to Board view via PATCH /api/v1/pages/{id}/ops
+	views, err := env.store.ListViews(ctx, ws.ID, collResp.Collection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boardViewID string
+	for _, v := range views {
+		if v.Kind == "board" {
+			boardViewID = v.ID
+			break
+		}
+	}
+	if boardViewID == "" {
+		t.Fatal("expected seeded board view on collection")
+	}
+	switchViewBatch, _ := json.Marshal(map[string]any{
+		"base_version": docPage.Version + 1,
+		"atomic":       true,
+		"ops": []map[string]any{
+			{
+				"op_id":         ids.New(),
+				"kind":          "update_props",
+				"block_id":      dbBlkID,
+				"block_version": 1,
+				"patch":         map[string]any{"collection_id": collResp.Collection.ID, "view_id": boardViewID},
+			},
+		},
+	})
+	recSwitch := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+docPage.ID+"/ops", cookies, csrf, map[string]string{"Idempotency-Key": ids.New()}, switchViewBatch)
+	if recSwitch.Code != http.StatusOK {
+		t.Fatalf("PATCH /ops update_props view_id got %d: %s", recSwitch.Code, recSwitch.Body.String())
+	}
+
+	// Verify exact persisted order on snapshot (table stays at index 2, never floats to top)
+	recSnap := doAuthedForm(env, http.MethodGet, base+"/api/v1/pages/"+docPage.ID+"/snapshot", cookies, nil)
+	var snap page.Snapshot
+	if err := json.Unmarshal(recSnap.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []string{p1ID, p2ID, tblID, imgBlkID, fileBlkID, dbBlkID}
+	if len(snap.Blocks) != len(wantOrder) {
+		t.Fatalf("snapshot block count = %d, want %d", len(snap.Blocks), len(wantOrder))
+	}
+	for i, wantID := range wantOrder {
+		if snap.Blocks[i].ID != wantID {
+			t.Fatalf("snapshot block[%d] = %s (%s), want %s", i, snap.Blocks[i].ID, snap.Blocks[i].Type, wantID)
+		}
+	}
+
+	// Reload H7 doc page: verify IncludeDBViewScript, embedded Board view + live row, image & file URLs
+	recDoc := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+docPage.ID, cookies, nil)
+	if recDoc.Code != http.StatusOK {
+		t.Fatalf("GET doc page got %d: %s", recDoc.Code, recDoc.Body.String())
+	}
+	docHTML := recDoc.Body.String()
+	for _, want := range []string{
+		"islands/dbview.js",
+		"Shipped embedded database",
+		`data-view-kind="board"`,
+		imgUpResp.File.URL,
+		txtUpResp.File.URL,
+		"Architecture diagram",
+	} {
+		if !strings.Contains(docHTML, want) {
+			t.Fatalf("H7 doc HTML missing %q", want)
+		}
 	}
 }

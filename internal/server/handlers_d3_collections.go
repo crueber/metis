@@ -371,6 +371,12 @@ func (s *Server) attachEmbeddedDatabases(ctx context.Context, wctx workspaceCont
 				vParam = nodes[i].ViewID
 			}
 			dbData, err := s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, vParam, qFilter, qSort, qDir, canEdit)
+			if err != nil && vParam != "" && vParam != nodes[i].ViewID {
+				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, nodes[i].ViewID, qFilter, qSort, qDir, canEdit)
+			}
+			if err != nil && (vParam != "" || nodes[i].ViewID != "") {
+				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, "", qFilter, qSort, qDir, canEdit)
+			}
 			if err == nil {
 				nodes[i].Database = &dbData
 				attached = true
@@ -646,12 +652,22 @@ func (s *Server) handleAPICollectionCreate(w http.ResponseWriter, r *http.Reques
 	}
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_create", "page", page.ID, "allow", ws.ID, map[string]any{"collection_id": coll.ID})
 	s.publishTreeInv(r.Context(), ws.ID)
+	s.writeCollectionCreatedResponse(r.Context(), w, ws, coll, page)
+}
+
+func (s *Server) writeCollectionCreatedResponse(ctx context.Context, w http.ResponseWriter, ws store.Workspace, coll store.Collection, page store.Page) {
+	defaultViewID := ""
+	if views, err := s.dbViewSvc.ListViews(ctx, ws.ID, coll.ID); err == nil && len(views) > 0 {
+		defaultViewID = views[0].ID
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"collection": map[string]any{
-			"id":            coll.ID,
-			"page_id":       coll.PageID,
-			"name":          coll.Name,
-			"row_id_prefix": coll.RowIDPrefix,
+			"id":              coll.ID,
+			"page_id":         coll.PageID,
+			"name":            coll.Name,
+			"slug":            page.Slug,
+			"default_view_id": defaultViewID,
+			"row_id_prefix":   coll.RowIDPrefix,
 		},
 		"page": map[string]any{
 			"id":      page.ID,
@@ -662,6 +678,58 @@ func (s *Server) handleAPICollectionCreate(w http.ResponseWriter, r *http.Reques
 			"href":    fmt.Sprintf("/w/%s/p/%s", ws.Slug, page.ID),
 		},
 	})
+}
+
+// GET /api/v1/collections/{collectionID}/fragment?view_id=...&page_id=...
+func (s *Server) handleAPICollectionFragment(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	collectionID := strings.TrimSpace(r.PathValue("collectionID"))
+	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		return
+	}
+	s.renderCollectionFragment(w, r, ws, mem, coll, hostPage)
+}
+
+func (s *Server) renderCollectionFragment(w http.ResponseWriter, r *http.Request, ws store.Workspace, mem store.Membership, coll store.Collection, hostPage store.Page) {
+	ctx := r.Context()
+	q := r.URL.Query()
+	vParam := strings.TrimSpace(q.Get("view_id"))
+	if vParam == "" {
+		vParam = strings.TrimSpace(q.Get("view"))
+	}
+	hrefPageID := hostPage.ID
+	if targetPageID := strings.TrimSpace(q.Get("page_id")); targetPageID != "" {
+		if targetPg, perr := s.deps.Store.GetPageByID(ctx, ws.ID, targetPageID); perr == nil && targetPg.DeletedAt == nil {
+			hrefPageID = targetPg.ID
+		}
+	}
+	hrefPath := fmt.Sprintf("/w/%s/p/%s", ws.Slug, hrefPageID)
+	canEdit := s.canEditPageACL(ctx, w, r, ws, mem, hostPage) && hostPage.ArchivedAt == nil
+
+	dbData, err := s.buildDatabaseViewData(ctx, ws, hrefPath, coll.ID, vParam, strings.TrimSpace(q.Get("filter")), strings.TrimSpace(q.Get("sort")), strings.TrimSpace(q.Get("dir")), canEdit)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to render collection fragment.")
+		return
+	}
+	bv := view.BlockView{
+		ID:           strings.TrimSpace(q.Get("block_id")),
+		Type:         "database",
+		TemplateName: "blocks/database.html",
+		AriaLabel:    "Embedded database",
+		CollectionID: coll.ID,
+		ViewID:       dbData.ActiveViewID,
+		CanEdit:      canEdit,
+		Database:     &dbData,
+	}
+	if err := s.deps.View.RenderFragment(w, http.StatusOK, "blocks/database.html", bv); err != nil {
+		s.logger.Error("collection fragment render error", "request_id", RequestIDFromContext(ctx), "collection_id", coll.ID, "error", err)
+	}
 }
 
 // A14: GET /api/v1/collections/{collectionID}/rows
@@ -675,6 +743,10 @@ func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Requ
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		return
+	}
+	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
+		s.renderCollectionFragment(w, r, ws, mem, coll, hostPage)
 		return
 	}
 

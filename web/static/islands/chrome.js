@@ -235,9 +235,9 @@ function initInlineTitleRename() {
   let saving = false;
 
   h1.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' || e.key === 'ArrowDown') {
       e.preventDefault();
-      h1.blur();
+      document.dispatchEvent(new CustomEvent('metis:focus-first-block'));
     } else if (e.key === 'Escape') {
       e.preventDefault();
       h1.textContent = committedTitle;
@@ -259,8 +259,10 @@ function initInlineTitleRename() {
 
     saving = true;
     const prevTitle = committedTitle;
+    const req = patch(`/api/v1/pages/${encodeURIComponent(pageId)}`, { title: nextTitle });
+    document.dispatchEvent(new CustomEvent('metis:title-saving', { detail: { pageId, promise: req } }));
     try {
-      const res = await patch(`/api/v1/pages/${encodeURIComponent(pageId)}`, { title: nextTitle });
+      const res = await req;
       const savedTitle = (res?.page?.title || nextTitle).trim() || 'Untitled';
       committedTitle = savedTitle;
       h1.dataset.initialTitle = savedTitle;
@@ -275,9 +277,10 @@ function initInlineTitleRename() {
 
       document.title = `${savedTitle} — Metis`;
 
-      const versionPill = $('#page-version-pill');
-      if (versionPill && res?.page?.version) {
-        versionPill.textContent = `v${res.page.version} · synced`;
+      if (res?.page?.version) {
+        const versionPill = $('#page-version-pill');
+        if (versionPill) versionPill.textContent = `v${res.page.version} · synced`;
+        document.dispatchEvent(new CustomEvent('metis:page-version', { detail: { pageId, version: res.page.version } }));
       }
       showToast('Renamed page');
     } catch (err) {

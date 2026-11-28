@@ -839,3 +839,293 @@ func TestTableRowVersionDeleteModeBlockMoveRebalanceAndSetRowValue(t *testing.T)
 		t.Fatalf("set_row_value failed: %v", err)
 	}
 }
+
+func TestCoalescedMultiOpBatchSinglePageVersion(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	// Seed an initial todo block b4 at page version 1 -> 2.
+	b4ID := ids.New()
+	r1, err := env.svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		ActorID:     env.userA,
+		BaseVersion: 1,
+		Ops: []Op{{
+			OpID:    ids.New(),
+			Kind:    "insert",
+			BlockID: b4ID,
+			Type:    block.TypeTodo,
+			Props:   json.RawMessage(`{"checked":false,"text":[{"t":"text","v":"Task 1"}]}`),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("seed b4 failed: %v", err)
+	}
+
+	// Ensure existing block without a lease still rejects update_text.
+	_, err = env.svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		ActorID:     env.userA,
+		BaseVersion: r1.PageVersion,
+		Ops: []Op{{
+			OpID:         ids.New(),
+			Kind:         "update_text",
+			BlockID:      b4ID,
+			BlockVersion: 1,
+			Spans:        []block.Span{{T: "text", V: "Should fail"}},
+		}},
+	})
+	if !errors.Is(err, ErrLeaseRequired) {
+		t.Fatalf("expected ErrLeaseRequired on pre-existing block without lease, got %v", err)
+	}
+
+	// Coalesced batch: insert b2 (with empty string ParentID), update_text b2,
+	// split b2 -> b3, update_text b3, update_props b4 — all without pre-acquired leases on b2/b3.
+	b2ID := ids.New()
+	b3ID := ids.New()
+	emptyParent := ""
+	res, err := env.svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		ActorID:     env.userA,
+		BaseVersion: r1.PageVersion,
+		Ops: []Op{
+			{
+				OpID:          ids.New(),
+				Kind:          "insert_block",
+				ClientBlockID: b2ID,
+				ParentID:      &emptyParent,
+				AfterID:       &b4ID,
+				Type:          block.TypeParagraph,
+				Props:         json.RawMessage(`{"text":[{"t":"text","v":"Initial"}]}`),
+			},
+			{
+				OpID:         ids.New(),
+				Kind:         "update_text",
+				BlockID:      b2ID,
+				BlockVersion: 1,
+				Spans:        []block.Span{{T: "text", V: "HelloWorld"}},
+			},
+			{
+				OpID:         ids.New(),
+				Kind:         "split",
+				BlockID:      b2ID,
+				IntoID:       b3ID,
+				BlockVersion: 1,
+				Offset:       5,
+			},
+			{
+				OpID:         ids.New(),
+				Kind:         "update_text",
+				BlockID:      b3ID,
+				BlockVersion: 1,
+				Spans:        []block.Span{{T: "text", V: "EditedRight"}},
+			},
+			{
+				OpID:         ids.New(),
+				Kind:         "update_props",
+				BlockID:      b4ID,
+				BlockVersion: 1,
+				Patch:        json.RawMessage(`{"checked":true}`),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("coalesced multi-op batch failed: %v", err)
+	}
+	if res.PageVersion != r1.PageVersion+1 {
+		t.Fatalf("expected single page version increment to %d, got %d", r1.PageVersion+1, res.PageVersion)
+	}
+
+	snap, err := env.svc.GetSnapshot(ctx, env.wsID, env.pageID, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Blocks) != 3 {
+		t.Fatalf("expected 3 blocks, got %d", len(snap.Blocks))
+	}
+	if snap.Blocks[0].ID != b4ID || snap.Blocks[1].ID != b2ID || snap.Blocks[2].ID != b3ID {
+		t.Fatalf("unexpected block order: [%s, %s, %s]", snap.Blocks[0].ID, snap.Blocks[1].ID, snap.Blocks[2].ID)
+	}
+	if snap.Blocks[1].ParentBlockID != nil || snap.Blocks[1].Depth != 0 {
+		t.Fatalf("expected normalized root parent/depth, got parent=%v depth=%d", snap.Blocks[1].ParentBlockID, snap.Blocks[1].Depth)
+	}
+	if snap.Blocks[1].PlainText != "Hello" || snap.Blocks[2].PlainText != "EditedRight" {
+		t.Fatalf("unexpected texts: b2=%q b3=%q", snap.Blocks[1].PlainText, snap.Blocks[2].PlainText)
+	}
+	var todoProps block.TodoProps
+	if err := json.Unmarshal([]byte(snap.Blocks[0].Props), &todoProps); err != nil || !todoProps.Checked {
+		t.Fatalf("expected b4 checked=true, got %s (err=%v)", snap.Blocks[0].Props, err)
+	}
+}
+
+func TestAfterIDStrictOrderingPrependFalseAndAllBlockTypes(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	appendFlag := false
+
+	p1ID := ids.New()
+	p2ID := ids.New()
+	tblID := ids.New()
+	dbID := ids.New()
+	imgID := ids.New()
+	fileID := ids.New()
+	divID := ids.New()
+	assetFileID := ids.New()
+	assetDocID := ids.New()
+	colID := ids.New()
+	viewID := ids.New()
+
+	// Insert p1, then p2 after p1.
+	r1, err := env.svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		ActorID:     env.userA,
+		BaseVersion: 1,
+		Ops: []Op{
+			{
+				OpID:    ids.New(),
+				Kind:    "insert",
+				BlockID: p1ID,
+				Type:    block.TypeParagraph,
+				Props:   json.RawMessage(`{"text":[{"t":"text","v":"First"}]}`),
+			},
+			{
+				OpID:    ids.New(),
+				Kind:    "insert",
+				BlockID: p2ID,
+				AfterID: &p1ID,
+				Type:    block.TypeParagraph,
+				Props:   json.RawMessage(`{"text":[{"t":"text","v":"Second"}]}`),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("insert p1/p2 failed: %v", err)
+	}
+
+	// Insert table strictly after p1 (between p1 and p2), then append database, image, file, divider with Prepend: false.
+	r2, err := env.svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		ActorID:     env.userA,
+		BaseVersion: r1.PageVersion,
+		Ops: []Op{
+			{
+				OpID:    ids.New(),
+				Kind:    "insert",
+				BlockID: tblID,
+				AfterID: &p1ID,
+				Type:    block.TypeTable,
+				Props:   json.RawMessage(`{"header":true,"rows":[[{"t":"text","v":"A"}],[{"t":"text","v":"B"}]],"row_versions":[1,1]}`),
+			},
+			{
+				OpID:    ids.New(),
+				Kind:    "insert",
+				BlockID: dbID,
+				Prepend: &appendFlag,
+				Type:    block.TypeDatabase,
+				Props:   json.RawMessage(fmt.Sprintf(`{"collection_id":%q,"view_id":%q}`, colID, viewID)),
+			},
+			{
+				OpID:    ids.New(),
+				Kind:    "insert",
+				BlockID: imgID,
+				Prepend: &appendFlag,
+				Type:    block.TypeImage,
+				Props:   json.RawMessage(fmt.Sprintf(`{"file_id":%q,"alt":"Architecture diagram","caption":"System overview","width":640,"height":480}`, assetFileID)),
+			},
+			{
+				OpID:    ids.New(),
+				Kind:    "insert",
+				BlockID: fileID,
+				Prepend: &appendFlag,
+				Type:    block.TypeFile,
+				Props:   json.RawMessage(fmt.Sprintf(`{"file_id":%q,"name":"spec.pdf","mime":"application/pdf","size_bytes":2048}`, assetDocID)),
+			},
+			{
+				OpID:    ids.New(),
+				Kind:    "insert",
+				BlockID: divID,
+				Prepend: &appendFlag,
+				Type:    block.TypeDivider,
+				Props:   json.RawMessage(`{}`),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("insert remaining blocks failed: %v", err)
+	}
+
+	snap, err := env.svc.GetSnapshot(ctx, env.wsID, env.pageID, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []string{p1ID, tblID, p2ID, dbID, imgID, fileID, divID}
+	if len(snap.Blocks) != len(wantOrder) {
+		t.Fatalf("expected %d blocks, got %d", len(wantOrder), len(snap.Blocks))
+	}
+	for i, wantID := range wantOrder {
+		if snap.Blocks[i].ID != wantID {
+			t.Fatalf("index %d: expected %s, got %s", i, wantID, snap.Blocks[i].ID)
+		}
+	}
+
+	// Verify image alt, caption, width, height roundtrip.
+	var gotImg block.ImageProps
+	if err := json.Unmarshal([]byte(snap.Blocks[4].Props), &gotImg); err != nil {
+		t.Fatal(err)
+	}
+	if gotImg.Alt != "Architecture diagram" || gotImg.Caption != "System overview" || gotImg.Width != 640 || gotImg.Height != 480 {
+		t.Fatalf("unexpected image props: %+v", gotImg)
+	}
+
+	// Expand table rows + columns via update_props WITHOUT supplying row_versions.
+	r3, err := env.svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		ActorID:     env.userA,
+		BaseVersion: r2.PageVersion,
+		Ops: []Op{{
+			OpID:         ids.New(),
+			Kind:         "update_props",
+			BlockID:      tblID,
+			BlockVersion: 1,
+			Patch:        json.RawMessage(`{"rows":[[{"t":"text","v":"Col1"}],[{"t":"text","v":"Col2"}],[{"t":"text","v":"Row3"}]]}`),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("table row expansion failed: %v", err)
+	}
+
+	// Shrink table back to 1 row without supplying row_versions.
+	if _, err := env.svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		ActorID:     env.userA,
+		BaseVersion: r3.PageVersion,
+		Ops: []Op{{
+			OpID:         ids.New(),
+			Kind:         "update_props",
+			BlockID:      tblID,
+			BlockVersion: 2,
+			Patch:        json.RawMessage(`{"rows":[[{"t":"text","v":"HeaderA"},{"t":"text","v":"HeaderB"}]]}`),
+		}},
+	}); err != nil {
+		t.Fatalf("table row shrink failed: %v", err)
+	}
+
+	snap2, err := env.svc.GetSnapshot(ctx, env.wsID, env.pageID, 0, []string{tblID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotTbl block.TableProps
+	if err := json.Unmarshal([]byte(snap2.Blocks[0].Props), &gotTbl); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotTbl.Rows) != 1 || len(gotTbl.Rows[0]) != 2 || len(gotTbl.RowVersions) != 1 {
+		t.Fatalf("unexpected table after shrink: %+v", gotTbl)
+	}
+}
