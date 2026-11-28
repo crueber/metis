@@ -140,6 +140,9 @@ func (s *Server) handleLogoutPost(w http.ResponseWriter, r *http.Request) {
 	if tok := readCookieAny(r, auth.SessionCookieName, "metis_session"); tok != "" {
 		_ = s.deps.Auth.Logout(r.Context(), tok)
 	}
+	if s.hub != nil && p.SessionID != "" {
+		s.hub.RevokeSession(p.SessionID, "logged out")
+	}
 
 	s.deps.Auth.ClearSessionCookies(w, r)
 	w.Header().Set("Clear-Site-Data", `"cache", "cookies", "storage"`)
@@ -373,6 +376,9 @@ func (s *Server) handlePasswordResetConfirmPost(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	if s.hub != nil && userID != "" {
+		s.hub.RevokeUser(userID, "password reset")
+	}
 	s.recordAudit(r.Context(), r, userID, "user", "password_reset_completed", "user", userID, "allow", "", nil)
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, "/login?reset=done", http.StatusSeeOther)

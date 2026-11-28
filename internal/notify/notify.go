@@ -137,7 +137,24 @@ func (s *Service) SetRead(ctx context.Context, workspaceID, userID, notification
 
 // MarkAllRead marks all unread notifications for userID in workspaceID as read.
 func (s *Service) MarkAllRead(ctx context.Context, workspaceID, userID string) (int64, error) {
-	return s.store.MarkAllNotificationsRead(ctx, workspaceID, userID, s.nowFn().UTC())
+	return s.store.MarkAllNotificationsReadFiltered(ctx, workspaceID, userID, "all", s.nowFn().UTC())
+}
+
+// MarkAllReadFiltered marks unread notifications matching the visible filter ("all", "unread", "mentions") as read.
+func (s *Service) MarkAllReadFiltered(ctx context.Context, workspaceID, userID, filter string) (int64, error) {
+	normFilter := strings.ToLower(strings.TrimSpace(filter))
+	if normFilter == "" {
+		normFilter = "all"
+	}
+	if normFilter != "all" && normFilter != "unread" && normFilter != "mentions" {
+		return 0, ErrInvalidFilter
+	}
+	return s.store.MarkAllNotificationsReadFiltered(ctx, workspaceID, userID, normFilter, s.nowFn().UTC())
+}
+
+// ListAccessRequestRecipientIDs returns the user IDs notified for an access request.
+func (s *Service) ListAccessRequestRecipientIDs(ctx context.Context, workspaceID, requestID string) ([]string, error) {
+	return s.store.ListAccessRequestRecipientIDs(ctx, workspaceID, requestID)
 }
 
 // RequestAccess submits a page access request at view, comment, or edit level and notifies page admins.

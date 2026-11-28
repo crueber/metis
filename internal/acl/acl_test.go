@@ -280,6 +280,13 @@ func TestCacheLRUExpiryEpochAndConcurrency(t *testing.T) {
 		t.Fatalf("expected TTL expiry at 60s")
 	}
 
+	// Clear removes all cached entries immediately.
+	c.Set(k1, dAllow)
+	c.Clear()
+	if c.Len() != 0 {
+		t.Fatalf("expected len 0 after Clear, got %d", c.Len())
+	}
+
 	// Concurrent stress under -race
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {

@@ -660,6 +660,38 @@ func (s *Store) ListPendingWorkspaceInvites(ctx context.Context, workspaceID str
 	return invites, rows.Err()
 }
 
+// EnsureShareVisitorUser returns a dedicated, deactivated system user identity
+// used to attribute anonymous share-link comments without impersonating link creators or logged-in users.
+func (s *Store) EnsureShareVisitorUser(ctx context.Context) (User, error) {
+	const visitorEmail = "share-visitor@metis.local"
+	if u, err := s.GetUserByEmail(ctx, visitorEmail); err == nil {
+		return u, nil
+	}
+	now := time.Now().UTC()
+	nowStr := formatTime(now)
+	u := User{
+		ID:            ids.New(),
+		Email:         visitorEmail,
+		PasswordHash:  "!disabled",
+		DisplayName:   "Share visitor",
+		AvatarColor:   "av-l",
+		Timezone:      "UTC",
+		Preferences:   "{}",
+		CreatedAt:     now,
+		DeactivatedAt: &now,
+	}
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT OR IGNORE INTO app_user (
+			id, email, password_hash, display_name, avatar_color, timezone, preferences,
+			is_instance_admin, session_version, created_at, deactivated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?);`,
+		u.ID, u.Email, u.PasswordHash, u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, nowStr, nowStr)
+	if err != nil {
+		return User{}, err
+	}
+	return s.GetUserByEmail(ctx, visitorEmail)
+}
+
 // --- Access requests & Notifications ---
 
 func (s *Store) CreateAccessRequest(ctx context.Context, workspaceID, pageID, requesterID, desiredRole string, now time.Time) (AccessRequest, error) {
@@ -688,13 +720,18 @@ func (s *Store) CreateAccessRequest(ctx context.Context, workspaceID, pageID, re
 			return err
 		}
 
-		// Notify workspace owners/admins and page full-access holders.
+		// Notify workspace owners/admins, teamspace admins for the page's teamspace, and page full-access holders.
 		rRows, err := tx.QueryContext(ctx, `
 			SELECT DISTINCT uid FROM (
 				SELECT user_id AS uid FROM membership WHERE workspace_id = ? AND teamspace_id IS NULL AND role IN ('owner','admin')
 				UNION
+				SELECT m.user_id AS uid
+				FROM membership m
+				JOIN page p ON p.workspace_id = m.workspace_id AND p.id = ?
+				WHERE m.workspace_id = ? AND p.teamspace_id IS NOT NULL AND m.teamspace_id = p.teamspace_id AND m.role = 'admin'
+				UNION
 				SELECT user_id AS uid FROM page_acl WHERE workspace_id = ? AND page_id = ? AND role = 'full'
-			) WHERE uid != ?;`, workspaceID, workspaceID, pageID, requesterID)
+			) WHERE uid != ?;`, workspaceID, pageID, workspaceID, workspaceID, pageID, requesterID)
 		if err != nil {
 			return err
 		}
@@ -904,12 +941,40 @@ func (s *Store) SetNotificationRead(ctx context.Context, workspaceID, userID, no
 	return n, err
 }
 
+func (s *Store) ListAccessRequestRecipientIDs(ctx context.Context, workspaceID, requestID string) ([]string, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT DISTINCT user_id FROM notification WHERE workspace_id = ? AND access_request_id = ? AND type = 'access_request';`,
+		workspaceID, requestID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		out = append(out, uid)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) MarkAllNotificationsRead(ctx context.Context, workspaceID, userID string, now time.Time) (int64, error) {
+	return s.MarkAllNotificationsReadFiltered(ctx, workspaceID, userID, "all", now)
+}
+
+func (s *Store) MarkAllNotificationsReadFiltered(ctx context.Context, workspaceID, userID, filter string, now time.Time) (int64, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	res, err := s.writer.ExecContext(ctx, `UPDATE notification SET read_at = ? WHERE workspace_id = ? AND user_id = ? AND read_at IS NULL;`,
-		formatTime(now), workspaceID, userID)
+	var query string
+	switch strings.ToLower(strings.TrimSpace(filter)) {
+	case "mentions":
+		query = `UPDATE notification SET read_at = ? WHERE workspace_id = ? AND user_id = ? AND read_at IS NULL AND (type = 'mention' OR is_mention = 1);`
+	default:
+		query = `UPDATE notification SET read_at = ? WHERE workspace_id = ? AND user_id = ? AND read_at IS NULL;`
+	}
+	res, err := s.writer.ExecContext(ctx, query, formatTime(now), workspaceID, userID)
 	if err != nil {
 		return 0, err
 	}

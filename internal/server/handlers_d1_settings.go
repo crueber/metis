@@ -734,6 +734,7 @@ func (s *Server) handleSettingsTeamspaceDetailPost(w http.ResponseWriter, r *htt
 			return
 		}
 		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_update", "teamspace", ts.ID, "allow", wctx.ws.ID, nil)
+		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces/%s?notice=teamspace_updated", wctx.ws.Slug, ts.ID), http.StatusSeeOther)
 
 	case "archive":
@@ -742,6 +743,7 @@ func (s *Server) handleSettingsTeamspaceDetailPost(w http.ResponseWriter, r *htt
 			return
 		}
 		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_archive", "teamspace", ts.ID, "allow", wctx.ws.ID, nil)
+		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces?notice=teamspace_archived", wctx.ws.Slug), http.StatusSeeOther)
 
 	default:

@@ -7,6 +7,7 @@
         <h1 class="doc-h2">Inbox</h1>
         <form method="POST" action="/api/v1/notifications/read-all" class="inline-form" id="mark-all-read-form">
           <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+          <input type="hidden" name="filter" value="{{.Filter}}" id="mark-all-read-filter">
           <button class="btn btn-ghost btn-xs" id="mark-all-read-btn" type="submit">Mark all read</button>
         </form>
       </div>

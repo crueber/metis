@@ -310,21 +310,48 @@ func (s *Server) handleAPINotificationsReadAll(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	n, err := s.notifySvc.MarkAllRead(r.Context(), ws.ID, p.UserID)
+	filter := strings.TrimSpace(r.URL.Query().Get("filter"))
+	if isJSON {
+		raw, ok := s.readLimitedJSON(w, r)
+		if !ok {
+			return
+		}
+		if len(raw) > 0 {
+			var body struct {
+				Filter string `json:"filter"`
+			}
+			if json.Unmarshal(raw, &body) == nil && strings.TrimSpace(body.Filter) != "" {
+				filter = strings.TrimSpace(body.Filter)
+			}
+		}
+	} else if fv := strings.TrimSpace(r.FormValue("filter")); fv != "" {
+		filter = fv
+	}
+	if filter == "" {
+		filter = "all"
+	}
+
+	n, err := s.notifySvc.MarkAllReadFiltered(r.Context(), ws.ID, p.UserID, filter)
+	if errors.Is(err, notify.ErrInvalidFilter) {
+		s.writeErrorResponse(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false)
+		return
+	}
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to mark notifications read.", true)
 		return
 	}
+	unread, _ := s.notifySvc.UnreadCount(r.Context(), ws.ID, p.UserID)
 	if s.hub != nil {
-		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, 0, []string{"inbox"}, "")
+		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, "")
 	}
 	if !isJSON && !wantsJSON(r) {
-		http.Redirect(w, r, fmt.Sprintf("/w/%s/inbox", ws.Slug), http.StatusSeeOther)
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/inbox?filter=%s", ws.Slug, filter), http.StatusSeeOther)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"marked_read": n,
-		"unread":      0,
+		"unread":      unread,
+		"filter":      filter,
 	})
 }
 
@@ -373,8 +400,14 @@ func (s *Server) handleAPIAccessRequestDecide(w http.ResponseWriter, r *http.Req
 	}
 
 	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
-	if !dec.Allowed {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access holders or workspace admins can decide access requests.", false, nil)
+	isTSAdmin := false
+	if pg.TeamspaceID != nil && *pg.TeamspaceID != "" {
+		if tsMem, merr := s.deps.Store.GetTeamspaceMembership(r.Context(), ws.ID, *pg.TeamspaceID, p.UserID); merr == nil && tsMem.Role == "admin" {
+			isTSAdmin = true
+		}
+	}
+	if !dec.Allowed && !isTSAdmin {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access holders, teamspace admins, or workspace admins can decide access requests.", false, nil)
 		return
 	}
 
@@ -412,10 +445,14 @@ func (s *Server) handleAPIAccessRequestDecide(w http.ResponseWriter, r *http.Req
 		role = ar.DesiredRole
 	}
 	if approve {
+		effCaps := dec.Caps
+		if isTSAdmin {
+			effCaps |= acl.ExpandRole(acl.RoleTeamspaceAdmin) | acl.CapabilitySet(acl.CapShare)
+		}
 		okGrant, reason := acl.CanGrant(acl.GrantorInfo{
 			IsWorkspaceMember: true,
 			WorkspaceRole:     acl.Role(mem.Role),
-			EffectivePageCaps: dec.Caps,
+			EffectivePageCaps: effCaps,
 		}, acl.ScopePage, acl.Role(role))
 		if !okGrant {
 			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Cannot grant requested role ("+reason+").", false, nil)

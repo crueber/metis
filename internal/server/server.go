@@ -187,9 +187,11 @@ func New(deps Deps) (*Server, error) {
 			allowedOrigins = []string{deps.Config.BaseURL}
 		}
 		hub = realtime.NewHub(realtime.HubOptions{
-			Tickets:        realtime.NewTicketManager(secretKey, nowFn),
-			AllowedOrigins: allowedOrigins,
-			AuthorizeTopic: s.authorizeRealtimeTopic,
+			Tickets:         realtime.NewTicketManager(secretKey, nowFn),
+			AllowedOrigins:  allowedOrigins,
+			AuthorizeTopic:  s.authorizeRealtimeTopic,
+			ValidateSession: s.validateRealtimeSession,
+			TopicVersion:    s.realtimeTopicVersion,
 			LookupUser: func(ctx context.Context, userID string) realtime.UserRef {
 				u, err := deps.Store.GetUserByID(ctx, userID)
 				if err != nil {
@@ -245,13 +247,14 @@ func (s *Server) pageRenderRev(pageID string) uint64 {
 	return s.renderRev[pageID]
 }
 
-// SweepRealtime expires stale block leases and presence entries, publishing realtime frames.
+// SweepRealtime expires stale block leases, presence entries, and revoked WebSocket sessions.
 func (s *Server) SweepRealtime(ctx context.Context) {
 	if s.pageSvc != nil && s.pageSvc.Leases() != nil {
 		s.pageSvc.Leases().SweepExpired(ctx)
 	}
 	if s.hub != nil {
 		s.hub.SweepExpiredPresence()
+		s.hub.ValidateActiveSessions(ctx)
 	}
 }
 

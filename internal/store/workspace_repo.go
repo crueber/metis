@@ -420,6 +420,15 @@ func (s *Store) ArchiveTeamspace(ctx context.Context, workspaceID, teamspaceID s
 	})
 }
 
+func (s *Store) GetTeamspaceMembership(ctx context.Context, workspaceID, teamspaceID, userID string) (Membership, error) {
+	m, err := scanMembership(s.reader.QueryRowContext(ctx, `SELECT id, workspace_id, teamspace_id, user_id, role, invited_by, created_at, updated_at
+		FROM membership WHERE workspace_id = ? AND teamspace_id = ? AND user_id = ?;`, workspaceID, teamspaceID, userID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Membership{}, ErrNotFound
+	}
+	return m, err
+}
+
 func (s *Store) UpsertTeamspaceMembership(ctx context.Context, workspaceID, teamspaceID, userID, role string, invitedBy *string, now time.Time) (Membership, error) {
 	var m Membership
 	nowUTC := now.UTC()

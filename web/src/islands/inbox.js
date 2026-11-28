@@ -72,6 +72,7 @@ function initInbox() {
 
   async function reloadFilter(filter) {
     activeFilter = root.dataset.filter = filter;
+    const hf = $('#mark-all-read-filter', root); if (hf) hf.value = filter;
     setTabActive($$('.inbox-tab', root), $(`.inbox-tab[data-inbox-filter="${filter}"]`, root));
     clearPreview();
     history.replaceState(null, '', `/w/${encodeURIComponent(wsSlug)}/inbox?filter=${encodeURIComponent(filter)}`);
@@ -154,11 +155,11 @@ function initInbox() {
   $('#mark-all-read-form', root)?.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      await post('/api/v1/notifications/read-all', {});
+      const res = await post('/api/v1/notifications/read-all', { filter: activeFilter });
       $$('.notif-item', listEl).forEach((n) => n.classList.add('is-read'));
       const tog = $('#preview-toggle-read', previewEl);
       if (tog) { tog.dataset.unread = 'false'; tog.textContent = 'Mark unread'; }
-      updateBadge(0);
+      updateBadge(typeof res?.unread === 'number' ? res.unread : 0);
       if (activeFilter === 'unread') { clearChildren(listEl); listEl.appendChild(el('div', { className: 'empty-state', textContent: "You're all caught up." })); clearPreview(); }
       showToast('Marked all notifications as read');
     } catch (err) { fail(err); }

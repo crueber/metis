@@ -122,3 +122,11 @@ func (c *Cache) Len() int {
 	defer c.mu.Unlock()
 	return c.order.Len()
 }
+
+// Clear removes all cached ACL decisions immediately.
+func (c *Cache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.items = make(map[CacheKey]*list.Element, c.capacity)
+	c.order.Init()
+}

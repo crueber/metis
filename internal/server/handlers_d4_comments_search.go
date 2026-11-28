@@ -537,11 +537,23 @@ func (s *Server) handleAPIThreadCommentCreate(w http.ResponseWriter, r *http.Req
 		s.recordAudit(r.Context(), r, p.UserID, "user", "comment_create", "thread", th.ID, "allow", ws.ID, map[string]any{"comment_id": cm.ID})
 		if s.hub != nil {
 			s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
-			if th.CreatedBy != "" && th.CreatedBy != p.UserID {
+			inboxNotified := make(map[string]bool)
+			if participants, perr := s.deps.Store.ListThreadParticipantIDs(r.Context(), ws.ID, th.ID); perr == nil {
+				for _, uid := range participants {
+					if uid != "" && uid != p.UserID && !inboxNotified[uid] {
+						inboxNotified[uid] = true
+						s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
+					}
+				}
+			} else if th.CreatedBy != "" && th.CreatedBy != p.UserID {
+				inboxNotified[th.CreatedBy] = true
 				s.hub.PublishInv(ws.ID, "inbox:"+th.CreatedBy, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
 			}
 			for _, uid := range block.ExtractMentions(spans) {
-				s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
+				if uid != "" && uid != p.UserID && !inboxNotified[uid] {
+					inboxNotified[uid] = true
+					s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
+				}
 			}
 		}
 	}

@@ -107,6 +107,7 @@ type HubOptions struct {
 	Tickets           *TicketManager
 	AllowedOrigins    []string
 	AuthorizeTopic    func(ctx context.Context, userID, workspaceID, topic string) bool
+	ValidateSession   func(ctx context.Context, sessionID, userID string) bool
 	TopicVersion      func(ctx context.Context, topic string) int64
 	LookupUser        func(ctx context.Context, userID string) UserRef
 	SnapshotURL       func(topic string) string
@@ -175,24 +176,25 @@ type clientConn struct {
 // Hub manages WebSocket connections, workspace replay buffers, coalescing,
 // presence, and zero-port Wails v3 in-process event sinks.
 type Hub struct {
-	epoch          string
-	tickets        *TicketManager
-	allowedOrigins map[string]bool
-	authorizeTopic func(ctx context.Context, userID, workspaceID, topic string) bool
-	topicVersion   func(ctx context.Context, topic string) int64
-	lookupUser     func(ctx context.Context, userID string) UserRef
-	snapshotURL    func(topic string) string
-	heartbeat      time.Duration
-	idleTimeout    time.Duration
-	subTimeout     time.Duration
-	writeTimeout   time.Duration
-	subCooldown    time.Duration
-	outboundBuf    int
-	slowCutoff     int
-	maxConnsUser   int
-	readLimit      int64
-	nowFn          func() time.Time
-	metrics        *metrics.Registry
+	epoch           string
+	tickets         *TicketManager
+	allowedOrigins  map[string]bool
+	authorizeTopic  func(ctx context.Context, userID, workspaceID, topic string) bool
+	validateSession func(ctx context.Context, sessionID, userID string) bool
+	topicVersion    func(ctx context.Context, topic string) int64
+	lookupUser      func(ctx context.Context, userID string) UserRef
+	snapshotURL     func(topic string) string
+	heartbeat       time.Duration
+	idleTimeout     time.Duration
+	subTimeout      time.Duration
+	writeTimeout    time.Duration
+	subCooldown     time.Duration
+	outboundBuf     int
+	slowCutoff      int
+	maxConnsUser    int
+	readLimit       int64
+	nowFn           func() time.Time
+	metrics         *metrics.Registry
 
 	mu          sync.Mutex
 	workspaces  map[string]*wsWorkspaceState
@@ -274,30 +276,31 @@ func NewHub(opts HubOptions) *Hub {
 	}
 
 	h := &Hub{
-		epoch:          ids.New(),
-		tickets:        tickets,
-		allowedOrigins: origins,
-		authorizeTopic: authFn,
-		topicVersion:   opts.TopicVersion,
-		lookupUser:     opts.LookupUser,
-		snapshotURL:    snapFn,
-		heartbeat:      hb,
-		idleTimeout:    idle,
-		subTimeout:     subTO,
-		writeTimeout:   writeTO,
-		subCooldown:    subCool,
-		outboundBuf:    outBuf,
-		slowCutoff:     slowCut,
-		maxConnsUser:   maxConns,
-		readLimit:      readLim,
-		nowFn:          nowFn,
-		metrics:        m,
-		workspaces:     make(map[string]*wsWorkspaceState),
-		conns:          make(map[string]*clientConn),
-		userConns:      make(map[string]map[string]*clientConn),
-		sinks:          make(map[string]localSink),
-		presence:       make(map[presenceKey]presenceRecord),
-		stopCh:         make(chan struct{}),
+		epoch:           ids.New(),
+		tickets:         tickets,
+		allowedOrigins:  origins,
+		authorizeTopic:  authFn,
+		validateSession: opts.ValidateSession,
+		topicVersion:    opts.TopicVersion,
+		lookupUser:      opts.LookupUser,
+		snapshotURL:     snapFn,
+		heartbeat:       hb,
+		idleTimeout:     idle,
+		subTimeout:      subTO,
+		writeTimeout:    writeTO,
+		subCooldown:     subCool,
+		outboundBuf:     outBuf,
+		slowCutoff:      slowCut,
+		maxConnsUser:    maxConns,
+		readLimit:       readLim,
+		nowFn:           nowFn,
+		metrics:         m,
+		workspaces:      make(map[string]*wsWorkspaceState),
+		conns:           make(map[string]*clientConn),
+		userConns:       make(map[string]map[string]*clientConn),
+		sinks:           make(map[string]localSink),
+		presence:        make(map[presenceKey]presenceRecord),
+		stopCh:          make(chan struct{}),
 	}
 	go h.presenceSweeperLoop()
 	return h
@@ -675,7 +678,27 @@ func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
 	}
 
 	now := c.hub.nowFn()
+	// Ignore duplicate identical sub frames (e.g. concurrent open + hello) without hitting subCooldown.
+	reqSet := make(map[string]bool, len(msg.Topics))
+	for _, t := range msg.Topics {
+		if tt := strings.TrimSpace(t); tt != "" {
+			reqSet[tt] = true
+		}
+	}
 	c.mu.Lock()
+	if c.hasSubbed && len(reqSet) == len(c.topics) && msg.Since == 0 && (msg.Epoch == "" || msg.Epoch == c.hub.epoch) {
+		same := true
+		for t := range reqSet {
+			if !c.topics[t] {
+				same = false
+				break
+			}
+		}
+		if same {
+			c.mu.Unlock()
+			return
+		}
+	}
 	if c.hasSubbed && now.Sub(c.lastSubAt) < c.hub.subCooldown {
 		c.mu.Unlock()
 		c.enqueue(Frame{
@@ -1186,10 +1209,164 @@ func (h *Hub) removeUserPresenceIfUnconnected(workspaceID, topic, userID string)
 	})
 }
 
-// PublishACLChanged notifies subscribers of an ACL epoch change on pageID and immediately
-// revokes subscriptions for any connected client no longer authorized for page:<pageID>.
+// RevokeUser immediately closes all active WebSocket connections belonging to userID (e.g., password reset / deactivation).
+func (h *Hub) RevokeUser(userID, reason string) int {
+	if userID == "" {
+		return 0
+	}
+	h.mu.Lock()
+	var targets []*clientConn
+	for _, c := range h.userConns[userID] {
+		targets = append(targets, c)
+	}
+	h.mu.Unlock()
+	if reason == "" {
+		reason = "session revoked"
+	}
+	for _, c := range targets {
+		c.closeWith(websocket.StatusPolicyViolation, reason)
+	}
+	return len(targets)
+}
+
+// RevokeSession immediately closes all active WebSocket connections bound to sessionID (e.g., logout).
+func (h *Hub) RevokeSession(sessionID, reason string) int {
+	if sessionID == "" {
+		return 0
+	}
+	h.mu.Lock()
+	var targets []*clientConn
+	for _, c := range h.conns {
+		if c.sessionID == sessionID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.Unlock()
+	if reason == "" {
+		reason = "session ended"
+	}
+	for _, c := range targets {
+		c.closeWith(websocket.StatusNormalClosure, reason)
+	}
+	return len(targets)
+}
+
+// ValidateActiveSessions checks every active WebSocket connection against ValidateSession and closes revoked/expired ones.
+func (h *Hub) ValidateActiveSessions(ctx context.Context) int {
+	if h.validateSession == nil {
+		return 0
+	}
+	h.mu.Lock()
+	targets := make([]*clientConn, 0, len(h.conns))
+	for _, c := range h.conns {
+		targets = append(targets, c)
+	}
+	h.mu.Unlock()
+	closed := 0
+	for _, c := range targets {
+		if c.sessionID == "" || strings.HasPrefix(c.sessionID, "standalone:") {
+			continue
+		}
+		if !h.validateSession(ctx, c.sessionID, c.userID) {
+			c.closeWith(websocket.StatusPolicyViolation, "session revoked")
+			closed++
+		}
+	}
+	return closed
+}
+
+// RevalidateWorkspace re-authorizes every subscribed topic on every connected client in workspaceID.
+// Clients that lost workspace membership are disconnected; revoked page topics are removed with an acl.changed frame.
+func (h *Hub) RevalidateWorkspace(ctx context.Context, workspaceID string, aclEpoch int64) int64 {
+	now := h.nowFn()
+	treeTopic := "tree:" + workspaceID
+
+	var targets []*clientConn
+	var sinks []localSink
+
+	h.mu.Lock()
+	st := h.workspaces[workspaceID]
+	if st == nil {
+		st = &wsWorkspaceState{}
+		h.workspaces[workspaceID] = st
+	}
+	st.seq++
+	seq := st.seq
+	treeFrame := Frame{
+		Type:        FrameACLChanged,
+		Seq:         seq,
+		Topic:       treeTopic,
+		WorkspaceID: workspaceID,
+		ACLEpoch:    aclEpoch,
+	}
+	st.buffer = append(st.buffer, bufferedFrame{seq: seq, ts: now, frame: treeFrame})
+	h.pruneBufferLocked(st, now)
+
+	for _, c := range h.conns {
+		if c.workspaceID == workspaceID {
+			targets = append(targets, c)
+		}
+	}
+	for _, s := range h.sinks {
+		if s.workspaceID == workspaceID {
+			sinks = append(sinks, s)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, c := range targets {
+		// If user lost workspace membership entirely, close socket immediately.
+		if !h.authorizeTopic(ctx, c.userID, workspaceID, treeTopic) {
+			c.closeWith(websocket.StatusPolicyViolation, "workspace access revoked")
+			continue
+		}
+		c.mu.Lock()
+		subbedTopics := make([]string, 0, len(c.topics))
+		for t := range c.topics {
+			subbedTopics = append(subbedTopics, t)
+		}
+		c.mu.Unlock()
+
+		notifiedTree := false
+		for _, t := range subbedTopics {
+			if strings.HasPrefix(t, "page:") {
+				if !h.authorizeTopic(ctx, c.userID, workspaceID, t) {
+					c.mu.Lock()
+					delete(c.topics, t)
+					c.mu.Unlock()
+					h.removeUserPresenceIfUnconnected(workspaceID, t, c.userID)
+					c.enqueue(Frame{
+						Type:        FrameACLChanged,
+						Seq:         seq,
+						Topic:       t,
+						PageID:      strings.TrimPrefix(t, "page:"),
+						WorkspaceID: workspaceID,
+						ACLEpoch:    aclEpoch,
+						Revoked:     true,
+					})
+				}
+			} else if t == treeTopic {
+				notifiedTree = true
+			}
+		}
+		if notifiedTree {
+			c.enqueue(treeFrame)
+		}
+	}
+	for _, s := range sinks {
+		s.emit(FrameACLChanged, treeFrame)
+	}
+	return seq
+}
+
+// PublishACLChanged notifies subscribers of an ACL epoch change on pageID (or the entire workspace when pageID == "")
+// and immediately revokes subscriptions for any connected client no longer authorized.
 func (h *Hub) PublishACLChanged(ctx context.Context, workspaceID, pageID string, aclEpoch int64) int64 {
+	if pageID == "" {
+		return h.RevalidateWorkspace(ctx, workspaceID, aclEpoch)
+	}
 	topic := "page:" + pageID
+	treeTopic := "tree:" + workspaceID
 	now := h.nowFn()
 
 	var targets []*clientConn
@@ -1229,19 +1406,28 @@ func (h *Hub) PublishACLChanged(ctx context.Context, workspaceID, pageID string,
 	for _, c := range targets {
 		c.mu.Lock()
 		wasSubbed := c.topics[topic]
+		wasTreeSub := c.topics[treeTopic]
 		c.mu.Unlock()
-		if !wasSubbed {
+		if !wasSubbed && !wasTreeSub {
 			continue
 		}
 
-		authorized := h.authorizeTopic(ctx, c.userID, workspaceID, topic)
-		f := baseFrame
-		if !authorized {
-			c.mu.Lock()
-			delete(c.topics, topic)
-			c.mu.Unlock()
-			f.Revoked = true
+		if wasSubbed {
+			authorized := h.authorizeTopic(ctx, c.userID, workspaceID, topic)
+			f := baseFrame
+			if !authorized {
+				c.mu.Lock()
+				delete(c.topics, topic)
+				c.mu.Unlock()
+				h.removeUserPresenceIfUnconnected(workspaceID, topic, c.userID)
+				f.Revoked = true
+			}
+			c.enqueue(f)
+			continue
 		}
+		f := baseFrame
+		f.Topic = treeTopic
+		f.Revoked = !h.authorizeTopic(ctx, c.userID, workspaceID, topic)
 		c.enqueue(f)
 	}
 

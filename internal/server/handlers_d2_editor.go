@@ -244,6 +244,9 @@ func (s *Server) handleAPIPageOps(w http.ResponseWriter, r *http.Request) {
 		s.metrics.AddCounterWithLabels("metis_edit_ops_total", metrics.Labels{"result": "applied"}, int64(len(resp.Applied)))
 		if s.hub != nil {
 			s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(resp.PageVersion), []string{"blocks"}, req.ConnID)
+			for _, uid := range resp.NotifiedUserIDs {
+				s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)

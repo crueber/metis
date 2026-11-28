@@ -81,7 +81,58 @@ func (s *Server) authorizeRealtimeTopic(ctx context.Context, userID, workspaceID
 	}
 }
 
+func (s *Server) realtimeTopicVersion(ctx context.Context, topic string) int64 {
+	switch {
+	case strings.HasPrefix(topic, "page:"):
+		pageID := strings.TrimPrefix(topic, "page:")
+		if pageID == "" {
+			return 0
+		}
+		var ver int64
+		_ = s.deps.Store.Reader().QueryRowContext(ctx, `SELECT version FROM page WHERE id = ? AND deleted_at IS NULL;`, pageID).Scan(&ver)
+		return ver
+	case strings.HasPrefix(topic, "tree:"):
+		wsID := strings.TrimPrefix(topic, "tree:")
+		if wsID == "" {
+			return 0
+		}
+		var ver int64
+		_ = s.deps.Store.Reader().QueryRowContext(ctx, `SELECT tree_version FROM workspace WHERE id = ? AND deleted_at IS NULL;`, wsID).Scan(&ver)
+		return ver
+	case strings.HasPrefix(topic, "inbox:"):
+		uid := strings.TrimPrefix(topic, "inbox:")
+		if uid == "" {
+			return 0
+		}
+		var cnt int64
+		_ = s.deps.Store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE user_id = ? AND read_at IS NULL;`, uid).Scan(&cnt)
+		return cnt
+	default:
+		return 0
+	}
+}
+
+func (s *Server) validateRealtimeSession(ctx context.Context, sessionID, userID string) bool {
+	if sessionID == "" || userID == "" {
+		return false
+	}
+	nowStr := s.nowFn().UTC().Format("2006-01-02T15:04:05.000Z")
+	var valid int
+	err := s.deps.Store.Reader().QueryRowContext(ctx, `
+		SELECT 1
+		FROM session s
+		JOIN app_user u ON u.id = s.user_id
+		WHERE s.id = ? AND s.user_id = ? AND s.revoked_at IS NULL
+			AND s.expires_at > ? AND u.deactivated_at IS NULL
+			AND s.session_version = u.session_version
+		LIMIT 1;`, sessionID, userID, nowStr).Scan(&valid)
+	return err == nil && valid == 1
+}
+
 func (s *Server) publishPageACLChanged(ctx context.Context, wsID, pageID string) {
+	if s.aclCache != nil {
+		s.aclCache.Clear()
+	}
 	if s.hub == nil {
 		return
 	}

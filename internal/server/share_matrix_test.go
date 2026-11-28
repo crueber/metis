@@ -591,9 +591,25 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 		t.Fatalf("GET /s/ pw prompt got %d", recPWPrompt.Code)
 	}
 
-	badPW := url.Values{"password": {"wrong"}}
+	extractCSRF := func(body string) string {
+		marker := `name="csrf_token" value="`
+		idx := strings.Index(body, marker)
+		if idx < 0 {
+			return ""
+		}
+		rest := body[idx+len(marker):]
+		end := strings.Index(rest, `"`)
+		if end < 0 {
+			return ""
+		}
+		return rest[:end]
+	}
+	pwCSRF := extractCSRF(recPWPrompt.Body.String())
+
+	badPW := url.Values{"password": {"wrong"}, "csrf_token": {pwCSRF}}
 	reqBadPW := httptest.NewRequest(http.MethodPost, base+"/s/"+pwTok, strings.NewReader(badPW.Encode()))
 	reqBadPW.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqBadPW.Header.Set("Origin", base)
 	recBadPW := env.serve(reqBadPW)
 	totalHTTPRequests++
 	assertZeroCookies("POST /s/ bad pw", recBadPW)
@@ -601,9 +617,10 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 		t.Fatalf("bad share password got %d, want 403", recBadPW.Code)
 	}
 
-	goodPW := url.Values{"password": {"matrix-share-pw-123"}, "body": {"Allowed share comment"}}
+	goodPW := url.Values{"password": {"matrix-share-pw-123"}, "body": {"Allowed share comment"}, "csrf_token": {pwCSRF}}
 	reqGoodPW := httptest.NewRequest(http.MethodPost, base+"/s/"+pwTok, strings.NewReader(goodPW.Encode()))
 	reqGoodPW.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqGoodPW.Header.Set("Origin", base)
 	recGoodPW := env.serve(reqGoodPW)
 	totalHTTPRequests++
 	assertZeroCookies("POST /s/ good pw", recGoodPW)

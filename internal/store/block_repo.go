@@ -418,6 +418,49 @@ func (s *Store) BumpPageVersionTx(ctx context.Context, tx *sql.Tx, workspaceID, 
 	return newVersion, nil
 }
 
+func (s *Store) FindBlockRevisionByOpIDTx(ctx context.Context, tx *sql.Tx, pageID, opID string) (BlockRevision, error) {
+	if pageID == "" || opID == "" {
+		return BlockRevision{}, ErrNotFound
+	}
+	var r BlockRevision
+	var opIDNull, before, after sql.NullString
+	var createdStr string
+	err := tx.QueryRowContext(ctx, `SELECT id, workspace_id, page_id, block_id, page_version, block_version, op, op_id, batch_id, actor_id, before, after, created_at
+		FROM block_revision
+		WHERE page_id = ? AND op_id = ?
+		ORDER BY id ASC LIMIT 1;`, pageID, opID).Scan(
+		&r.ID, &r.WorkspaceID, &r.PageID, &r.BlockID, &r.PageVersion, &r.BlockVersion,
+		&r.Op, &opIDNull, &r.BatchID, &r.ActorID, &before, &after, &createdStr,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return BlockRevision{}, ErrNotFound
+	}
+	if err != nil {
+		return BlockRevision{}, err
+	}
+	r.OpID = opIDNull.String
+	if before.Valid {
+		v := before.String
+		r.Before = &v
+	}
+	if after.Valid {
+		v := after.String
+		r.After = &v
+	}
+	r.CreatedAt, _ = parseTime(createdStr)
+	return r, nil
+}
+
+func (s *Store) FindSplitCreatedBlockByOpIDTx(ctx context.Context, tx *sql.Tx, pageID, opID, sourceBlockID string) string {
+	if pageID == "" || opID == "" {
+		return ""
+	}
+	var createdID string
+	_ = tx.QueryRowContext(ctx, `SELECT block_id FROM block_revision WHERE page_id = ? AND op_id = ? AND block_id != ? ORDER BY id DESC LIMIT 1;`,
+		pageID, opID, sourceBlockID).Scan(&createdID)
+	return createdID
+}
+
 func (s *Store) AppendBlockRevisionTx(ctx context.Context, tx *sql.Tx, rev BlockRevision) (BlockRevision, error) {
 	if rev.ID == "" {
 		rev.ID = ids.New()
@@ -742,6 +785,77 @@ func (s *Store) InsertMentionNotification(ctx context.Context, in MentionNotific
 		return nil
 	})
 	return inserted, err
+}
+
+type ReplyNotificationInput struct {
+	WorkspaceID     string
+	RecipientUserID string
+	ActorID         string
+	PageID          string
+	ThreadID        string
+	CommentID       string
+	Payload         string
+	CreatedAt       time.Time
+}
+
+func (s *Store) InsertReplyNotification(ctx context.Context, in ReplyNotificationInput) (bool, error) {
+	if in.RecipientUserID == "" || in.RecipientUserID == in.ActorID {
+		return false, nil
+	}
+	if in.Payload == "" {
+		in.Payload = "{}"
+	}
+	if in.CreatedAt.IsZero() {
+		in.CreatedAt = time.Now().UTC()
+	}
+	inserted := false
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		if in.CommentID != "" {
+			var exists int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM notification
+				WHERE workspace_id = ? AND user_id = ? AND type = 'reply' AND comment_id = ?
+				LIMIT 1;`, in.WorkspaceID, in.RecipientUserID, in.CommentID).Scan(&exists)
+			if err == nil {
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO notification (
+				id, workspace_id, user_id, type, actor_id, page_id, thread_id, comment_id, is_mention, payload, created_at
+			) VALUES (?, ?, ?, 'reply', ?, ?, ?, ?, 0, ?, ?);`,
+			ids.New(), in.WorkspaceID, in.RecipientUserID, nullString(in.ActorID), nullString(in.PageID),
+			nullString(in.ThreadID), nullString(in.CommentID), in.Payload, formatTime(in.CreatedAt))
+		if err != nil {
+			return err
+		}
+		inserted = true
+		return nil
+	})
+	return inserted, err
+}
+
+func (s *Store) ListThreadParticipantIDs(ctx context.Context, workspaceID, threadID string) ([]string, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT DISTINCT uid FROM (
+			SELECT created_by AS uid FROM thread WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL
+			UNION
+			SELECT author_id AS uid FROM comment WHERE workspace_id = ? AND thread_id = ? AND deleted_at IS NULL
+		) WHERE uid != '';`, workspaceID, threadID, workspaceID, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		out = append(out, uid)
+	}
+	return out, rows.Err()
 }
 
 type blockQuerier interface {

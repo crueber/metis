@@ -267,25 +267,33 @@ func TestD5SharingPublishInvitesAccessRequestsAndACL(t *testing.T) {
 	}
 	_ = json.Unmarshal(recLink.Body.Bytes(), &linkResp)
 
-	// GET /s/{token} shows password prompt and zero cookies
+	// GET /s/{token} shows password prompt, link-scoped CSRF token, and zero cookies
 	recSharePrompt := env.serve(httptest.NewRequest(http.MethodGet, base+"/s/"+linkResp.Link.Token, nil))
 	if recSharePrompt.Code != http.StatusOK || !strings.Contains(recSharePrompt.Body.String(), `name="password"`) || len(recSharePrompt.Result().Cookies()) != 0 {
 		t.Fatalf("H23 password prompt failed: code=%d cookies=%d", recSharePrompt.Code, len(recSharePrompt.Result().Cookies()))
 	}
+	reShareCSRF := regexp.MustCompile(`name="csrf_token"\s+value="([^"]+)"`)
+	csrfMatch := reShareCSRF.FindStringSubmatch(recSharePrompt.Body.String())
+	if len(csrfMatch) < 2 {
+		t.Fatalf("H23 password prompt missing link-scoped csrf_token: %s", recSharePrompt.Body.String())
+	}
+	shareCSRF := csrfMatch[1]
 
-	// POST /s/{token} with valid password + comment posts comment with ZERO Set-Cookie!
-	shareForm := url.Values{"password": {"share-secret-password-99"}, "body": {"External share comment"}}
+	// POST /s/{token} with valid password + comment + CSRF posts comment with ZERO Set-Cookie!
+	shareForm := url.Values{"password": {"share-secret-password-99"}, "body": {"External share comment"}, "csrf_token": {shareCSRF}}
 	reqSharePost := httptest.NewRequest(http.MethodPost, base+"/s/"+linkResp.Link.Token, strings.NewReader(shareForm.Encode()))
 	reqSharePost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqSharePost.Header.Set("Origin", base)
 	recSharePost := env.serve(reqSharePost)
 	if recSharePost.Code != http.StatusOK || !strings.Contains(recSharePost.Body.String(), "External share comment") || len(recSharePost.Result().Cookies()) != 0 {
 		t.Fatalf("H23 share comment POST failed: code=%d cookies=%d body=%s", recSharePost.Code, len(recSharePost.Result().Cookies()), recSharePost.Body.String())
 	}
 
 	// Wrong password -> 403
-	badShareForm := url.Values{"password": {"wrong-pass"}}
+	badShareForm := url.Values{"password": {"wrong-pass"}, "csrf_token": {shareCSRF}}
 	reqBadShare := httptest.NewRequest(http.MethodPost, base+"/s/"+linkResp.Link.Token, strings.NewReader(badShareForm.Encode()))
 	reqBadShare.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqBadShare.Header.Set("Origin", base)
 	if rec := env.serve(reqBadShare); rec.Code != http.StatusForbidden {
 		t.Fatalf("H23 bad password got %d, want 403", rec.Code)
 	}

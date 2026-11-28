@@ -18,15 +18,15 @@ function notifyStatus(next) {
 
 function dispatchFrame(frame) {
   if (!frame || typeof frame !== 'object') return;
+  if (typeof frame.seq === 'number' && frame.seq > maxSince) maxSince = frame.seq;
   if (typeof frame.version === 'number' && frame.topic) {
     if (frame.version > (topicSince.get(frame.topic) || 0)) topicSince.set(frame.topic, frame.version);
-    if (frame.version > maxSince) maxSince = frame.version;
   }
   if (frame.type === 'hello') { connId = frame.conn_id || connId; epoch = frame.epoch || epoch; sendSub(); }
   else if (frame.type === 'subscribed') {
     if (frame.epoch) epoch = frame.epoch;
     for (const [k, v] of Object.entries(frame.versions || {})) {
-      if (typeof v === 'number') { topicSince.set(k, v); if (v > maxSince) maxSince = v; }
+      if (typeof v === 'number') topicSince.set(k, v);
     }
   }
   for (const entry of handlers) {
@@ -60,7 +60,7 @@ async function connectWebSocket() {
     if (!ticket) throw new Error('missing ws ticket');
     const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/v1/ws?ticket=${encodeURIComponent(ticket)}&since=${maxSince}`, 'metis.v1');
     ws = sock;
-    sock.addEventListener('open', () => { reconnectIdx = 0; notifyStatus('connected'); sendSub(); });
+    sock.addEventListener('open', () => { reconnectIdx = 0; notifyStatus('connected'); });
     sock.addEventListener('message', (ev) => { if (typeof ev.data === 'string') { try { dispatchFrame(JSON.parse(ev.data)); } catch {} } });
     sock.addEventListener('close', () => { if (ws === sock) ws = null; scheduleReconnect(); });
     sock.addEventListener('error', () => { try { sock.close(); } catch {} });
@@ -88,12 +88,12 @@ function ensureStarted() {
 
 export function subscribeRealtime(topics, fn, opts = {}) {
   const list = (Array.isArray(topics) ? topics : [topics]).filter(Boolean);
-  for (const t of list) activeTopics.add(t);
-  if (typeof opts.since === 'number' && opts.since > maxSince) maxSince = opts.since;
+  let added = false;
+  for (const t of list) { if (!activeTopics.has(t)) { activeTopics.add(t); added = true; } }
   const entry = { topics: list, fn };
   handlers.add(entry);
   ensureStarted();
-  if (list.length) sendSub();
+  if (added) sendSub();
   return () => { handlers.delete(entry); if (!handlers.size && typeof wailsUnsub === 'function') { wailsUnsub(); wailsUnsub = null; } };
 }
 

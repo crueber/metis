@@ -255,6 +255,20 @@ func (s *Server) handleAPIPageShareLinkCreate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	const (
+		maxShareExpiryHours = 90 * 24 // 90 days max per security spec
+		maxShareUses        = 10000
+		minSharePasswordLen = 8
+	)
+	if body.ExpiresInHours < 0 || body.ExpiresInHours > maxShareExpiryHours {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "expires_in_hours must be between 0 and 2160 (90 days).", false, []FieldError{{Field: "expires_in_hours", Code: "invalid"}})
+		return
+	}
+	if body.MaxUses != nil && (*body.MaxUses <= 0 || *body.MaxUses > maxShareUses) {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "max_uses must be between 1 and 10000.", false, []FieldError{{Field: "max_uses", Code: "invalid"}})
+		return
+	}
+
 	rawTok, tokHash, err := auth.GenerateOpaqueToken()
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate share token.", true, nil)
@@ -263,6 +277,10 @@ func (s *Server) handleAPIPageShareLinkCreate(w http.ResponseWriter, r *http.Req
 
 	var pwHash *string
 	if body.Password != "" {
+		if len(body.Password) < minSharePasswordLen {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Share link password must be at least 8 characters.", false, []FieldError{{Field: "password", Code: "too_short"}})
+			return
+		}
 		h, herr := auth.HashPassword(r.Context(), body.Password)
 		if herr != nil {
 			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid share link password.", false, nil)
@@ -777,6 +795,14 @@ func (s *Server) handleAPIAccessRequestCreate(w http.ResponseWriter, r *http.Req
 	}
 
 	s.recordAudit(r.Context(), r, p.UserID, "user", "access_request_create", "page", pg.ID, "allow", ws.ID, map[string]any{"desired_role": desiredRole})
+	if s.hub != nil {
+		if recipients, rerr := s.notifySvc.ListAccessRequestRecipientIDs(r.Context(), ws.ID, reqRow.ID); rerr == nil {
+			ts := s.nowFn().UTC().UnixMilli()
+			for _, uid := range recipients {
+				s.hub.PublishInv(ws.ID, "inbox:"+uid, ts, []string{"inbox"}, "")
+			}
+		}
+	}
 	if !isJSON && !wantsJSON(r) {
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s?requested=1", ws.Slug, pg.ID), http.StatusSeeOther)
 		return
@@ -1211,7 +1237,7 @@ func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Cache-Control", "public, max-age=60, s-maxage=300")
+	w.Header().Set("Cache-Control", "no-store")
 	if !sl.AllowIndex {
 		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 	}
@@ -1235,6 +1261,54 @@ func (s *Server) handleShareLinkGet(w http.ResponseWriter, r *http.Request) {
 // H23: POST /s/{token} (password unlock and/or share-link comment; NEVER sets a session cookie)
 func (s *Server) handleShareLinkPost(w http.ResponseWriter, r *http.Request) {
 	s.serveShareLink(w, r, true)
+}
+
+func (s *Server) signShareCSRF(shareLinkID string, now time.Time) string {
+	bucket := now.UTC().Unix() / 3600
+	mac := hmac.New(sha256.New, s.secretKey)
+	_, _ = mac.Write([]byte(fmt.Sprintf("share-csrf:%s:%d", shareLinkID, bucket)))
+	return fmt.Sprintf("%d.%s", bucket, base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
+}
+
+func (s *Server) verifyShareCSRF(r *http.Request, shareLinkID string, now time.Time) bool {
+	// Strict same-origin check when Origin or Referer is present.
+	expectedOrigin := strings.ToLower(s.effectiveBaseURL(r))
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if strings.ToLower(strings.TrimRight(origin, "/")) != expectedOrigin {
+			return false
+		}
+	} else if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+		if u, err := url.Parse(ref); err == nil {
+			refOrigin := strings.ToLower(u.Scheme + "://" + u.Host)
+			if refOrigin != expectedOrigin {
+				return false
+			}
+		} else {
+			return false
+		}
+	}
+
+	tok := strings.TrimSpace(r.FormValue("csrf_token"))
+	if tok == "" {
+		tok = strings.TrimSpace(r.Header.Get("X-CSRF-Token"))
+	}
+	parts := strings.SplitN(tok, ".", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	curBucket := now.UTC().Unix() / 3600
+	for _, b := range []int64{curBucket, curBucket - 1} {
+		if parts[0] != fmt.Sprintf("%d", b) {
+			continue
+		}
+		mac := hmac.New(sha256.New, s.secretKey)
+		_, _ = mac.Write([]byte(fmt.Sprintf("share-csrf:%s:%d", shareLinkID, b)))
+		want := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+		if hmac.Equal([]byte(parts[1]), []byte(want)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost bool) {
@@ -1277,10 +1351,15 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 	}
 
 	actionURL := "/s/" + url.PathEscape(token)
+	shareCSRF := s.signShareCSRF(sl.ID, now)
 	var notice, errMsg string
 
 	if isPost {
 		if !s.parseLimitedForm(w, r) {
+			return
+		}
+		if !s.verifyShareCSRF(r, sl.ID, now) {
+			s.renderErrorPage(w, http.StatusForbidden, "Forbidden", "Invalid or cross-origin form submission.")
 			return
 		}
 	}
@@ -1292,10 +1371,15 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 				Kind:             "share",
 				PasswordRequired: true,
 				ActionURL:        actionURL,
+				CSRFToken:        shareCSRF,
 			})
 			return
 		}
 		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharepw:"+s.clientIP(r)); !allowed {
+			s.writeRateLimited(w, r, retryAfter, "error", nil)
+			return
+		}
+		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharepw-link:"+sl.ID); !allowed {
 			s.writeRateLimited(w, r, retryAfter, "error", nil)
 			return
 		}
@@ -1307,6 +1391,7 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 				Kind:             "share",
 				PasswordRequired: true,
 				ActionURL:        actionURL,
+				CSRFToken:        shareCSRF,
 				Error:            "Incorrect password.",
 			})
 			return
@@ -1319,15 +1404,20 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 			s.renderErrorPage(w, http.StatusForbidden, "Forbidden", "Commenting is disabled on this share link.")
 			return
 		}
-		actorID := sl.CreatedBy
-		if p, ok := auth.PrincipalFromContext(r.Context()); ok && p.UserID != "" {
-			actorID = p.UserID
+		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharecomment:"+sl.ID+":"+s.clientIP(r)); !allowed {
+			s.writeRateLimited(w, r, retryAfter, "error", nil)
+			return
+		}
+		visitorUser, verr := s.deps.Store.EnsureShareVisitorUser(r.Context())
+		if verr != nil {
+			s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to post share comment.")
+			return
 		}
 		if _, cerr := s.commentSvc.CreateThread(r.Context(), comment.CreateThreadInput{
 			WorkspaceID: sl.WorkspaceID,
 			PageID:      pg.ID,
 			RawText:     r.FormValue("body"),
-			AuthorID:    actorID,
+			AuthorID:    visitorUser.ID,
 		}); cerr != nil {
 			errMsg = cerr.Error()
 		} else {
@@ -1376,6 +1466,7 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 		AllowComment:     allowComment,
 		ActionURL:        actionURL,
 		CommentActionURL: actionURL,
+		CSRFToken:        shareCSRF,
 		Notice:           notice,
 		Error:            errMsg,
 		BlockTree:        tree,

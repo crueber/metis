@@ -262,6 +262,37 @@ func (s *Service) Reply(ctx context.Context, in ReplyInput) (CommentView, bool, 
 	}
 	if !replayed {
 		s.enqueueMentions(ctx, in.WorkspaceID, in.PageID, "", in.AuthorID, canon, now)
+		mentionedSet := make(map[string]bool)
+		for _, uid := range block.ExtractMentions(canon) {
+			mentionedSet[uid] = true
+		}
+		if participants, perr := s.store.ListThreadParticipantIDs(ctx, in.WorkspaceID, in.ThreadID); perr == nil {
+			snippet := bodyText
+			if len(snippet) > 140 {
+				snippet = snippet[:140] + "…"
+			}
+			payloadBytes, _ := json.Marshal(map[string]string{
+				"page_id":    in.PageID,
+				"thread_id":  in.ThreadID,
+				"comment_id": cm.ID,
+				"snippet":    snippet,
+			})
+			for _, uid := range participants {
+				if uid == "" || uid == in.AuthorID || mentionedSet[uid] {
+					continue
+				}
+				_, _ = s.store.InsertReplyNotification(ctx, store.ReplyNotificationInput{
+					WorkspaceID:     in.WorkspaceID,
+					RecipientUserID: uid,
+					ActorID:         in.AuthorID,
+					PageID:          in.PageID,
+					ThreadID:        in.ThreadID,
+					CommentID:       cm.ID,
+					Payload:         string(payloadBytes),
+					CreatedAt:       now,
+				})
+			}
+		}
 	}
 	return toCommentView(cm), replayed, nil
 }

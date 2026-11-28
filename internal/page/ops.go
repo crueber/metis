@@ -15,6 +15,7 @@ import (
 	"unicode/utf16"
 
 	"git.packden.us/crueber/metis/internal/block"
+	"git.packden.us/crueber/metis/internal/dbview"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
@@ -143,12 +144,13 @@ type RejectedOp struct {
 }
 
 type BatchResponse struct {
-	PageVersion int64        `json:"page_version"`
-	Partial     bool         `json:"partial"`
-	Applied     []AppliedOp  `json:"applied"`
-	Rejected    []RejectedOp `json:"rejected"`
-	ServerTime  string       `json:"server_time"`
-	Replayed    bool         `json:"-"`
+	PageVersion     int64        `json:"page_version"`
+	Partial         bool         `json:"partial"`
+	Applied         []AppliedOp  `json:"applied"`
+	Rejected        []RejectedOp `json:"rejected"`
+	ServerTime      string       `json:"server_time"`
+	Replayed        bool         `json:"-"`
+	NotifiedUserIDs []string     `json:"-"`
 }
 
 // Service executes block operations, lease checks, and page snapshots.
@@ -244,6 +246,45 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 			return ErrPageDeleted
 		}
 
+		// 2b. Cross-batch (page_id, op_id) deduplication via persisted block_revision rows.
+		// Check before stale_page rejection so retries across batches with a new Idempotency-Key stay idempotent.
+		dedupedByIdx := make(map[int]AppliedOp)
+		for i := range req.Ops {
+			op := req.Ops[i]
+			if op.OpID == "" {
+				continue
+			}
+			rev, ferr := s.store.FindBlockRevisionByOpIDTx(ctx, tx, req.PageID, op.OpID)
+			if ferr == nil {
+				ao := AppliedOp{
+					OpID:         op.OpID,
+					BlockID:      rev.BlockID,
+					BlockVersion: rev.BlockVersion,
+				}
+				if rev.Op == "split" {
+					ao.CreatedID = s.store.FindSplitCreatedBlockByOpIDTx(ctx, tx, req.PageID, op.OpID, rev.BlockID)
+				}
+				dedupedByIdx[i] = ao
+			} else if !errors.Is(ferr, store.ErrNotFound) {
+				return ferr
+			}
+		}
+		if len(dedupedByIdx) == len(req.Ops) {
+			appliedAll := make([]AppliedOp, len(req.Ops))
+			for i := range req.Ops {
+				appliedAll[i] = dedupedByIdx[i]
+			}
+			resp = BatchResponse{
+				PageVersion: pageVersion,
+				Partial:     false,
+				Applied:     appliedAll,
+				Rejected:    []RejectedOp{},
+				ServerTime:  now.Format("2006-01-02T15:04:05.000Z"),
+				Replayed:    true,
+			}
+			return nil
+		}
+
 		// 3. Structural ops require base_version == page.version.
 		hasStructural := batchHasStructuralOp(req.Ops)
 		if hasStructural && req.BaseVersion != pageVersion {
@@ -273,6 +314,10 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 		}
 
 		for i := range req.Ops {
+			if prev, dup := dedupedByIdx[i]; dup {
+				applied = append(applied, prev)
+				continue
+			}
 			op := req.Ops[i]
 			kind := op.canonicalKind()
 			a, mentions, delIDs, rej, opErr := s.applyOneOpTx(ctx, tx, req, op, kind, pageTitle, newPageVersion, batchID, now, batchState)
@@ -381,12 +426,13 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 	for _, bid := range deletedLeaseBlocks {
 		s.leases.ReleaseByBlock(ctx, req.PageID, bid)
 	}
+	notifiedSeen := make(map[string]bool)
 	for _, m := range newMentions {
 		payload, _ := json.Marshal(map[string]string{
 			"page_id":  req.PageID,
 			"block_id": m.blockID,
 		})
-		_, _ = s.store.InsertMentionNotification(ctx, store.MentionNotificationInput{
+		inserted, _ := s.store.InsertMentionNotification(ctx, store.MentionNotificationInput{
 			WorkspaceID:     req.WorkspaceID,
 			RecipientUserID: m.recipientID,
 			ActorID:         req.ActorID,
@@ -395,6 +441,10 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 			Payload:         string(payload),
 			CreatedAt:       now,
 		})
+		if inserted && !notifiedSeen[m.recipientID] {
+			notifiedSeen[m.recipientID] = true
+			resp.NotifiedUserIDs = append(resp.NotifiedUserIDs, m.recipientID)
+		}
 	}
 	return resp, nil
 }
@@ -1875,13 +1925,28 @@ func (s *Service) applyConvertTx(
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", fmt.Sprintf("cannot convert %s to %s", cur.Type, op.Type), nil), fmt.Errorf("%w: cannot convert %s to %s", ErrValidation, cur.Type, op.Type)
 	}
 
-	var nextProps json.RawMessage
+	convertedProps, err := block.ConvertProps(cur.Type, op.Type, json.RawMessage(cur.Props))
+	if err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+	}
+	nextProps := convertedProps
 	if len(bytes.TrimSpace(op.Props)) > 0 {
-		nextProps = op.Props
-	} else {
-		nextProps, err = block.ConvertProps(cur.Type, op.Type, json.RawMessage(cur.Props))
-		if err != nil {
-			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
+		// Merge supplied props onto converted props so omitted text/code fields are preserved instead of wiped.
+		var baseMap, overrideMap map[string]json.RawMessage
+		if json.Unmarshal(convertedProps, &baseMap) == nil && json.Unmarshal(op.Props, &overrideMap) == nil {
+			for k, v := range overrideMap {
+				if (k == "text" || k == "code") && (string(bytes.TrimSpace(v)) == "null" || string(bytes.TrimSpace(v)) == `""` || string(bytes.TrimSpace(v)) == "[]") {
+					if _, hasExisting := baseMap[k]; hasExisting {
+						continue
+					}
+				}
+				baseMap[k] = v
+			}
+			if merged, merr := json.Marshal(baseMap); merr == nil {
+				nextProps = merged
+			}
+		} else {
+			nextProps = op.Props
 		}
 	}
 	normProps, plainText, err := block.Validate(op.Type, nextProps)
@@ -2109,16 +2174,21 @@ func (s *Service) applySetRowValueTx(
 		return AppliedOp{}, nil, nil, nil, err
 	}
 
-	var propType string
+	var prop store.Property
 	err = tx.QueryRowContext(ctx,
-		`SELECT type FROM property WHERE workspace_id = ? AND collection_id = ? AND id = ? AND deleted_at IS NULL;`,
+		`SELECT id, workspace_id, collection_id, name, type, config, position FROM property WHERE workspace_id = ? AND collection_id = ? AND id = ? AND deleted_at IS NULL;`,
 		req.WorkspaceID, rowCollID.String, op.PropertyID,
-	).Scan(&propType)
+	).Scan(&prop.ID, &prop.WorkspaceID, &prop.CollectionID, &prop.Name, &prop.Type, &prop.Config, &prop.Position)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.PropertyID, "not_found", "property not found on row collection", nil), ErrNotFound
 	}
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	normVal, sortProj, verr := dbview.ValidateCellValue(prop, op.Value)
+	if verr != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.RowPageID, "validation_failed", verr.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, verr)
 	}
 
 	var curVer int64
@@ -2137,32 +2207,14 @@ func (s *Service) applySetRowValueTx(
 	}
 
 	var sortText, sortNum, sortTS any
-	var parsed any
-	if json.Unmarshal(op.Value, &parsed) == nil && parsed != nil {
-		switch propType {
-		case "number":
-			if f, ok := parsed.(float64); ok {
-				sortNum = f
-			}
-		case "date":
-			if str, ok := parsed.(string); ok {
-				sortTS = str
-			}
-		case "checkbox":
-			if b, ok := parsed.(bool); ok {
-				if b {
-					sortNum = 1.0
-					sortText = "true"
-				} else {
-					sortNum = 0.0
-					sortText = "false"
-				}
-			}
-		default:
-			if str, ok := parsed.(string); ok {
-				sortText = str
-			}
-		}
+	if sortProj.SortText != nil {
+		sortText = *sortProj.SortText
+	}
+	if sortProj.SortNum != nil {
+		sortNum = *sortProj.SortNum
+	}
+	if sortProj.SortTS != nil {
+		sortTS = *sortProj.SortTS
 	}
 
 	nextVer := curVer + 1
@@ -2177,17 +2229,18 @@ func (s *Service) applySetRowValueTx(
 			sort_ts = excluded.sort_ts,
 			version = excluded.version,
 			updated_at = excluded.updated_at;`,
-		req.WorkspaceID, op.RowPageID, op.PropertyID, string(op.Value), sortText, sortNum, sortTS, nextVer, nowStr,
+		req.WorkspaceID, op.RowPageID, op.PropertyID, normVal, sortText, sortNum, sortTS, nextVer, nowStr,
 	)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	if propType == "title" {
-		if str, ok := parsed.(string); ok && strings.TrimSpace(str) != "" {
+	if prop.Type == "title" {
+		var titleStr string
+		if json.Unmarshal([]byte(normVal), &titleStr) == nil && strings.TrimSpace(titleStr) != "" {
 			_, _ = tx.ExecContext(ctx, `UPDATE page SET title = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
-				strings.TrimSpace(str), req.ActorID, nowStr, req.WorkspaceID, op.RowPageID)
+				strings.TrimSpace(titleStr), req.ActorID, nowStr, req.WorkspaceID, op.RowPageID)
 			_, _ = tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`,
-				strings.TrimSpace(str), op.RowPageID, req.WorkspaceID)
+				strings.TrimSpace(titleStr), op.RowPageID, req.WorkspaceID)
 		}
 	}
 
