@@ -9,6 +9,7 @@ import (
 	"html"
 	"log/slog"
 	"net/smtp"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -33,7 +34,7 @@ func NewFromConfig(kind, smtpAddr, smtpFrom, smtpUser, smtpPass string) (Mailer,
 		}
 		return NewSMTPMailer(smtpAddr, smtpFrom, smtpUser, smtpPass), nil
 	case "console":
-		return NewConsoleMailer(), nil
+		return NewConsoleMailerNoCapture(), nil
 	case "noop", "":
 		return NewNoopMailer(), nil
 	default:
@@ -118,28 +119,49 @@ func (s *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	}
 }
 
-// ConsoleMailer logs structured messages and captures them in-memory for testing/dev.
+var (
+	reSecretURLToken = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	reTokenParam     = regexp.MustCompile(`(?i)(token|ticket|secret|key|code)=[^\s&"'<>]+`)
+)
+
+// RedactEmailPreview strips URLs and token parameters so console logs never leak verification/reset/invite tokens.
+func RedactEmailPreview(s string) string {
+	redacted := reSecretURLToken.ReplaceAllString(s, "[REDACTED_URL]")
+	redacted = reTokenParam.ReplaceAllString(redacted, "$1=[REDACTED]")
+	return redacted
+}
+
+// ConsoleMailer logs redacted structured email summaries.
+// Runtime instances created via NewFromConfig do not retain messages in memory;
+// NewConsoleMailer retains messages for in-process test assertions only.
 type ConsoleMailer struct {
 	mu       sync.Mutex
+	capture  bool
 	Messages []Message
 }
 
 func NewConsoleMailer() *ConsoleMailer {
-	return &ConsoleMailer{}
+	return &ConsoleMailer{capture: true}
+}
+
+func NewConsoleMailerNoCapture() *ConsoleMailer {
+	return &ConsoleMailer{capture: false}
 }
 
 func (c *ConsoleMailer) Send(ctx context.Context, msg Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	c.mu.Lock()
-	c.Messages = append(c.Messages, msg)
-	c.mu.Unlock()
+	if c.capture {
+		c.mu.Lock()
+		c.Messages = append(c.Messages, msg)
+		c.mu.Unlock()
+	}
 
 	slog.Info("CONSOLE_MAILER: sent email",
 		"to", msg.To,
 		"subject", msg.Subject,
-		"body", msg.TextBody,
+		"body_redacted", RedactEmailPreview(msg.TextBody),
 	)
 	return nil
 }

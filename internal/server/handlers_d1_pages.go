@@ -959,6 +959,10 @@ func (s *Server) handleAPIWorkspaceCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	p, _ := auth.PrincipalFromContext(r.Context())
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyWorkspaceCreate, p.UserID); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
+		return
+	}
 	raw, ok := s.readLimitedJSON(w, r)
 	if !ok {
 		return

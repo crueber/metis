@@ -33,6 +33,20 @@
           {{end}}
         </select>
         {{end}}
+        <select class="select-compact" name="type" aria-label="Filter by type">
+          <option value="">All types</option>
+          <option value="page"{{if eq .Type "page"}} selected{{end}}>Pages</option>
+          <option value="database"{{if or (eq .Type "database") (eq .Type "collection")}} selected{{end}}>Databases</option>
+          <option value="row"{{if eq .Type "row"}} selected{{end}}>Rows</option>
+        </select>
+        {{if .Authors}}
+        <select class="select-compact" name="by" aria-label="Filter by author">
+          <option value="">Any author</option>
+          {{range .Authors}}
+          <option value="{{.UserID}}"{{if eq .UserID $.Author}} selected{{end}}>By: {{.DisplayName}}</option>
+          {{end}}
+        </select>
+        {{end}}
       </div>
     </form>
 
@@ -57,6 +71,12 @@
         </a>
         {{end}}
       </div>
+      {{if or .PrevHref .NextHref}}
+      <nav class="settings-inline-row" aria-label="Search pagination">
+        {{if .PrevHref}}<a class="btn btn-secondary btn-xs" href="{{.PrevHref}}">← Previous</a>{{end}}
+        {{if .NextHref}}<a class="btn btn-secondary btn-xs" href="{{.NextHref}}">Next →</a>{{end}}
+      </nav>
+      {{end}}
       {{else}}
       <div class="empty-card">No matching blocks found.</div>
       {{end}}

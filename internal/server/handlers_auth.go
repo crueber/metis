@@ -168,6 +168,13 @@ func (s *Server) handleSignupPost(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCSRF(w, r) {
 		return
 	}
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicySignup, "signup:"+s.clientIP(r)); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "signup", map[string]any{
+			"CSRFToken": s.ensureCSRFCookie(w, r, ""),
+			"Error":     "Too many signup attempts. Please try again later.",
+		})
+		return
+	}
 
 	p, _ := auth.PrincipalFromContext(r.Context())
 	csrfTok := s.ensureCSRFCookie(w, r, p.SessionID)
@@ -285,22 +292,19 @@ func (s *Server) handlePasswordResetPost(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	if !s.requireCSRF(w, r) {
+		return
+	}
+
 	email := strings.TrimSpace(strings.ToLower(r.FormValue("email")))
 	ip := s.clientIP(r)
-	rateKey := ip
-	if email != "" {
-		rateKey = email + "|" + ip
-	}
+	rateKey := auth.HashToken(email + "|" + ip)
 	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyReset, rateKey); !allowed {
 		s.writeRateLimited(w, r, retryAfter, "password_reset", map[string]any{
 			"CSRFToken": s.ensureCSRFCookie(w, r, ""),
 			"Email":     email,
 			"Error":     "Too many password reset requests. Please try again later.",
 		})
-		return
-	}
-
-	if !s.requireCSRF(w, r) {
 		return
 	}
 
@@ -464,12 +468,45 @@ func (s *Server) requireCSRF(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+func (s *Server) isTrustedProxyPeer(r *http.Request) bool {
+	if !s.deps.Config.TrustProxy {
+		return false
+	}
+	peerHost := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		peerHost = host
+	}
+	peerIP, err := netip.ParseAddr(strings.TrimSpace(peerHost))
+	if err != nil {
+		return false
+	}
+	peerIP = peerIP.Unmap()
+
+	rawCIDRs := strings.TrimSpace(s.deps.Config.TrustedProxyCIDRs)
+	if rawCIDRs == "" {
+		rawCIDRs = "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+	}
+	for _, part := range strings.Split(rawCIDRs, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if pfx, perr := netip.ParsePrefix(part); perr == nil && pfx.Contains(peerIP) {
+			return true
+		}
+		if addr, aerr := netip.ParseAddr(part); aerr == nil && addr.Unmap() == peerIP {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) effectiveBaseURL(r *http.Request) string {
 	if s.deps.Config.BaseURL != "" {
 		return strings.TrimRight(s.deps.Config.BaseURL, "/")
 	}
 	scheme := "http"
-	if r.TLS != nil || (s.deps.Config.TrustProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
+	if r.TLS != nil || (s.isTrustedProxyPeer(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
 	host := r.Host
@@ -480,7 +517,7 @@ func (s *Server) effectiveBaseURL(r *http.Request) string {
 }
 
 func (s *Server) clientIP(r *http.Request) string {
-	if s.deps.Config.TrustProxy {
+	if s.isTrustedProxyPeer(r) {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 			first := strings.TrimSpace(strings.SplitN(xff, ",", 2)[0])
 			if addr, err := netip.ParseAddr(first); err == nil {

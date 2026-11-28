@@ -244,12 +244,19 @@ func isGzipContentType(ct string) bool {
 	}
 }
 
+func isPublicRoutePath(p string) bool {
+	return strings.HasPrefix(p, "/pub/") || strings.HasPrefix(p, "/s/")
+}
+
 func (s *Server) withMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 
+		// Apply security headers globally so 404s, 405s, error responses, and HTML fragments are always covered.
+		view.WriteSecurityHeaders(w, isPublicRoutePath(r.URL.Path), s.deps.Config.Dev)
+
 		reqID := ""
-		if s.deps.Config.TrustProxy {
+		if s.isTrustedProxyPeer(r) {
 			if candidate := strings.TrimSpace(r.Header.Get("X-Request-Id")); ids.IsValid(candidate) {
 				reqID = candidate
 			}

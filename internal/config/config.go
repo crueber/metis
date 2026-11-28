@@ -30,6 +30,7 @@ type Config struct {
 	Addr                string        `json:"addr"`
 	AdminAddr           string        `json:"admin_addr"`
 	TrustProxy          bool          `json:"trust_proxy"`
+	TrustedProxyCIDRs   string        `json:"trusted_proxy_cidrs"`
 	LogLevel            string        `json:"log_level"`
 	MaxUploadBytes      int64         `json:"max_upload_bytes"`
 	WorkspaceQuotaBytes int64         `json:"workspace_quota_bytes"`
@@ -61,6 +62,7 @@ func DefaultConfig() Config {
 		Addr:                "127.0.0.1:8080",
 		AdminAddr:           "127.0.0.1:9090",
 		TrustProxy:          false,
+		TrustedProxyCIDRs:   "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
 		LogLevel:            "info",
 		MaxUploadBytes:      25 * 1024 * 1024,        // 25 MiB
 		WorkspaceQuotaBytes: 10 * 1024 * 1024 * 1024, // 10 GiB
@@ -80,6 +82,7 @@ var validEnvKeys = map[string]bool{
 	"METIS_ADDR":                  true,
 	"METIS_ADMIN_ADDR":            true,
 	"METIS_TRUST_PROXY":           true,
+	"METIS_TRUSTED_PROXY_CIDRS":   true,
 	"METIS_LOG_LEVEL":             true,
 	"METIS_MAX_UPLOAD_BYTES":      true,
 	"METIS_WORKSPACE_QUOTA_BYTES": true,
@@ -230,6 +233,7 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 		return cfg, err
 	}
 	resolveString("log-level", &cfg.LogLevel, "METIS_LOG_LEVEL")
+	resolveString("trusted-proxy-cidrs", &cfg.TrustedProxyCIDRs, "METIS_TRUSTED_PROXY_CIDRS")
 	if err := resolveInt64("max-upload-bytes", &cfg.MaxUploadBytes, "METIS_MAX_UPLOAD_BYTES"); err != nil {
 		return cfg, err
 	}
@@ -338,10 +342,11 @@ func (c *Config) Validate() error {
 		if len(c.SecretKey) < 32 {
 			return errors.New("secret_key must be at least 32 bytes in server mode")
 		}
-		if c.Mailer == "smtp" {
-			if c.SMTPAddr == "" || c.SMTPFrom == "" {
-				return errors.New("smtp_addr and smtp_from are required when mailer is smtp")
-			}
+		if c.Mailer != "smtp" {
+			return fmt.Errorf("mailer %q is not allowed in production server mode (METIS_DEV=0); configure smtp or enable METIS_DEV=1 for local development", c.Mailer)
+		}
+		if c.SMTPAddr == "" || c.SMTPFrom == "" {
+			return errors.New("smtp_addr and smtp_from are required when mailer is smtp")
 		}
 	} else {
 		if c.SecretKey == "" {

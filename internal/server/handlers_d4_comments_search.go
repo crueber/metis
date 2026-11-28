@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -400,6 +401,10 @@ func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Reques
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Commenting requires comment access or higher.", false, nil)
 		return
 	}
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyComment, ws.ID+":"+p.UserID); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
+		return
+	}
 
 	raw, ok := s.readLimitedJSON(w, r)
 	if !ok {
@@ -488,6 +493,10 @@ func (s *Server) handleAPIThreadCommentCreate(w http.ResponseWriter, r *http.Req
 	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Commenting requires comment access or higher.", false, nil)
+		return
+	}
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyComment, ws.ID+":"+p.UserID); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
 		return
 	}
 
@@ -717,6 +726,57 @@ func parseSinceParam(raw string) (int, *time.Time) {
 	return 0, nil
 }
 
+func buildSearchHitPath(h store.SearchHit, pageByID map[string]store.Page) string {
+	root := h.TeamspaceName
+	if root == "" {
+		root = "My Docs"
+	}
+	var ancestors []string
+	visited := map[string]bool{h.PageID: true}
+	curParent := h.ParentPageID
+	for i := 0; i < 8 && curParent != nil && *curParent != ""; i++ {
+		pid := *curParent
+		if visited[pid] {
+			break
+		}
+		visited[pid] = true
+		p, ok := pageByID[pid]
+		if !ok {
+			break
+		}
+		ancestors = append(ancestors, fallbackTitle(p.Title))
+		curParent = p.ParentPageID
+	}
+	if len(ancestors) == 0 {
+		return root
+	}
+	parts := make([]string, 0, len(ancestors)+1)
+	parts = append(parts, root)
+	for i := len(ancestors) - 1; i >= 0; i-- {
+		parts = append(parts, ancestors[i])
+	}
+	return strings.Join(parts, " / ")
+}
+
+func resolveAuthorFilterID(rawBy string, members []store.WorkspaceMember) string {
+	rawBy = strings.TrimSpace(rawBy)
+	if rawBy == "" {
+		return ""
+	}
+	needle := strings.ToLower(rawBy)
+	for _, m := range members {
+		if m.UserID == rawBy || strings.EqualFold(m.Email, rawBy) || strings.EqualFold(m.DisplayName, rawBy) {
+			return m.UserID
+		}
+	}
+	for _, m := range members {
+		if strings.Contains(strings.ToLower(m.DisplayName), needle) {
+			return m.UserID
+		}
+	}
+	return rawBy
+}
+
 // H11: GET /w/{ws}/search
 func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 	wctx, ok := s.resolveWorkspace(w, r)
@@ -729,13 +789,21 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 	queryText := strings.TrimSpace(q.Get("q"))
 	titleOnly := q.Get("title_only") == "1" || q.Get("title_only") == "true" || strings.EqualFold(strings.TrimSpace(q.Get("scope")), "title")
 	teamspaceSlug := strings.TrimSpace(q.Get("in"))
-	authorID := strings.TrimSpace(q.Get("by"))
+	authorRaw := strings.TrimSpace(q.Get("by"))
+	typeFilter := strings.ToLower(strings.TrimSpace(q.Get("type")))
 	sinceStr := strings.TrimSpace(q.Get("since"))
 	sinceDays, sinceTime := parseSinceParam(sinceStr)
+	offset := 0
+	if rawOff := strings.TrimSpace(q.Get("offset")); rawOff != "" {
+		if n, perr := strconv.Atoi(rawOff); perr == nil && n > 0 {
+			offset = n
+		}
+	}
 
 	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
+	wsMembers, _ := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
 	pageByID := make(map[string]store.Page, len(sidebarPages))
 	for _, sp := range sidebarPages {
 		pageByID[sp.ID] = sp
@@ -743,8 +811,19 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 	canView := s.makeCanViewFunc(ctx, wctx.ws, wctx.mem, pageByID)
 	recentItems := s.buildRecentPagesForShell(ctx, wctx, teamspaces, pageByID)
 
+	authorID := resolveAuthorFilterID(authorRaw, wsMembers)
+	authorItems := make([]view.MemberItem, 0, len(wsMembers))
+	for _, m := range wsMembers {
+		authorItems = append(authorItems, view.MemberItem{
+			UserID:      m.UserID,
+			DisplayName: m.DisplayName,
+			Email:       m.Email,
+		})
+	}
+
 	var results []view.SearchResultItem
 	var tookMS int64
+	var hasMore bool
 	var searchErr string
 
 	if queryText != "" {
@@ -754,20 +833,19 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 			TitleOnly:     titleOnly,
 			TeamspaceSlug: teamspaceSlug,
 			AuthorID:      authorID,
+			Kind:          typeFilter,
 			SinceDays:     sinceDays,
 			Since:         sinceTime,
 			Limit:         search.DefaultLimit,
+			Offset:        offset,
 		}, canView)
 		if err != nil {
 			searchErr = "Search failed. Please refine your query."
 		} else {
 			tookMS = res.TookMS
+			hasMore = res.HasMore
 			results = make([]view.SearchResultItem, 0, len(res.Hits))
 			for _, h := range res.Hits {
-				pathLabel := h.TeamspaceName
-				if pathLabel == "" {
-					pathLabel = "My Docs"
-				}
 				href := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, h.PageID)
 				if h.BlockID != "" {
 					href += "#b-" + h.BlockID
@@ -776,13 +854,48 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 					PageID:       h.PageID,
 					BlockID:      h.BlockID,
 					Title:        fallbackTitle(h.Title),
-					PathLabel:    pathLabel,
+					PathLabel:    buildSearchHitPath(h, pageByID),
 					Href:         href,
 					SnippetParts: view.ParseMarkedSnippet(h.Snippet),
 					UpdatedLabel: formatRelativeTime(s.nowFn().UTC(), h.UpdatedAt),
 				})
 			}
 		}
+	}
+
+	buildSearchPageHref := func(nextOff int) string {
+		vals := url.Values{}
+		vals.Set("q", queryText)
+		if titleOnly {
+			vals.Set("title_only", "1")
+		}
+		if teamspaceSlug != "" {
+			vals.Set("in", teamspaceSlug)
+		}
+		if authorID != "" {
+			vals.Set("by", authorID)
+		}
+		if typeFilter != "" {
+			vals.Set("type", typeFilter)
+		}
+		if sinceStr != "" {
+			vals.Set("since", sinceStr)
+		}
+		if nextOff > 0 {
+			vals.Set("offset", strconv.Itoa(nextOff))
+		}
+		return fmt.Sprintf("/w/%s/search?%s", wctx.ws.Slug, vals.Encode())
+	}
+	var prevHref, nextHref string
+	if offset > 0 {
+		prevOff := offset - search.DefaultLimit
+		if prevOff < 0 {
+			prevOff = 0
+		}
+		prevHref = buildSearchPageHref(prevOff)
+	}
+	if hasMore {
+		nextHref = buildSearchPageHref(offset + search.DefaultLimit)
 	}
 
 	recentResults := make([]view.SearchResultItem, 0, len(recentItems))
@@ -808,7 +921,13 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		TitleOnly: titleOnly,
 		Teamspace: teamspaceSlug,
 		Author:    authorID,
+		Type:      typeFilter,
 		Since:     sinceStr,
+		Authors:   authorItems,
+		Offset:    offset,
+		HasMore:   hasMore,
+		PrevHref:  prevHref,
+		NextHref:  nextHref,
 		Results:   results,
 		Recent:    recentResults,
 		TookMS:    tookMS,
@@ -816,7 +935,7 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// A21: GET /api/v1/search?q=&scope=&in=&by=&since=&limit=
+// A21: GET /api/v1/search?q=&scope=&in=&by=&type=&since=&limit=&offset=
 func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
 
@@ -848,22 +967,45 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(q.Get("type")), "person") {
+	offset := 0
+	if rawOff := strings.TrimSpace(q.Get("offset")); rawOff != "" {
+		if n, perr := strconv.Atoi(rawOff); perr == nil && n > 0 {
+			offset = n
+		}
+	}
+	typeFilter := strings.ToLower(strings.TrimSpace(q.Get("type")))
+	if typeFilter == "person" {
 		s.servePersonSearch(w, r, ws.ID, queryText, limit)
 		return
 	}
+
+	// Pre-populate sidebar pages once to build full paths and eliminate N+1 page lookups during ACL evaluation.
+	sidebarPages, _ := s.deps.Store.ListSidebarPages(r.Context(), ws.ID, p.UserID)
+	pageByID := make(map[string]store.Page, len(sidebarPages))
+	for _, sp := range sidebarPages {
+		pageByID[sp.ID] = sp
+	}
+	authorID := strings.TrimSpace(q.Get("by"))
+	if authorID != "" {
+		if wsMembers, merr := s.deps.Store.ListWorkspaceMembers(r.Context(), ws.ID); merr == nil {
+			authorID = resolveAuthorFilterID(authorID, wsMembers)
+		}
+	}
+
 	sinceDays, sinceTime := parseSinceParam(q.Get("since"))
-	canView := s.makeCanViewFunc(r.Context(), ws, mem, nil)
+	canView := s.makeCanViewFunc(r.Context(), ws, mem, pageByID)
 
 	res, err := s.searchSvc.Search(r.Context(), search.Query{
 		WorkspaceID:   ws.ID,
 		Q:             queryText,
 		TitleOnly:     titleOnly,
 		TeamspaceSlug: strings.TrimSpace(q.Get("in")),
-		AuthorID:      strings.TrimSpace(q.Get("by")),
+		AuthorID:      authorID,
+		Kind:          typeFilter,
 		SinceDays:     sinceDays,
 		Since:         sinceTime,
 		Limit:         limit,
+		Offset:        offset,
 	}, canView)
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Search query failed.", true, nil)
@@ -874,6 +1016,7 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 		PageID    string         `json:"page_id"`
 		BlockID   string         `json:"block_id,omitempty"`
 		Title     string         `json:"title"`
+		Kind      string         `json:"kind,omitempty"`
 		Path      string         `json:"path"`
 		Snippet   string         `json:"snippet"`
 		MatchKind string         `json:"match_kind"`
@@ -884,10 +1027,6 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]searchHitOut, 0, len(res.Hits))
 	for _, h := range res.Hits {
-		pathLabel := h.TeamspaceName
-		if pathLabel == "" {
-			pathLabel = "My Docs"
-		}
 		href := fmt.Sprintf("/w/%s/p/%s", ws.Slug, h.PageID)
 		if h.BlockID != "" {
 			href += "#b-" + h.BlockID
@@ -900,7 +1039,8 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 			PageID:    h.PageID,
 			BlockID:   h.BlockID,
 			Title:     fallbackTitle(h.Title),
-			Path:      pathLabel,
+			Kind:      h.Kind,
+			Path:      buildSearchHitPath(h, pageByID),
 			Snippet:   h.Snippet,
 			MatchKind: h.MatchKind,
 			Href:      href,
@@ -908,14 +1048,21 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 				"id":    h.PageID,
 				"title": fallbackTitle(h.Title),
 				"slug":  h.Slug,
+				"kind":  h.Kind,
 			},
 			Block: blk,
 		})
 	}
 
+	nextOffset := 0
+	if res.HasMore {
+		nextOffset = offset + len(out)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"results": out,
-		"took_ms": res.TookMS,
+		"results":     out,
+		"has_more":    res.HasMore,
+		"next_offset": nextOffset,
+		"took_ms":     res.TookMS,
 	})
 }
 

@@ -301,6 +301,9 @@ func (r *Renderer) RenderFragment(w http.ResponseWriter, status int, name string
 		return err
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if w.Header().Get("Cache-Control") == "" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	w.WriteHeader(status)
 	_, err := io.Copy(w, buf)
 	return err
@@ -308,7 +311,7 @@ func (r *Renderer) RenderFragment(w http.ResponseWriter, status int, name string
 
 // WriteSecurityHeaders writes Metis's strict CSP and security headers.
 func WriteSecurityHeaders(w http.ResponseWriter, isPublic bool, isDev bool) {
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'self'; form-action 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if isPublic {
 		w.Header().Set("Referrer-Policy", "no-referrer")

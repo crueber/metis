@@ -831,6 +831,10 @@ func (s *Server) handleAPIWorkspaceInviteCreate(w http.ResponseWriter, r *http.R
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace admin access required.", false, nil)
 		return
 	}
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyInvite, ws.ID); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
+		return
+	}
 
 	raw, ok := s.readLimitedJSON(w, r)
 	if !ok {
@@ -1206,6 +1210,10 @@ func (s *Server) evalShareLinkDecision(ctx context.Context, sl store.ShareLink, 
 
 // H13: GET /pub/{slug} (separate chrome-free public renderer; zero session cookies)
 func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyPublicPage, s.clientIP(r)); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
+		return
+	}
 	slug := strings.TrimSpace(r.PathValue("slug"))
 	if slug == "" {
 		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")

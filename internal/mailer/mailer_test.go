@@ -26,8 +26,8 @@ func TestConsoleAndNoopMailer(t *testing.T) {
 	if len(captured) != 1 || captured[0].To != "test@example.com" {
 		t.Errorf("expected captured message to match, got %v", captured)
 	}
-	if !strings.Contains(logBuf.String(), "https://metis.local/verify?token=123") {
-		t.Errorf("expected ConsoleMailer log output to include text body link, got %q", logBuf.String())
+	if strings.Contains(logBuf.String(), "token=123") || !strings.Contains(logBuf.String(), "[REDACTED_URL]") {
+		t.Errorf("expected ConsoleMailer log output to redact token URLs, got %q", logBuf.String())
 	}
 
 	nm := NewNoopMailer()

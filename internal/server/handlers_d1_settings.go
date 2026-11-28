@@ -369,6 +369,10 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/members?notice=member_removed", wctx.ws.Slug), http.StatusSeeOther)
 
 	case "invite":
+		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyInvite, wctx.ws.ID); !allowed {
+			s.writeRateLimited(w, r, retryAfter, "error", nil)
+			return
+		}
 		email := strings.TrimSpace(strings.ToLower(r.FormValue("email")))
 		if !isValidEmailBasic(email) {
 			s.renderSettingsMembers(w, r, wctx, http.StatusUnprocessableEntity, "", "Please provide a valid email address.")

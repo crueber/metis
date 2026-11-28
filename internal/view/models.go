@@ -439,7 +439,13 @@ type SearchData struct {
 	TitleOnly bool
 	Teamspace string
 	Author    string
+	Type      string
 	Since     string
+	Authors   []MemberItem
+	Offset    int
+	HasMore   bool
+	PrevHref  string
+	NextHref  string
 	Results   []SearchResultItem
 	Recent    []SearchResultItem
 	TookMS    int64

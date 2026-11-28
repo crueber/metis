@@ -67,15 +67,19 @@ type SearchQuery struct {
 	TitleOnly     bool
 	TeamspaceSlug string
 	AuthorID      string
+	Kind          string // "", "page", "collection" / "database", "row"
 	Since         *time.Time
 	Limit         int
+	MaxCandidates int // optional over-fetch cap for post-SQL ACL filtering (<= 500)
 }
 
 type SearchHit struct {
 	PageID        string
+	ParentPageID  *string
 	BlockID       string
 	Title         string
 	Slug          string
+	Kind          string
 	TeamspaceID   *string
 	TeamspaceSlug string
 	TeamspaceName string
@@ -87,8 +91,9 @@ type SearchHit struct {
 }
 
 type SearchResult struct {
-	Hits   []SearchHit
-	TookMS int64
+	Hits    []SearchHit
+	HasMore bool
+	TookMS  int64
 }
 
 // Threads & Comments
@@ -484,6 +489,18 @@ func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchRe
 	if limit <= 0 || limit > 20 {
 		limit = 20
 	}
+	maxCand := q.MaxCandidates
+	if maxCand <= 0 {
+		maxCand = limit
+	}
+	if maxCand > 500 {
+		maxCand = 500
+	}
+	normKind := strings.ToLower(strings.TrimSpace(q.Kind))
+	if normKind == "database" {
+		normKind = "collection"
+	}
+	q.Kind = normKind
 
 	titleExpr := buildFTSQuery(q.Query, "title")
 	blockExpr := buildFTSQuery(q.Query, "")
@@ -497,7 +514,7 @@ func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchRe
 	}
 
 	// Query 1: page_fts (titles)
-	titleHits, err := s.queryPageFTS(ctx, q, titleExpr, sinceStr, limit*2)
+	titleHits, err := s.queryPageFTS(ctx, q, titleExpr, sinceStr, maxCand)
 	if err != nil {
 		return SearchResult{}, err
 	}
@@ -505,7 +522,7 @@ func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchRe
 	// Query 2: block_fts (body)
 	var blockHits []SearchHit
 	if !q.TitleOnly {
-		blockHits, err = s.queryBlockFTS(ctx, q, blockExpr, sinceStr, limit*3)
+		blockHits, err = s.queryBlockFTS(ctx, q, blockExpr, sinceStr, maxCand)
 		if err != nil {
 			return SearchResult{}, err
 		}
@@ -543,8 +560,8 @@ func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchRe
 		}
 	}
 
-	if len(merged) > limit {
-		merged = merged[:limit]
+	if len(merged) > maxCand {
+		merged = merged[:maxCand]
 	}
 
 	return SearchResult{
@@ -555,10 +572,10 @@ func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchRe
 
 func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceStr string, limit int) ([]SearchHit, error) {
 	ftsLimit := limit * 4
-	if ftsLimit < 100 {
-		ftsLimit = 100
+	if ftsLimit < 200 {
+		ftsLimit = 200
 	}
-	if q.TeamspaceSlug != "" || q.AuthorID != "" || sinceStr != "" {
+	if q.TeamspaceSlug != "" || q.AuthorID != "" || q.Kind != "" || sinceStr != "" {
 		ftsLimit = 2000
 	}
 
@@ -572,7 +589,7 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 			ORDER BY rnk ASC
 			LIMIT ?
 		)
-		SELECT p.id, p.title, p.slug, p.teamspace_id, COALESCE(t.slug, ''), COALESCE(t.name, 'Private'),
+		SELECT p.id, p.parent_page_id, p.title, p.slug, p.kind, p.teamspace_id, COALESCE(t.slug, ''), COALESCE(t.name, 'Private'),
 			p.created_by, fts.snip, fts.rnk, p.updated_at
 		FROM fts
 		CROSS JOIN page p ON p.id = fts.page_id AND p.workspace_id = fts.workspace_id
@@ -580,6 +597,7 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 		WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
 			AND (? = '' OR COALESCE(t.slug, '') = ?)
 			AND (? = '' OR p.created_by = ?)
+			AND (? = '' OR p.kind = ?)
 			AND (? = '' OR p.updated_at >= ?)
 		ORDER BY fts.rnk ASC
 		LIMIT ?;`
@@ -588,6 +606,7 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 		ftsExpr, q.WorkspaceID, ftsLimit,
 		q.TeamspaceSlug, q.TeamspaceSlug,
 		q.AuthorID, q.AuthorID,
+		q.Kind, q.Kind,
 		sinceStr, sinceStr,
 		limit)
 	if err != nil {
@@ -598,10 +617,14 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 	var hits []SearchHit
 	for rows.Next() {
 		var h SearchHit
-		var tsID sql.NullString
+		var parentID, tsID sql.NullString
 		var updatedStr string
-		if err := rows.Scan(&h.PageID, &h.Title, &h.Slug, &tsID, &h.TeamspaceSlug, &h.TeamspaceName, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
+		if err := rows.Scan(&h.PageID, &parentID, &h.Title, &h.Slug, &h.Kind, &tsID, &h.TeamspaceSlug, &h.TeamspaceName, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
 			return nil, err
+		}
+		if parentID.Valid {
+			v := parentID.String
+			h.ParentPageID = &v
 		}
 		if tsID.Valid {
 			v := tsID.String
@@ -618,10 +641,10 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 
 func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceStr string, limit int) ([]SearchHit, error) {
 	ftsLimit := limit * 4
-	if ftsLimit < 150 {
-		ftsLimit = 150
+	if ftsLimit < 250 {
+		ftsLimit = 250
 	}
-	if q.TeamspaceSlug != "" || q.AuthorID != "" || sinceStr != "" {
+	if q.TeamspaceSlug != "" || q.AuthorID != "" || q.Kind != "" || sinceStr != "" {
 		ftsLimit = 2000
 	}
 
@@ -635,7 +658,7 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 			ORDER BY rnk ASC
 			LIMIT ?
 		)
-		SELECT p.id, fts.block_id, p.title, p.slug, p.teamspace_id, COALESCE(t.slug, ''), COALESCE(t.name, 'Private'),
+		SELECT p.id, p.parent_page_id, fts.block_id, p.title, p.slug, p.kind, p.teamspace_id, COALESCE(t.slug, ''), COALESCE(t.name, 'Private'),
 			b.created_by, fts.snip, fts.rnk, p.updated_at
 		FROM fts
 		CROSS JOIN block b ON b.id = fts.block_id AND b.page_id = fts.page_id
@@ -644,6 +667,7 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 		WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL
 			AND (? = '' OR COALESCE(t.slug, '') = ?)
 			AND (? = '' OR b.created_by = ? OR p.created_by = ?)
+			AND (? = '' OR p.kind = ?)
 			AND (? = '' OR p.updated_at >= ?)
 		ORDER BY fts.rnk ASC
 		LIMIT ?;`
@@ -652,6 +676,7 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 		ftsExpr, q.WorkspaceID, ftsLimit,
 		q.TeamspaceSlug, q.TeamspaceSlug,
 		q.AuthorID, q.AuthorID, q.AuthorID,
+		q.Kind, q.Kind,
 		sinceStr, sinceStr,
 		limit)
 	if err != nil {
@@ -662,10 +687,14 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 	var hits []SearchHit
 	for rows.Next() {
 		var h SearchHit
-		var tsID sql.NullString
+		var parentID, tsID sql.NullString
 		var updatedStr string
-		if err := rows.Scan(&h.PageID, &h.BlockID, &h.Title, &h.Slug, &tsID, &h.TeamspaceSlug, &h.TeamspaceName, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
+		if err := rows.Scan(&h.PageID, &parentID, &h.BlockID, &h.Title, &h.Slug, &h.Kind, &tsID, &h.TeamspaceSlug, &h.TeamspaceName, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
 			return nil, err
+		}
+		if parentID.Valid {
+			v := parentID.String
+			h.ParentPageID = &v
 		}
 		if tsID.Valid {
 			v := tsID.String

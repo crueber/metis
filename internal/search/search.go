@@ -22,9 +22,11 @@ type Query struct {
 	TitleOnly     bool
 	TeamspaceSlug string // "in" filter
 	AuthorID      string // "by" filter
+	Kind          string // "type" filter: "", "page", "database"/"collection", "row"
 	SinceDays     int    // e.g. 30 for "Last 30 Days"
 	Since         *time.Time
 	Limit         int
+	Offset        int
 }
 
 // Service wraps FTS5 search with strict per-page ACL filtering, chip filters, and <mark> highlighting.
@@ -59,11 +61,24 @@ func (s *Service) Search(ctx context.Context, q Query, canView func(pageID strin
 	if limit <= 0 || limit > MaxLimit {
 		limit = DefaultLimit
 	}
+	offset := q.Offset
+	if offset < 0 {
+		offset = 0
+	}
 
 	since := q.Since
 	if since == nil && q.SinceDays > 0 {
 		t := s.nowUTC().Add(-time.Duration(q.SinceDays) * 24 * time.Hour)
 		since = &t
+	}
+
+	// Over-fetch candidates so private/restricted hits cannot starve viewable results before ACL filtering.
+	maxCand := (offset + limit + 1) * 10
+	if maxCand < 200 {
+		maxCand = 200
+	}
+	if maxCand > 500 {
+		maxCand = 500
 	}
 
 	res, err := s.store.SearchWorkspaceFTS(ctx, store.SearchQuery{
@@ -72,16 +87,25 @@ func (s *Service) Search(ctx context.Context, q Query, canView func(pageID strin
 		TitleOnly:     q.TitleOnly,
 		TeamspaceSlug: q.TeamspaceSlug,
 		AuthorID:      q.AuthorID,
+		Kind:          q.Kind,
 		Since:         since,
 		Limit:         limit,
+		MaxCandidates: maxCand,
 	})
 	if err != nil {
 		return store.SearchResult{}, err
 	}
 
-	filtered := make([]store.SearchHit, 0, len(res.Hits))
+	aclMemo := make(map[string]bool, len(res.Hits))
+	filtered := make([]store.SearchHit, 0, limit+1)
+	need := offset + limit + 1
 	for _, h := range res.Hits {
-		if !canView(h.PageID) {
+		allowed, cached := aclMemo[h.PageID]
+		if !cached {
+			allowed = canView(h.PageID)
+			aclMemo[h.PageID] = allowed
+		}
+		if !allowed {
 			continue
 		}
 		if !strings.Contains(h.Snippet, "<mark>") && q.Q != "" {
@@ -92,8 +116,22 @@ func (s *Service) Search(ctx context.Context, q Query, canView func(pageID strin
 			}
 		}
 		filtered = append(filtered, h)
+		if len(filtered) >= need {
+			break
+		}
 	}
-	res.Hits = filtered
+	hasMore := len(filtered) > offset+limit
+	if offset >= len(filtered) {
+		res.Hits = []store.SearchHit{}
+		res.HasMore = false
+		return res, nil
+	}
+	end := offset + limit
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	res.Hits = filtered[offset:end]
+	res.HasMore = hasMore
 	return res, nil
 }
 
