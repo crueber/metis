@@ -230,4 +230,53 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 	if delRec := doAuthedJSON(env, http.MethodDelete, base+"/api/v1/share-links/"+linkResp.Link.ID, ownerCookies, ownerCSRF, nil); delRec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE share-links/{id}: got %d body=%s", delRec.Code, delRec.Body.String())
 	}
+
+	// 5) 415 Unsupported Media Type negative checks on JSON API routes.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/collections"},
+		{http.MethodPatch, "/api/v1/me/preferences"},
+		{http.MethodPost, "/api/v1/workspaces"},
+		{http.MethodPatch, "/api/v1/pages/" + created.Page.ID},
+	} {
+		req := httptest.NewRequest(tc.method, base+tc.path, strings.NewReader("not-json"))
+		req.Header.Set("Origin", base)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Content-Type", "text/plain")
+		req.Header.Set("X-CSRF-Token", ownerCSRF)
+		for _, c := range ownerCookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("415 check %s %s: got %d, want 415 (body=%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 6) 429 Too Many Requests negative check on rate-limited auth endpoint.
+	got429 := false
+	for i := 0; i < 35; i++ {
+		req := httptest.NewRequest(http.MethodPost, base+"/login", strings.NewReader("email=nobody@acme.test&password=WrongPassword123!&csrf_token="+ownerCSRF))
+		req.RemoteAddr = "203.0.113.77:54321"
+		req.Header.Set("Origin", base)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, c := range ownerCookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			if rec.Header().Get("Retry-After") == "" {
+				t.Errorf("429 response missing Retry-After header")
+			}
+			got429 = true
+			break
+		}
+	}
+	if !got429 {
+		t.Errorf("expected POST /login burst from single IP to trigger 429 Too Many Requests")
+	}
 }

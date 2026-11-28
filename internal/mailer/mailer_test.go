@@ -1,9 +1,12 @@
 package mailer
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"testing"
 )
@@ -73,5 +76,115 @@ func TestNewFromConfigAndSMTPValidation(t *testing.T) {
 	sm := NewSMTPMailer("127.0.0.1:0", "from@example.com", "", "")
 	if err := sm.Send(context.Background(), Message{To: ""}); err == nil {
 		t.Error("expected error for empty recipient")
+	}
+	if err := NewSMTPMailer("", "", "", "").Send(context.Background(), Message{To: "a@b.c"}); err == nil {
+		t.Error("expected error for empty smtp addr/from")
+	}
+	if m, err := NewFromConfig("noop", "", "", "", ""); err != nil || m == nil {
+		t.Fatalf("expected noop mailer, got err=%v", err)
+	}
+	if m, err := NewFromConfig("smtp", "127.0.0.1:2525", "from@example.com", "", ""); err != nil || m == nil {
+		t.Fatalf("expected smtp mailer, got err=%v", err)
+	}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := sm.Send(canceled, Message{To: "a@b.c"}); err == nil {
+		t.Error("expected context canceled error from SMTPMailer")
+	}
+	if err := NewConsoleMailerNoCapture().Send(canceled, Message{To: "a@b.c"}); err == nil {
+		t.Error("expected context canceled error from ConsoleMailer")
+	}
+	if err := NewConsoleMailerNoCapture().Send(context.Background(), Message{To: "a@b.c", Subject: "Hi", TextBody: "token=secret123"}); err != nil {
+		t.Fatalf("ConsoleMailerNoCapture send: %v", err)
+	}
+}
+
+func startFakeSMTP(t *testing.T) (string, <-chan string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen fake smtp: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	gotCh := make(chan string, 4)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				_, _ = fmt.Fprint(c, "220 fake.smtp ESMTP\r\n")
+				var dataBuf strings.Builder
+				inData := false
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if inData {
+						if line == ".\r\n" {
+							inData = false
+							gotCh <- dataBuf.String()
+							dataBuf.Reset()
+							_, _ = fmt.Fprint(c, "250 OK\r\n")
+						} else {
+							dataBuf.WriteString(line)
+						}
+						continue
+					}
+					up := strings.ToUpper(strings.TrimSpace(line))
+					switch {
+					case strings.HasPrefix(up, "EHLO"), strings.HasPrefix(up, "HELO"):
+						_, _ = fmt.Fprint(c, "250-fake.smtp\r\n250 OK\r\n")
+					case strings.HasPrefix(up, "MAIL FROM:"), strings.HasPrefix(up, "RCPT TO:"):
+						_, _ = fmt.Fprint(c, "250 OK\r\n")
+					case up == "DATA":
+						inData = true
+						_, _ = fmt.Fprint(c, "354 End data with <CR><LF>.<CR><LF>\r\n")
+					case up == "QUIT":
+						_, _ = fmt.Fprint(c, "221 Bye\r\n")
+						return
+					default:
+						_, _ = fmt.Fprint(c, "250 OK\r\n")
+					}
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), gotCh
+}
+
+func TestSMTPMailerDeliveryVariants(t *testing.T) {
+	addr, gotCh := startFakeSMTP(t)
+	sm := NewSMTPMailer(addr, "noreply@metis.local", "", "")
+
+	// Multipart text + HTML
+	if err := sm.Send(context.Background(), Message{To: "u@metis.local", Subject: "Multi", TextBody: "plain", HTMLBody: "<p>html</p>"}); err != nil {
+		t.Fatalf("multipart send: %v", err)
+	}
+	raw1 := <-gotCh
+	if !strings.Contains(raw1, "multipart/alternative") || !strings.Contains(raw1, "<p>html</p>") {
+		t.Fatalf("unexpected multipart payload: %s", raw1)
+	}
+
+	// HTML only
+	if err := sm.Send(context.Background(), Message{To: "u@metis.local", Subject: "HTML", HTMLBody: "<b>only</b>"}); err != nil {
+		t.Fatalf("html-only send: %v", err)
+	}
+	raw2 := <-gotCh
+	if !strings.Contains(raw2, "text/html") {
+		t.Fatalf("unexpected html-only payload: %s", raw2)
+	}
+
+	// Plain text only
+	if err := sm.Send(context.Background(), Message{To: "u@metis.local", Subject: "Text", TextBody: "just text"}); err != nil {
+		t.Fatalf("text-only send: %v", err)
+	}
+	raw3 := <-gotCh
+	if !strings.Contains(raw3, "text/plain") {
+		t.Fatalf("unexpected text-only payload: %s", raw3)
 	}
 }

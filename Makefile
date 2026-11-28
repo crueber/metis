@@ -8,7 +8,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 FUZZTIME ?= 10s
 
-.PHONY: help dev dev-desktop dev-server fmt fmt-check lint test test-slow cover-check fuzz bench e2e security assets assets-check build build-server build-desktop docker-build docker-up docker-down package check repo-check release publish
+.PHONY: help dev dev-desktop dev-server fmt fmt-check lint test test-slow cover-check fuzz bench e2e security assets assets-check build build-server build-desktop docker-build docker-up docker-down package install-smoke check repo-check release publish
 
 help: ## List every target
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -116,6 +116,10 @@ docker-down: ## Stop Docker Compose sharing server stack
 package: ## Package distribution archives and Linux packages
 	@echo "==> Packaging distribution bundles"
 	@bash scripts/release.sh
+
+install-smoke: ## Verify clean-environment binary migration, startup, healthz/readyz, and doctor
+	@echo "==> Running clean install smoke test"
+	@bash scripts/install-smoke.sh
 
 check: fmt-check assets-check lint test repo-check ## Gate: format, assets, lint, tests, repository check
 

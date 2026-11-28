@@ -402,6 +402,13 @@ func (s *Server) readLimitedJSON(w http.ResponseWriter, r *http.Request) ([]byte
 	if r.Body == nil {
 		return nil, true
 	}
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" && r.ContentLength != 0 {
+		low := strings.ToLower(ct)
+		if !strings.HasPrefix(low, "application/json") && !strings.HasPrefix(low, "application/problem+json") {
+			writeProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be application/json.", false, nil)
+			return nil, false
+		}
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	data, err := io.ReadAll(r.Body)
 	if err != nil {

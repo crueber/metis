@@ -29,11 +29,22 @@ jobs:
       - name: Gate release on full make check
         run: make check
 
-      - name: Install nfpm for .deb and .rpm packaging
-        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
+      - name: Install nfpm and cosign
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
+          go install github.com/sigstore/cosign/v2/cmd/cosign@v2.4.1
 
-      - name: Build release artifacts, Linux packages, and SBOM
+      - name: Build release artifacts, Linux packages, SBOM, and cosign signature
+        env:
+          COSIGN_SIGN: "1"
+          COSIGN_KEY: ${{ secrets.COSIGN_KEY }}
+          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: make release
+
+      - name: Run clean-install smoke test on built Linux binary and packages
+        env:
+          METIS_BIN: dist/metis-linux-amd64
+        run: make install-smoke
 
       - name: Verify checksums
         run: cd dist && sha256sum -c SHA256SUMS

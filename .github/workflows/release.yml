@@ -41,6 +41,11 @@ jobs:
           COSIGN_SIGN: "1"
         run: make release
 
+      - name: Run clean-install smoke test on built Linux binary and packages
+        env:
+          METIS_BIN: dist/metis-linux-amd64
+        run: make install-smoke
+
       - name: Verify checksums
         run: cd dist && sha256sum -c SHA256SUMS
 

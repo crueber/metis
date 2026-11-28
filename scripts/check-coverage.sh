@@ -35,10 +35,10 @@ THRESHOLDS = {
     "git.packden.us/crueber/metis/internal/config": 67.0,
     "git.packden.us/crueber/metis/internal/app": 65.0,
     "git.packden.us/crueber/metis/internal/realtime": 65.0,
-    "git.packden.us/crueber/metis/internal/page": 63.0,
+    "git.packden.us/crueber/metis/internal/page": 63.5,
     "git.packden.us/crueber/metis/internal/dbview": 63.0,
-    "git.packden.us/crueber/metis/internal/store": 52.0,
-    "git.packden.us/crueber/metis/internal/mailer": 50.0,
+    "git.packden.us/crueber/metis/internal/store": 53.0,
+    "git.packden.us/crueber/metis/internal/mailer": 85.0,
     "git.packden.us/crueber/metis/cmd/metis": 60.0,
     "git.packden.us/crueber/metis/cmd/metis-desktop": 60.0,
 }

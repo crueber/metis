@@ -59,7 +59,7 @@ for f in "${REQUIRED_FILES[@]}"; do
 done
 
 # 2. Shell scripts must be executable
-for s in scripts/check-repo.sh scripts/check-licenses.sh scripts/release.sh; do
+for s in scripts/check-repo.sh scripts/check-licenses.sh scripts/release.sh scripts/install-smoke.sh; do
   [ -x "$s" ] || fail "script is not executable: $s"
 done
 
