@@ -1,6 +1,6 @@
 // D5 Inbox Two-Pane Island (<= 4 KiB gzip, zero innerHTML).
 import { errMsg, get, patch, post } from '../js/api.js';
-import { $, $$, btn, clearChildren, el, enc, hit, readBootstrap, setTabActive } from '../js/dom.js';
+import { $, $$, btn, clearChildren, el, enc, hit, readBootstrap, setTabActive, skeletons } from '../js/dom.js';
 import { subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
@@ -28,7 +28,7 @@ function initInbox() {
     selectedId = root.dataset.selectedId = '';
     root.classList.remove('has-selection');
     $$('.notif-item.selected', listEl).forEach((n) => n.classList.remove('selected'));
-    if (previewEl) { clearChildren(previewEl); previewEl.appendChild(el('div', { className: 'empty-card', textContent: 'Select a notification' })); }
+    if (previewEl) { clearChildren(previewEl); previewEl.appendChild(el('div', 'empty-card', 'Select a notification')); }
   };
 
   const syncRowUnread = (row, isRead) => {
@@ -36,7 +36,7 @@ function initInbox() {
     row.classList.toggle('is-read', isRead);
     const sr = $('.sr-only', row);
     if (isRead) sr?.remove();
-    else if (!sr) $('.notif-actor-row', row)?.insertBefore(el('span', { className: 'sr-only', textContent: 'Unread: ' }), $('.notif-headline', row));
+    else if (!sr) $('.notif-actor-row', row)?.insertBefore(el('span', 'sr-only', 'Unread: '), $('.notif-headline', row));
   };
 
   function renderPreview(it) {
@@ -44,34 +44,34 @@ function initInbox() {
     clearChildren(previewEl);
     if (!it) { clearPreview(); return; }
     previewEl.append(
-      el('div', { className: 'preview-toolbar' },
-        el('div', { className: 'breadcrumbs' }, btn('btn-ghost btn-xs inbox-back-btn', '← Back', { id: 'inbox-back-btn' }), el('span', { textContent: it.breadcrumb || '' })),
-        el('div', { className: 'settings-inline-row' },
+      el('div', 'preview-toolbar',
+        el('div', 'breadcrumbs', btn('btn-ghost btn-xs inbox-back-btn', '← Back', { id: 'inbox-back-btn' }), el('span', null, it.breadcrumb || '')),
+        el('div', 'settings-inline-row',
           btn('btn-xs', it.unread ? 'Mark as read' : 'Mark unread', { id: 'preview-toggle-read', dataset: { notifId: it.id, unread: String(Boolean(it.unread)) } }),
           it.page_href ? el('a', { className: 'btn btn-accent btn-xs', href: it.page_href, textContent: 'Open page ↗' }) : null)),
-      el('div', { className: 'preview-card' },
-        el('div', { className: 'section-kicker', textContent: 'Referenced block' }),
-        el('h2', { className: 'doc-h2', textContent: it.page_title || 'Page' }),
-        el('div', { className: 'doc-callout' }, el('div', { textContent: it.block_preview || 'Original block is no longer available.' }))),
-      el('div', { className: 'preview-thread-card' },
-        el('div', { className: 'section-kicker', textContent: 'Activity detail' }),
-        el('div', { className: 'comment-card' },
-          el('div', { className: 'comment-meta' },
-            el('span', { className: 'comment-author' }, el('span', { className: `owner-mini ${it.actor_color || 'av-l'}`, 'aria-hidden': 'true', textContent: it.actor_initials || 'U' }), el('span', { textContent: it.actor_name || 'Member' })),
-            el('span', { className: 'comment-time', textContent: it.time_label || '' })),
-          el('div', { className: 'comment-text', textContent: it.snippet || '' })))
+      el('div', 'preview-card',
+        el('div', 'section-kicker', 'Referenced block'),
+        el('h2', 'doc-h2', it.page_title || 'Page'),
+        el('div', 'doc-callout', el('div', null, it.block_preview || 'Original block is no longer available.'))),
+      el('div', 'preview-thread-card',
+        el('div', 'section-kicker', 'Activity detail'),
+        el('div', 'comment-card',
+          el('div', 'comment-meta',
+            el('span', 'comment-author', el('span', { className: `owner-mini ${it.actor_color || 'av-l'}`, 'aria-hidden': 'true', textContent: it.actor_initials || 'U' }), el('span', null, it.actor_name || 'Member')),
+            el('span', 'comment-time', it.time_label || '')),
+          el('div', 'comment-text', it.snippet || '')))
     );
   }
 
   const renderRow = (n) => {
     const row = el('div', { className: `notif-item${n.unread ? '' : ' is-read'}${n.id === selectedId ? ' selected' : ''}`, dataset: { notifId: n.id } },
       el('a', { className: 'notif-row-link', href: `/w/${enc(wsSlug)}/inbox?item=${enc(n.id)}&filter=${enc(activeFilter)}` },
-        el('div', { className: 'notif-top' },
-          el('div', { className: 'notif-actor-row' }, el('span', { className: 'unread-dot', 'aria-hidden': 'true' }), n.unread ? el('span', { className: 'sr-only', textContent: 'Unread: ' }) : null, el('span', { className: 'notif-headline', textContent: n.headline || '' })),
-          el('span', { className: 'notif-time', textContent: n.time_label || '' })),
-        n.snippet ? el('div', { className: 'notif-sub', textContent: n.snippet }) : null));
+        el('div', 'notif-top',
+          el('div', 'notif-actor-row', el('span', { className: 'unread-dot', 'aria-hidden': 'true' }), n.unread ? el('span', 'sr-only', 'Unread: ') : null, el('span', 'notif-headline', n.headline || '')),
+          el('span', 'notif-time', n.time_label || '')),
+        n.snippet ? el('div', 'notif-sub', n.snippet) : null));
     if (n.type === 'access_request') {
-      row.appendChild(el('div', { className: 'notif-actions' }, ...(n.request_status === 'pending'
+      row.appendChild(el('div', 'notif-actions', ...(n.request_status === 'pending'
         ? [btn('btn-accent btn-xs', 'Approve', { dataset: { reqAction: 'approve', reqId: n.access_request_id, notifId: n.id } }),
            btn('btn-xs', 'Decline', { dataset: { reqAction: 'decline', reqId: n.access_request_id, notifId: n.id } })]
         : [el('span', { className: `status-pill ${n.request_status === 'approved' ? 'st-done' : 'st-todo'}`, textContent: n.request_status === 'approved' ? `Approved · ${n.desired_role || 'Can edit'}` : 'Declined' })])));
@@ -85,15 +85,21 @@ function initInbox() {
     setTabActive($$('.inbox-tab', root), $(`.inbox-tab[data-inbox-filter="${filter}"]`, root));
     clearPreview();
     history.replaceState(null, '', `/w/${enc(wsSlug)}/inbox?filter=${enc(filter)}`);
+    clearChildren(listEl);
+    listEl?.appendChild(skeletons(4));
     try {
       const res = await fetchNotifs(`filter=${enc(filter)}&limit=50`);
       if (typeof res?.unread === 'number') updateBadge(res.unread);
       clearChildren(listEl);
       const items = res?.items || [];
-      if (!items.length) listEl.appendChild(el('div', { className: 'empty-state', textContent: filter === 'unread' ? "You're all caught up." : 'No notifications in this view.' }));
+      if (!items.length) listEl.appendChild(el('div', 'empty-state', filter === 'unread' ? "You're all caught up." : 'No notifications in this view.'));
       else for (const it of items) { itemCache.set(it.id, it); listEl.appendChild(renderRow(it)); }
-      if (res?.next_cursor) listEl.appendChild(el('div', { className: 'inbox-load-more-wrap' }, el('button', { className: 'btn btn-secondary btn-xs', id: 'inbox-load-more', type: 'button', textContent: 'Load more', dataset: { nextCursor: res.next_cursor } })));
-    } catch (err) { fail(err); }
+      if (res?.next_cursor) listEl.appendChild(el('div', 'inbox-load-more-wrap', el('button', { className: 'btn btn-secondary btn-xs', id: 'inbox-load-more', type: 'button', textContent: 'Load more', dataset: { nextCursor: res.next_cursor } })));
+    } catch (err) {
+      clearChildren(listEl);
+      listEl?.appendChild(el('div', 'empty-state', el('span', { textContent: `${errMsg(err, 'Unable to load notifications')} ` }), btn('btn-xs', 'Retry', { onClick: () => reloadFilter(filter) })));
+      fail(err);
+    }
   }
 
   root.addEventListener('click', async (e) => {
@@ -171,7 +177,7 @@ function initInbox() {
       const tog = $('#preview-toggle-read', previewEl);
       if (tog) { tog.dataset.unread = 'false'; tog.textContent = 'Mark unread'; }
       updateBadge(typeof res?.unread === 'number' ? res.unread : 0);
-      if (activeFilter === 'unread') { clearChildren(listEl); listEl.appendChild(el('div', { className: 'empty-state', textContent: "You're all caught up." })); clearPreview(); }
+      if (activeFilter === 'unread') { clearChildren(listEl); listEl.appendChild(el('div', 'empty-state', "You're all caught up.")); clearPreview(); }
       showToast('Marked all notifications as read');
     } catch (err) { fail(err); }
   });

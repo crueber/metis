@@ -11,7 +11,8 @@ export function on(root, ev, sel, fn) {
 
 export function el(tag, attrs = null, ...children) {
   const n = document.createElement(tag);
-  if (attrs) {
+  if (typeof attrs === 'string') n.className = attrs;
+  else if (attrs) {
     for (const [k, v] of Object.entries(attrs)) {
       if (v == null || v === false) continue;
       if (k === 'className') n.className = String(v);
@@ -49,3 +50,16 @@ export function setTabActive(tabs, active) {
 export function readBootstrap() {
   try { return JSON.parse(document.getElementById('page-bootstrap')?.textContent || '{}') || {}; } catch { return {}; }
 }
+
+export async function copyText(t) {
+  const s = String(t || '');
+  if (!s) return false;
+  try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(s); return true; } } catch {}
+  try {
+    const a = el('textarea', { style: 'position:fixed;opacity:0' });
+    a.value = s; document.body.appendChild(a); a.select();
+    const ok = document.execCommand('copy'); a.remove(); return ok;
+  } catch { return false; }
+}
+
+export const skeletons = (n = 3) => el('div', { className: 'skeleton-stack', 'aria-busy': 'true' }, Array.from({ length: n }, () => el('div', 'skeleton-line')));

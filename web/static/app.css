@@ -4138,3 +4138,34 @@ dialog#share-modal {
 
 
 
+
+/* Batch C: U7 multi-block selection, callout icon, code highlighting/caption, image resize, skeletons */
+.block.is-selected {
+  background: var(--accent-soft);
+  border-radius: var(--radius-sm);
+  outline: 1px solid var(--accent);
+}
+.callout-icon { cursor: pointer; }
+.code-header-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.code-caption-inp {
+  max-width: 220px;
+  padding: 2px 6px;
+  font-size: var(--fs-meta);
+}
+.code-caption { color: var(--fg-muted); font-size: var(--fs-meta); }
+.tok-kw { color: var(--accent); font-weight: 500; }
+.tok-str { color: var(--sage, #2f7a58); }
+.tok-num { color: var(--amber, #b06d1f); }
+.tok-cmt { color: var(--fg-muted); font-style: italic; }
+.img-size-group { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+.nav-ts-fav.is-fav { color: var(--accent); opacity: 1; }
+.thread-reply-count { color: var(--fg-muted); }
+.skeleton-stack { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; }
+.skeleton-line {
+  height: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2, var(--bg-subtle));
+  opacity: 0.65;
+}
+.skeleton-line:nth-child(2) { width: 82%; }
+.skeleton-line:nth-child(3) { width: 64%; }

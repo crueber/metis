@@ -113,6 +113,7 @@
                 <span class="nav-label">{{.Name}}</span>
               </span>
             </button>
+            <button class="nav-quick-add nav-ts-fav{{if .IsFavorited}} is-fav{{end}}" type="button" data-fav-teamspace="{{.ID}}" aria-pressed="{{if .IsFavorited}}true{{else}}false{{end}}" aria-label="{{if .IsFavorited}}Unfavorite{{else}}Favorite{{end}} {{.Name}}" title="Favorite {{.Name}}">{{if .IsFavorited}}★{{else}}☆{{end}}</button>
             <button class="nav-quick-add" type="button" data-quick-new-ts="{{.ID}}" aria-label="New page in {{.Name}}" title="New page in {{.Name}}">+</button>
           </div>
           <div class="nav-nested{{if .IsCollapsed}} collapsed{{end}}" id="tree-ts-{{.ID}}">

@@ -99,10 +99,10 @@ export const savePageDraft = (id, ops) => { try { if (ops?.length) sessionStorag
 
 export function renderConflictCard(cardEl, onKeepMine, onKeepTheirs, onLoadBoth) {
   clearChildren(cardEl);
-  const box = el('div', { className: 'conflict-compare hidden' });
-  cardEl.append(el('div', { className: 'conflict-card-head' },
-    el('span', { textContent: 'Conflict detected — another session saved changes first.' }),
-    el('div', { className: 'conflict-card-actions' },
+  const box = el('div', 'conflict-compare hidden');
+  cardEl.append(el('div', 'conflict-card-head',
+    el('span', null, 'Conflict detected — another session saved changes first.'),
+    el('div', 'conflict-card-actions',
       btn('btn-accent btn-xs', 'Keep mine', { onClick: onKeepMine }),
       btn('btn-xs', 'Keep theirs', { onClick: onKeepTheirs }),
       btn('btn-ghost btn-xs', 'Open both', { onClick: async () => {
@@ -110,8 +110,8 @@ export function renderConflictCard(cardEl, onKeepMine, onKeepTheirs, onLoadBoth)
         const pair = await onLoadBoth();
         if (!pair) return;
         box.append(
-          el('div', { className: 'conflict-pane' }, el('div', { className: 'conflict-pane-title', textContent: 'Your draft' }), el('div', { textContent: pair.mine || '(pending edit)' })),
-          el('div', { className: 'conflict-pane' }, el('div', { className: 'conflict-pane-title', textContent: 'Latest saved' }), el('div', { textContent: pair.theirs || '(empty)' }))
+          el('div', 'conflict-pane', el('div', 'conflict-pane-title', 'Your draft'), el('div', null, pair.mine || '(pending edit)')),
+          el('div', 'conflict-pane', el('div', 'conflict-pane-title', 'Latest saved'), el('div', null, pair.theirs || '(empty)'))
         );
         box.classList.remove('hidden');
       } }))), box);

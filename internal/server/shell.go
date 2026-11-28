@@ -182,6 +182,15 @@ func (s *Server) buildShellData(
 		}
 	}
 	navTeamspaces, privateNav := buildSidebarTrees(teamspaces, visibleSidebar, favSet, activePageID)
+	if len(wctx.prefs.FavoriteTeamspaces) > 0 {
+		favTS := make(map[string]bool, len(wctx.prefs.FavoriteTeamspaces))
+		for _, id := range wctx.prefs.FavoriteTeamspaces {
+			favTS[id] = true
+		}
+		for i := range navTeamspaces {
+			navTeamspaces[i].IsFavorited = favTS[navTeamspaces[i].ID]
+		}
+	}
 	unreadCount := 0
 	if wctx.unreadCount != nil {
 		unreadCount = *wctx.unreadCount
@@ -263,7 +272,7 @@ func (s *Server) buildShellData(
 		Theme:                    theme,
 		ResolvedTheme:            resolvedTheme,
 		Density:                  density,
-		TightDensityFlag:         false,
+		TightDensityFlag:         true,
 		CSRFToken:                csrfTok,
 		Workspace:                activeWSSummary,
 		Workspaces:               wsSummaries,

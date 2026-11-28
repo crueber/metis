@@ -372,8 +372,8 @@ func minifyJS(src string) string {
 					} else {
 						tok = "!1"
 					}
-					if prevSig != 0 && isIdent(prevSig) {
-						out.WriteByte(' ')
+					if b := out.Bytes(); len(b) > 0 && b[len(b)-1] == ' ' {
+						out.Truncate(len(b) - 1)
 					}
 					out.WriteString(tok)
 					prevSig = tok[len(tok)-1]
@@ -425,6 +425,18 @@ func minifyJS(src string) string {
 				k++
 			}
 			if k < n && src[k] == '}' {
+				i++
+				continue
+			}
+		}
+
+		// Drop trailing comma immediately before '}' or ']' or ')'
+		if c == ',' && prevSig != ',' && prevSig != '[' {
+			k := i + 1
+			for k < n && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {
+				k++
+			}
+			if k < n && (src[k] == '}' || src[k] == ']' || src[k] == ')') {
 				i++
 				continue
 			}
@@ -667,8 +679,338 @@ var jsReserved = map[string]bool{
 	"confirm": true, "alert": true, "prompt": true, "getSelection": true, "matchMedia": true,
 }
 
+func shortenFuncScopes(toks []jsTok) {
+	var sig []int
+	for idx, t := range toks {
+		if t.kind != tokSpace {
+			sig = append(sig, idx)
+		}
+	}
+	if len(sig) == 0 {
+		return
+	}
+
+	// Precompute brace-block classification and matching closing brace for every '{'.
+	isBlockAt := make([]bool, len(sig))
+	matchBrace := make([]int, len(sig))
+	for i := range matchBrace {
+		matchBrace[i] = -1
+	}
+	var bStack []int
+	var braceKinds []bool
+	for si, idx := range sig {
+		t := toks[idx]
+		prev, prevKind := "", tokOther
+		if si > 0 {
+			prev = toks[sig[si-1]].val
+			prevKind = toks[sig[si-1]].kind
+		}
+		if t.kind == tokPunct && t.val == "{" {
+			isBlk := si == 0 || prev == ")" || prev == "=>" || prev == ";" || prev == "{" || prev == "}" ||
+				(prevKind == tokIdent && (prev == "else" || prev == "try" || prev == "catch" || prev == "finally" || prev == "do"))
+			isBlockAt[si] = isBlk
+			bStack = append(bStack, si)
+			braceKinds = append(braceKinds, isBlk)
+		} else if t.kind == tokPunct && t.val == "}" {
+			if len(bStack) > 0 {
+				openSi := bStack[len(bStack)-1]
+				bStack = bStack[:len(bStack)-1]
+				braceKinds = braceKinds[:len(braceKinds)-1]
+				matchBrace[openSi] = si
+			}
+		}
+	}
+
+	// Precompute whether each token position is a property access or object-literal key,
+	// or an unsafe shorthand/destructuring/method position.
+	isPropPos := make([]bool, len(sig))
+	isObjKeyPos := make([]bool, len(sig))
+	isUnsafePos := make([]bool, len(sig))
+	var curBrace []bool
+	for si, idx := range sig {
+		t := toks[idx]
+		if t.kind == tokPunct && t.val == "{" {
+			curBrace = append(curBrace, isBlockAt[si])
+			continue
+		}
+		if t.kind == tokPunct && t.val == "}" {
+			if len(curBrace) > 0 {
+				curBrace = curBrace[:len(curBrace)-1]
+			}
+			continue
+		}
+		if t.kind != tokIdent {
+			continue
+		}
+		prev, next := "", ""
+		if si > 0 {
+			prev = toks[sig[si-1]].val
+		}
+		if si+1 < len(sig) {
+			next = toks[sig[si+1]].val
+		}
+		isPropPos[si] = prev == "." || prev == "?."
+		inObj := len(curBrace) > 0 && !curBrace[len(curBrace)-1]
+		isObjKeyPos[si] = inObj && next == ":" && (prev == "{" || prev == ",")
+		if inObj {
+			isMethod := next == "(" && (prev == "{" || prev == "," || prev == ";" || prev == "async" || prev == "get" || prev == "set" || prev == "static" || prev == "*")
+			isShorthand := (prev == "{" || prev == "," || prev == ";" || prev == "static") && (next == "," || next == "}" || next == "=" || next == ";")
+			if isMethod || isShorthand {
+				isUnsafePos[si] = true
+			}
+		}
+		if next == ":" && !inObj && (prev == "" || prev == ";" || prev == "{" || prev == "}") {
+			isUnsafePos[si] = true
+		}
+	}
+
+	// Collect all function scopes and lexical { ... } block scopes (for const/let).
+	type fnScope struct {
+		pStart int
+		bOpen  int
+		bClose int
+		isFunc bool
+	}
+	var scopes []fnScope
+	for si, idx := range sig {
+		t := toks[idx]
+		if t.kind != tokPunct || t.val != "{" || !isBlockAt[si] || matchBrace[si] < 0 {
+			continue
+		}
+		bClose := matchBrace[si]
+		addedFunc := false
+		if si >= 2 && toks[sig[si-1]].val == "=>" {
+			if toks[sig[si-2]].kind == tokIdent && (si < 3 || (toks[sig[si-3]].val != "." && toks[sig[si-3]].val != "?.")) {
+				scopes = append(scopes, fnScope{pStart: si - 2, bOpen: si, bClose: bClose, isFunc: true})
+				addedFunc = true
+			} else if toks[sig[si-2]].val == ")" {
+				d := 1
+				k := si - 3
+				for k >= 0 && d > 0 {
+					v := toks[sig[k]].val
+					if v == ")" {
+						d++
+					} else if v == "(" {
+						d--
+						if d == 0 {
+							scopes = append(scopes, fnScope{pStart: k, bOpen: si, bClose: bClose, isFunc: true})
+							addedFunc = true
+							break
+						}
+					}
+					k--
+				}
+			}
+		} else if si >= 2 && toks[sig[si-1]].val == ")" {
+			d := 1
+			k := si - 2
+			for k >= 0 && d > 0 {
+				v := toks[sig[k]].val
+				if v == ")" {
+					d++
+				} else if v == "(" {
+					d--
+					if d == 0 {
+						if (k >= 1 && toks[sig[k-1]].val == "function") ||
+							(k >= 2 && toks[sig[k-1]].kind == tokIdent && toks[sig[k-2]].val == "function") {
+							scopes = append(scopes, fnScope{pStart: k, bOpen: si, bClose: bClose, isFunc: true})
+							addedFunc = true
+						}
+						break
+					}
+				}
+				k--
+			}
+		}
+		if !addedFunc {
+			// Lexical block scope (if/else/for/while/try/catch): safe for const/let declarations at depth 1.
+			scopes = append(scopes, fnScope{pStart: si, bOpen: si, bClose: bClose, isFunc: false})
+		}
+	}
+
+	// Process innermost functions first so inner locals reuse `e,t,n,r,i,o,s,a` cleanly.
+	sort.Slice(scopes, func(i, j int) bool {
+		li := scopes[i].bClose - scopes[i].pStart
+		lj := scopes[j].bClose - scopes[j].pStart
+		if li != lj {
+			return li < lj
+		}
+		return scopes[i].pStart < scopes[j].pStart
+	})
+
+	const shortPool = "etnriosaulcdmhpbfgyvwkxjqzETNRIOSAULCDMHPBFGYVWKXJQZ"
+	for _, sc := range scopes {
+		used := make(map[string]bool)
+		unsafe := make(map[string]bool)
+		declared := make(map[string]bool)
+		counts := make(map[string]int)
+
+		// Collect params between pStart..bOpen (functions only)
+		if sc.isFunc && toks[sig[sc.pStart]].kind == tokIdent {
+			declared[toks[sig[sc.pStart]].val] = true
+		} else if sc.isFunc && toks[sig[sc.pStart]].val == "(" {
+			pD, bD, cD := 0, 0, 0
+			for si := sc.pStart + 1; si < sc.bOpen; si++ {
+				pt := toks[sig[si]]
+				if pt.kind == tokPunct {
+					switch pt.val {
+					case "(":
+						pD++
+					case ")":
+						if pD == 0 {
+							si = sc.bOpen
+							continue
+						}
+						pD--
+					case "[":
+						bD++
+					case "]":
+						bD--
+					case "{":
+						cD++
+					case "}":
+						cD--
+					}
+					continue
+				}
+				if pt.kind == tokIdent && pD == 0 && bD == 0 && cD == 0 {
+					pp := toks[sig[si-1]].val
+					pn := ""
+					if si+1 < sc.bOpen {
+						pn = toks[sig[si+1]].val
+					}
+					if (pp == "(" || pp == "," || pp == "...") && (pn == "," || pn == ")" || pn == "=") {
+						declared[pt.val] = true
+					}
+				}
+			}
+		}
+
+		// Scan full scope [pStart..bClose] for used idents, unsafe idents, and top-level (depth==1) locals.
+		braceDepth := 0
+		inDecl := false
+		declP, declB, declC := 0, 0, 0
+		for si := sc.pStart; si <= sc.bClose; si++ {
+			t := toks[sig[si]]
+			if si >= sc.bOpen {
+				if t.kind == tokPunct && t.val == "{" {
+					braceDepth++
+					if inDecl {
+						declC++
+					}
+					continue
+				}
+				if t.kind == tokPunct && t.val == "}" {
+					braceDepth--
+					if inDecl && declC > 0 {
+						declC--
+					}
+					continue
+				}
+				if inDecl && t.kind == tokPunct {
+					switch t.val {
+					case "(":
+						declP++
+					case ")":
+						if declP > 0 {
+							declP--
+						} else {
+							inDecl = false
+						}
+					case "[":
+						declB++
+					case "]":
+						if declB > 0 {
+							declB--
+						}
+					case ";":
+						if declP == 0 && declB == 0 && declC == 0 {
+							inDecl = false
+						}
+					}
+				}
+			}
+			if t.kind != tokIdent {
+				continue
+			}
+			name := t.val
+			if !isPropPos[si] && !isObjKeyPos[si] {
+				used[name] = true
+				counts[name]++
+			}
+			if isUnsafePos[si] || jsReserved[name] || len(name) < 2 {
+				unsafe[name] = true
+			}
+			if si > sc.bOpen && braceDepth == 1 {
+				prev := toks[sig[si-1]].val
+				next := ""
+				if si+1 <= sc.bClose {
+					next = toks[sig[si+1]].val
+				}
+				if sc.isFunc && prev == "function" {
+					declared[name] = true
+				} else if name == "const" || name == "let" || (sc.isFunc && name == "var") {
+					inDecl = true
+					declP, declB, declC = 0, 0, 0
+				} else if inDecl && declP == 0 && declB == 0 && declC == 0 &&
+					(prev == "const" || prev == "let" || (sc.isFunc && prev == "var") || prev == ",") &&
+					(next == "=" || next == "," || next == ";" || next == "of" || next == "in") {
+					declared[name] = true
+				}
+			}
+		}
+
+		type cand struct {
+			name  string
+			score int
+		}
+		var cands []cand
+		for name := range declared {
+			if unsafe[name] || len(name) < 2 {
+				continue
+			}
+			c := counts[name]
+			if c >= 2 {
+				cands = append(cands, cand{name: name, score: (len(name) - 1) * c})
+			}
+		}
+		sort.Slice(cands, func(i, j int) bool {
+			if cands[i].score != cands[j].score {
+				return cands[i].score > cands[j].score
+			}
+			return cands[i].name < cands[j].name
+		})
+
+		renames := make(map[string]string)
+		pi := 0
+		for _, c := range cands {
+			for pi < len(shortPool) && (used[string(shortPool[pi])] || jsReserved[string(shortPool[pi])]) {
+				pi++
+			}
+			if pi >= len(shortPool) {
+				break
+			}
+			sh := string(shortPool[pi])
+			pi++
+			used[sh] = true
+			renames[c.name] = sh
+		}
+		if len(renames) == 0 {
+			continue
+		}
+		for si := sc.pStart; si <= sc.bClose; si++ {
+			if toks[sig[si]].kind == tokIdent && !isPropPos[si] && !isObjKeyPos[si] {
+				if r, ok := renames[toks[sig[si]].val]; ok {
+					toks[sig[si]].val = r
+				}
+			}
+		}
+	}
+}
+
 func shortenPrivateIdents(src string) string {
 	toks := lexJS(src)
+	shortenFuncScopes(toks)
 	// Build non-space index for clean lookbehind/lookahead.
 	var sig []int
 	for idx, t := range toks {
@@ -822,8 +1164,12 @@ func shortenPrivateIdents(src string) string {
 			continue
 		}
 		name := t.val
-		allIdents[name] = true
-		counts[name]++
+		isProp := prev == "." || prev == "?."
+		isObjKey := next == ":" && len(braceIsBlock) > 0 && !braceIsBlock[len(braceIsBlock)-1] && (prev == "{" || prev == ",")
+		if !isProp && !isObjKey {
+			allIdents[name] = true
+			counts[name]++
+		}
 
 		if jsReserved[name] || len(name) < 3 {
 			unsafe[name] = true
@@ -835,7 +1181,7 @@ func shortenPrivateIdents(src string) string {
 				inImportExport = false
 			}
 		}
-		if next == ":" {
+		if next == ":" && (len(braceIsBlock) == 0 || braceIsBlock[len(braceIsBlock)-1]) && (prev == "" || prev == ";" || prev == "{" || prev == "}") {
 			unsafe[name] = true
 		}
 		// Inside a non-block { ... } (object literal, destructuring, class body):
@@ -885,53 +1231,85 @@ func shortenPrivateIdents(src string) string {
 		return cands[i].name < cands[j].name
 	})
 
-	const singleAlpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	nextShort := 0
-	genShort := func() string {
-		for {
-			var s string
-			n := nextShort
-			nextShort++
-			if n < len(singleAlpha) {
-				s = string(singleAlpha[n])
-			} else if n < len(singleAlpha)+len(alphabet) {
-				s = "$" + string(alphabet[n-len(singleAlpha)])
-			} else if n < len(singleAlpha)+2*len(alphabet) {
-				s = "_" + string(alphabet[n-len(singleAlpha)-len(alphabet)])
-			} else {
-				m := n - len(singleAlpha) - 2*len(alphabet)
-				s = "$" + string(alphabet[m/len(alphabet)]) + string(alphabet[m%len(alphabet)])
-			}
+	const singleAlpha = "etnriosaulcdmhpbfgyvwkxjqzETNRIOSAULCDMHPBFGYVWKXJQZ"
+	const twoFirst = "etnriosaulcdmhpbfgyvwkxjqz"
+	const twoSecond = "0123456789etnriosaulcdmhpbfgyvwkxjqz"
+	var pool []string
+	for i := 0; i < len(singleAlpha); i++ {
+		s := string(singleAlpha[i])
+		if !allIdents[s] && !jsReserved[s] {
+			pool = append(pool, s)
+		}
+	}
+	for i := 0; i < len(twoFirst); i++ {
+		for j := 0; j < len(twoSecond); j++ {
+			s := string(twoFirst[i]) + string(twoSecond[j])
 			if !allIdents[s] && !jsReserved[s] {
-				allIdents[s] = true
-				return s
+				pool = append(pool, s)
 			}
 		}
 	}
-
+	poolIdx := 0
 	renames := make(map[string]string, len(cands))
 	for _, c := range cands {
-		renames[c.name] = genShort()
+		if poolIdx >= len(pool) {
+			break
+		}
+		candShort := pool[poolIdx]
+		saved := (len(c.name) - len(candShort)) * counts[c.name]
+		if len(candShort) >= len(c.name) || (len(candShort) > 1 && saved < 6) {
+			continue
+		}
+		allIdents[candShort] = true
+		renames[c.name] = candShort
+		poolIdx++
 	}
 
 	var out bytes.Buffer
 	out.Grow(len(src))
-	lastSig := ""
-	for _, t := range toks {
+	var emitSig []int
+	for i, t := range toks {
+		if t.kind != tokSpace {
+			emitSig = append(emitSig, i)
+		}
+	}
+	sigPos := make(map[int]int, len(emitSig))
+	for si, idx := range emitSig {
+		sigPos[idx] = si
+	}
+	var emitBrace []bool
+	for i, t := range toks {
+		si, isSig := sigPos[i]
+		prev, prevKind, next := "", tokOther, ""
+		if isSig {
+			if si > 0 {
+				prev = toks[emitSig[si-1]].val
+				prevKind = toks[emitSig[si-1]].kind
+			}
+			if si+1 < len(emitSig) {
+				next = toks[emitSig[si+1]].val
+			}
+		}
+		if t.kind == tokPunct && t.val == "{" {
+			isBlk := si == 0 || prev == ")" || prev == "=>" || prev == ";" || prev == "{" || prev == "}" ||
+				(prevKind == tokIdent && (prev == "else" || prev == "try" || prev == "catch" || prev == "finally" || prev == "do"))
+			emitBrace = append(emitBrace, isBlk)
+		} else if t.kind == tokPunct && t.val == "}" {
+			if len(emitBrace) > 0 {
+				emitBrace = emitBrace[:len(emitBrace)-1]
+			}
+		}
 		if t.kind == tokIdent {
-			if lastSig != "." && lastSig != "?." {
+			isProp := prev == "." || prev == "?."
+			isObjKey := next == ":" && len(emitBrace) > 0 && !emitBrace[len(emitBrace)-1] && (prev == "{" || prev == ",")
+			if !isProp && !isObjKey {
 				if r, ok := renames[t.val]; ok {
 					out.WriteString(r)
-					lastSig = r
 					continue
 				}
 			}
 		}
 		out.WriteString(t.val)
-		if t.kind != tokSpace {
-			lastSig = t.val
-		}
 	}
 	return out.String()
 }
@@ -993,10 +1371,10 @@ func shortenInternalExports(rels []string, files map[string]string) {
 			name := t.val
 			allIdents[name] = true
 			counts[name]++
-			if jsReserved[name] || len(name) < 5 {
+			if jsReserved[name] || len(name) < 4 {
 				unsafe[name] = true
 			}
-			if prev == "." || prev == "?." || next == ":" {
+			if next == ":" && (len(braceIsBlock) == 0 || braceIsBlock[len(braceIsBlock)-1]) && (prev == "" || prev == ";" || prev == "{" || prev == "}") {
 				unsafe[name] = true
 			}
 			isImportSpec := inImport && len(braceIsBlock) == 1 && !braceIsBlock[0]
@@ -1067,13 +1445,48 @@ func shortenInternalExports(rels []string, files map[string]string) {
 
 	for _, rel := range rels {
 		toks := tokenized[rel]
+		var emitSig []int
+		for i, t := range toks {
+			if t.kind != tokSpace {
+				emitSig = append(emitSig, i)
+			}
+		}
+		sigPos := make(map[int]int, len(emitSig))
+		for si, idx := range emitSig {
+			sigPos[idx] = si
+		}
+		var emitBrace []bool
 		var out bytes.Buffer
 		out.Grow(len(files[rel]))
-		for _, t := range toks {
+		for i, t := range toks {
+			si, isSig := sigPos[i]
+			prev, prevKind, next := "", tokOther, ""
+			if isSig {
+				if si > 0 {
+					prev = toks[emitSig[si-1]].val
+					prevKind = toks[emitSig[si-1]].kind
+				}
+				if si+1 < len(emitSig) {
+					next = toks[emitSig[si+1]].val
+				}
+			}
+			if t.kind == tokPunct && t.val == "{" {
+				isBlk := si == 0 || prev == ")" || prev == "=>" || prev == ";" || prev == "{" || prev == "}" ||
+					(prevKind == tokIdent && (prev == "else" || prev == "try" || prev == "catch" || prev == "finally" || prev == "do"))
+				emitBrace = append(emitBrace, isBlk)
+			} else if t.kind == tokPunct && t.val == "}" {
+				if len(emitBrace) > 0 {
+					emitBrace = emitBrace[:len(emitBrace)-1]
+				}
+			}
 			if t.kind == tokIdent {
-				if r, ok := renames[t.val]; ok {
-					out.WriteString(r)
-					continue
+				isProp := prev == "." || prev == "?."
+				isObjKey := next == ":" && len(emitBrace) > 0 && !emitBrace[len(emitBrace)-1] && (prev == "{" || prev == ",")
+				if !isProp && !isObjKey {
+					if r, ok := renames[t.val]; ok {
+						out.WriteString(r)
+						continue
+					}
 				}
 			}
 			out.WriteString(t.val)

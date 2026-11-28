@@ -2,7 +2,7 @@
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
 import { del, errMsg, get, patch, post, withRetry } from '../js/api.js';
-import { $, $$, btn, clearChildren, el, emit, enc, focusElement, getFocusable, hit, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
+import { $, $$, btn, clearChildren, copyText, el, emit, enc, focusElement, getFocusable, hit, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
@@ -250,12 +250,12 @@ function initShareModal() {
     if (!email || !pageApi) return;
     try {
       const res = await post(`${pageApi}/invite`, { email, role });
-      $('#share-access-list', modal)?.appendChild(el('div', { className: 'access-row' },
-        el('div', { className: 'access-person' },
+      $('#share-access-list', modal)?.appendChild(el('div', 'access-row',
+        el('div', 'access-person',
           el('span', { className: 'avatar-pill av-h', 'aria-hidden': 'true', textContent: email[0].toUpperCase() }),
-          el('div', null, el('div', { className: 'access-name', textContent: res?.grant ? email : `${email} (Invited)` }), el('div', { className: 'access-sub', textContent: 'Invited just now' }))
+          el('div', null, el('div', { className: 'access-name', textContent: res?.grant ? email : `${email} (Invited)` }), el('div', 'access-sub', 'Invited just now'))
         ),
-        el('span', { className: 'badge-neutral', textContent: role })
+        el('span', 'badge-neutral', role)
       ));
       if (input) input.value = '';
       showToast(`Invited ${email}`);
@@ -305,8 +305,8 @@ function initShareModal() {
       const res = await post(`${pageApi}/share/links`, { role, ...(expires_in_hours > 0 ? { expires_in_hours } : {}), ...(password ? { password } : {}) }), lid = res?.link?.id || '';
       if (pwInp) pwInp.value = '';
       if (res?.link?.url) $('#share-links-list', modal)?.appendChild(el('div', { className: 'access-row', dataset: { linkId: lid } },
-        el('span', { className: 'pub-url-field', textContent: res.link.url }),
-        el('span', { className: 'badge-neutral', textContent: role }),
+        el('span', 'pub-url-field', res.link.url),
+        el('span', 'badge-neutral', role),
         btn('btn-danger btn-xs', 'Revoke', { dataset: { revokeLink: lid } })
       ));
       showToast('Link created');
@@ -319,17 +319,16 @@ function initShareModal() {
     catch (err) { fail(err); }
   });
 
-  const copyText = async (url, okMsg, labelEl) => {
+  const copyUrl = async (url, okMsg, labelEl) => {
     if (!url) return;
-    try {
-      await navigator.clipboard.writeText(url);
+    if (await copyText(url)) {
       if (labelEl) { labelEl.textContent = 'Copied!'; setTimeout(() => { labelEl.textContent = 'Copy link'; }, 1500); }
       showToast(okMsg);
-    } catch { showToast('Copy failed'); }
+    } else showToast('Copy failed');
   };
   const copyCanonicalBtn = $('#copy-share-link', modal);
-  copyCanonicalBtn?.addEventListener('click', () => copyText(copyCanonicalBtn.dataset.canonicalUrl || location.href, 'Link copied', $('#copy-share-label', modal)));
-  copyPubBtn?.addEventListener('click', () => copyText(pubField?.textContent || '', 'Link copied'));
+  copyCanonicalBtn?.addEventListener('click', () => copyUrl(copyCanonicalBtn.dataset.canonicalUrl || location.href, 'Link copied', $('#copy-share-label', modal)));
+  copyPubBtn?.addEventListener('click', () => copyUrl(pubField?.textContent || '', 'Link copied'));
 }
 
 function initRealtimeChrome() {
@@ -391,7 +390,7 @@ function initPageMenu() {
       const act = it.dataset.paction, pid = bootstrap.page_id, slug = bootstrap.workspace_slug;
       if (act === 'history') return emit('metis:open-history');
       if (act === 'print') return window.print();
-      if (act === 'copy-link') return navigator.clipboard?.writeText(location.href).then(() => showToast('Link copied'), () => showToast('Copy failed'));
+      if (act === 'copy-link') return copyText(location.href).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed'));
       if (act === 'move') return moveModal?.showModal?.();
       if (act === 'duplicate' && pid) {
         try { const nid = (await post(`/api/v1/pages/${enc(pid)}/duplicate`, {}))?.page?.id; if (nid && slug) location.assign(pageHref(slug, nid)); }
@@ -430,6 +429,15 @@ function initPageMenu() {
   }
   const sb = $('#sidebar');
   if (sb) {
+    on(sb, 'click', '[data-fav-teamspace]', async (e, b) => {
+      e.preventDefault(); e.stopPropagation();
+      const prev = b.getAttribute('aria-pressed') === 'true', next = !prev;
+      const setSt = (v) => { b.setAttribute('aria-pressed', String(v)); b.classList.toggle('is-fav', v); b.textContent = v ? '★' : '☆'; };
+      setSt(next);
+      const ids = $$('[data-fav-teamspace]', sb).filter((x) => x.getAttribute('aria-pressed') === 'true').map((x) => x.dataset.favTeamspace);
+      try { await patch('/api/v1/me/preferences', { favorite_teamspaces: ids }); showToast(next ? 'Teamspace favorited' : 'Removed from favorites'); }
+      catch (err) { setSt(prev); fail(err); }
+    });
     on(sb, 'click', '[data-quick-new-ts],[data-quick-new-parent]', async (e, b) => {
       e.preventDefault(); e.stopPropagation();
       const body = { workspace_id: bootstrap.workspace_id, title: 'Untitled' };

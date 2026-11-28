@@ -1,7 +1,7 @@
 // D4 Comments & Backlinks Drawer Island (<= 5 KiB gzip, zero innerHTML).
 
 import { errMsg, get, patch, post } from '../js/api.js';
-import { $, $$, btn, clearChildren, el, enc, focusElement, hit, setCE, setTabActive } from '../js/dom.js';
+import { $, $$, btn, clearChildren, el, enc, focusElement, hit, setCE, setTabActive, skeletons } from '../js/dom.js';
 import { showToast } from '../js/toast.js';
 
 function initCommentsDrawer() {
@@ -27,29 +27,29 @@ function initCommentsDrawer() {
     const panel = $('#drawer-panel-history', drawer), pageId = $('.drawer-shell', drawer)?.dataset.pageId;
     if (!panel || !pageId) return;
     clearChildren(panel);
-    panel.appendChild(el('div', { className: 'empty-card', textContent: 'Loading version history…' }));
+    panel.appendChild(skeletons(3));
     try {
       const res = await get(`/api/v1/pages/${enc(pageId)}/history`);
       const list = res?.sessions || [];
       clearChildren(panel);
-      if (!list.length) { panel.appendChild(el('div', { className: 'empty-card', textContent: 'No revision history yet.' })); return; }
+      if (!list.length) { panel.appendChild(el('div', 'empty-card', 'No revision history yet.')); return; }
       const wrap = el('div', { className: 'history-list', id: 'page-history-list' });
       for (const s of list) {
         const edits = `${s.op_count} ${s.op_count === 1 ? 'edit' : 'edits'} · ${s.block_count} ${s.block_count === 1 ? 'block' : 'blocks'}`;
         wrap.appendChild(el('article', { className: 'history-card', dataset: { historyVersion: String(s.end_page_version) } },
-          el('div', { className: 'history-head' },
+          el('div', 'history-head',
             el('span', { className: 'history-ver', textContent: `v${s.version}` }),
-            s.is_current ? el('span', { className: 'meta-pill sync-synced', textContent: 'Current' }) : null,
-            el('span', { className: 'comment-time', textContent: s.time_label || '' })
+            s.is_current ? el('span', 'meta-pill sync-synced', 'Current') : null,
+            el('span', 'comment-time', s.time_label || '')
           ),
-          el('div', { className: 'history-meta' },
-            el('span', { className: 'comment-author' },
+          el('div', 'history-meta',
+            el('span', 'comment-author',
               el('span', { className: 'owner-mini av-l', 'aria-hidden': 'true', textContent: s.actor_initials || '?' }),
-              el('span', { textContent: s.actor_name || 'Member' })
+              el('span', null, s.actor_name || 'Member')
             ),
-            el('span', { className: 'history-summary', textContent: edits })
+            el('span', 'history-summary', edits)
           ),
-          el('div', { className: 'history-actions' },
+          el('div', 'history-actions',
             btn('btn-ghost btn-xs', 'Preview', { dataset: { historyPreview: String(s.end_page_version) } }),
             res.can_edit && !s.is_current ? btn('btn-xs', 'Restore', { dataset: { historyRestore: String(s.end_page_version) } }) : null
           )
@@ -58,7 +58,7 @@ function initCommentsDrawer() {
       panel.appendChild(wrap);
     } catch (err) {
       clearChildren(panel);
-      panel.appendChild(el('div', { className: 'empty-card', textContent: errMsg(err, 'Unable to load history') }));
+      panel.appendChild(el('div', 'empty-card', el('span', { textContent: `${errMsg(err, 'Unable to load history')} ` }), btn('btn-xs', 'Retry', { onClick: loadHistory })));
     }
   }
   toggleBtn?.addEventListener('click', () => setDrawerOpen(drawer.classList.contains('hidden')));
@@ -102,9 +102,9 @@ function initCommentsDrawer() {
       prevBtn.disabled = true;
       try {
         const snap = await get(`/api/v1/pages/${enc(pageId)}/history/${enc(ver)}`);
-        const box = el('div', { className: 'history-preview' });
+        const box = el('div', 'history-preview');
         const blocks = snap?.blocks || [];
-        if (!blocks.length) box.appendChild(el('div', { className: 'history-preview-line is-muted', textContent: '(Empty page)' }));
+        if (!blocks.length) box.appendChild(el('div', 'history-preview-line is-muted', '(Empty page)'));
         else for (const b of blocks.slice(0, 30)) box.appendChild(el('div', { className: 'history-preview-line', textContent: b.plain_text || `[${b.type}]` }));
         card.appendChild(box);
         prevBtn.textContent = 'Hide preview';
@@ -199,20 +199,23 @@ function initCommentsDrawer() {
       const openThread = pendingBlockId ? null : (targetThreadId ? $(`.thread-group[data-thread-id="${CSS.escape(targetThreadId)}"][data-thread-status="open"]`, drawer) : $('.thread-group[data-thread-status="open"]', drawer));
       if (openThread) {
         const res = await post(`/api/v1/threads/${enc(openThread.dataset.threadId)}/comments`, { body: [{ t: 'text', v: text }], client_op_id: clientOpId });
-        $('.comment-thread', openThread)?.appendChild(buildCommentCard(res?.comment, text));
+        const list = $('.comment-thread', openThread);
+        list?.appendChild(buildCommentCard(res?.comment, text));
+        const cntEl = $('[data-thread-count]', openThread), n = list ? list.children.length : 1;
+        if (cntEl) cntEl.textContent = `${n} ${n === 1 ? 'comment' : 'comments'}`;
       } else {
         const payload = { body: [{ t: 'text', v: text }], client_op_id: clientOpId, ...(pendingBlockId ? { block_id: pendingBlockId } : {}) };
         const res = await post(`/api/v1/pages/${enc(pageId)}/threads`, payload);
         const tid = res?.thread?.id || 'new';
         let stack = $('#comment-thread-list', drawer);
         if (!stack) { $('#comments-empty-state', drawer)?.remove(); stack = el('div', { className: 'thread-stack', id: 'comment-thread-list' }); $('#drawer-panel-comments', drawer)?.appendChild(stack); }
-        const anchorNode = pendingBlockId ? el('a', { className: 'text-link', href: `#b-${pendingBlockId}`, textContent: `Anchored on block ${pendingBlockId.slice(-6)}` }) : el('span', { textContent: 'Page discussion' });
+        const anchorNode = el('span', null, pendingBlockId ? el('a', { className: 'text-link', href: `#b-${pendingBlockId}`, textContent: `Anchored on block ${pendingBlockId.slice(-6)}` }) : 'Page discussion', ' · ', el('span', { className: 'thread-reply-count', dataset: { threadCount: '' }, textContent: '1 comment' }));
         stack.appendChild(el('article', { className: 'thread-group', dataset: { threadId: tid, threadStatus: 'open' } },
-          el('div', { className: 'anchor-banner' }, anchorNode, el('span', { className: 'settings-inline-row' },
+          el('div', 'anchor-banner', anchorNode, el('span', 'settings-inline-row',
             btn('btn-ghost btn-xs', 'Reply', { dataset: { threadReply: tid } }),
             btn('btn-xs', 'Resolve', { dataset: { threadResolve: tid } })
           )),
-          el('div', { className: 'comment-thread' }, buildCommentCard(res?.comment, text))
+          el('div', 'comment-thread', buildCommentCard(res?.comment, text))
         ));
         updateOpenCount(1);
         pendingBlockId = '';
@@ -227,12 +230,12 @@ function initCommentsDrawer() {
   function buildCommentCard(c, fallbackText) {
     const author = c?.author_name || 'You', cid = c?.id || '';
     return el('div', { className: 'comment-card', dataset: { commentId: cid } },
-      el('div', { className: 'comment-meta' },
-        el('span', { className: 'comment-author' }, el('span', { className: `owner-mini ${c?.author_color || 'av-l'}`, 'aria-hidden': 'true', textContent: author.slice(0, 2).toUpperCase() }), el('span', { textContent: author })),
-        el('span', { className: 'comment-time', textContent: 'Just now' })
+      el('div', 'comment-meta',
+        el('span', 'comment-author', el('span', { className: `owner-mini ${c?.author_color || 'av-l'}`, 'aria-hidden': 'true', textContent: author.slice(0, 2).toUpperCase() }), el('span', null, author)),
+        el('span', 'comment-time', 'Just now')
       ),
-      el('div', { className: 'comment-text', textContent: c?.body_text || fallbackText }),
-      cid ? el('div', { className: 'comment-actions' },
+      el('div', 'comment-text', c?.body_text || fallbackText),
+      cid ? el('div', 'comment-actions',
         btn('btn-ghost btn-xs', 'Edit', { dataset: { commentEdit: cid } }),
         btn('btn-ghost btn-xs', 'Delete', { dataset: { commentDelete: cid } })
       ) : null

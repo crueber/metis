@@ -1,7 +1,7 @@
 // Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
 
 import { get, getCSRFToken } from './api.js';
-import { $, $$, btn, clearChildren, el, emit, enc, focusElement, hit, setCE } from './dom.js';
+import { $, $$, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
 import { focusElementAtEnd, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, spansLength, splitSpansAt } from './spans.js';
 
 function svgIcon(paths, size = 14) {
@@ -13,6 +13,36 @@ function svgIcon(paths, size = 14) {
     s.appendChild(p);
   }
   return s;
+}
+
+const CALLOUT_D = {
+  info: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Zm0 5.25v3.5M8 5.25h.01',
+  tip: 'M6 12.5h4M6.5 14h3M5 7a3 3 0 1 1 6 0c0 1.4-.9 2.2-1.2 3.2H6.2C5.9 9.2 5 8.4 5 7Z',
+  warning: 'M8 2.5 14 13H2L8 2.5ZM8 6.5v3M8 11.25h.01',
+  note: 'M4 2.5h8v11l-4-2.5-4 2.5v-11Z',
+  check: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Zm-2.5 6 1.8 1.8 3.2-3.6',
+};
+export const CALLOUT_ICONS = Object.keys(CALLOUT_D);
+export const calloutIconSvg = (name) => svgIcon([['path', { d: CALLOUT_D[name] || CALLOUT_D.info }]], 14);
+
+const CODE_TOK_RE = /(\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:func|return|const|let|var|if|else|for|import|export|type|struct|async|await|function|SELECT|FROM|WHERE|true|false|null|nil)\b|\b\d+\b)/g;
+
+export function highlightCodeEl(codeEl) {
+  if (!codeEl || document.activeElement === codeEl) return;
+  const raw = codeEl.textContent || '';
+  if (!raw || raw.length > 16000) return;
+  const frag = document.createDocumentFragment();
+  let last = 0, m;
+  CODE_TOK_RE.lastIndex = 0;
+  while ((m = CODE_TOK_RE.exec(raw))) {
+    if (m.index > last) frag.appendChild(document.createTextNode(raw.slice(last, m.index)));
+    const t = m[0];
+    frag.appendChild(el('span', { className: t[0] === '/' || t[0] === '#' ? 'tok-cmt' : t[0] === '"' || t[0] === "'" ? 'tok-str' : /\d/.test(t[0]) ? 'tok-num' : 'tok-kw', textContent: t }));
+    last = m.index + t.length;
+  }
+  if (last < raw.length) frag.appendChild(document.createTextNode(raw.slice(last)));
+  clearChildren(codeEl);
+  codeEl.appendChild(frag);
 }
 
 export function formatByteSize(n) {
@@ -64,8 +94,8 @@ export const DEFAULT_BLOCK_PROPS = {
 export function buildStaticTableWrap(props, canEdit) {
   const rows = Array.isArray(props?.rows) && props.rows.length ? props.rows : DEFAULT_TABLE_ROWS;
   const hasHeader = props?.header !== false;
-  const table = el('table', { className: 'db-table doc-static-table' },
-    el('caption', { className: 'sr-only', textContent: 'Table' })
+  const table = el('table', 'db-table doc-static-table',
+    el('caption', 'sr-only', 'Table')
   );
   if (hasHeader && rows.length > 0) {
     table.appendChild(el('thead', null, el('tr', null,
@@ -81,7 +111,7 @@ export function buildStaticTableWrap(props, canEdit) {
   table.appendChild(tbody);
   const wrap = el('div', { className: 'db-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Table' }, table);
   if (!canEdit) return [wrap];
-  return [wrap, el('div', { className: 'table-actions' },
+  return [wrap, el('div', 'table-actions',
     [['+ Row', 'tableAddRow'], ['+ Column', 'tableAddCol'], ['- Row', 'tableDelRow'], ['- Column', 'tableDelCol']]
       .map(([txt, key]) => btn('btn-ghost btn-xs', txt, { dataset: { [key]: '' } }))
   )];
@@ -106,7 +136,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
   if (canEdit) {
     node.appendChild(el('button', { className: 'block-handle', type: 'button', 'aria-label': 'Block menu', dataset: { blockMenuTrigger: id }, textContent: '⋮⋮' }));
   }
-  const content = el('div', { className: 'block-content' });
+  const content = el('div', 'block-content');
   if (type === 'divider') {
     content.appendChild(el('hr', { className: 'doc-divider', role: 'separator' }));
   } else if (type === 'todo') {
@@ -116,46 +146,52 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     renderSpansToElement(span, props.text || []);
     content.appendChild(el('ul', { className: 'todo-list', role: 'list' }, el('li', { className: `todo-item${props.checked ? ' done' : ''}` }, cb, span)));
   } else if (type === 'callout') {
-    const icon = el('span', { className: 'callout-icon', 'aria-hidden': 'true' }, svgIcon([['circle', { cx: '8', cy: '8', r: '6' }], ['path', { d: 'M8 7.25v3.5M8 5.25h.01' }]], 14));
+    const ic = props.icon || 'info';
+    const icon = el('span', { className: 'callout-icon', 'aria-hidden': 'true', title: canEdit ? 'Click to cycle callout icon' : null }, calloutIconSvg(ic));
     const body = el('div', { className: 'callout-body block-editable', ...edAttrs(canEdit, 'Callout') });
     renderSpansToElement(body, props.text || []);
-    content.appendChild(el('aside', { className: `doc-callout tone-${props.tone || 'neutral'}`, role: 'note' }, icon, body));
+    content.appendChild(el('aside', { className: `doc-callout tone-${props.tone || 'neutral'}`, dataset: { calloutIcon: ic }, role: 'note' }, icon, body));
   } else if (type === 'code') {
-    const codeEl = el('code', { className: 'block-editable', ...edAttrs(canEdit, 'Code block', 'code'), textContent: props.code || '' });
     const langTxt = props.language || 'text';
-    const langNode = canEdit ? el('button', { className: 'code-lang', type: 'button', 'aria-label': `${langTxt}, change code language`, textContent: langTxt }) : el('span', { className: 'code-lang', textContent: langTxt });
-    content.appendChild(el('div', { className: 'code-block' },
-      el('div', { className: 'code-header' }, langNode, btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })),
-      el('pre', { className: 'code-pre' }, codeEl)));
+    const codeEl = el('code', { className: 'block-editable', ...edAttrs(canEdit, 'Code block', 'code'), dataset: { field: 'code', lang: langTxt }, textContent: props.code || '' });
+    const langNode = canEdit ? el('button', { className: 'code-lang', type: 'button', 'aria-label': `${langTxt}, change code language`, textContent: langTxt }) : el('span', 'code-lang', langTxt);
+    const capNode = canEdit ? el('input', { className: 'input-compact code-caption-inp', type: 'text', value: props.caption || '', placeholder: 'Caption…', 'aria-label': 'Code caption', dataset: { codeCaption: '' } }) : (props.caption ? el('span', 'code-caption', props.caption) : null);
+    content.appendChild(el('div', 'code-block',
+      el('div', 'code-header', el('span', 'code-header-left', langNode, capNode), btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })),
+      el('pre', 'code-pre', codeEl)));
+    highlightCodeEl(codeEl);
   } else if (type === 'heading') {
     const lvl = props.level === 1 ? 1 : props.level === 3 ? 3 : 2;
     const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, contenteditable: canEdit ? 'plaintext-only' : 'false', spellcheck: 'false', 'aria-label': `Heading ${lvl}`, dataset: { field: 'text' } });
     renderSpansToElement(h, props.text || []);
     content.appendChild(h);
   } else if (type === 'image') {
-    const fig = el('figure', { className: 'doc-figure' });
+    const fig = el('figure', 'doc-figure');
     if (props.file_id) {
       fig.appendChild(el('img', { className: 'doc-image', src: `/f/${props.file_id}`, alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' }));
       if (canEdit) {
         fig.appendChild(el('figcaption', { className: 'doc-figcaption doc-figcaption-edit', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-label': 'Image caption', textContent: props.caption || '', dataset: { imageCaption: '', placeholder: 'Add caption...' } }));
-        fig.appendChild(el('div', { className: 'doc-image-meta' }, el('input', { className: 'input-compact doc-image-alt', type: 'text', value: props.alt || '', placeholder: 'Alt text...', 'aria-label': 'Image alt text', dataset: { imageAlt: '' } })));
+        fig.appendChild(el('div', 'doc-image-meta',
+          el('input', { className: 'input-compact doc-image-alt', type: 'text', value: props.alt || '', placeholder: 'Alt text...', 'aria-label': 'Image alt text', dataset: { imageAlt: '' } }),
+          el('span', { className: 'img-size-group', role: 'group', 'aria-label': 'Image width' },
+            [['S', 240], ['M', 420], ['L', 580], ['Full', 720]].map(([l, w]) => btn('btn-ghost btn-xs', l, { dataset: { imageWidth: String(w) } })))));
       } else if (props.caption) {
-        fig.appendChild(el('figcaption', { className: 'doc-figcaption', textContent: props.caption }));
+        fig.appendChild(el('figcaption', 'doc-figcaption', props.caption));
       }
     } else {
-      fig.appendChild(el('div', { className: 'doc-media-empty', textContent: 'No image attached' }));
+      fig.appendChild(el('div', 'doc-media-empty', 'No image attached'));
     }
     content.appendChild(fig);
   } else if (type === 'file') {
-    const box = el('div', { className: 'doc-file' });
+    const box = el('div', 'doc-file');
     if (props.file_id) {
       box.appendChild(el('a', { className: 'doc-file-link', href: `/f/${props.file_id}`, download: props.name || 'file' },
         svgIcon([['path', { d: 'M4 2.5h5.5L12.5 5.5v8h-8.5z' }], ['path', { d: 'M9.5 2.5v3h3' }]], 13),
-        el('span', { className: 'doc-file-name', textContent: props.name || 'Attachment' }),
-        el('span', { className: 'doc-file-meta', textContent: formatByteSize(props.size_bytes) })
+        el('span', 'doc-file-name', props.name || 'Attachment'),
+        el('span', 'doc-file-meta', formatByteSize(props.size_bytes))
       ));
     } else {
-      box.appendChild(el('span', { className: 'doc-file-empty', textContent: 'Missing file attachment' }));
+      box.appendChild(el('span', 'doc-file-empty', 'Missing file attachment'));
     }
     content.appendChild(box);
   } else if (type === 'table') {
@@ -167,18 +203,20 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     renderSpansToElement(p, props.text || []);
     content.appendChild(p);
   }
-  node.appendChild(el('div', { className: 'block-body' }, content));
+  node.appendChild(el('div', 'block-body', content));
   return node;
 }
 
-export function readTablePropsFromDOM(blockEl, prevProps = {}) {
+export function readTablePropsFromDOM(blockEl, prevProps = {}, bumpRowIdx = -1) {
   const rows = [];
   for (const tr of $$('tr', blockEl)) {
     const rowCells = [];
     for (const cell of $$('th, td', tr)) rowCells.push(readSpansFromDOM(cell));
     if (rowCells.length > 0) rows.push(rowCells);
   }
-  return { header: prevProps?.header !== false, rows, ...(Array.isArray(prevProps?.row_versions) ? { row_versions: prevProps.row_versions } : {}) };
+  const prevVers = Array.isArray(prevProps?.row_versions) ? prevProps.row_versions : [];
+  const row_versions = rows.map((_, i) => (Number(prevVers[i]) || 1) + (i === bumpRowIdx ? 1 : 0));
+  return { header: prevProps?.header !== false, rows, row_versions };
 }
 
 export function mutateTableStructure(blockEl, mod, kind, canEdit) {
@@ -186,13 +224,14 @@ export function mutateTableStructure(blockEl, mod, kind, canEdit) {
   const cols = nextProps.rows[0]?.length || 2;
   if (kind === 'row') {
     nextProps.rows.push(Array.from({ length: cols }, () => []));
+    nextProps.row_versions.push(1);
   } else if (kind === 'col') {
     nextProps.rows.forEach((r, idx) => {
       r.push(idx === 0 && nextProps.header ? [{ t: 'text', v: `Column ${cols + 1}` }] : []);
     });
   } else if (kind === 'del-row') {
     const minRows = nextProps.header ? 2 : 1;
-    if (nextProps.rows.length > minRows) nextProps.rows.pop();
+    if (nextProps.rows.length > minRows) { nextProps.rows.pop(); nextProps.row_versions.pop(); }
   } else if (kind === 'del-col') {
     if (cols > 1) nextProps.rows.forEach((r) => { if (r.length > 1) r.pop(); });
   }
@@ -305,9 +344,9 @@ export function showDraftBanner(banner, msg, ops, actionLabel, onAction) {
   if (!banner) return;
   clearChildren(banner);
   const txt = (ops || []).map((o) => (o.text || []).map((s) => s?.v || '').join('') || o.patch?.code || '').filter(Boolean).join('\n');
-  banner.append(el('span', { textContent: msg }),
-    el('span', { className: 'settings-inline-row' },
-      txt ? btn('btn-xs', 'Copy draft', { onClick: () => navigator.clipboard?.writeText(txt).catch(() => {}) }) : null,
+  banner.append(el('span', null, msg),
+    el('span', 'settings-inline-row',
+      txt ? btn('btn-xs', 'Copy draft', { onClick: () => copyText(txt) }) : null,
       actionLabel && onAction ? btn('btn-xs', actionLabel, { onClick: onAction }) : null));
   banner.classList.remove('hidden');
 }
@@ -348,7 +387,7 @@ export async function filterMentionPopover(mentionPopover, blockEl, workspaceId,
   clearChildren(mentionPopover);
   mentionPopover.hidden = false;
   positionPopover(mentionPopover, blockEl, false);
-  if (!matched.length) { mentionPopover.appendChild(el('div', { className: 'nav-empty', textContent: 'No matching members' })); return 0; }
+  if (!matched.length) { mentionPopover.appendChild(el('div', 'nav-empty', 'No matching members')); return 0; }
   matched.forEach((item, idx) => {
     const name = item.name || item.title || 'Member';
     mentionPopover.appendChild(el('button', { className: `slash-item${idx === 0 ? ' active' : ''}`, id: `mention-opt-${idx}`, role: 'option', 'aria-selected': idx === 0 ? 'true' : 'false', type: 'button', textContent: `@${name}`, dataset: { mentionId: item.user_id || item.id || '', mentionName: `@${name}` } }));
@@ -469,7 +508,7 @@ export function renderRemoteLeaseDOM(bEl, holder, leased, editableNow) {
   setCE($('.block-editable', bEl), !leased && editableNow);
   if (leased && holder) {
     const body = $('.block-body', bEl) || bEl;
-    body.insertBefore(el('div', { className: 'lease-pill' }, el('span', { className: 'lease-dot', 'aria-hidden': 'true' }), el('span', { textContent: `${holder.name || 'Someone'} is editing` })), body.firstChild);
+    body.insertBefore(el('div', 'lease-pill', el('span', { className: 'lease-dot', 'aria-hidden': 'true' }), el('span', { textContent: `${holder.name || 'Someone'} is editing` })), body.firstChild);
   }
 }
 

@@ -25,10 +25,11 @@ type PageSummary struct {
 }
 
 type UserPreferences struct {
-	Theme             string          `json:"theme"`
-	Density           string          `json:"density"`
-	CollapsedSections map[string]bool `json:"collapsed_sections,omitempty"`
-	Extra             map[string]any  `json:"-"`
+	Theme              string          `json:"theme"`
+	Density            string          `json:"density"`
+	CollapsedSections  map[string]bool `json:"collapsed_sections,omitempty"`
+	FavoriteTeamspaces []string        `json:"favorite_teamspaces,omitempty"`
+	Extra              map[string]any  `json:"-"`
 }
 
 func (s *Store) RecordPageVisit(ctx context.Context, userID, workspaceID, pageID string, now time.Time) error {

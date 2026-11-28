@@ -1,6 +1,6 @@
 // D4 Quick Find Modal Island (<= 5 KiB gzip, zero innerHTML).
 import { get } from '../js/api.js';
-import { $, $$, clearChildren, el, enc, focusElement, hit, readBootstrap } from '../js/dom.js';
+import { $, $$, btn, clearChildren, el, enc, focusElement, hit, readBootstrap, skeletons } from '../js/dom.js';
 
 function appendMarkedText(box, text) {
   let rest = String(text || '');
@@ -10,7 +10,7 @@ function appendMarkedText(box, text) {
     if (o > 0) box.appendChild(document.createTextNode(rest.slice(0, o)));
     const after = rest.slice(o + 6), c = after.indexOf('</mark>');
     if (c < 0) { box.appendChild(document.createTextNode(after)); break; }
-    box.appendChild(el('mark', { className: 'kw', textContent: after.slice(0, c) }));
+    box.appendChild(el('mark', 'kw', after.slice(0, c)));
     rest = after.slice(c + 7);
   }
 }
@@ -57,13 +57,13 @@ function initQuickFind() {
   function renderResults(hits, ms) {
     clearChildren(resultsEl);
     resultsEl.appendChild(el('div', { className: 'qf-group-label', textContent: `Results (${hits.length})` }));
-    if (!hits.length) resultsEl.appendChild(el('div', { className: 'qf-empty', textContent: 'No matching blocks found.' }));
+    if (!hits.length) resultsEl.appendChild(el('div', 'qf-empty', 'No matching blocks found.'));
     else hits.forEach((h, idx) => {
-      const snip = h.snippet ? el('div', { className: 'qf-result-snippet' }) : null;
+      const snip = h.snippet ? el('div', 'qf-result-snippet') : null;
       if (snip) appendMarkedText(snip, h.snippet);
       resultsEl.appendChild(el('a', { className: 'qf-result', id: `qf-opt-${idx}`, href: h.href || `/w/${enc(wsSlug)}/p/${enc(h.page_id)}`, role: 'option' },
-        el('div', { className: 'qf-result-main' }, el('div', { className: 'qf-result-title', textContent: h.title || 'Untitled' }), el('div', { className: 'qf-result-path', textContent: h.path || '' }), snip),
-        el('span', { className: 'kbd', textContent: '↵' })));
+        el('div', 'qf-result-main', el('div', 'qf-result-title', h.title || 'Untitled'), el('div', 'qf-result-path', h.path || ''), snip),
+        el('span', 'kbd', '↵')));
     });
     if (latencyEl) latencyEl.textContent = `SQLite FTS5 · ${ms}ms`;
     focusedIdx = 0; syncFocus();
@@ -82,10 +82,18 @@ function initQuickFind() {
       else if (k === 'recent') params.set('since', '30d');
     }
     const t0 = performance.now();
+    clearChildren(resultsEl);
+    resultsEl.appendChild(skeletons(2));
     try {
       const res = await get(`/api/v1/search?${params}`, { signal: ctrl.signal });
       renderResults(res?.results || [], typeof res?.took_ms === 'number' ? res.took_ms : Math.max(1, Math.round(performance.now() - t0)));
-    } catch (err) { if (err?.name !== 'AbortError' && latencyEl) latencyEl.textContent = 'SQLite FTS5 · —'; }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        if (latencyEl) latencyEl.textContent = 'SQLite FTS5 · —';
+        clearChildren(resultsEl);
+        resultsEl.appendChild(el('div', 'qf-empty', el('span', null, 'Search unavailable. '), btn('btn-xs', 'Retry', { onClick: runSearch })));
+      }
+    }
   }
 
   trigger?.addEventListener('click', openDialog);

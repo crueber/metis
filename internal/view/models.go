@@ -60,6 +60,7 @@ type NavTeamspace struct {
 	Icon        string    `json:"icon"`
 	IsCollapsed bool      `json:"is_collapsed"`
 	IsActive    bool      `json:"is_active"`
+	IsFavorited bool      `json:"is_favorited,omitempty"`
 	Pages       []NavPage `json:"pages,omitempty"`
 }
 
@@ -425,6 +426,7 @@ type DrawerData struct {
 	PageID        string
 	WorkspaceSlug string
 	ActiveTab     string // "comments" | "backlinks"
+	CSRFToken     string
 	OpenCount     int
 	BacklinkCount int
 	CanComment    bool

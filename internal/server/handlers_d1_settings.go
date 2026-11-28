@@ -90,6 +90,7 @@ func (s *Server) renderSettingsAccount(w http.ResponseWriter, r *http.Request, w
 		Timezones:          standardTimezones(user.Timezone),
 		Theme:              wctx.prefs.Theme,
 		Density:            wctx.prefs.Density,
+		TightDensityFlag:   true,
 		Sessions:           sessionItems,
 	})
 }

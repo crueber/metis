@@ -685,6 +685,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	shell.Bootstrap.HasMoreBlocks = hasMoreBlocks
 	shell.Bootstrap.TotalBlocks = totalLiveBlocks
 
+	drawer.CSRFToken = shell.CSRFToken
 	if err := s.deps.View.Render(w, http.StatusOK, "page", view.PageData{
 		Shell:         shell,
 		Page:          detail,

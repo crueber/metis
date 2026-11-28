@@ -70,7 +70,7 @@ function initDatabaseIsland(section) {
     filterColSel = el('select', { className: 'select-compact db-filter-col', 'aria-label': 'Filter column', onChange: (e) => { filterCol = e.target.value; renderView(); } });
     groupSel = el('select', { className: 'select-compact db-group-sel hidden', 'aria-label': 'Group board by', onChange: (e) => { groupById = e.target.value; renderView(); } });
     colsPop = el('div', { className: 'db-cols-pop hidden', role: 'menu', 'aria-label': 'Visible columns' });
-    const colsWrap = el('span', { className: 'db-cols-wrap' }, mkBtn('btn-ghost btn-xs', 'Cols', { title: 'Toggle columns', dataset: { dbCols: '' } }), colsPop);
+    const colsWrap = el('span', 'db-cols-wrap', mkBtn('btn-ghost btn-xs', 'Cols', { title: 'Toggle columns', dataset: { dbCols: '' } }), colsPop);
     tools.insertBefore(filterColSel, filterBtn || tools.firstChild);
     tools.insertBefore(el('input', { className: 'input-compact db-search-inp', type: 'search', placeholder: 'Filter…', 'aria-label': 'Filter rows', onInput: (e) => { searchFilter = (e.target.value || '').trim().toLowerCase(); renderView(); } }), filterBtn || tools.firstChild);
     tools.insertBefore(groupSel, sortBtn || tools.firstChild);
@@ -78,7 +78,7 @@ function initDatabaseIsland(section) {
   }
   if (canEdit && tools) {
     tools.insertBefore(mkBtn('btn-ghost btn-xs', '+ Property', { dataset: { dbToggleProp: '' } }), $('[data-db-add-row]', tools));
-    schemaBar = el('form', { className: 'db-schema-bar hidden' },
+    schemaBar = el('form', 'db-schema-bar hidden',
       el('input', { className: 'input-compact', name: 'name', type: 'text', placeholder: 'Property name…', required: true, 'aria-label': 'Property name' }),
       el('select', { className: 'select-compact', name: 'type', 'aria-label': 'Property type' }, PROP_TYPES.map((t) => el('option', { value: t, textContent: t }))),
       el('input', { className: 'input-compact', name: 'options', type: 'text', placeholder: 'Options (comma-separated)', 'aria-label': 'Property options' }),
@@ -152,7 +152,7 @@ function initDatabaseIsland(section) {
       const mem = (model.members || []).find((m) => m.id === id);
       return el('span', { className: `owner-mini ${mem?.color || row.owner_color || 'av-l'}`, title: val, textContent: mem?.initials || val[0].toUpperCase() });
     }
-    return el('span', { className: 'db-meta-pill', textContent: prop.type === 'date' ? dateOnly(val) : val });
+    return el('span', 'db-meta-pill', prop.type === 'date' ? dateOnly(val) : val);
   }
 
   function filteredSortedRows() {
@@ -192,7 +192,7 @@ function initDatabaseIsland(section) {
     if (!colsPop) return;
     clearChildren(colsPop);
     for (const p of getProps().filter((x) => x.type !== 'title')) {
-      colsPop.appendChild(el('label', { className: 'db-col-opt' },
+      colsPop.appendChild(el('label', 'db-col-opt',
         el('input', { type: 'checkbox', checked: !hiddenCols.has(p.id), onChange: async (e) => {
           e.target.checked ? hiddenCols.delete(p.id) : hiddenCols.add(p.id);
           renderView();
@@ -200,7 +200,7 @@ function initDatabaseIsland(section) {
             try { await patch(`/api/v1/views/${enc(model.active_view_id)}`, { visible_property_ids: visProps().map((x) => x.id) }); } catch (err) { fail(err); }
           }
         } }),
-        el('span', { textContent: p.name })
+        el('span', null, p.name)
       ));
     }
   }
@@ -216,20 +216,20 @@ function initDatabaseIsland(section) {
     if (p.type === 'status' || p.type === 'select') {
       const cur = cellValFor(r, p), opts = (p.type === 'status' ? [] : [['', '—']]).concat(optLabels(p).map((o) => [o, o]));
       if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
-      return canEdit ? mkSel({ rowSel: r.page_id, propId: p.id, propType: p.type, prevVal: cur }, opts, cur) : (cur ? renderPill(cur) : el('span', { className: 'task-due-cell', textContent: '—' }));
+      return canEdit ? mkSel({ rowSel: r.page_id, propId: p.id, propType: p.type, prevVal: cur }, opts, cur) : (cur ? renderPill(cur) : el('span', 'task-due-cell', '—'));
     }
     if (p.type === 'person') {
       const cur = raw || r.owner_id || '';
-      return canEdit && members.length ? mkSel({ rowSel: r.page_id, propId: p.id, propType: 'person', prevVal: cur }, [['', '—'], ...members.map((m) => [m.id, m.name])], cur) : (renderMetaNode(r, p) || el('span', { className: 'task-due-cell', textContent: '—' }));
+      return canEdit && members.length ? mkSel({ rowSel: r.page_id, propId: p.id, propType: 'person', prevVal: cur }, [['', '—'], ...members.map((m) => [m.id, m.name])], cur) : (renderMetaNode(r, p) || el('span', 'task-due-cell', '—'));
     }
     if (p.type === 'checkbox') {
       const chk = Boolean(cell?.checked || raw === 'true');
-      return canEdit ? el('input', { className: 'db-cell-check', type: 'checkbox', checked: chk, 'aria-label': lbl, dataset: { rowPropCheck: r.page_id, propId: p.id } }) : el('span', { textContent: chk ? 'Yes' : 'No' });
+      return canEdit ? el('input', { className: 'db-cell-check', type: 'checkbox', checked: chk, 'aria-label': lbl, dataset: { rowPropCheck: r.page_id, propId: p.id } }) : el('span', null, chk ? 'Yes' : 'No');
     }
     const val = p.type === 'date' ? dateOnly(raw || (p.name.toLowerCase() === 'due' ? r.due_label : '')) : raw;
     return canEdit
       ? el('input', { className: 'db-cell-input', type: p.type === 'number' ? 'number' : (p.type === 'date' ? 'date' : 'text'), value: val, 'aria-label': lbl, dataset: { rowPropInput: r.page_id, propId: p.id, propType: p.type, prevVal: val } })
-      : el('span', { className: 'task-due-cell', textContent: cell?.display_text || val || '—' });
+      : el('span', 'task-due-cell', cell?.display_text || val || '—');
   }
 
   async function openRowPeek(rowId) {
@@ -243,19 +243,19 @@ function initDatabaseIsland(section) {
       document.body.appendChild(panel);
     }
     clearChildren(panel);
-    const bodyBox = el('div', { className: 'row-peek-body' }, el('div', { className: 'task-due-cell', textContent: 'Loading…' }));
+    const bodyBox = el('div', 'row-peek-body', el('div', 'task-due-cell', 'Loading…'));
     panel.append(
-      el('div', { className: 'row-peek-head' }, el('span', { className: 'task-id', textContent: r.row_code }), el('a', { className: 'btn btn-ghost btn-xs', href: r.href, textContent: 'Open full page ↗' }), mkBtn('btn-ghost btn-xs', '×', { 'aria-label': 'Close peek panel', onClick: () => panel.remove() })),
-      el('h3', { className: 'row-peek-title', textContent: r.title }),
-      el('div', { className: 'row-peek-props' }, getProps().map((p) => el('div', { className: 'row-peek-field' }, el('span', { className: 'row-peek-label', textContent: p.name }), mkCellNode(r, p, true)))),
+      el('div', 'row-peek-head', el('span', 'task-id', r.row_code), el('a', { className: 'btn btn-ghost btn-xs', href: r.href, textContent: 'Open full page ↗' }), mkBtn('btn-ghost btn-xs', '×', { 'aria-label': 'Close peek panel', onClick: () => panel.remove() })),
+      el('h3', 'row-peek-title', r.title),
+      el('div', 'row-peek-props', getProps().map((p) => el('div', 'row-peek-field', el('span', 'row-peek-label', p.name), mkCellNode(r, p, true)))),
       bodyBox
     );
     try {
       const snap = await get(`/api/v1/pages/${enc(r.page_id)}/snapshot`);
       clearChildren(bodyBox);
       const blks = (snap?.blocks || []).filter((b) => (b.plain_text || '').trim());
-      if (!blks.length) bodyBox.appendChild(el('p', { className: 'task-due-cell', textContent: 'No body notes yet.' }));
-      else for (const b of blks.slice(0, 12)) bodyBox.appendChild(el('p', { className: 'row-peek-p', textContent: b.plain_text }));
+      if (!blks.length) bodyBox.appendChild(el('p', 'task-due-cell', 'No body notes yet.'));
+      else for (const b of blks.slice(0, 12)) bodyBox.appendChild(el('p', 'row-peek-p', b.plain_text));
     } catch { clearChildren(bodyBox); }
   }
 
@@ -268,25 +268,25 @@ function initDatabaseIsland(section) {
     if (activeKind === 'board') {
       const gp = getGroupProp();
       if (!gp) {
-        container.appendChild(el('div', { className: 'empty-card' }, el('span', { textContent: 'Add a Select or Status property for Board view.' }), canEdit ? mkBtn('btn-primary btn-xs', '+ Property', { dataset: { dbToggleProp: '' } }) : null));
+        container.appendChild(el('div', 'empty-card', el('span', null, 'Add a Select or Status property for Board view.'), canEdit ? mkBtn('btn-primary btn-xs', '+ Property', { dataset: { dbToggleProp: '' } }) : null));
         return;
       }
       const labels = optLabels(gp), colKeys = [...labels];
       if (rows.some((r) => { const v = cellValFor(r, gp); return !v || !labels.includes(v); })) colKeys.push('');
-      const board = el('div', { className: 'db-board' }), cardProps = props.filter((p) => p.type !== 'title' && p.id !== gp.id);
+      const board = el('div', 'db-board'), cardProps = props.filter((p) => p.type !== 'title' && p.id !== gp.id);
       colKeys.forEach((key, ci) => {
         const items = rows.filter((r) => { const v = cellValFor(r, gp); return key === '' ? (!v || !labels.includes(v)) : v === key; });
         const cnt = !searchFilter && model.board_counts && (model.total_rows || 0) > (model.rows || []).length && key in model.board_counts ? model.board_counts[key] : items.length;
-        const colEl = el('div', { className: 'board-col', dataset: { boardStatus: key } }, el('div', { className: 'board-col-header' }, renderPill(key), el('span', { className: 'board-count', textContent: String(cnt) })));
-        if (!items.length) colEl.appendChild(el('div', { className: 'board-empty', textContent: 'No items' }));
+        const colEl = el('div', { className: 'board-col', dataset: { boardStatus: key } }, el('div', 'board-col-header', renderPill(key), el('span', 'board-count', String(cnt))));
+        if (!items.length) colEl.appendChild(el('div', 'board-empty', 'No items'));
         else for (const r of items) {
-          const mv = canEdit ? el('span', { className: 'board-card-move' },
+          const mv = canEdit ? el('span', 'board-card-move',
             ci > 0 ? mkBtn('btn-ghost board-move-btn', '←', { 'aria-label': `Move ${r.title} to ${colKeys[ci - 1] || 'Uncategorized'}`, dataset: { boardMove: r.page_id, targetStatus: colKeys[ci - 1] } }) : null,
             ci < colKeys.length - 1 ? mkBtn('btn-ghost board-move-btn', '→', { 'aria-label': `Move ${r.title} to ${colKeys[ci + 1] || 'Uncategorized'}`, dataset: { boardMove: r.page_id, targetStatus: colKeys[ci + 1] } }) : null
           ) : null;
           colEl.appendChild(el('article', { className: 'board-card', draggable: canEdit ? 'true' : null, dataset: { rowPageId: r.page_id } },
             el('a', { className: 'board-card-title', href: r.href, textContent: r.title }),
-            el('div', { className: 'board-card-foot' }, el('span', { className: 'task-id', textContent: r.row_code }), el('span', { className: 'board-card-meta' }, mkBtn('btn-ghost board-move-btn', '◧', { title: 'Peek row', 'aria-label': `Peek ${r.title}`, dataset: { dbPeek: r.page_id } }), mv, ...cardProps.map((p) => renderMetaNode(r, p)).filter(Boolean).slice(0, 3)))
+            el('div', 'board-card-foot', el('span', 'task-id', r.row_code), el('span', 'board-card-meta', mkBtn('btn-ghost board-move-btn', '◧', { title: 'Peek row', 'aria-label': `Peek ${r.title}`, dataset: { dbPeek: r.page_id } }), mv, ...cardProps.map((p) => renderMetaNode(r, p)).filter(Boolean).slice(0, 3)))
           ));
         }
         board.appendChild(colEl);
@@ -296,40 +296,40 @@ function initDatabaseIsland(section) {
     }
 
     if (activeKind === 'list') {
-      if (!rows.length) { container.appendChild(el('div', { className: 'empty-card', textContent: model.rows?.length ? 'No matching rows' : 'No rows yet.' })); return; }
+      if (!rows.length) { container.appendChild(el('div', 'empty-card', model.rows?.length ? 'No matching rows' : 'No rows yet.')); return; }
       const metaProps = props.filter((p) => p.type !== 'title');
-      container.appendChild(el('div', { className: 'db-list' }, rows.map((r) => el('div', { className: 'db-list-row', dataset: { rowPageId: r.page_id } },
-        el('div', { className: 'db-list-left' }, el('span', { className: 'task-id', textContent: r.row_code }), el('a', { className: 'task-title-cell', href: r.href, textContent: r.title })),
-        el('div', { className: 'db-list-right' }, mkBtn('btn-ghost btn-xs', '◧', { title: 'Peek row', 'aria-label': `Peek ${r.title}`, dataset: { dbPeek: r.page_id } }), ...metaProps.map((p) => renderMetaNode(r, p)).filter(Boolean))
+      container.appendChild(el('div', 'db-list', rows.map((r) => el('div', { className: 'db-list-row', dataset: { rowPageId: r.page_id } },
+        el('div', 'db-list-left', el('span', 'task-id', r.row_code), el('a', { className: 'task-title-cell', href: r.href, textContent: r.title })),
+        el('div', 'db-list-right', mkBtn('btn-ghost btn-xs', '◧', { title: 'Peek row', 'aria-label': `Peek ${r.title}`, dataset: { dbPeek: r.page_id } }), ...metaProps.map((p) => renderMetaNode(r, p)).filter(Boolean))
       ))));
       return;
     }
 
     if (!rows.length) {
-      container.appendChild(el('div', { className: 'empty-card' }, el('span', { textContent: model.rows?.length ? 'No matching rows' : 'No rows yet.' }), !model.rows?.length && canEdit ? mkBtn('btn-primary btn-xs', '+ New row', { dataset: { dbAddRow: '' } }) : null));
+      container.appendChild(el('div', 'empty-card', el('span', null, model.rows?.length ? 'No matching rows' : 'No rows yet.'), !model.rows?.length && canEdit ? mkBtn('btn-primary btn-xs', '+ New row', { dataset: { dbAddRow: '' } }) : null));
       return;
     }
 
     const tbody = el('tbody');
     for (const r of rows) {
       const cells = props.map((p) => el('td', p.type === 'title' ? { className: 'task-title-cell' } : null, mkCellNode(r, p)));
-      const actCell = el('td', { className: 'db-row-act' },
+      const actCell = el('td', 'db-row-act',
         mkBtn('btn-ghost btn-xs', '◧', { title: 'Peek row', 'aria-label': `Peek ${r.row_code}`, dataset: { dbPeek: r.page_id } }),
         canEdit ? mkBtn('btn-ghost btn-xs', '×', { title: 'Delete row', 'aria-label': `Delete ${r.row_code}`, dataset: { dbDelRow: r.page_id } }) : null
       );
-      tbody.appendChild(el('tr', { dataset: { rowPageId: r.page_id } }, el('td', { className: 'task-id' }, el('a', { href: r.href, textContent: r.row_code })), ...cells, actCell));
+      tbody.appendChild(el('tr', { dataset: { rowPageId: r.page_id } }, el('td', 'task-id', el('a', { href: r.href, textContent: r.row_code })), ...cells, actCell));
     }
 
     container.appendChild(el('div', { className: 'db-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Database table' },
-      el('table', { className: 'db-table' },
+      el('table', 'db-table',
         el('thead', null, el('tr', null,
           el('th', null, el('button', { className: 'db-th-btn', type: 'button', textContent: 'ID', dataset: { dbSortCol: 'id' } })),
-          ...props.map((p) => el('th', null, el('span', { className: 'db-th-inner' },
+          ...props.map((p) => el('th', null, el('span', 'db-th-inner',
             el('button', { className: 'db-th-btn', type: 'button', textContent: p.name, dataset: { dbSortCol: p.id } }),
             canEdit ? el('button', { className: 'db-th-del', type: 'button', textContent: '✎', title: `Edit ${p.name}`, 'aria-label': `Edit property ${p.name}`, dataset: { dbEditProp: p.id } }) : null,
             canEdit && p.type !== 'title' ? el('button', { className: 'db-th-del', type: 'button', textContent: '×', title: `Delete ${p.name}`, 'aria-label': `Delete property ${p.name}`, dataset: { dbDelProp: p.id, propName: p.name } }) : null
           ))),
-          el('th', { className: 'db-row-act' }, canEdit ? mkBtn('btn-ghost btn-xs', '+', { title: 'Add property', 'aria-label': 'Add property column', dataset: { dbToggleProp: '' } }) : null)
+          el('th', 'db-row-act', canEdit ? mkBtn('btn-ghost btn-xs', '+', { title: 'Add property', 'aria-label': 'Add property column', dataset: { dbToggleProp: '' } }) : null)
         )),
         tbody
       )
@@ -581,7 +581,7 @@ function initRowPropertiesIsland(sec) {
         let b = $('.row-conflict-banner', sec);
         if (!b) { b = el('div', { className: 'editor-status-banner row-conflict-banner', role: 'alert' }); sec.prepend(b); }
         clearChildren(b);
-        b.append(el('span', { textContent: 'Property changed elsewhere — reload to see latest values.' }), mkBtn('btn-xs', 'Reload', { onClick: () => location.reload() }));
+        b.append(el('span', null, 'Property changed elsewhere — reload to see latest values.'), mkBtn('btn-xs', 'Reload', { onClick: () => location.reload() }));
       } else fail(err);
     }
   }

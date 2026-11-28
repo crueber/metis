@@ -529,6 +529,7 @@ func (s *Server) renderRowDetailPage(
 	shell.Bootstrap.HasMoreBlocks = hasMoreBlocks
 	shell.Bootstrap.TotalBlocks = totalBlocks
 
+	drawer.CSRFToken = shell.CSRFToken
 	if err := s.deps.View.Render(w, http.StatusOK, "row_detail", view.RowDetailData{
 		Shell:          shell,
 		Page:           detail,
