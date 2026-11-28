@@ -6,8 +6,9 @@ GOFMT ?= gofmt
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo v0.1.0-dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
+FUZZTIME ?= 10s
 
-.PHONY: help dev dev-server fmt fmt-check lint test test-slow bench assets build build-server build-desktop docker-build docker-up docker-down package check repo-check release publish
+.PHONY: help dev dev-desktop dev-server fmt fmt-check lint test test-slow cover-check fuzz bench e2e security assets assets-check build build-server build-desktop docker-build docker-up docker-down package check repo-check release publish
 
 help: ## List every target
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -15,6 +16,8 @@ help: ## List every target
 dev: ## Run Wails v3 standalone desktop app
 	@echo "==> Running Metis standalone desktop (cmd/metis-desktop)"
 	$(GO) run ./cmd/metis-desktop
+
+dev-desktop: dev ## Alias for running Wails v3 standalone desktop app
 
 dev-server: ## Run sharing server with dev mode and console mailer
 	@echo "==> Running Metis sharing server in dev mode"
@@ -33,11 +36,14 @@ fmt-check: ## Fail if Go source files are not formatted
 		exit 1; \
 	fi
 
-lint: ## Run go vet and staticcheck (if installed)
+lint: ## Run go vet and staticcheck (required when REQUIRE_STATICCHECK=1)
 	@echo "==> Running linters"
 	$(GO) vet ./...
 	@if staticcheck -version >/dev/null 2>&1; then \
 		staticcheck ./...; \
+	elif [ "$${REQUIRE_STATICCHECK:-0}" = "1" ]; then \
+		echo "ERROR: staticcheck is required (REQUIRE_STATICCHECK=1) but not installed" >&2; \
+		exit 1; \
 	fi
 
 test: ## Run unit and integration tests
@@ -49,10 +55,31 @@ test-slow: ## Run full test suite with race detector
 	mkdir -p reports
 	$(GO) test -race -count=1 ./...
 
+cover-check: ## Run tests and enforce per-package coverage thresholds
+	@bash scripts/check-coverage.sh
+
+fuzz: ## Run all 4 Go fuzz targets (FUZZTIME=60s in nightly CI)
+	@echo "==> Running fuzz targets (FUZZTIME=$(FUZZTIME))"
+	$(GO) test ./internal/acl -run=^$$ -fuzz=^FuzzACL$$ -fuzztime=$(FUZZTIME)
+	$(GO) test ./internal/block -run=^$$ -fuzz=^FuzzOrderKey$$ -fuzztime=$(FUZZTIME)
+	$(GO) test ./internal/block -run=^$$ -fuzz=^FuzzSpans$$ -fuzztime=$(FUZZTIME)
+	$(GO) test ./internal/block -run=^$$ -fuzz=^FuzzURL$$ -fuzztime=$(FUZZTIME)
+
 bench: ## Run benchmarks
 	@echo "==> Running benchmarks"
 	mkdir -p reports
 	$(GO) test -run=^$$ -bench=. -benchmem ./...
+
+e2e: ## Run portable Playwright E2E smoke suite (12 journeys)
+	@echo "==> Running Playwright E2E smoke suite"
+	cd e2e && npx playwright test tests/smoke.spec.js --project=chromium
+
+security: ## Run Go vulnerability and static security scanners
+	@echo "==> Running security scanners"
+	@command -v govulncheck >/dev/null 2>&1 || { echo "ERROR: govulncheck not installed" >&2; exit 1; }
+	@command -v gosec >/dev/null 2>&1 || { echo "ERROR: gosec not installed" >&2; exit 1; }
+	govulncheck ./...
+	gosec -exclude-generated -quiet ./...
 
 assets: ## Minify vanilla JS from web/src into embedded web/static
 	@echo "==> Minifying JS assets (web/src -> web/static)"
@@ -95,7 +122,7 @@ check: fmt-check assets-check lint test repo-check ## Gate: format, assets, lint
 repo-check: ## Verify repository baseline, workflows, and dependency licenses
 	@bash scripts/check-repo.sh
 
-release: ## Build release archives, packages, and SHA256SUMS
+release: ## Build release archives, packages, SBOM, and SHA256SUMS
 	@echo "==> Building release artifacts"
 	@bash scripts/release.sh
 

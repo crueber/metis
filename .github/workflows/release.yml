@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   release:
@@ -14,6 +15,7 @@ jobs:
     timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
+      REQUIRE_NFPM: "1"
     steps:
       - name: Checkout tag
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -25,7 +27,18 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build release artifacts
+      - name: Gate release on full make check
+        run: make check
+
+      - name: Install nfpm and cosign
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
+          go install github.com/sigstore/cosign/v2/cmd/cosign@v2.4.1
+
+      - name: Build release artifacts, Linux packages, SBOM, and cosign signature
+        env:
+          SKIP_DESKTOP: "1"
+          COSIGN_SIGN: "1"
         run: make release
 
       - name: Verify checksums
@@ -37,5 +50,48 @@ jobs:
       - name: Upload assets
         run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
 
+  desktop:
+    needs: release
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux desktop headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Build and archive desktop bundle
+        shell: bash
+        run: |
+          host_os="$(go env GOOS)"
+          host_arch="$(go env GOARCH)"
+          ext=""
+          if [ "$host_os" = "windows" ]; then ext=".exe"; fi
+          mkdir -p "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}"
+          make build-desktop
+          cp "dist/metis-desktop${ext}" "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}/metis-desktop${ext}" 2>/dev/null || cp "dist/metis-desktop" "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}/metis-desktop${ext}"
+          cp LICENSE NOTICE README.md "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}/"
+          tar -czf "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.tar.gz" -C dist "metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}"
+          gh release upload "$GITHUB_REF_NAME" "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.tar.gz" --clobber
+
+  publish:
+    needs: desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
       - name: Publish release
         run: gh release edit "$GITHUB_REF_NAME" --draft=false

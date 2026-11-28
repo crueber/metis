@@ -9,6 +9,8 @@ Type=simple
 User=metis
 Group=metis
 WorkingDirectory=/srv/metis
+StateDirectory=metis
+StateDirectoryMode=0700
 EnvironmentFile=/etc/metis/metis.env
 ExecStart=/usr/local/bin/metis serve --mode=server
 Restart=on-failure

@@ -10,7 +10,23 @@ vendor: Packden
 homepage: https://git.packden.us/crueber/metis
 license: MIT
 
+scripts:
+  preinstall: deploy/scripts/preinstall.sh
+  postinstall: deploy/scripts/postinstall.sh
+
 contents:
+  - dst: /srv/metis
+    type: dir
+    file_info:
+      owner: metis
+      group: metis
+      mode: 0750
+  - dst: /srv/metis/data
+    type: dir
+    file_info:
+      owner: metis
+      group: metis
+      mode: 0700
   - src: ${METIS_BIN:-dist/metis-linux-amd64}
     dst: /usr/local/bin/metis
     file_info:

@@ -85,3 +85,30 @@ func TestMetricsConcurrentAccessAndHTTPHandler(t *testing.T) {
 		t.Errorf("expected histogram count 800, got:\n%s", body)
 	}
 }
+
+func TestMetricsAdditionalBranches(t *testing.T) {
+	r := NewRegistry()
+	r.AddCounter("metis_edit_ops_total", 5)
+	r.AddCounter("unknown_counter", 1)
+	r.AddGauge("metis_lease_active", 3)
+	r.AddGaugeWithLabels("metis_lease_active", Labels{"scope": "page"}, 2)
+	r.SetGauge("unknown_gauge", 1)
+	r.ObserveHistogramWithLabels("metis_http_request_duration_seconds", Labels{"route": "/healthz", "method": "GET"}, 0.02)
+	r.ObserveHistogram("unknown_hist", 1.0)
+
+	var buf bytes.Buffer
+	if err := r.WritePrometheus(&buf); err != nil {
+		t.Fatalf("WritePrometheus: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`metis_edit_ops_total 5`,
+		`metis_lease_active 3`,
+		`metis_lease_active{scope="page"} 2`,
+		`metis_http_request_duration_seconds_count{method="GET",route="/healthz"} 1`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in metrics output:\n%s", want, out)
+		}
+	}
+}

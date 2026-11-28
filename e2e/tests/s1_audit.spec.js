@@ -6,7 +6,7 @@ import {
 } from './helpers.mjs';
 
 async function signupAndLogin(page, server, email, name) {
-  const logsBefore = server.getLogs().length;
+  const emailsBefore = server.getEmails().length;
   await page.goto(`${server.baseURL}/signup`, { waitUntil: 'networkidle' });
   await page.fill('#name', name);
   await page.fill('#email', email);
@@ -19,7 +19,7 @@ async function signupAndLogin(page, server, email, name) {
   let verifyURL = null;
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    const chunk = server.getLogs().slice(logsBefore);
+    const chunk = server.getEmails().slice(emailsBefore).join('\n');
     const m = chunk.match(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/);
     if (m) {
       verifyURL = m[0];

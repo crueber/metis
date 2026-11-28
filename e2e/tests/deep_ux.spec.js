@@ -73,7 +73,7 @@ async function signupAndLogin(page, server, email = 'dogfood@example.com', name 
   let verifyURL = null;
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {
-    const m = server.getLogs().match(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/);
+    const m = server.getEmails().join('\n').match(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/);
     if (m) {
       verifyURL = m[0];
       break;

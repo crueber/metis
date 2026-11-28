@@ -28,6 +28,9 @@ jobs:
       - name: Run race tests
         run: make test-slow
 
+      - name: Run fuzz targets (60s each)
+        run: make fuzz FUZZTIME=60s
+
       - name: Run benchmarks
         run: make bench
 

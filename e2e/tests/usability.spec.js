@@ -33,8 +33,8 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         let verifyURL = null;
         const deadline = Date.now() + 5000;
         while (Date.now() < deadline) {
-          const logs = server.getLogs();
-          const m = logs.match(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/);
+          const mailText = server.getEmails().join('\n');
+          const m = mailText.match(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/);
           if (m) {
             verifyURL = m[0];
             break;
@@ -500,15 +500,15 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         let inviteURL = null;
         const invDeadline = Date.now() + 5000;
         while (Date.now() < invDeadline) {
-          const logs = server.getLogs();
-          const m = logs.match(/https?:\/\/127\.0\.0\.1:\d+\/invites\/[^\s"\\]+/);
+          const mailText = server.getEmails().join('\n');
+          const m = mailText.match(/https?:\/\/127\.0\.0\.1:\d+\/invites\/[^\s"\\]+/);
           if (m) {
             inviteURL = m[0];
             break;
           }
           await page.waitForTimeout(100);
         }
-        expect(inviteURL, 'Expected invite URL in console mailer logs').toBeTruthy();
+        expect(inviteURL, 'Expected invite URL in local SMTP emails').toBeTruthy();
 
         // 2) Bob signs up, verifies email, logs in, accepts invite, and @mentions Alice on testPageId
         const bobContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -527,8 +527,8 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
           let bobVerifyURL = null;
           const vDeadline = Date.now() + 5000;
           while (Date.now() < vDeadline) {
-            const logs = server.getLogs();
-            const matches = [...logs.matchAll(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/g)];
+            const mailText = server.getEmails().join('\n');
+            const matches = [...mailText.matchAll(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/g)];
             if (matches.length >= 2) {
               bobVerifyURL = matches[matches.length - 1][0];
               break;

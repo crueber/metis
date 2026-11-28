@@ -9,8 +9,8 @@ import { expect } from '@playwright/test';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, '..', '..');
-export const METIS_BIN = path.join(REPO_ROOT, 'dist', 'metis');
-export const SCREENSHOT_DIR = '/Users/crueber/.gemini/antigravity-cli/brain/9e0b00fa-a13f-479e-9eaf-2b97546744a1/screenshots';
+export const METIS_BIN = process.env.METIS_BIN || path.join(REPO_ROOT, 'dist', 'metis');
+export const SCREENSHOT_DIR = process.env.METIS_E2E_SCREENSHOT_DIR || path.join(REPO_ROOT, 'reports', 'e2e-screenshots');
 
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
@@ -27,10 +27,57 @@ async function getFreePort() {
   });
 }
 
+async function startLocalSMTP() {
+  const emails = [];
+  const srv = net.createServer((sock) => {
+    let inData = false;
+    let buf = '';
+    let dataBuf = '';
+    sock.write('220 localhost ESMTP\r\n');
+    sock.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      while (true) {
+        if (inData) {
+          const endIdx = buf.indexOf('\r\n.\r\n');
+          if (endIdx < 0) return;
+          dataBuf += buf.slice(0, endIdx);
+          emails.push(dataBuf);
+          dataBuf = '';
+          inData = false;
+          buf = buf.slice(endIdx + 5);
+          sock.write('250 OK\r\n');
+          continue;
+        }
+        const nl = buf.indexOf('\r\n');
+        if (nl < 0) return;
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 2);
+        const upper = line.toUpperCase();
+        if (upper.startsWith('EHLO') || upper.startsWith('HELO')) sock.write('250-localhost\r\n250 OK\r\n');
+        else if (upper.startsWith('MAIL FROM') || upper.startsWith('RCPT TO') || upper.startsWith('RSET')) sock.write('250 OK\r\n');
+        else if (upper === 'DATA') { inData = true; sock.write('354 End data with <CR><LF>.<CR><LF>\r\n'); }
+        else if (upper === 'QUIT') { sock.write('221 Bye\r\n'); sock.end(); }
+        else sock.write('250 OK\r\n');
+      }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', resolve);
+  });
+  const addr = srv.address();
+  return {
+    port: typeof addr === 'object' && addr ? addr.port : 0,
+    getEmails: () => [...emails],
+    close: () => new Promise((resolve) => srv.close(() => resolve())),
+  };
+}
+
 export async function startMetisServer() {
   if (!fs.existsSync(METIS_BIN)) {
     throw new Error(`Compiled binary not found at ${METIS_BIN}`);
   }
+  const smtp = await startLocalSMTP();
   const port = await getFreePort();
   const adminPort = await getFreePort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'metis-e2e-'));
@@ -42,7 +89,9 @@ export async function startMetisServer() {
     env: {
       ...process.env,
       METIS_DEV: '1',
-      METIS_MAILER: 'console',
+      METIS_MAILER: 'smtp',
+      METIS_SMTP_ADDR: `127.0.0.1:${smtp.port}`,
+      METIS_SMTP_FROM: 'metis@localhost.test',
       METIS_MODE: 'server',
       METIS_ADDR: `127.0.0.1:${port}`,
       METIS_ADMIN_ADDR: `127.0.0.1:${adminPort}`,
@@ -89,6 +138,7 @@ export async function startMetisServer() {
     adminPort,
     tmpDir,
     getLogs: () => logs.join(''),
+    getEmails: () => smtp.getEmails(),
     async stop() {
       if (child.exitCode === null) {
         child.kill('SIGTERM');
@@ -103,6 +153,7 @@ export async function startMetisServer() {
           });
         });
       }
+      await smtp.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     },
   };
