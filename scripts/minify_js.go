@@ -717,6 +717,61 @@ func shortenPrivateIdents(src string) string {
 			}
 			continue
 		}
+		if t.kind == tokPunct && t.val == "(" {
+			// Detect parameter lists: `function [name](...)`, `catch(...)`, or `(...) =>`.
+			isParamList := prev == "function" || prev == "catch" ||
+				(si >= 2 && prevKind == tokIdent && toks[sig[si-2]].val == "function")
+			matchClose := -1
+			depth := 1
+			for sj := si + 1; sj < len(sig); sj++ {
+				v := toks[sig[sj]].val
+				if toks[sig[sj]].kind == tokPunct {
+					if v == "(" {
+						depth++
+					} else if v == ")" {
+						depth--
+						if depth == 0 {
+							matchClose = sj
+							break
+						}
+					}
+				}
+			}
+			if !isParamList && matchClose >= 0 && matchClose+1 < len(sig) && toks[sig[matchClose+1]].val == "=>" {
+				isParamList = true
+			}
+			if isParamList && matchClose > si+1 {
+				pDepth, bDepth, cDepth := 0, 0, 0
+				for sj := si + 1; sj < matchClose; sj++ {
+					pt := toks[sig[sj]]
+					if pt.kind == tokPunct {
+						switch pt.val {
+						case "(":
+							pDepth++
+						case ")":
+							pDepth--
+						case "[":
+							bDepth++
+						case "]":
+							bDepth--
+						case "{":
+							cDepth++
+						case "}":
+							cDepth--
+						}
+						continue
+					}
+					if pt.kind == tokIdent && pDepth == 0 && bDepth == 0 && cDepth == 0 {
+						pp := toks[sig[sj-1]].val
+						pn := toks[sig[sj+1]].val
+						if (pp == "(" || pp == "," || pp == "...") && (pn == "," || pn == ")" || pn == "=") {
+							declared[pt.val] = true
+						}
+					}
+				}
+			}
+		}
+
 		if inDecl {
 			if t.kind == tokPunct {
 				switch t.val {
@@ -773,9 +828,11 @@ func shortenPrivateIdents(src string) string {
 			}
 		}
 
-		// Record file-private declarations (`function foo`, `const/let/var foo = ...`).
+		// Record file-private declarations (`function foo`, `const/let/var foo = ...`, single-arg arrow `foo =>`).
 		if !inImportExport {
-			if prev == "function" && (len(braceIsBlock) == 0 || braceIsBlock[len(braceIsBlock)-1]) {
+			if next == "=>" && prev != "." && prev != "?." {
+				declared[name] = true
+			} else if prev == "function" && (len(braceIsBlock) == 0 || braceIsBlock[len(braceIsBlock)-1]) {
 				declared[name] = true
 			} else if (name == "const" || name == "let" || name == "var") && (len(braceIsBlock) == 0 || braceIsBlock[len(braceIsBlock)-1]) {
 				inDecl = true

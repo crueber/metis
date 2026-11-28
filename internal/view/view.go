@@ -172,6 +172,7 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"page",
 		"row_detail",
 		"search",
+		"trash",
 		"inbox",
 		"access_denied",
 		"settings_account",

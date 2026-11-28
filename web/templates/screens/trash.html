@@ -1,0 +1,50 @@
+{{define "title"}}Trash — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="screen-scroll home-wrap">
+  <div class="home-inner">
+    <div class="settings-header">
+      <h1 class="settings-title">Trash</h1>
+      <p class="settings-subtitle">Deleted pages in {{.Shell.Workspace.Name}} are kept for 30 days before permanent purge.</p>
+    </div>
+
+    {{if .Notice}}
+    <div class="form-notice" role="status">{{.Notice}}</div>
+    {{end}}
+    {{if .Error}}
+    <div class="form-error" role="alert">{{.Error}}</div>
+    {{end}}
+
+    {{if .Pages}}
+    <div class="db-table-wrap" tabindex="0" role="region" aria-label="Trashed pages">
+      <table class="db-table">
+        <thead>
+          <tr>
+            <th>Page</th>
+            <th>Location</th>
+            <th>Deleted</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Pages}}
+          <tr>
+            <td class="task-title-cell">{{.Title}}</td>
+            <td>{{.ContainerName}}</td>
+            <td class="task-due-cell">{{.DeletedLabel}}</td>
+            <td>
+              <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/trash/{{.ID}}/restore" class="inline-form">
+                <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                <button class="btn btn-xs" type="submit">Restore</button>
+              </form>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+    <div class="empty-card">Trash is empty. Deleted pages will appear here so you can restore them.</div>
+    {{end}}
+  </div>
+</div>
+{{end}}

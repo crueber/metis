@@ -1042,6 +1042,27 @@ func pageColumnsList(alias string) string {
 
 var selectPageColumns = `SELECT ` + pageColumnsList("") + ` FROM page`
 
+// ListTrashedPages returns non-row soft-deleted pages in a workspace ordered newest-deleted first.
+func (s *Store) ListTrashedPages(ctx context.Context, workspaceID string) ([]Page, error) {
+	rows, err := s.reader.QueryContext(ctx,
+		selectPageColumns+` WHERE workspace_id = ? AND deleted_at IS NOT NULL AND kind != 'row' ORDER BY deleted_at DESC LIMIT 200;`,
+		workspaceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pages []Page
+	for rows.Next() {
+		p, err := scanPage(rows)
+		if err != nil {
+			return nil, err
+		}
+		pages = append(pages, p)
+	}
+	return pages, rows.Err()
+}
+
 func scanPage(row rowScanner) (Page, error) {
 	var p Page
 	var tsID, parentID, collID, ownerID, genRole, icon, archived, deleted sql.NullString

@@ -90,6 +90,16 @@ function initWorkspaceSwitcher() {
     try { await post('/api/v1/session/workspace', { workspace_id: id }); location.assign(`/w/${enc(slug)}/home`); }
     catch (err) { fail(err); }
   });
+  const wsModal = $('#new-ws-modal'), wsForm = $('#new-ws-form');
+  $('#btn-new-workspace', menu)?.addEventListener('click', () => { setOpen(false); wsModal?.showModal?.(); focusElement($('#new-ws-name', wsModal)); });
+  for (const id of ['#close-new-ws', '#cancel-new-ws']) $(id, wsModal)?.addEventListener('click', () => wsModal?.close?.());
+  wsForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = ($('#new-ws-name', wsForm)?.value || '').trim();
+    if (!name) return;
+    try { const slug = (await post('/api/v1/workspaces', { name }))?.workspace?.slug; if (slug) location.assign(`/w/${enc(slug)}/home`); }
+    catch (err) { fail(err); }
+  });
 }
 
 function initNewPage() {
@@ -290,10 +300,15 @@ function initShareModal() {
   bindSwitch(indexToggle, 'idx');
   $('#create-share-link-btn', modal)?.addEventListener('click', async () => {
     if (!pageApi) return;
+    const role = $('#share-link-role', modal)?.value || 'view';
+    const expires_in_hours = Number($('#share-link-expiry', modal)?.value || 0);
+    const pwInp = $('#share-link-password', modal), password = (pwInp?.value || '').trim();
     try {
-      const res = await post(`${pageApi}/share/links`, { role: 'view' }), lid = res?.link?.id || '';
+      const res = await post(`${pageApi}/share/links`, { role, ...(expires_in_hours > 0 ? { expires_in_hours } : {}), ...(password ? { password } : {}) }), lid = res?.link?.id || '';
+      if (pwInp) pwInp.value = '';
       if (res?.link?.url) $('#share-links-list', modal)?.appendChild(el('div', { className: 'access-row', dataset: { linkId: lid } },
         el('span', { className: 'pub-url-field', textContent: res.link.url }),
+        el('span', { className: 'badge-neutral', textContent: role }),
         btn('btn-danger btn-xs', 'Revoke', { dataset: { revokeLink: lid } })
       ));
       showToast('Link created');

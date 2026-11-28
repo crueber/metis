@@ -458,6 +458,23 @@ type SearchData struct {
 	Error     string
 }
 
+// TrashedPageItem represents one soft-deleted page in screens/trash.html.
+type TrashedPageItem struct {
+	ID            string
+	Title         string
+	Kind          string
+	ContainerName string
+	DeletedLabel  string
+}
+
+// TrashData is the ViewModel for screens/trash.html.
+type TrashData struct {
+	Shell  ShellData
+	Pages  []TrashedPageItem
+	Notice string
+	Error  string
+}
+
 // PageData is the ViewModel for screens/page.html.
 type PageData struct {
 	Shell         ShellData

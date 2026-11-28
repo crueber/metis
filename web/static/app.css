@@ -3840,6 +3840,18 @@ dialog#share-modal {
   word-break: break-word;
 }
 
+.share-links-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.share-links-bar .input-compact {
+  flex: 1 1 150px;
+}
+
 .link-page-results {
   position: absolute;
   left: 0;

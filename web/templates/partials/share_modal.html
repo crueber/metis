@@ -92,6 +92,17 @@
 
     {{if and .CanShare (not .IsStandalone)}}
     <div class="share-links-bar">
+      <select class="select-compact" id="share-link-role" aria-label="Share link role">
+        <option value="view" selected>Can view</option>
+        <option value="comment">Can comment</option>
+      </select>
+      <select class="select-compact" id="share-link-expiry" aria-label="Share link expiration">
+        <option value="0" selected>Never expires</option>
+        <option value="24">24 hours</option>
+        <option value="168">7 days</option>
+        <option value="720">30 days</option>
+      </select>
+      <input class="input-compact" id="share-link-password" type="password" placeholder="Optional password (8+ chars)" autocomplete="new-password" aria-label="Optional share link password">
       <button class="btn btn-xs" id="create-share-link-btn" type="button" data-role="view">Create share link (/s/…)</button>
     </div>
     {{end}}

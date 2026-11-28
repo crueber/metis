@@ -61,6 +61,13 @@
             <span class="nav-label">Home</span>
           </span>
         </a>
+
+        <a class="nav-item{{if eq .Screen "trash"}} active{{end}}" href="/w/{{.Workspace.Slug}}/trash">
+          <span class="nav-item-left">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg>
+            <span class="nav-label">Trash</span>
+          </span>
+        </a>
       </div>
     </div>
 
@@ -155,6 +162,7 @@
           </button>
         {{end}}
         <div class="ws-menu-sep" role="separator"></div>
+        <button class="ws-menu-item" role="menuitem" type="button" id="btn-new-workspace">+ New workspace</button>
         <a class="ws-menu-item" role="menuitem" href="/w/{{.Workspace.Slug}}/settings/account">Settings</a>
         {{if not .User.IsStandalone}}
         <form method="POST" action="/logout">
@@ -178,4 +186,22 @@
     </div>
   </div>
 </aside>
+<dialog class="modal" id="new-ws-modal" aria-label="Create workspace">
+  <div class="modal-head">
+    <div class="modal-head-top">
+      <span class="modal-title">Create workspace</span>
+      <button class="btn btn-ghost btn-xs icon-btn" id="close-new-ws" aria-label="Close dialog" type="button">×</button>
+    </div>
+  </div>
+  <form class="modal-content" id="new-ws-form">
+    <div class="form-field">
+      <label for="new-ws-name">Workspace name</label>
+      <input class="input-compact" id="new-ws-name" name="name" type="text" required placeholder="Studio Notes" autocomplete="off">
+    </div>
+    <div class="modal-footer">
+      <button class="btn" id="cancel-new-ws" type="button">Cancel</button>
+      <button class="btn btn-accent" type="submit">Create</button>
+    </div>
+  </form>
+</dialog>
 {{end}}

@@ -187,6 +187,8 @@ func (s *Server) registerRoutes() error {
 		{"POST /w/{ws}/p/{pageID}/values", CapPageEdit, s.handleWorkspaceRowValuesPost},
 		{"GET /w/{ws}/d/{collectionSlug}", CapPageView, s.handleCollectionSlugRedirect},
 		{"GET /w/{ws}/search", CapMember, s.handleWorkspaceSearch},
+		{"GET /w/{ws}/trash", CapMember, s.handleWorkspaceTrashGet},
+		{"POST /w/{ws}/trash/{pageID}/restore", CapPageEdit, s.handleWorkspaceTrashRestorePost},
 		{"GET /p/{slug}", CapPublic, s.handleLegacyPageRedirect},
 
 		{"GET /w/{ws}/settings", CapMember, s.handleSettingsRedirect},
