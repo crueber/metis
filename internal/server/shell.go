@@ -71,6 +71,12 @@ func (s *Server) resolveWorkspace(w http.ResponseWriter, r *http.Request) (works
 		prefs = store.UserPreferences{Theme: "light", Density: "compact", CollapsedSections: map[string]bool{}}
 	}
 
+	if p.IsStandalone {
+		if u, uerr := s.deps.Store.GetUserByID(r.Context(), p.UserID); uerr == nil && u.DisplayName != "" {
+			p.DisplayName = u.DisplayName
+		}
+	}
+
 	p.WorkspaceID = matched.ID
 	p.WorkspaceRole = mem.Role
 	p.IsWorkspaceMember = true
@@ -196,29 +202,48 @@ func (s *Server) buildShellData(
 		IsStandalone:  wctx.principal.IsStandalone,
 	}
 
+	qfTeamspace := ""
+	if activePageID != "" {
+		for _, sp := range sidebarPages {
+			if sp.ID == activePageID && sp.TeamspaceID != nil {
+				for _, ts := range teamspaces {
+					if ts.ID == *sp.TeamspaceID {
+						qfTeamspace = ts.Name
+						break
+					}
+				}
+				break
+			}
+		}
+	}
+	if qfTeamspace == "" && len(teamspaces) > 0 {
+		qfTeamspace = teamspaces[0].Name
+	}
+
 	return view.ShellData{
-		Title:            title,
-		Screen:           screen,
-		Theme:            theme,
-		ResolvedTheme:    resolvedTheme,
-		Density:          density,
-		TightDensityFlag: false,
-		CSRFToken:        csrfTok,
-		Workspace:        activeWSSummary,
-		Workspaces:       wsSummaries,
-		User:             userSummary,
-		InboxUnreadCount: unreadCount,
-		ActivePageID:     activePageID,
-		Breadcrumbs:      crumbs,
-		Favorites:        favNav,
-		Teamspaces:       navTeamspaces,
-		PrivatePages:     privateNav,
-		SidebarCollapsed: collapsed,
-		ShowPageControls: showPageControls,
-		IsPageFavorited:  isPageFavorited,
-		PageID:           activePageID,
-		CanShare:         canShare,
-		CanEdit:          canEdit,
+		Title:              title,
+		Screen:             screen,
+		Theme:              theme,
+		ResolvedTheme:      resolvedTheme,
+		Density:            density,
+		TightDensityFlag:   false,
+		CSRFToken:          csrfTok,
+		Workspace:          activeWSSummary,
+		Workspaces:         wsSummaries,
+		User:               userSummary,
+		InboxUnreadCount:   unreadCount,
+		ActivePageID:       activePageID,
+		QuickFindTeamspace: qfTeamspace,
+		Breadcrumbs:        crumbs,
+		Favorites:          favNav,
+		Teamspaces:         navTeamspaces,
+		PrivatePages:       privateNav,
+		SidebarCollapsed:   collapsed,
+		ShowPageControls:   showPageControls,
+		IsPageFavorited:    isPageFavorited,
+		PageID:             activePageID,
+		CanShare:           canShare,
+		CanEdit:            canEdit,
 		Bootstrap: view.BootstrapData{
 			WorkspaceID:      wctx.ws.ID,
 			WorkspaceSlug:    wctx.ws.Slug,

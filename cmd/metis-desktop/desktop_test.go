@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -88,7 +90,7 @@ func TestDesktopZeroPortInProcessAssetHandler(t *testing.T) {
 		t.Fatal("expected standalone App.Run to refuse binding TCP listeners")
 	}
 
-	opts := newWailsOptions(standaloneApp)
+	opts := newWailsOptions(standaloneApp, func(string) error { return nil }, func(string) error { return nil })
 	if opts.Assets.Handler == nil {
 		t.Fatal("expected Wails AssetOptions.Handler to be wired")
 	}
@@ -202,7 +204,7 @@ func TestWailsRedirectHandlerFollowsRedirectsAndPreservesCookies(t *testing.T) {
 		}
 	}()
 
-	h := newDesktopHandler(standaloneApp)
+	h := newDesktopHandler(standaloneApp, func(string) error { return nil }, func(string) error { return nil }, nil)
 	ws := standaloneApp.OwnerWorkspace()
 	owner := standaloneApp.OwnerPrincipal()
 	pages, err := standaloneApp.Store().ListSidebarPages(ctx, ws.ID, owner.UserID)
@@ -327,4 +329,94 @@ func TestWailsRedirectHandlerFollowsRedirectsAndPreservesCookies(t *testing.T) {
 			t.Fatalf("/api bypass result = %d, want 303", wAPI.Code)
 		}
 	})
+}
+
+func TestDesktopOpenFileHandler(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	standaloneApp, err := newDesktopStandaloneApp(ctx, dataDir, "test-ver", "test-sha")
+	if err != nil {
+		t.Fatalf("newDesktopStandaloneApp: %v", err)
+	}
+	defer func() { _ = standaloneApp.Close(ctx) }()
+
+	ws := standaloneApp.OwnerWorkspace()
+	owner := standaloneApp.OwnerPrincipal()
+	pages, err := standaloneApp.Store().ListSidebarPages(ctx, ws.ID, owner.UserID)
+	if err != nil || len(pages) == 0 {
+		t.Fatalf("expected bootstrapped page, got %d err=%v", len(pages), err)
+	}
+
+	var openedPath string
+	var tempDirs []string
+	defer func() {
+		for _, d := range tempDirs {
+			_ = os.RemoveAll(d)
+		}
+	}()
+	h := newDesktopHandler(standaloneApp, func(p string) error {
+		openedPath = p
+		return nil
+	}, func(string) error { return nil }, func(d string) {
+		tempDirs = append(tempDirs, d)
+	})
+
+	// Upload a plain-text file via POST /api/v1/files
+	var mp bytes.Buffer
+	mw := multipart.NewWriter(&mp)
+	_ = mw.WriteField("page_id", pages[0].ID)
+	fw, err := mw.CreateFormFile("file", "quarterly-notes.txt")
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	_, _ = fw.Write([]byte("Metis desktop open-file payload\n"))
+	_ = mw.Close()
+
+	upReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/api/v1/files", &mp)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRec := httptest.NewRecorder()
+	h.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/files status = %d, body=%s", upRec.Code, upRec.Body.String())
+	}
+	var upResp struct {
+		File struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		} `json:"file"`
+	}
+	if err := json.Unmarshal(upRec.Body.Bytes(), &upResp); err != nil {
+		t.Fatalf("unmarshal upload response: %v", err)
+	}
+
+	// Open the uploaded file via POST /_desktop/open-file
+	openBody, _ := json.Marshal(map[string]string{"path": upResp.File.URL, "filename": upResp.File.Name})
+	openReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-file", bytes.NewReader(openBody))
+	openReq.Header.Set("Content-Type", "application/json")
+	openRec := httptest.NewRecorder()
+	h.ServeHTTP(openRec, openReq)
+	if openRec.Code != http.StatusOK {
+		t.Fatalf("POST /_desktop/open-file status = %d, body=%s", openRec.Code, openRec.Body.String())
+	}
+	if openedPath == "" || filepath.Base(openedPath) != "quarterly-notes.txt" {
+		t.Fatalf("openedPath = %q, want basename quarterly-notes.txt", openedPath)
+	}
+	gotBytes, err := os.ReadFile(openedPath)
+	if err != nil || string(gotBytes) != "Metis desktop open-file payload\n" {
+		t.Fatalf("temp file content = %q err=%v", string(gotBytes), err)
+	}
+
+	// Reject disallowed paths (external URLs, traversal, non-file paths)
+	for _, bad := range []string{"https://evil.example/a", "/f/../etc/passwd", "/w/" + ws.Slug + "/home"} {
+		b, _ := json.Marshal(map[string]string{"path": bad})
+		req := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-file", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad path %q got %d, want 400", bad, rec.Code)
+		}
+	}
 }

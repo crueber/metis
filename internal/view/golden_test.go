@@ -23,7 +23,7 @@ func goldenBlockProps(t *testing.T, blockType, state string) json.RawMessage {
 		case block.TypeParagraph:
 			return json.RawMessage(`{"text":[{"t":"link","href":"javascript:alert(1)","v":"bad"}]}`)
 		case block.TypeHeading:
-			return json.RawMessage(`{"level":1,"text":[{"t":"text","v":"h1 forbidden"}]}`)
+			return json.RawMessage(`{"level":4,"text":[{"t":"text","v":"h4 forbidden"}]}`)
 		case block.TypeTodo:
 			return json.RawMessage(`{"checked":"not-bool","text":[]}`)
 		case block.TypeCallout:

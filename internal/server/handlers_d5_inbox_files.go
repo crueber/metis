@@ -120,7 +120,10 @@ func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext,
 			IsSelected:      isSel,
 		}
 		if isSel && loadExcerpt && pageID != "" {
-			if ex, exErr := s.notifySvc.LoadBlockExcerpt(ctx, wctx.ws.ID, pageID, blockID); exErr == nil {
+			targetPg, pErr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID)
+			if pErr != nil || targetPg.DeletedAt != nil || !s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, targetPg) {
+				v.BlockPreview = "Access to this page is restricted."
+			} else if ex, exErr := s.notifySvc.LoadBlockExcerpt(ctx, wctx.ws.ID, pageID, blockID); exErr == nil {
 				if ex.Orphaned {
 					v.BlockPreview = "Original block is no longer available."
 				} else if ex.PlainText != "" {
@@ -280,6 +283,9 @@ func (s *Server) handleAPINotificationPatch(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	unread, _ := s.notifySvc.UnreadCount(r.Context(), ws.ID, p.UserID)
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, "")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"notification": updated,
 		"unread":       unread,
@@ -308,6 +314,9 @@ func (s *Server) handleAPINotificationsReadAll(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to mark notifications read.", true)
 		return
+	}
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, 0, []string{"inbox"}, "")
 	}
 	if !isJSON && !wantsJSON(r) {
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/inbox", ws.Slug), http.StatusSeeOther)
@@ -434,6 +443,9 @@ func (s *Server) handleAPIAccessRequestDecide(w http.ResponseWriter, r *http.Req
 		s.hub.PublishInv(ws.ID, "inbox:"+ar.RequesterID, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
 	}
 	unread, _ := s.notifySvc.UnreadCount(r.Context(), ws.ID, p.UserID)
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, "")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_request": decided,
 		"grant": map[string]any{

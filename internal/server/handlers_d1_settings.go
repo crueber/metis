@@ -334,6 +334,10 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 			s.renderSettingsMembers(w, r, wctx, http.StatusForbidden, "", "Only an Owner can assign the Owner role.")
 			return
 		}
+		if wctx.mem.Role != "owner" && s.isTargetMembershipOwner(ctx, wctx.ws.ID, membershipID) {
+			s.renderSettingsMembers(w, r, wctx, http.StatusForbidden, "", "Only an Owner can modify an Owner membership.")
+			return
+		}
 		if _, err := s.deps.Store.UpdateMembershipRole(ctx, wctx.ws.ID, membershipID, newRole, now); err != nil {
 			if errors.Is(err, store.ErrConflict) {
 				s.renderSettingsMembers(w, r, wctx, http.StatusConflict, "", "Cannot demote the sole workspace Owner.")
@@ -343,10 +347,15 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "member_role_change", "membership", membershipID, "allow", wctx.ws.ID, map[string]any{"role": newRole})
+		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/members?notice=member_updated", wctx.ws.Slug), http.StatusSeeOther)
 
 	case "remove":
 		membershipID := strings.TrimSpace(r.FormValue("membership_id"))
+		if wctx.mem.Role != "owner" && s.isTargetMembershipOwner(ctx, wctx.ws.ID, membershipID) {
+			s.renderSettingsMembers(w, r, wctx, http.StatusForbidden, "", "Only an Owner can remove an Owner.")
+			return
+		}
 		if err := s.deps.Store.RemoveMembership(ctx, wctx.ws.ID, membershipID, now); err != nil {
 			if errors.Is(err, store.ErrConflict) {
 				s.renderSettingsMembers(w, r, wctx, http.StatusConflict, "", "Cannot remove the sole workspace Owner.")
@@ -356,6 +365,7 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "member_remove", "membership", membershipID, "allow", wctx.ws.ID, nil)
+		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/members?notice=member_removed", wctx.ws.Slug), http.StatusSeeOther)
 
 	case "invite":
@@ -774,6 +784,10 @@ func (s *Server) handleAPIMembershipPatch(w http.ResponseWriter, r *http.Request
 	}
 
 	now := s.nowFn().UTC()
+	if callerMem.Role != "owner" && s.isTargetMembershipOwner(r.Context(), ws.ID, membershipID) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only an Owner can modify or remove an Owner membership.", false, nil)
+		return
+	}
 	if body.Role == nil {
 		if err := s.deps.Store.RemoveMembership(r.Context(), ws.ID, membershipID, now); err != nil {
 			if errors.Is(err, store.ErrConflict) {
@@ -852,6 +866,19 @@ func (s *Server) resolveMembershipTargetWorkspace(ctx context.Context, callerUse
 		}
 	}
 	return store.Workspace{}, store.Membership{}, store.ErrNotFound
+}
+
+func (s *Server) isTargetMembershipOwner(ctx context.Context, wsID, membershipID string) bool {
+	members, err := s.deps.Store.ListWorkspaceMembers(ctx, wsID)
+	if err != nil {
+		return false
+	}
+	for _, m := range members {
+		if m.MembershipID == membershipID {
+			return m.Role == "owner"
+		}
+	}
+	return false
 }
 
 func teamspaceAccessToDBRole(access string) string {

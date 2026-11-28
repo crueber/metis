@@ -199,6 +199,7 @@ func (s *Server) registerRoutes() error {
 		{"PATCH /api/v1/rows/{pageID}/values", CapPageEdit, s.handleAPIRowValuesPatch},
 		{"POST /api/v1/collections/{collectionID}/views", CapPageEdit, s.handleAPICollectionViewCreate},
 		{"PATCH /api/v1/views/{viewID}", CapPageEdit, s.handleAPIViewPatch},
+		{"DELETE /api/v1/views/{viewID}", CapPageEdit, s.handleAPIViewDelete},
 		{"POST /api/v1/collections/{collectionID}/properties", CapPageEdit, s.handleAPICollectionPropertyCreate},
 		{"PATCH /api/v1/properties/{propertyID}", CapPageEdit, s.handleAPIPropertyPatch},
 		{"GET /api/v1/pages/{pageID}/threads", CapPageView, s.handleAPIPageThreadsList},

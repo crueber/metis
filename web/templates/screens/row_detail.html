@@ -28,11 +28,14 @@
         </div>
       </div>
 
-      <section class="row-props-card" data-island="row-properties" data-row-page-id="{{.Page.ID}}" aria-label="Row properties">
+      <div class="editor-status-banner hidden" id="editor-status-banner" role="status" aria-live="assertive"></div>
+      <div class="conflict-card hidden" id="editor-conflict-card" role="alert" aria-live="assertive"></div>
+
+      <section class="row-props-card" data-island="row-properties" data-row-page-id="{{.Page.ID}}" data-collection-id="{{.CollectionID}}" data-can-edit="{{if .CanEdit}}true{{else}}false{{end}}" aria-label="Row properties">
         <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/p/{{.Page.ID}}/values">
           <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
           <div class="row-props-grid">
-            {{range .Properties}}
+            {{range .Properties}}{{if ne .Type "title"}}
             <div class="row-prop-label">{{.Name}}</div>
             <div class="row-prop-val" data-prop-id="{{.PropertyID}}" data-prop-version="{{.Version}}" data-prop-type="{{.Type}}">
               {{if not $.CanEdit}}
@@ -47,20 +50,26 @@
                   <option value="{{.Label}}"{{if eq .Label $prop.DisplayText}} selected{{end}}>{{.Label}}</option>
                   {{end}}
                 </select>
+              {{else if eq .Type "person"}}
+                {{$prop := .}}
+                <select class="select-compact" name="prop_{{.PropertyID}}" aria-label="{{.Name}}">
+                  <option value="">—</option>
+                  {{range $.Members}}
+                  <option value="{{.ID}}"{{if eq .ID $prop.Value}} selected{{end}}>{{.Name}}</option>
+                  {{end}}
+                </select>
               {{else if eq .Type "date"}}
-                <input class="input-compact" type="date" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}">
+                <input class="input-compact" type="date" name="prop_{{.PropertyID}}" value="{{if ge (len .Value) 10}}{{slice .Value 0 10}}{{else}}{{.Value}}{{end}}" aria-label="{{.Name}}">
               {{else if eq .Type "number"}}
                 <input class="input-compact" type="number" step="any" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}">
               {{else}}
                 <input class="input-compact" type="text" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}">
               {{end}}
             </div>
-            {{end}}
+            {{end}}{{end}}
           </div>
           {{if .CanEdit}}
-          <div class="settings-actions">
-            <button class="btn btn-primary btn-xs" type="submit">Save properties</button>
-          </div>
+          <noscript><div class="settings-actions"><button class="btn btn-primary btn-xs" type="submit">Save properties</button></div></noscript>
           {{end}}
         </form>
       </section>
@@ -72,6 +81,62 @@
           <p class="doc-empty-hint" id="page-empty-hint">Add notes or details for this row.</p>
         {{end}}
       </div>
+
+      {{if .CanEdit}}
+      <div class="add-block-wrap">
+        <button class="add-block-btn" id="slash-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="slash-popover">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          <span>Add block or press <span class="kbd">/</span></span>
+        </button>
+        <input type="file" id="editor-image-input" accept="image/*" hidden>
+        <input type="file" id="editor-file-input" hidden>
+        <div class="slash-popover" id="slash-popover" role="listbox" aria-label="Insert block" hidden>
+          <div class="slash-header" data-slash-group="basic">Basic Blocks</div>
+          <button class="slash-item" id="slash-opt-paragraph" role="option" aria-selected="false" data-insert="paragraph" data-group="basic" data-label="Text" data-aliases="text paragraph plain p body" type="button"><span class="slash-item-left"><span class="slash-icon">T</span><span>Text</span></span><span class="kbd">⌘⌥0</span></button>
+          <button class="slash-item" id="slash-opt-h1" role="option" aria-selected="false" data-insert="heading-1" data-group="basic" data-label="Heading 1" data-aliases="heading h1 title major" type="button"><span class="slash-item-left"><span class="slash-icon">H1</span><span>Heading 1</span></span><span class="kbd">#</span></button>
+          <button class="slash-item" id="slash-opt-h2" role="option" aria-selected="false" data-insert="heading-2" data-group="basic" data-label="Heading 2" data-aliases="heading h2 title section" type="button"><span class="slash-item-left"><span class="slash-icon">H2</span><span>Heading 2</span></span><span class="kbd">##</span></button>
+          <button class="slash-item" id="slash-opt-h3" role="option" aria-selected="false" data-insert="heading-3" data-group="basic" data-label="Heading 3" data-aliases="heading h3 subheading" type="button"><span class="slash-item-left"><span class="slash-icon">H3</span><span>Heading 3</span></span><span class="kbd">###</span></button>
+          <button class="slash-item" id="slash-opt-todo" role="option" aria-selected="false" data-insert="todo" data-group="basic" data-label="To-do list" data-aliases="todo task checkbox check list" type="button"><span class="slash-item-left"><span class="slash-icon">☐</span><span>To-do list</span></span><span class="kbd">[]</span></button>
+          <button class="slash-item" id="slash-opt-callout" role="option" aria-selected="false" data-insert="callout" data-group="basic" data-label="Callout" data-aliases="callout note info tip warning alert" type="button"><span class="slash-item-left"><span class="slash-icon">i</span><span>Callout</span></span><span class="kbd">&gt;</span></button>
+          <button class="slash-item" id="slash-opt-code" role="option" aria-selected="false" data-insert="code" data-group="basic" data-label="Code block" data-aliases="code block snippet pre mono sql go" type="button"><span class="slash-item-left"><span class="slash-icon">&lt;/&gt;</span><span>Code block</span></span><span class="kbd">```</span></button>
+          <button class="slash-item" id="slash-opt-divider" role="option" aria-selected="false" data-insert="divider" data-group="basic" data-label="Divider" data-aliases="divider hr line separator" type="button"><span class="slash-item-left"><span class="slash-icon">—</span><span>Divider</span></span><span class="kbd">---</span></button>
+          <div class="slash-header" data-slash-group="media">Media</div>
+          <button class="slash-item" id="slash-opt-image" role="option" aria-selected="false" data-insert="image" data-group="media" data-label="Image" data-aliases="image img photo picture png jpg upload media" type="button"><span class="slash-item-left"><span class="slash-icon">IMG</span><span>Image</span></span><span class="kbd">/img</span></button>
+          <button class="slash-item" id="slash-opt-file" role="option" aria-selected="false" data-insert="file" data-group="media" data-label="File" data-aliases="file attachment upload pdf txt doc media" type="button"><span class="slash-item-left"><span class="slash-icon">FILE</span><span>File</span></span><span class="kbd">/file</span></button>
+          <div class="slash-header" data-slash-group="advanced">Advanced</div>
+          <button class="slash-item" id="slash-opt-table" role="option" aria-selected="false" data-insert="table" data-group="advanced" data-label="Table" data-aliases="table grid rows columns static" type="button"><span class="slash-item-left"><span class="slash-icon">⊞</span><span>Table</span></span><span class="kbd">/tbl</span></button>
+          <div class="slash-empty hidden" id="slash-empty">No matching blocks</div>
+        </div>
+      </div>
+      <div class="format-toolbar" id="format-toolbar" role="toolbar" aria-label="Text formatting" hidden>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="b" aria-pressed="false" title="Bold (⌘B)">B</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="i" aria-pressed="false" title="Italic (⌘I)">I</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="s" aria-pressed="false" title="Strikethrough">S</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="code" aria-pressed="false" title="Inline code (⌘E)">&lt;/&gt;</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="link" aria-pressed="false" title="Link (⌘K)">Link</button>
+      </div>
+      <form class="link-popover" id="link-popover" aria-label="Edit link" hidden>
+        <input class="input-compact" id="link-url-input" type="text" placeholder="URL or search page..." aria-label="Link URL or search page" autocomplete="off">
+        <button class="btn btn-accent btn-xs" type="submit">Apply</button>
+        <button class="btn btn-ghost btn-xs hidden" id="link-remove-btn" type="button">Remove</button>
+        <div class="link-page-results hidden" id="link-page-results" role="listbox" aria-label="Matching pages"></div>
+      </form>
+      <div class="mention-popover" id="mention-popover" role="listbox" aria-label="Mention a person" hidden></div>
+      <div class="block-menu" id="block-menu" role="menu" aria-label="Block actions" hidden>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-paragraph">Turn into Text</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-heading-1">Turn into Heading 1</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-heading">Turn into Heading 2</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-todo">Turn into To-do</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-callout">Turn into Callout</button>
+        <div class="ws-menu-sep" role="separator"></div>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="comment">Comment on block</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="move-up">Move up (⌥↑)</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="move-down">Move down (⌥↓)</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="duplicate">Duplicate (⌘D)</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="delete">Delete</button>
+      </div>
+      {{end}}
+      <div class="sr-only" id="editor-live" aria-live="polite"></div>
     </article>
   </div>
 
@@ -79,4 +144,5 @@
     {{if .Drawer}}{{template "drawer" .Drawer}}{{end}}
   </aside>
 </div>
+{{if .ShareModal}}{{template "share_modal" .ShareModal}}{{end}}
 {{end}}

@@ -7,7 +7,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo v0.1
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
-.PHONY: help dev dev-server fmt fmt-check lint test test-slow bench build build-server build-desktop docker-build docker-up docker-down package check repo-check release publish
+.PHONY: help dev dev-server fmt fmt-check lint test test-slow bench assets build build-server build-desktop docker-build docker-up docker-down package check repo-check release publish
 
 help: ## List every target
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -53,6 +53,10 @@ bench: ## Run benchmarks
 	@echo "==> Running benchmarks"
 	mkdir -p reports
 	$(GO) test -run=^$$ -bench=. -benchmem ./...
+
+assets: ## Minify vanilla JS from web/src into embedded web/static
+	@echo "==> Minifying JS assets (web/src -> web/static)"
+	$(GO) run ./scripts/minify_js.go
 
 build: build-server build-desktop ## Build server and desktop binaries
 

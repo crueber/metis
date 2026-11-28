@@ -277,7 +277,7 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 		}
 		href := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, bl.SourcePageID)
 		if bl.BlockID != "" {
-			href += "#block-" + bl.BlockID
+			href += "#b-" + bl.BlockID
 		}
 		blItems = append(blItems, view.BacklinkItem{
 			SourcePageID: bl.SourcePageID,
@@ -395,6 +395,10 @@ func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Reques
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
 	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Commenting requires comment access or higher.", false, nil)
@@ -484,6 +488,10 @@ func (s *Server) handleAPIThreadCommentCreate(w http.ResponseWriter, r *http.Req
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
 	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Commenting requires comment access or higher.", false, nil)
@@ -561,6 +569,10 @@ func (s *Server) handleAPIThreadPatch(w http.ResponseWriter, r *http.Request) {
 		s.writeCommentError(w, r, err, "Unable to load thread.")
 		return
 	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
 	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Resolving threads requires comment access or higher.", false, nil)
@@ -606,8 +618,12 @@ func (s *Server) handleAPICommentPatch(w http.ResponseWriter, r *http.Request) {
 		s.writeCommentError(w, r, err, "Unable to load comment.")
 		return
 	}
-	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to modify comments on this page.", false, nil)
 		return
 	}
 
@@ -739,7 +755,7 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 				}
 				href := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, h.PageID)
 				if h.BlockID != "" {
-					href += "#block-" + h.BlockID
+					href += "#b-" + h.BlockID
 				}
 				results = append(results, view.SearchResultItem{
 					PageID:       h.PageID,
@@ -859,7 +875,7 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 		}
 		href := fmt.Sprintf("/w/%s/p/%s", ws.Slug, h.PageID)
 		if h.BlockID != "" {
-			href += "#block-" + h.BlockID
+			href += "#b-" + h.BlockID
 		}
 		var blk map[string]any
 		if h.BlockID != "" {
@@ -900,14 +916,11 @@ func (s *Server) servePersonSearch(w http.ResponseWriter, r *http.Request, wsID,
 		ID          string `json:"id"`
 		Name        string `json:"name"`
 		Title       string `json:"title"`
-		Email       string `json:"email"`
 		AvatarColor string `json:"avatar_color"`
 	}
 	out := make([]personHitOut, 0, len(members))
 	for _, m := range members {
-		if needle != "" &&
-			!strings.Contains(strings.ToLower(m.DisplayName), needle) &&
-			!strings.Contains(strings.ToLower(m.Email), needle) {
+		if needle != "" && !strings.Contains(strings.ToLower(m.DisplayName), needle) {
 			continue
 		}
 		out = append(out, personHitOut{
@@ -915,7 +928,6 @@ func (s *Server) servePersonSearch(w http.ResponseWriter, r *http.Request, wsID,
 			ID:          m.UserID,
 			Name:        m.DisplayName,
 			Title:       m.DisplayName,
-			Email:       m.Email,
 			AvatarColor: m.AvatarColor,
 		})
 		if limit > 0 && len(out) >= limit {

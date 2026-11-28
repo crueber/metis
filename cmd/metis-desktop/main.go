@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -50,8 +53,163 @@ func newDesktopStandaloneApp(ctx context.Context, dataDir, buildVersion, buildCo
 	})
 }
 
-func newDesktopHandler(standaloneApp *app.App) http.Handler {
-	return wailsRedirectHandler(standaloneApp.Handler())
+func newDesktopHandler(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, onTempDir func(string)) http.Handler {
+	return desktopFileOpenHandler(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, onTempDir)
+}
+
+func desktopFileOpenHandler(next http.Handler, openFile func(string) error, openURL func(string) error, onTempDir func(string)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_desktop/open-url" {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 8*1024))
+			if err != nil {
+				http.Error(w, "invalid request body", http.StatusBadRequest)
+				return
+			}
+			var body struct {
+				URL string `json:"url"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
+			u, err := url.Parse(strings.TrimSpace(body.URL))
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "mailto") {
+				http.Error(w, "disallowed url scheme", http.StatusBadRequest)
+				return
+			}
+			if openURL == nil {
+				http.Error(w, "desktop url opener unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := openURL(u.String()); err != nil {
+				http.Error(w, "unable to open url", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"opened": true})
+			return
+		}
+		if r.URL.Path != "/_desktop/open-file" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 16*1024))
+		if err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			Path     string `json:"path"`
+			Filename string `json:"filename"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		targetURL, ok := parseAllowedDesktopDownloadPath(body.Path)
+		if !ok {
+			http.Error(w, "invalid file path", http.StatusBadRequest)
+			return
+		}
+
+		subReq := r.Clone(r.Context())
+		subReq.Method = http.MethodGet
+		subReq.Body = nil
+		subReq.ContentLength = 0
+		subReq.RequestURI = ""
+		subURL := *r.URL
+		subURL.Path = targetURL.Path
+		subURL.RawPath = targetURL.RawPath
+		subURL.RawQuery = targetURL.RawQuery
+		subURL.Fragment = ""
+		subReq.URL = &subURL
+
+		rec := newBufferedResponseWriter()
+		next.ServeHTTP(rec, subReq)
+		status := rec.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if status != http.StatusOK {
+			writeBufferedResponse(w, nil, rec)
+			return
+		}
+
+		name := resolveSafeDesktopFilename(rec.header.Get("Content-Disposition"), body.Filename)
+		tmpDir, err := os.MkdirTemp("", "metis-open-*")
+		if err != nil {
+			http.Error(w, "unable to prepare temp file", http.StatusInternalServerError)
+			return
+		}
+		if onTempDir != nil {
+			onTempDir(tmpDir)
+		}
+		tmpPath := filepath.Join(tmpDir, name)
+		if err := os.WriteFile(tmpPath, rec.body.Bytes(), 0o600); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			http.Error(w, "unable to write temp file", http.StatusInternalServerError)
+			return
+		}
+		if openFile == nil {
+			_ = os.RemoveAll(tmpDir)
+			http.Error(w, "desktop file opener unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if err := openFile(tmpPath); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			http.Error(w, "unable to open file", http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{"opened": true, "name": name})
+	})
+}
+
+func parseAllowedDesktopDownloadPath(raw string) (*url.URL, bool) {
+	u, ok := parseSameOriginRelativeLocation(strings.TrimSpace(raw))
+	if !ok || strings.Contains(u.Path, "..") {
+		return nil, false
+	}
+	if strings.HasPrefix(u.Path, "/f/") || strings.HasPrefix(u.Path, "/api/v1/files/") || strings.Contains(u.Path, "/export") {
+		return u, true
+	}
+	return nil, false
+}
+
+func resolveSafeDesktopFilename(contentDisposition, fallback string) string {
+	var cand string
+	if contentDisposition != "" {
+		if _, params, err := mime.ParseMediaType(contentDisposition); err == nil && params["filename"] != "" {
+			cand = params["filename"]
+		}
+	}
+	if cand == "" {
+		cand = fallback
+	}
+	base := filepath.Base(strings.TrimSpace(cand))
+	var b strings.Builder
+	for _, r := range base {
+		if r < 32 || r == '/' || r == '\\' || r == ':' || r == '"' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" || out == "." || out == ".." {
+		return "download"
+	}
+	return out
 }
 
 // wailsRedirectHandler resolves same-origin relative redirects in-process so macOS WKURLSchemeHandler
@@ -254,14 +412,28 @@ func writeBufferedResponse(w http.ResponseWriter, priorSetCookies []string, rec 
 	}
 }
 
-func newWailsOptions(standaloneApp *app.App) application.Options {
+func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openURL func(string) error) application.Options {
+	var tempMu sync.Mutex
+	var tempDirs []string
+	trackTempDir := func(dir string) {
+		tempMu.Lock()
+		tempDirs = append(tempDirs, dir)
+		tempMu.Unlock()
+	}
 	return application.Options{
 		Name:        "Metis",
 		Description: "Local-first personal knowledge management and workspace app",
 		Assets: application.AssetOptions{
-			Handler: newDesktopHandler(standaloneApp),
+			Handler: newDesktopHandler(standaloneApp, openFile, openURL, trackTempDir),
 		},
 		OnShutdown: func() {
+			tempMu.Lock()
+			dirs := append([]string(nil), tempDirs...)
+			tempDirs = nil
+			tempMu.Unlock()
+			for _, d := range dirs {
+				_ = os.RemoveAll(d)
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_ = standaloneApp.Close(ctx)
@@ -303,7 +475,20 @@ func main() {
 		_ = standaloneApp.Close(closeCtx)
 	}()
 
-	wailsApp := application.New(newWailsOptions(standaloneApp))
+	var wailsApp *application.App
+	openFile := func(path string) error {
+		if wailsApp == nil {
+			return fmt.Errorf("desktop app not initialized")
+		}
+		return wailsApp.Browser.OpenFile(path)
+	}
+	openURL := func(u string) error {
+		if wailsApp == nil {
+			return fmt.Errorf("desktop app not initialized")
+		}
+		return wailsApp.Browser.OpenURL(u)
+	}
+	wailsApp = application.New(newWailsOptions(standaloneApp, openFile, openURL))
 	unsubRealtime := standaloneApp.RegisterLocalRealtimeSink(func(ev string, payload any) {
 		wailsApp.Event.Emit(ev, payload)
 	})

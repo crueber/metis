@@ -185,6 +185,17 @@ func (s *Server) handleAPIPageOps(w http.ResponseWriter, r *http.Request) {
 	if req.ConnID == "" {
 		req.ConnID = req.ClientID
 	}
+	for _, op := range req.Ops {
+		if strings.ToLower(strings.TrimSpace(op.Kind)) == "set_row_value" {
+			if op.RowPageID != "" && op.RowPageID != pg.ID {
+				rowPg, rerr := s.deps.Store.GetPageByID(r.Context(), ws.ID, op.RowPageID)
+				if rerr != nil || rowPg.DeletedAt != nil || !s.canEditPageACL(r.Context(), w, r, ws, mem, rowPg) {
+					writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit that row.", false, nil)
+					return
+				}
+			}
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -234,7 +245,7 @@ func (s *Server) writeBatchError(w http.ResponseWriter, r *http.Request, resp pa
 	case errors.Is(err, page.ErrIdempotencyReused):
 		s.metrics.IncCounterWithLabels("metis_edit_batches_total", metrics.Labels{"result": "conflict"})
 		writeProblem(w, r, http.StatusConflict, "idempotency_key_reused", "Idempotency Key Reused", detail, false, fieldErrs)
-	case errors.Is(err, page.ErrStalePage):
+	case errors.Is(err, page.ErrStalePage), errors.Is(err, store.ErrConflict):
 		s.metrics.IncCounterWithLabels("metis_edit_batches_total", metrics.Labels{"result": "conflict"})
 		writeProblem(w, r, http.StatusConflict, "stale_page", "Page Version Stale", detail, false, fieldErrs)
 	case errors.Is(err, page.ErrTextConflict), errors.Is(err, page.ErrPropsConflict):
@@ -250,6 +261,9 @@ func (s *Server) writeBatchError(w http.ResponseWriter, r *http.Request, resp pa
 		s.metrics.IncCounterWithLabels("metis_edit_batches_total", metrics.Labels{"result": "conflict"})
 		writeProblem(w, r, http.StatusConflict, "conflict", "Batch Rejected", detail, false, fieldErrs)
 	default:
+		if s.logger != nil {
+			s.logger.Error("apply batch internal error", "error", err)
+		}
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to apply edit batch.", true, nil)
 	}
 }

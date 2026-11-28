@@ -115,11 +115,10 @@ func (m *LeaseManager) AcquireOrRenew(ctx context.Context, wsID, pageID, blockID
 	key := leaseKey{pageID: pageID, blockID: blockID, field: field}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	cur, found := m.lookupLocked(ctx, key, now)
 	if found && now.Before(cur.ExpiresAt.Add(LeaseGrace)) {
 		if cur.HolderID == holderID && cur.ConnID == connID {
+			prev := cur
 			cur.WorkspaceID = wsID
 			if holderName != "" {
 				cur.HolderName = holderName
@@ -127,11 +126,18 @@ func (m *LeaseManager) AcquireOrRenew(ctx context.Context, wsID, pageID, blockID
 			cur.ExpiresAt = now.Add(LeaseTTL)
 			cur.UpdatedAt = now
 			m.leases[key] = cur
-			if err := m.persistLocked(ctx, cur); err != nil {
+			m.mu.Unlock()
+			if err := m.persistLease(ctx, cur); err != nil {
+				m.mu.Lock()
+				if m.leases[key].ID == cur.ID && m.leases[key].UpdatedAt.Equal(cur.UpdatedAt) {
+					m.leases[key] = prev
+				}
+				m.mu.Unlock()
 				return Lease{}, err
 			}
 			return cur, nil
 		}
+		m.mu.Unlock()
 		return Lease{}, &LeaseConflictError{
 			HolderID:         cur.HolderID,
 			HolderName:       cur.HolderName,
@@ -154,7 +160,13 @@ func (m *LeaseManager) AcquireOrRenew(ctx context.Context, wsID, pageID, blockID
 		UpdatedAt:   now,
 	}
 	m.leases[key] = lease
-	if err := m.persistLocked(ctx, lease); err != nil {
+	m.mu.Unlock()
+	if err := m.persistLease(ctx, lease); err != nil {
+		m.mu.Lock()
+		if m.leases[key].ID == lease.ID {
+			delete(m.leases, key)
+		}
+		m.mu.Unlock()
 		return Lease{}, err
 	}
 	return lease, nil
@@ -167,14 +179,14 @@ func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, hold
 	key := leaseKey{pageID: pageID, blockID: blockID, field: field}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	cur, found := m.lookupLocked(ctx, key, now)
 	if !found {
+		m.mu.Unlock()
 		return nil
 	}
 	if cur.HolderID != holderID || (connID != "" && cur.ConnID != connID) {
 		if now.Before(cur.ExpiresAt.Add(LeaseGrace)) {
+			m.mu.Unlock()
 			return &LeaseConflictError{
 				HolderID:         cur.HolderID,
 				HolderName:       cur.HolderName,
@@ -184,6 +196,7 @@ func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, hold
 		}
 	}
 	delete(m.leases, key)
+	m.mu.Unlock()
 	if m.store != nil {
 		return m.store.DeleteLease(ctx, pageID, blockID, field, cur.HolderID)
 	}
@@ -305,7 +318,7 @@ func (m *LeaseManager) lookupLocked(ctx context.Context, key leaseKey, now time.
 	return matched, found
 }
 
-func (m *LeaseManager) persistLocked(ctx context.Context, l Lease) error {
+func (m *LeaseManager) persistLease(ctx context.Context, l Lease) error {
 	if m.store == nil {
 		return nil
 	}

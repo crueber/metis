@@ -254,7 +254,7 @@ func decodePreferences(raw string) UserPreferences {
 	for k, v := range m {
 		switch k {
 		case "theme":
-			if s, ok := v.(string); ok && (s == "light" || s == "dark") {
+			if s, ok := v.(string); ok && (s == "light" || s == "dark" || s == "system") {
 				prefs.Theme = s
 			}
 		case "density":

@@ -52,7 +52,7 @@ Text lives inside `props.text` as a span array (§2.5); there is no parallel `sp
 | `table` | `{"rows":[[span…]],"row_versions":[…],"header":true}` | `blocks/table.html` | `<table><th scope="col">`; static, not a collection |
 | `file` | `{"file_id":"uuid","name":"q4-plan.pdf","size":48213}` | `blocks/file.html` | `<a download>` with name, size, and type icon; ACL-checked `GET /f/{id}` route (FR-100) |
 
-The slash menu maps to `paragraph`, `heading`, `todo`, `callout`, `code`, and `table`; `database` is inserted from the database picker, `divider` and `file` from the block menu, and `file` also from an upload drop. `database` rows are fetched with the requester's ACL applied; the embedded view never leaks rows the viewer cannot read. `props_schema_version` lets `Normalize` upgrade old props on read and persist the upgrade on the next edit.
+The slash menu maps to Basic Blocks (`paragraph`, `heading`, `todo`, `callout`, `code`, `divider`), Media (`image`, `file`), and Advanced (`table`, `database`), with ranked live filtering as the user types after `/`; `image` and `file` also insert directly from drag-and-drop uploads onto the editor canvas. Inserting non-text blocks (`image`, `file`, `divider`, `database`) automatically ensures a trailing editable `paragraph` below (coalesced into the same debounced batch) and places focus predictably so the user can continue typing without touching the mouse. `database` rows are fetched with the requester's ACL applied; the embedded view never leaks rows the viewer cannot read. `props_schema_version` lets `Normalize` upgrade old props on read and persist the upgrade on the next edit.
 
 ### 2.3 Children, nesting, and indentation
 
@@ -215,26 +215,27 @@ v1 undo covers text, block structure, and inline formatting only. Property chang
 
 | Keys | Action |
 |---|---|
-| `Enter` | Split block; empty todo converts to paragraph or outdents |
+| `Enter` | Split block (`todo` continues as a new unchecked `todo`, empty `todo`/`callout` converts to paragraph or outdents, end-of-callout exits to paragraph; in image caption/alt jumps to paragraph below; in last table row adds row or exits if empty) |
+| `Mod+Enter` | Toggle `todo` checkbox; exit `code` block or static `table` to paragraph below |
 | `Shift+Enter` | Soft line break within the block |
-| `Backspace` at offset 0 | Merge with previous block or convert to paragraph |
+| `Backspace` at offset 0 | Merge with previous block or convert to paragraph (and deletes focused `divider`/`file` block) |
 | `Delete` at end | Merge next block into this one |
-| `Tab` / `Shift+Tab` | Indent/outdent up to depth 4; next/previous table cell |
+| `Tab` / `Shift+Tab` | Indent/outdent up to depth 4; insert/remove 2 spaces in `code`; next/previous table cell (auto-appending a row on the last cell) |
 | `Mod+B` / `Mod+I` | Bold / italic |
 | `Mod+E` | Inline code |
-| `Mod+K` | Insert or edit link |
+| `Mod+K` | Insert or edit link via inline link popover (when text selected); Quick Find otherwise |
 | `Mod+Z` / `Mod+Shift+Z` | Undo / redo |
 | `Mod+D` | Duplicate block below |
 | `Mod+Shift+Backspace` | Delete block |
 | `Alt+Up` / `Alt+Down` | Move block up/down (keyboard alternative to drag) |
 | `Mod+Alt+0/2/3` | Paragraph / heading 2 / heading 3 |
-| `Mod+Shift+M` | Comment on selection |
+| `Mod+Shift+M` | Open comments drawer & focus composer |
 | `Mod+A` | Select block; again selects the page |
 | `Mod+C` / `Mod+X` / `Mod+V` | Block clipboard / cut / paste-normalize |
 | `/` | Slash menu at an empty block or after whitespace |
-| `@` | Mention menu |
-| `Esc` | Close menu; collapse multi-block selection |
-| `ArrowUp` at start / `ArrowDown` at end | Move caret to previous/next block |
+| `@` | Live-filtered mention menu with `↑`/`↓`/`Enter`/`Esc` |
+| `Esc` | Close menu/popover/drawer; exit table or embedded database to paragraph below |
+| `ArrowUp` at start / `ArrowDown` at end | Move focus across blocks (including `image`, `file`, `divider`, `table`, `database`; auto-creating a trailing paragraph below non-text bottom blocks) |
 | `Shift+Arrow` across boundary | Extend multi-block selection |
 
 ## 5. Selection, handles, menus, toolbar

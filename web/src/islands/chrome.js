@@ -1,0 +1,388 @@
+// D1 Chrome island: theme, density, sidebar collapse, workspace switcher,
+// new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
+
+import { del, errMsg, get, patch, post, withRetry } from '../js/api.js';
+import { $, $$, clearChildren, el, focusElement, getFocusable, on, readBootstrap, selectAllText, setTabActive } from '../js/dom.js';
+import { subscribeRealtime } from '../js/realtime.js';
+import { showToast } from '../js/toast.js';
+
+const bootstrap = readBootstrap(), htmlEl = document.documentElement, fail = (err, m = 'Request failed') => showToast(errMsg(err, m));
+let lastMobileTrigger = null;
+
+function bindMenuToggle(trigger, menu, focusFirst = false) {
+  const setOpen = (open) => {
+    menu.hidden = !open;
+    trigger.setAttribute('aria-expanded', String(open));
+    if (open && focusFirst) focusElement(getFocusable(menu)[0]);
+  };
+  trigger.addEventListener('click', (e) => { e.stopPropagation(); setOpen(menu.hidden); });
+  document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target) && !trigger.contains(e.target)) setOpen(false); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { setOpen(false); focusElement(trigger); } });
+  return setOpen;
+}
+
+const resolveTheme = (pref) => (pref === 'dark' || pref === 'light' ? pref : window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+
+function applyTheme(pref) {
+  const resolved = resolveTheme(pref), dark = resolved === 'dark';
+  htmlEl.classList.add('theme-switching');
+  htmlEl.dataset.theme = resolved;
+  void htmlEl.offsetHeight;
+  htmlEl.classList.remove('theme-switching');
+  $('#toggle-theme')?.setAttribute('aria-pressed', String(dark));
+  const label = $('#theme-label');
+  if (label) label.textContent = dark ? 'Dark' : 'Light';
+}
+
+function initTheme() {
+  const initialPref = bootstrap.theme || htmlEl.dataset.theme || 'light';
+  applyTheme(initialPref);
+  if (initialPref === 'system' && window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme('system'));
+  $('#toggle-theme')?.addEventListener('click', async () => {
+    const prev = htmlEl.dataset.theme === 'dark' ? 'dark' : 'light', next = prev === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+    bootstrap.theme = next;
+    try { await patch('/api/v1/me/preferences', { theme: next }); }
+    catch (err) { applyTheme(prev); bootstrap.theme = prev; fail(err); }
+  });
+}
+
+function initDensity() {
+  const btn = $('#toggle-density');
+  btn?.addEventListener('click', async () => {
+    const prev = htmlEl.dataset.density === 'tight' ? 'tight' : 'compact', next = prev === 'tight' ? 'compact' : 'tight';
+    const setD = (v) => { htmlEl.dataset.density = v; btn.setAttribute('aria-pressed', v === 'tight' ? 'true' : 'false'); const l = $('#density-label'); if (l) l.textContent = v === 'tight' ? 'Tight' : 'Compact'; };
+    setD(next);
+    try { await patch('/api/v1/me/preferences', { density: next }); }
+    catch (err) { setD(prev); fail(err); }
+  });
+}
+
+function initSidebarCollapse() {
+  on(document, 'click', '[data-collapsible] .nav-section-header', async (_e, btn) => {
+    const group = btn.closest('[data-collapsible]');
+    if (!group) return;
+    btn.setAttribute('aria-expanded', group.classList.toggle('collapsed') ? 'false' : 'true');
+    const state = {};
+    for (const g of $$('[data-collapsible]')) if (g.dataset.collapsible) state[g.dataset.collapsible] = g.classList.contains('collapsed');
+    try { await patch('/api/v1/me/preferences', { sidebar_collapsed: state }); } catch {}
+  });
+  on(document, 'click', '[data-tree-toggle]', (_e, btn) => {
+    const list = btn.dataset.treeToggle && document.getElementById(btn.dataset.treeToggle);
+    if (!list) return;
+    const collapsed = list.classList.toggle('collapsed');
+    btn.classList.toggle('is-collapsed', collapsed);
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  });
+}
+
+function initWorkspaceSwitcher() {
+  const trigger = $('#ws-switcher'), menu = $('#ws-menu');
+  if (!trigger || !menu) return;
+  const setOpen = bindMenuToggle(trigger, menu, true);
+  on(menu, 'click', '[data-switch-ws-id]', async (_e, btn) => {
+    const { switchWsId: id, switchWsSlug: slug } = btn.dataset;
+    if (!id || !slug) return;
+    if (id === bootstrap.workspace_id) { setOpen(false); return; }
+    try { await post('/api/v1/session/workspace', { workspace_id: id }); location.assign(`/w/${encodeURIComponent(slug)}/home`); }
+    catch (err) { fail(err); }
+  });
+}
+
+function initNewPage() {
+  const form = $('#new-page-form');
+  if (!form) return;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('#btn-new-page');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled' });
+      const pageId = res?.page?.id || res?.id;
+      if (pageId && bootstrap.workspace_slug) { location.assign(`/w/${encodeURIComponent(bootstrap.workspace_slug)}/p/${encodeURIComponent(pageId)}`); return; }
+      showToast('Created new page');
+    } catch (err) { fail(err); }
+    finally { if (btn) btn.disabled = false; }
+  });
+}
+
+function initFavoriteToggle() {
+  const favBtn = $('#btn-favorite-page');
+  if (!favBtn) return;
+  favBtn.addEventListener('click', async () => {
+    const pageId = favBtn.dataset.pageId || bootstrap.page_id;
+    if (!pageId) return;
+    const prev = favBtn.getAttribute('aria-pressed') === 'true', next = !prev;
+    const setFav = (v) => { favBtn.setAttribute('aria-pressed', String(v)); favBtn.classList.toggle('is-favorited', v); };
+    setFav(next);
+    try {
+      await withRetry(() => patch(`/api/v1/pages/${encodeURIComponent(pageId)}/state`, { favorited: next }));
+      showToast(next ? 'Added to favorites' : 'Removed from favorites');
+    } catch (err) { setFav(prev); fail(err); }
+  });
+}
+
+function initInlineTitleRename() {
+  const h1 = $('#page-title-h1[contenteditable]');
+  if (!h1) return;
+  let committedTitle = (h1.dataset.initialTitle || h1.textContent || 'Untitled').trim() || 'Untitled', saving = false;
+  if (committedTitle === 'Untitled' && !$('#page-blocks .block[data-block-id]')) selectAllText(h1);
+  h1.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); document.dispatchEvent(new CustomEvent('metis:focus-first-block')); }
+    else if (e.key === 'Escape') { e.preventDefault(); h1.textContent = committedTitle; h1.blur(); }
+  });
+  h1.addEventListener('blur', async () => {
+    if (saving) return;
+    const nextTitle = (h1.textContent || '').replace(/\s+/g, ' ').trim() || 'Untitled';
+    h1.textContent = nextTitle;
+    if (nextTitle === committedTitle) return;
+    const pageId = h1.dataset.pageId || bootstrap.page_id;
+    if (!pageId) return;
+    saving = true;
+    const prevTitle = committedTitle;
+    const req = patch(`/api/v1/pages/${encodeURIComponent(pageId)}`, { title: nextTitle });
+    document.dispatchEvent(new CustomEvent('metis:title-saving', { detail: { pageId, promise: req } }));
+    try {
+      const res = await req;
+      const saved = (res?.page?.title || nextTitle).trim() || 'Untitled';
+      committedTitle = h1.dataset.initialTitle = h1.textContent = saved;
+      const crumb = $('#breadcrumbs .crumb-current');
+      if (crumb) crumb.textContent = saved;
+      for (const lbl of $$(`.sidebar .nav-item[data-page-id="${CSS.escape(pageId)}"] .nav-label`)) lbl.textContent = saved;
+      document.title = `${saved} — Metis`;
+      if (res?.page?.version) {
+        const pill = $('#page-version-pill');
+        if (pill) pill.textContent = `v${res.page.version} · synced`;
+        document.dispatchEvent(new CustomEvent('metis:page-version', { detail: { pageId, version: res.page.version } }));
+      }
+      showToast('Renamed page');
+    } catch (err) { h1.textContent = prevTitle; fail(err); }
+    finally { saving = false; }
+  });
+}
+
+function initMobileDrawer() {
+  const sidebar = $('#sidebar'), scrim = $('#sidebar-scrim'), menuBtn = $('#mobile-menu-btn');
+  if (!sidebar || !scrim || !menuBtn) return;
+  const setDrawerOpen = (open) => {
+    sidebar.classList.toggle('mobile-open', open);
+    scrim.classList.toggle('open', open);
+    menuBtn.setAttribute('aria-expanded', String(open));
+    if (open) { lastMobileTrigger = document.activeElement; focusElement(getFocusable(sidebar)[0]); }
+    else if (lastMobileTrigger) { focusElement(lastMobileTrigger); lastMobileTrigger = null; }
+  };
+  menuBtn.addEventListener('click', () => setDrawerOpen(!sidebar.classList.contains('mobile-open')));
+  scrim.addEventListener('click', () => setDrawerOpen(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sidebar.classList.contains('mobile-open')) setDrawerOpen(false); });
+}
+
+function initSettingsEnhancements() {
+  const slugInput = $('#delete-workspace-confirm'), deleteBtn = $('#delete-workspace-btn');
+  if (slugInput && deleteBtn) {
+    const syncDeleteBtn = () => { deleteBtn.disabled = slugInput.value.trim() !== (slugInput.dataset.expectedSlug || ''); };
+    syncDeleteBtn();
+    slugInput.addEventListener('input', syncDeleteBtn);
+  }
+  on(document, 'change', '[data-member-role-select]', async (_e, sel) => {
+    const id = sel.dataset.membershipId, prev = sel.dataset.currentRole || sel.value, next = sel.value;
+    if (!id || next === prev) return;
+    sel.disabled = true;
+    try { await patch(`/api/v1/memberships/${encodeURIComponent(id)}`, { role: next }); sel.dataset.currentRole = next; showToast('Member role updated'); }
+    catch (err) { sel.value = prev; fail(err); }
+    finally { sel.disabled = false; }
+  });
+  $('#btn-export-workspace')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget, wsId = btn.dataset.workspaceId || bootstrap.workspace_id;
+    if (!wsId) return;
+    btn.disabled = true;
+    try {
+      const res = await post(`/api/v1/workspaces/${encodeURIComponent(wsId)}/export`, {});
+      const dl = res?.export?.download_url || res?.download_url;
+      if (!dl) throw new Error('Missing export download URL');
+      if (bootstrap.is_standalone || location.protocol === 'wails:') {
+        const u = new URL(dl, location.href);
+        await post('/_desktop/open-file', { path: u.pathname + u.search, filename: `metis-export-${bootstrap.workspace_slug || 'workspace'}.zip` });
+        showToast('Export ready');
+      } else {
+        location.assign(dl);
+      }
+    } catch (err) { fail(err); }
+    finally { btn.disabled = false; }
+  });
+}
+
+function initShareModal() {
+  const modal = $('#share-modal'), openBtn = $('#open-share');
+  if (!modal || !openBtn) return;
+  let lastTrigger = null;
+  const pageId = modal.dataset.pageId || bootstrap.page_id;
+  const pageApi = pageId ? `/api/v1/pages/${encodeURIComponent(pageId)}` : '';
+  const closeModal = () => { if (modal.open) modal.close(); if (lastTrigger) { focusElement(lastTrigger); lastTrigger = null; } };
+  openBtn.addEventListener('click', () => { lastTrigger = openBtn; modal.showModal(); });
+  $('#close-share', modal)?.addEventListener('click', closeModal);
+  $('#done-share', modal)?.addEventListener('click', closeModal);
+  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+  on(modal, 'click', '.modal-tab[data-share-tab]', (_e, tab) => {
+    setTabActive($$('.modal-tab', modal), tab);
+    const isShare = tab.dataset.shareTab !== 'publish';
+    $('#share-tab-share', modal)?.classList.toggle('hidden', !isShare);
+    $('#share-tab-publish', modal)?.classList.toggle('hidden', isShare);
+  });
+  $('#share-invite-form', modal)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('#share-invite-email', modal), email = (input?.value || '').trim(), role = $('#share-invite-role', modal)?.value || 'edit';
+    if (!email || !pageApi) return;
+    try {
+      const res = await post(`${pageApi}/invite`, { email, role });
+      $('#share-access-list', modal)?.appendChild(el('div', { className: 'access-row' },
+        el('div', { className: 'access-person' },
+          el('span', { className: 'avatar-pill av-h', 'aria-hidden': 'true', textContent: email.slice(0, 1).toUpperCase() }),
+          el('div', null, el('div', { className: 'access-name', textContent: res?.grant ? email : `${email} (Invited)` }), el('div', { className: 'access-sub', textContent: 'Invited just now' }))
+        ),
+        el('span', { className: 'badge-neutral', textContent: role })
+      ));
+      if (input) input.value = '';
+      showToast(`Invited ${email}`);
+    } catch (err) { fail(err); }
+  });
+  on(modal, 'change', '[data-grant-select]', async (_e, sel) => {
+    const gid = sel.dataset.grantSelect, prev = sel.dataset.currentRole || sel.value, next = sel.value;
+    if (!gid || !pageApi) return;
+    sel.disabled = true;
+    try {
+      await patch(`${pageApi}/share/grants/${encodeURIComponent(gid)}`, { role: next === '__remove__' ? null : next });
+      if (next === '__remove__') { sel.closest('.access-row')?.remove(); showToast('Removed access'); }
+      else { sel.dataset.currentRole = next; showToast('Updated access level'); }
+    } catch (err) { sel.value = prev; fail(err); }
+    finally { sel.disabled = false; }
+  });
+  const generalSel = $('#share-general-role', modal);
+  generalSel?.addEventListener('change', async () => {
+    const prev = generalSel.dataset.currentRole || '', next = generalSel.value;
+    if (!pageApi) return;
+    try { await patch(`${pageApi}/share`, { general_role: next || null }); generalSel.dataset.currentRole = next; showToast('Updated general access'); }
+    catch (err) { generalSel.value = prev; fail(err); }
+  });
+  const pubToggle = $('#pub-toggle', modal), indexToggle = $('#index-toggle', modal), pubBox = $('#pub-url-box', modal), pubField = $('#pub-url-field', modal), copyPubBtn = $('#copy-pub-url', modal);
+  const savePublish = async (pubChecked, idxChecked) => {
+    const res = await patch(`${pageApi}/share`, { published: pubChecked, allow_index: idxChecked });
+    pubBox?.classList.toggle('is-suppressed', !pubChecked);
+    if (copyPubBtn) copyPubBtn.disabled = !pubChecked;
+    if (pubField) pubField.textContent = res?.publish?.url || (pubChecked ? pubField.textContent : 'Not published');
+  };
+  const bindSwitch = (btn, key, onMsg) => btn?.addEventListener('click', async () => {
+    const prev = btn.getAttribute('aria-checked') === 'true', next = !prev;
+    btn.setAttribute('aria-checked', String(next));
+    try {
+      await savePublish(key === 'pub' ? next : pubToggle?.getAttribute('aria-checked') === 'true', key === 'idx' ? next : indexToggle?.getAttribute('aria-checked') === 'true');
+      if (onMsg) showToast(onMsg(next));
+    } catch (err) { btn.setAttribute('aria-checked', String(prev)); fail(err); }
+  });
+  bindSwitch(pubToggle, 'pub', (n) => (n ? 'Page published' : 'Page unpublished'));
+  bindSwitch(indexToggle, 'idx');
+  $('#create-share-link-btn', modal)?.addEventListener('click', async () => {
+    if (!pageApi) return;
+    try {
+      const res = await post(`${pageApi}/share/links`, { role: 'view' }), lid = res?.link?.id || '';
+      if (res?.link?.url) $('#share-links-list', modal)?.appendChild(el('div', { className: 'access-row', dataset: { linkId: lid } },
+        el('span', { className: 'pub-url-field', textContent: res.link.url }),
+        el('button', { className: 'btn btn-danger btn-xs', type: 'button', textContent: 'Revoke', dataset: { revokeLink: lid } })
+      ));
+      showToast('Share link created');
+    } catch (err) { fail(err); }
+  });
+  on(modal, 'click', '[data-revoke-link]', async (_e, btn) => {
+    const lid = btn.dataset.revokeLink;
+    if (!lid) return;
+    try { await del(`/api/v1/share-links/${encodeURIComponent(lid)}`); btn.closest('.access-row')?.remove(); showToast('Share link revoked'); }
+    catch (err) { fail(err); }
+  });
+
+  const copyText = async (url, okMsg, labelEl) => {
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      if (labelEl) { labelEl.textContent = 'Copied!'; setTimeout(() => { labelEl.textContent = 'Copy link'; }, 1500); }
+      showToast(okMsg);
+    } catch { showToast('Copy failed'); }
+  };
+  const copyCanonicalBtn = $('#copy-share-link', modal);
+  copyCanonicalBtn?.addEventListener('click', () => copyText(copyCanonicalBtn.dataset.canonicalUrl || location.href, 'Page link copied', $('#copy-share-label', modal)));
+  copyPubBtn?.addEventListener('click', () => copyText(pubField?.textContent || '', 'Public URL copied'));
+}
+
+function initRealtimeChrome() {
+  if (!bootstrap.user_id && !bootstrap.workspace_id) return;
+  const topics = [bootstrap.workspace_id && `tree:${bootstrap.workspace_id}`, bootstrap.workspace_id && `presence:${bootstrap.workspace_id}`, bootstrap.user_id && `inbox:${bootstrap.user_id}`, bootstrap.page_id && `page:${bootstrap.page_id}`].filter(Boolean);
+  const stack = $('#topbar-presence-stack'), avPalette = ['av-l', 'av-e', 'av-h', 'av-m'];
+  let badgeTimer = null;
+
+  subscribeRealtime(topics, (f) => {
+    if (f.type === 'presence' && stack && Array.isArray(f.users)) {
+      clearChildren(stack);
+      const peers = f.users.filter((u) => u?.id && u.id !== bootstrap.user_id);
+      peers.slice(0, 4).forEach((u, i) => { const n = (u.name || 'Member').trim(); stack.appendChild(el('span', { className: `avatar-dot ${avPalette.includes(u.color) ? u.color : avPalette[i % 4]}`, title: n, textContent: (n[0] || 'M').toUpperCase() })); });
+      if (peers.length > 4) stack.appendChild(el('span', { className: 'avatar-dot av-overflow', title: `${peers.length - 4} more`, textContent: `+${peers.length - 4}` }));
+    } else if (f.topic === `inbox:${bootstrap.user_id}`) {
+      clearTimeout(badgeTimer);
+      badgeTimer = setTimeout(async () => {
+        try {
+          const r = await get('/api/v1/notifications?limit=1&filter=all');
+          if (typeof r?.unread === 'number') {
+            const n = Math.max(0, r.unread), b = $('#sidebar-inbox-badge'), t = $('#inbox-tab-unread-count');
+            if (b) { b.textContent = String(n); b.classList.toggle('hidden', !n); }
+            if (t) t.textContent = String(n);
+          }
+        } catch {}
+      }, 200);
+    } else if (f.type === 'acl.changed') {
+      document.dispatchEvent(new CustomEvent('metis:acl-changed', { detail: f }));
+      if (f.revoked) showToast('Permissions changed — reload');
+    }
+  }, { since: Number(bootstrap.page_version || 0) });
+}
+
+function initDesktopDownloads() {
+  if (!bootstrap.is_standalone && location.protocol !== 'wails:') return;
+  on(document, 'click', 'a[href]', async (e, link) => {
+    const raw = link.getAttribute('href') || '';
+    if (!raw || raw.startsWith('#')) return;
+    const u = new URL(link.href, location.href);
+    if (u.origin !== location.origin && /^(https?:|mailto:)$/.test(u.protocol)) {
+      e.preventDefault();
+      post('/_desktop/open-url', { url: u.href }).catch(() => showToast('Unable to open link'));
+    } else if (u.origin === location.origin && (link.hasAttribute('download') || link.classList.contains('doc-file-link'))) {
+      e.preventDefault();
+      try { const res = await post('/_desktop/open-file', { path: u.pathname + u.search, filename: link.getAttribute('download') || '' }); showToast(`Opened ${res?.name || 'file'}`); }
+      catch (err) { fail(err); }
+    }
+  });
+}
+
+function initPageMenu() {
+  const btn = $('#page-menu-btn'), menu = $('#page-menu');
+  if (!btn || !menu) return;
+  const setOpen = bindMenuToggle(btn, menu);
+  on(menu, 'click', '[data-paction]', async (_e, it) => {
+    setOpen(false);
+    const act = it.dataset.paction, pid = bootstrap.page_id, slug = bootstrap.workspace_slug;
+    if (act === 'print') { window.print(); return; }
+    if (act === 'copy-link') { navigator.clipboard?.writeText(location.href).then(() => showToast('Page link copied')).catch(() => showToast('Unable to copy link')); return; }
+    if (act === 'subpage' && pid) {
+      try {
+        const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pid, title: 'Untitled' });
+        const nid = res?.page?.id || res?.id;
+        if (nid && slug) location.assign(`/w/${encodeURIComponent(slug)}/p/${encodeURIComponent(nid)}`);
+      } catch (err) { fail(err); }
+    } else if (act === 'delete' && pid && window.confirm('Move this page to trash?')) {
+      try { await del(`/api/v1/pages/${encodeURIComponent(pid)}`); location.assign(`/w/${encodeURIComponent(slug || '')}/home`); }
+      catch (err) { fail(err); }
+    }
+  });
+}
+
+function boot() {
+  initTheme(); initDensity(); initSidebarCollapse(); initWorkspaceSwitcher(); initNewPage(); initFavoriteToggle(); initInlineTitleRename(); initMobileDrawer(); initSettingsEnhancements(); initShareModal(); initRealtimeChrome(); initDesktopDownloads(); initPageMenu();
+}
+
+boot();

@@ -10,6 +10,7 @@
 
     <form method="POST" action="/signup">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
 
       <div class="form-field">
         <label for="name">Display Name</label>

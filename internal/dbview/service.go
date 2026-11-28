@@ -522,6 +522,14 @@ func (s *Service) ProjectView(ctx context.Context, in ProjectViewInput) (Project
 				groupProp = &gp
 			}
 		}
+		if groupProp == nil {
+			for i := range props {
+				if props[i].Type == PropSelect {
+					groupProp = &props[i]
+					break
+				}
+			}
+		}
 		boardCols = buildBoardColumns(filtered, groupProp)
 	}
 

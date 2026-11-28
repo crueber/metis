@@ -7,6 +7,7 @@
   {{if .Shell.CSRFToken}}<meta name="csrf-token" content="{{.Shell.CSRFToken}}">{{end}}
   <title>{{block "title" .}}{{if .Shell.Title}}{{.Shell.Title}} — Metis{{else}}Metis{{end}}{{end}}</title>
   <link rel="stylesheet" href="{{asset "app.css"}}">
+  {{if .Shell.User.IsStandalone}}<script src="/wails/runtime.js" defer></script>{{end}}
   <script type="module" defer src="{{asset "islands/chrome.js"}}"></script>
   <script type="module" defer src="{{asset "islands/quickfind.js"}}"></script>
   {{if .Shell.IncludeEditorScript}}<script type="module" defer src="{{asset "islands/editor.js"}}"></script>{{end}}

@@ -291,12 +291,21 @@ type DatabaseRow struct {
 	StatusClass   string         `json:"status_class"`
 	Priority      string         `json:"priority"`
 	PriorityClass string         `json:"priority_class"`
+	OwnerID       string         `json:"owner_id,omitempty"`
 	OwnerName     string         `json:"owner_name"`
 	OwnerInitials string         `json:"owner_initials"`
 	OwnerColor    string         `json:"owner_color"`
 	DueLabel      string         `json:"due_label"`
 	Cells         []DatabaseCell `json:"cells,omitempty"`
 	Version       int64          `json:"version"`
+}
+
+// DatabaseMember holds a workspace member option for inline person assignment.
+type DatabaseMember struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Initials string `json:"initials"`
+	Color    string `json:"color"`
 }
 
 // BoardColumn holds a status group for the Board view.
@@ -310,20 +319,23 @@ type BoardColumn struct {
 
 // DatabaseViewData holds the complete SSR/JS projection for an embedded or full-page database.
 type DatabaseViewData struct {
-	CollectionID string             `json:"collection_id"`
-	PageID       string             `json:"page_id"`
-	Title        string             `json:"title"`
-	ActiveViewID string             `json:"active_view_id"`
-	ActiveKind   string             `json:"active_kind"` // "table" | "board" | "list"
-	ActiveFilter string             `json:"active_filter"`
-	ActiveSort   string             `json:"active_sort"`
-	CanEdit      bool               `json:"can_edit"`
-	HasMore      bool               `json:"has_more"`
-	NextCursor   string             `json:"next_cursor,omitempty"`
-	Tabs         []DatabaseViewTab  `json:"tabs"`
-	Properties   []DatabaseProperty `json:"properties"`
-	Rows         []DatabaseRow      `json:"rows"`
-	BoardColumns []BoardColumn      `json:"-"`
+	CollectionID  string             `json:"collection_id"`
+	PageID        string             `json:"page_id"`
+	WorkspaceSlug string             `json:"workspace_slug,omitempty"`
+	Title         string             `json:"title"`
+	ActiveViewID  string             `json:"active_view_id"`
+	ActiveKind    string             `json:"active_kind"` // "table" | "board" | "list"
+	ActiveFilter  string             `json:"active_filter"`
+	ActiveSort    string             `json:"active_sort"`
+	ActiveSortDir string             `json:"active_sort_dir,omitempty"`
+	CanEdit       bool               `json:"can_edit"`
+	HasMore       bool               `json:"has_more"`
+	NextCursor    string             `json:"next_cursor,omitempty"`
+	Tabs          []DatabaseViewTab  `json:"tabs"`
+	Properties    []DatabaseProperty `json:"properties"`
+	Rows          []DatabaseRow      `json:"rows"`
+	Members       []DatabaseMember   `json:"members,omitempty"`
+	BoardColumns  []BoardColumn      `json:"-"`
 }
 
 // RowPropertyField holds a property editor field in S10 Row detail.
@@ -348,8 +360,10 @@ type RowDetailData struct {
 	CollectionName string
 	CollectionHref string
 	Properties     []RowPropertyField
+	Members        []DatabaseMember
 	BlockTree      []BlockView
 	Drawer         *DrawerData
+	ShareModal     *ShareModalData
 	CanEdit        bool
 	Notice         string
 	Error          string

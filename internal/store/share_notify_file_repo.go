@@ -233,8 +233,7 @@ func (s *Store) DeletePageACL(ctx context.Context, workspaceID, pageID, grantID 
 		if _, _, err := s.BumpACLEpochTx(ctx, tx, workspaceID, pageID, now); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE app_user SET session_version = session_version + 1 WHERE id = ?;`, userID)
-		return err
+		return nil
 	})
 }
 

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -288,6 +289,20 @@ func (s *Store) RenamePage(ctx context.Context, workspaceID, pageID, newTitle, u
 
 		if _, err := tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, cur.Title, pageID, workspaceID); err != nil {
 			return err
+		}
+		_, _ = tx.ExecContext(ctx, `UPDATE block_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, cur.Title, pageID, workspaceID)
+		if cur.Kind == "collection" {
+			_, _ = tx.ExecContext(ctx, `UPDATE collection SET name = ?, updated_at = ? WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL;`, cur.Title, nowStr, workspaceID, pageID)
+		} else if cur.Kind == "row" && cur.CollectionID != nil && *cur.CollectionID != "" {
+			var titlePropID string
+			if tx.QueryRowContext(ctx, `SELECT id FROM property WHERE workspace_id = ? AND collection_id = ? AND type = 'title' AND deleted_at IS NULL LIMIT 1;`, workspaceID, *cur.CollectionID).Scan(&titlePropID) == nil && titlePropID != "" {
+				if rawTitle, merr := json.Marshal(cur.Title); merr == nil {
+					_, _ = tx.ExecContext(ctx, `INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, version, updated_at)
+						VALUES (?, ?, ?, ?, ?, 1, ?)
+						ON CONFLICT(row_page_id, property_id) DO UPDATE SET value = excluded.value, sort_text = excluded.sort_text, version = row_values.version + 1, updated_at = excluded.updated_at;`,
+						workspaceID, pageID, titlePropID, string(rawTitle), cur.Title, nowStr)
+				}
+			}
 		}
 
 		if _, err := tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID); err != nil {

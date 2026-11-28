@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf16"
 
@@ -1962,6 +1963,19 @@ func (s *Service) applyDeleteTx(
 	for _, did := range deletedIDs {
 		_ = s.store.ReplaceBlockPageLinksTx(ctx, tx, req.WorkspaceID, req.PageID, did, nil)
 	}
+	if cur.Type == "image" || cur.Type == "file" {
+		var mediaProps struct {
+			FileID string `json:"file_id"`
+		}
+		if json.Unmarshal([]byte(cur.Props), &mediaProps) == nil && mediaProps.FileID != "" {
+			var liveRefs int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block WHERE workspace_id = ? AND deleted_at IS NULL AND type IN ('image','file') AND json_extract(props, '$.file_id') = ?;`,
+				req.WorkspaceID, mediaProps.FileID).Scan(&liveRefs); err == nil && liveRefs == 0 {
+				_, _ = tx.ExecContext(ctx, `UPDATE file SET deleted_at = ? WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
+					now.Format("2006-01-02T15:04:05.000Z"), req.WorkspaceID, mediaProps.FileID)
+			}
+		}
+	}
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
 		PageID:       req.PageID,
@@ -2063,8 +2077,35 @@ func (s *Service) applySetRowValueTx(
 	op Op,
 	now time.Time,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
-	var curVer int64
+	// Verify target row belongs to req.WorkspaceID and is scoped to req.PageID (either the row page itself,
+	// a row of req.PageID's collection, or a row of a collection embedded on req.PageID).
+	var rowKind string
+	var rowCollID sql.NullString
 	err := tx.QueryRowContext(ctx,
+		`SELECT kind, collection_id FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
+		req.WorkspaceID, op.RowPageID,
+	).Scan(&rowKind, &rowCollID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (rowKind != "row" || !rowCollID.Valid || rowCollID.String == "")) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.RowPageID, "not_found", "row page not found", nil), ErrNotFound
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	var propType string
+	err = tx.QueryRowContext(ctx,
+		`SELECT type FROM property WHERE workspace_id = ? AND collection_id = ? AND id = ? AND deleted_at IS NULL;`,
+		req.WorkspaceID, rowCollID.String, op.PropertyID,
+	).Scan(&propType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.PropertyID, "not_found", "property not found on row collection", nil), ErrNotFound
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
+
+	var curVer int64
+	err = tx.QueryRowContext(ctx,
 		`SELECT version FROM row_values WHERE workspace_id = ? AND row_page_id = ? AND property_id = ?;`,
 		req.WorkspaceID, op.RowPageID, op.PropertyID,
 	).Scan(&curVer)
@@ -2078,19 +2119,59 @@ func (s *Service) applySetRowValueTx(
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.RowPageID, "props_conflict", "row_value version mismatch", nil), ErrPropsConflict
 	}
 
+	var sortText, sortNum, sortTS any
+	var parsed any
+	if json.Unmarshal(op.Value, &parsed) == nil && parsed != nil {
+		switch propType {
+		case "number":
+			if f, ok := parsed.(float64); ok {
+				sortNum = f
+			}
+		case "date":
+			if str, ok := parsed.(string); ok {
+				sortTS = str
+			}
+		case "checkbox":
+			if b, ok := parsed.(bool); ok {
+				if b {
+					sortNum = 1.0
+					sortText = "true"
+				} else {
+					sortNum = 0.0
+					sortText = "false"
+				}
+			}
+		default:
+			if str, ok := parsed.(string); ok {
+				sortText = str
+			}
+		}
+	}
+
 	nextVer := curVer + 1
 	nowStr := now.Format("2006-01-02T15:04:05.000Z")
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO row_values (workspace_id, row_page_id, property_id, value, version, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(row_page_id, property_id) DO UPDATE SET
 			value = excluded.value,
+			sort_text = excluded.sort_text,
+			sort_num = excluded.sort_num,
+			sort_ts = excluded.sort_ts,
 			version = excluded.version,
 			updated_at = excluded.updated_at;`,
-		req.WorkspaceID, op.RowPageID, op.PropertyID, string(op.Value), nextVer, nowStr,
+		req.WorkspaceID, op.RowPageID, op.PropertyID, string(op.Value), sortText, sortNum, sortTS, nextVer, nowStr,
 	)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
+	}
+	if propType == "title" {
+		if str, ok := parsed.(string); ok && strings.TrimSpace(str) != "" {
+			_, _ = tx.ExecContext(ctx, `UPDATE page SET title = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+				strings.TrimSpace(str), req.ActorID, nowStr, req.WorkspaceID, op.RowPageID)
+			_, _ = tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`,
+				strings.TrimSpace(str), op.RowPageID, req.WorkspaceID)
+		}
 	}
 
 	return AppliedOp{

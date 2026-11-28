@@ -19,9 +19,12 @@
         {{range .Threads}}
         <article class="thread-group{{if .IsResolved}} is-resolved{{end}}" data-thread-id="{{.ID}}" data-thread-status="{{.Status}}">
           <div class="anchor-banner">
-            <span>{{if .IsOrphaned}}Anchor removed{{else if .BlockID}}Anchored on <span class="anchor-code">{{.AnchorLabel}}</span>{{else}}Page discussion{{end}}</span>
+            <span>{{if .IsOrphaned}}Anchor removed{{else if .BlockID}}<a class="text-link" href="#b-{{.BlockID}}">Anchored on <span class="anchor-code">{{.AnchorLabel}}</span></a>{{else}}Page discussion{{end}}</span>
             {{if $.CanComment}}
-            <button class="btn btn-xs{{if .IsResolved}} btn-accent{{end}}" type="button" data-thread-resolve="{{.ID}}">{{if .IsResolved}}Reopen{{else}}Resolve{{end}}</button>
+            <span class="settings-inline-row">
+              {{if not .IsResolved}}<button class="btn btn-ghost btn-xs" type="button" data-thread-reply="{{.ID}}">Reply</button>{{end}}
+              <button class="btn btn-xs{{if .IsResolved}} btn-accent{{end}}" type="button" data-thread-resolve="{{.ID}}">{{if .IsResolved}}Reopen{{else}}Resolve{{end}}</button>
+            </span>
             {{end}}
           </div>
           <div class="comment-thread">
@@ -32,9 +35,15 @@
                   <span class="owner-mini {{avatarClass .AuthorColor}}" aria-hidden="true">{{.AuthorInitials}}</span>
                   <span>{{.AuthorName}}</span>
                 </span>
-                <span class="comment-time">{{.CreatedLabel}}</span>
+                <span class="comment-time">{{.CreatedLabel}}{{if .IsEdited}} · edited{{end}}</span>
               </div>
               <div class="comment-text">{{if .IsDeleted}}<em>Comment deleted</em>{{else if .RichHTML}}{{.RichHTML}}{{else}}{{.BodyText}}{{end}}</div>
+              {{if and $.CanComment .CanEdit (not .IsDeleted)}}
+              <div class="comment-actions">
+                <button class="btn btn-ghost btn-xs" type="button" data-comment-edit="{{.ID}}">Edit</button>
+                <button class="btn btn-ghost btn-xs" type="button" data-comment-delete="{{.ID}}">Delete</button>
+              </div>
+              {{end}}
             </div>
             {{end}}
           </div>

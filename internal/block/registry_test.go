@@ -39,6 +39,7 @@ func TestRegistryAllTenTypesAndParseProps(t *testing.T) {
 		wantPT string
 	}{
 		{TypeParagraph, `{"text":[{"t":"text","v":"Hello "},{"t":"mention","id":"` + uid + `","v":"@Maya"}]}`, "Hello @Maya"},
+		{TypeHeading, `{"level":1,"text":[{"t":"text","v":"Major Heading"}]}`, "Major Heading"},
 		{TypeHeading, `{"level":3,"text":[{"t":"text","v":"Section"}]}`, "Section"},
 		{TypeTodo, `{"checked":true,"text":[{"t":"text","v":"Ship D2"}]}`, "Ship D2"},
 		{TypeCallout, `{"icon":"warn","tone":"warning","text":[{"t":"text","v":"Watch out"}]}`, "Watch out"},
@@ -103,7 +104,7 @@ func TestValidateRejectionsAndLimits(t *testing.T) {
 		{"empty_type", "", `{}`},
 		{"unknown_prop", TypeParagraph, `{"text":[],"extra":1}`},
 		{"bad_heading_type", TypeHeading, `{"level":"2"}`},
-		{"bad_heading_level_1", TypeHeading, `{"level":1,"text":[]}`},
+		{"bad_heading_level_0", TypeHeading, `{"level":0,"text":[]}`},
 		{"bad_heading_level_4", TypeHeading, `{"level":4,"text":[]}`},
 		{"bad_todo_checked", TypeTodo, `{"checked":"yes"}`},
 		{"bad_callout_icon", TypeCallout, `{"icon":123}`},

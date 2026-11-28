@@ -98,11 +98,15 @@ func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx 
 		if l.ExpiresAt != nil {
 			exp = l.ExpiresAt.UTC().Format("2006-01-02")
 		}
+		label := fmt.Sprintf("Share link (%s)", l.Role)
+		if exp != "" {
+			label = fmt.Sprintf("Share link (%s · expires %s)", l.Role, exp)
+		}
 		shareLinks = append(shareLinks, view.ShareLinkItem{
 			ID:        l.ID,
 			Kind:      l.Kind,
 			Role:      l.Role,
-			URL:       base + "/s/" + l.Slug,
+			URL:       label,
 			ExpiresAt: exp,
 			HasPass:   l.PasswordHash != nil && *l.PasswordHash != "",
 		})
@@ -394,7 +398,18 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 	}
 
 	now := s.nowFn().UTC()
-	updatedPg, err := s.deps.Store.UpdatePageShareSettings(r.Context(), ws.ID, pg.ID, generalRole, clearGeneralRole, body.Restricted, body.AllowIndex, now)
+	restrictedPtr := body.Restricted
+	if restrictedPtr == nil && hasGeneralRole && pg.TeamspaceID != nil && *pg.TeamspaceID != "" {
+		if clearGeneralRole {
+			t := true
+			restrictedPtr = &t
+			_, _ = s.deps.Store.UpsertPageACL(r.Context(), ws.ID, pg.ID, p.UserID, "full", p.UserID, now)
+		} else if generalRole != nil {
+			f := false
+			restrictedPtr = &f
+		}
+	}
+	updatedPg, err := s.deps.Store.UpdatePageShareSettings(r.Context(), ws.ID, pg.ID, generalRole, clearGeneralRole, restrictedPtr, body.AllowIndex, now)
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update share settings.", true, nil)
 		return

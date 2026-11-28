@@ -7,7 +7,7 @@
     {{if eq .Status "success"}}
     <div class="form-notice" role="status">Your email has been successfully verified.</div>
     <div class="auth-action-wrap">
-      <a href="/login" class="btn btn-primary btn-submit-full">Sign In</a>
+      <a href="/login{{if .Next}}?next={{.Next}}{{end}}" class="btn btn-primary btn-submit-full">Sign In</a>
     </div>
     {{else if eq .Status "expired"}}
     <div class="form-error" role="alert">Verification link has expired. Please request a new one.</div>

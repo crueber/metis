@@ -26,7 +26,7 @@ import (
 func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 	p, ok := auth.PrincipalFromContext(r.Context())
 	next := sanitizeNext(r.URL.Query().Get("next"))
-	if ok && p.Kind == auth.PrincipalUser && !p.IsStandalone {
+	if ok && p.Kind == auth.PrincipalUser {
 		dest := "/"
 		if next != "" {
 			dest = next
@@ -154,6 +154,7 @@ func (s *Server) handleSignupGet(w http.ResponseWriter, r *http.Request) {
 	csrfTok := s.ensureCSRFCookie(w, r, p.SessionID)
 	s.renderHTML(w, http.StatusOK, "signup", map[string]any{
 		"CSRFToken": csrfTok,
+		"Next":      sanitizeNext(r.URL.Query().Get("next")),
 	})
 }
 
@@ -171,12 +172,14 @@ func (s *Server) handleSignupPost(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.FormValue("name"))
 	email := strings.TrimSpace(strings.ToLower(r.FormValue("email")))
 	password := r.FormValue("password")
+	next := sanitizeNext(r.FormValue("next"))
 
 	if name == "" || !isValidEmailBasic(email) {
 		s.renderHTML(w, http.StatusUnprocessableEntity, "signup", map[string]any{
 			"CSRFToken": csrfTok,
 			"Name":      name,
 			"Email":     email,
+			"Next":      next,
 			"Error":     "Please provide a valid display name and email address.",
 		})
 		return
@@ -192,6 +195,7 @@ func (s *Server) handleSignupPost(w http.ResponseWriter, r *http.Request) {
 			"CSRFToken": csrfTok,
 			"Name":      name,
 			"Email":     email,
+			"Next":      next,
 			"Error":     err.Error(),
 		})
 		return
@@ -204,6 +208,7 @@ func (s *Server) handleSignupPost(w http.ResponseWriter, r *http.Request) {
 				"CSRFToken": csrfTok,
 				"Name":      name,
 				"Email":     email,
+				"Next":      next,
 				"Error":     "An account with that email address already exists.",
 			})
 			return
@@ -219,6 +224,9 @@ func (s *Server) handleSignupPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	verifyURL := s.effectiveBaseURL(r) + "/verify-email?token=" + url.QueryEscape(verifyTok)
+	if next != "" {
+		verifyURL += "&next=" + url.QueryEscape(next)
+	}
 	if err := s.enqueueOrSendEmail(r.Context(), jobs.EmailJobPayload{
 		Template:    "verification",
 		To:          user.Email,
@@ -230,11 +238,16 @@ func (s *Server) handleSignupPost(w http.ResponseWriter, r *http.Request) {
 
 	s.recordAudit(r.Context(), r, user.ID, "user", "signup", "user", user.ID, "allow", "", nil)
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, "/login?verify=sent", http.StatusSeeOther)
+	redir := "/login?verify=sent"
+	if next != "" {
+		redir += "&next=" + url.QueryEscape(next)
+	}
+	http.Redirect(w, r, redir, http.StatusSeeOther)
 }
 
 func (s *Server) handleVerifyEmailGet(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	next := sanitizeNext(r.URL.Query().Get("next"))
 	userID, err := s.deps.Auth.VerifyEmail(r.Context(), token)
 	if err != nil {
 		status := auth.TokenErrorHTTPStatus(err)
@@ -244,6 +257,7 @@ func (s *Server) handleVerifyEmailGet(w http.ResponseWriter, r *http.Request) {
 		}
 		s.renderHTML(w, status, "verify_email", map[string]any{
 			"Status": templateStatus,
+			"Next":   next,
 		})
 		return
 	}
@@ -251,6 +265,7 @@ func (s *Server) handleVerifyEmailGet(w http.ResponseWriter, r *http.Request) {
 	s.recordAudit(r.Context(), r, userID, "user", "email_verified", "user", userID, "allow", "", nil)
 	s.renderHTML(w, http.StatusOK, "verify_email", map[string]any{
 		"Status": "success",
+		"Next":   next,
 	})
 }
 

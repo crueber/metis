@@ -165,8 +165,8 @@ export async function attachStrictMonitors(page) {
       }
       expect(pageErrors, `[${contextLabel}] Uncaught pageerrors`).toEqual([]);
       expect(cspViolations, `[${contextLabel}] CSP violations`).toEqual([]);
-      expect(consoleErrors, `[${contextLabel}] Console errors`).toEqual([]);
       expect(httpErrors, `[${contextLabel}] Unexpected HTTP 4xx/5xx responses`).toEqual([]);
+      expect(consoleErrors, `[${contextLabel}] Console errors`).toEqual([]);
     },
   };
 }

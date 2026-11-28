@@ -26,7 +26,7 @@
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="m8 2.2 1.85 3.75 4.15.6-3 2.92.71 4.13L8 11.65 4.29 13.6 5 9.47 2 6.55l4.15-.6L8 2.2Z"/></svg>
       </button>
 
-      <button class="btn" id="open-share" type="button" data-page-id="{{.PageID}}"{{if not .CanShare}} disabled title="Sharing requires Full access"{{end}}>
+      <button class="btn" id="open-share" type="button" data-page-id="{{.PageID}}">
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10.5 10.5 6M7 6h3.5v3.5"/><path d="M13 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h3"/></svg>
         <span>Share</span>
       </button>
@@ -35,6 +35,16 @@
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h10a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.5L3.5 14v-2.25H3a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/></svg>
         <span>Comments (<span id="topbar-comment-count">{{.PageCommentCount}}</span>)</span>
       </button>
+
+      <div class="page-menu-wrap">
+        <button class="btn btn-ghost btn-xs icon-btn" id="page-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="page-menu" aria-label="Page actions" title="Page actions">⋯</button>
+        <div class="ws-menu page-actions-menu" id="page-menu" role="menu" aria-label="Page actions" hidden>
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="subpage">New subpage</button>{{end}}
+          <button class="ws-menu-item" role="menuitem" type="button" data-paction="copy-link">Copy page link</button>
+          <button class="ws-menu-item" role="menuitem" type="button" data-paction="print">Print / Save PDF</button>
+          {{if .CanEdit}}<div class="ws-menu-sep" role="separator"></div><button class="ws-menu-item danger" role="menuitem" type="button" data-paction="delete">Delete page</button>{{end}}
+        </div>
+      </div>
     {{end}}
   </div>
 </header>

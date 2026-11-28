@@ -10,6 +10,7 @@ import (
 
 	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/dbview"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/metrics"
 	"git.packden.us/crueber/metis/internal/store"
@@ -96,6 +97,9 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 	now := s.nowFn()
 	recentItems := make([]view.RecentPageItem, 0, len(recentSummaries))
 	for _, rp := range recentSummaries {
+		if fullPg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, rp.ID); perr != nil || fullPg.DeletedAt != nil || !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, fullPg) {
+			continue
+		}
 		container := "Private"
 		if rp.TeamspaceID != nil && tsNames[*rp.TeamspaceID] != "" {
 			container = tsNames[*rp.TeamspaceID]
@@ -137,12 +141,46 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 	}
 	homeTasks := make([]view.HomeTaskItem, 0, len(assignedTasks))
 	taskTrackerHref := ""
+	statusLabels := map[string]map[string]string{}
 	for _, t := range assignedTasks {
-		st := strings.TrimSpace(t.Status)
-		if st == "" {
-			st = "To Do"
+		rowPg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, t.RowPageID)
+		if perr != nil || rowPg.DeletedAt != nil || !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, rowPg) {
+			continue
 		}
-		due := t.DueDate
+		st := strings.TrimSpace(t.Status)
+		if t.CollectionID != "" {
+			optMap, loaded := statusLabels[t.CollectionID]
+			if !loaded {
+				optMap = map[string]string{}
+				if props, pErr := s.dbViewSvc.ListProperties(ctx, wctx.ws.ID, t.CollectionID); pErr == nil {
+					for _, pr := range props {
+						if pr.Type == "status" {
+							if cfg, cErr := dbview.ParsePropertyConfig(pr.Config); cErr == nil {
+								for _, opt := range cfg.Options {
+									optMap[strings.ToLower(opt.ID)] = opt.Label
+								}
+							}
+						}
+					}
+				}
+				statusLabels[t.CollectionID] = optMap
+			}
+			if lbl, ok := optMap[strings.ToLower(st)]; ok && lbl != "" {
+				st = lbl
+			}
+		}
+		switch strings.ToLower(st) {
+		case "", "todo", "to_do":
+			st = "To Do"
+		case "doing", "in_progress":
+			st = "In Progress"
+		case "done":
+			st = "Done"
+		}
+		due := strings.TrimSpace(t.DueDate)
+		if len(due) >= 10 {
+			due = due[:10]
+		}
 		if due == "" {
 			due = "—"
 		}
@@ -243,7 +281,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		s.renderHTML(w, http.StatusForbidden, "access_denied", view.AccessDeniedData{
 			Shell:            shell,
 			PageID:           page.ID,
-			PageTitle:        fallbackTitle(page.Title),
+			PageTitle:        "Restricted page",
 			CanRequest:       !wctx.principal.IsStandalone,
 			AlreadyRequested: alreadyReq,
 			DesiredRole:      "view",
@@ -525,6 +563,8 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		ParentPageID *string `json:"parent_page_id"`
 		Kind         string  `json:"kind"`
 		Title        string  `json:"title"`
+		Template     string  `json:"template"`
+		RowIDPrefix  string  `json:"row_id_prefix"`
 		Icon         *string `json:"icon"`
 		AfterPageID  *string `json:"after_page_id"`
 	}
@@ -593,7 +633,8 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 			TeamspaceID:  body.TeamspaceID,
 			ParentPageID: body.ParentPageID,
 			Name:         body.Title,
-			RowIDPrefix:  "MET",
+			RowIDPrefix:  body.RowIDPrefix,
+			Template:     body.Template,
 			CreatedBy:    p.UserID,
 		})
 		if cerr != nil {

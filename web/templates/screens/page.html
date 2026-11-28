@@ -94,6 +94,10 @@
             <span class="slash-item-left"><span class="slash-icon">T</span><span>Text</span></span>
             <span class="kbd">⌘⌥0</span>
           </button>
+          <button class="slash-item" id="slash-opt-h1" role="option" aria-selected="false" data-insert="heading-1" data-group="basic" data-label="Heading 1" data-aliases="heading h1 title major" type="button">
+            <span class="slash-item-left"><span class="slash-icon">H1</span><span>Heading 1</span></span>
+            <span class="kbd">#</span>
+          </button>
           <button class="slash-item" id="slash-opt-h2" role="option" aria-selected="false" data-insert="heading-2" data-group="basic" data-label="Heading 2" data-aliases="heading h2 title section" type="button">
             <span class="slash-item-left"><span class="slash-icon">H2</span><span>Heading 2</span></span>
             <span class="kbd">##</span>
@@ -136,6 +140,10 @@
             <span class="slash-item-left"><span class="slash-icon">◫</span><span>Database</span></span>
             <span class="kbd">/db</span>
           </button>
+          <button class="slash-item" id="slash-opt-subpage" role="option" aria-selected="false" data-insert="subpage" data-group="advanced" data-label="Subpage" data-aliases="subpage child page nested doc" type="button">
+            <span class="slash-item-left"><span class="slash-icon">↳</span><span>Subpage</span></span>
+            <span class="kbd">/page</span>
+          </button>
           <div class="slash-empty hidden" id="slash-empty">No matching blocks</div>
         </div>
       </div>
@@ -148,14 +156,26 @@
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="link" aria-pressed="false" title="Link (⌘K)">Link</button>
       </div>
 
+      <form class="link-popover" id="link-popover" aria-label="Edit link" hidden>
+        <input class="input-compact" id="link-url-input" type="text" placeholder="URL or search page..." aria-label="Link URL or search page" autocomplete="off">
+        <button class="btn btn-accent btn-xs" type="submit">Apply</button>
+        <button class="btn btn-ghost btn-xs hidden" id="link-remove-btn" type="button">Remove</button>
+        <div class="link-page-results hidden" id="link-page-results" role="listbox" aria-label="Matching pages"></div>
+      </form>
+
       <div class="mention-popover" id="mention-popover" role="listbox" aria-label="Mention a person" hidden></div>
 
       <div class="block-menu" id="block-menu" role="menu" aria-label="Block actions" hidden>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-paragraph">Turn into Text</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-heading-1">Turn into Heading 1</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-heading">Turn into Heading 2</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-heading-3">Turn into Heading 3</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-todo">Turn into To-do</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-callout">Turn into Callout</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-code">Turn into Code</button>
         <div class="ws-menu-sep" role="separator"></div>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="comment">Comment on block</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="cycle-tone">Cycle callout tone</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="move-up">Move up (⌥↑)</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="move-down">Move down (⌥↓)</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="duplicate">Duplicate (⌘D)</button>

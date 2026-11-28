@@ -56,6 +56,20 @@
         </div>
       </section>
 
+      <section class="settings-section" aria-labelledby="sec-ws-export">
+        <h2 class="settings-section-title" id="sec-ws-export">Data export</h2>
+        <p class="settings-section-desc">Download a portable ZIP archive of all workspace pages, Markdown files, and uploaded blobs.</p>
+        <div class="settings-card">
+          <div class="danger-row">
+            <div>
+              <div class="danger-title">Workspace archive (.zip)</div>
+              <div class="danger-desc">Excludes passwords, sessions, and private secrets.</div>
+            </div>
+            <button class="btn btn-secondary" id="btn-export-workspace" type="button" data-workspace-id="{{.Shell.Workspace.ID}}">Export workspace</button>
+          </div>
+        </div>
+      </section>
+
       <section class="settings-section" aria-labelledby="sec-danger">
         <h2 class="settings-section-title" id="sec-danger">Danger zone</h2>
         <p class="settings-section-desc">Irreversible workspace ownership and deletion actions.</p>

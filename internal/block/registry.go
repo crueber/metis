@@ -501,8 +501,8 @@ func validateHeading(raw json.RawMessage) (json.RawMessage, string, error) {
 		if err := json.Unmarshal(rawLvl, &level); err != nil {
 			return nil, "", fmt.Errorf("%w: invalid heading level", ErrInvalidProps)
 		}
-		if level != 2 && level != 3 {
-			return nil, "", fmt.Errorf("%w: heading level must be 2 or 3 (got %d)", ErrInvalidProps, level)
+		if level < 1 || level > 3 {
+			return nil, "", fmt.Errorf("%w: heading level must be 1, 2, or 3 (got %d)", ErrInvalidProps, level)
 		}
 	}
 	spans, err := decodeSpansField(obj, "text")

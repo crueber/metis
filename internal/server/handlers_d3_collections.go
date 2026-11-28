@@ -79,32 +79,26 @@ func (s *Server) resolveAccessibleProperty(ctx context.Context, userID, property
 		return store.Workspace{}, store.Membership{}, store.Property{}, store.Page{}, err
 	}
 	for _, ws := range workspaces {
-		pages, err := s.deps.Store.ListSidebarPages(ctx, ws.ID, userID)
-		if err != nil {
+		prop, err := s.deps.Store.GetPropertyByID(ctx, ws.ID, propertyID)
+		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
-		for _, p := range pages {
-			if p.Kind != "collection" {
-				continue
-			}
-			coll, err := s.dbViewSvc.GetCollectionByPageID(ctx, ws.ID, p.ID)
-			if err != nil {
-				continue
-			}
-			props, err := s.dbViewSvc.ListProperties(ctx, ws.ID, coll.ID)
-			if err != nil {
-				continue
-			}
-			for _, prop := range props {
-				if prop.ID == propertyID {
-					mem, err := s.deps.Store.GetWorkspaceMembership(ctx, ws.ID, userID)
-					if err != nil {
-						return store.Workspace{}, store.Membership{}, store.Property{}, store.Page{}, err
-					}
-					return ws, mem, prop, p, nil
-				}
-			}
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Property{}, store.Page{}, err
 		}
+		coll, err := s.dbViewSvc.GetCollection(ctx, ws.ID, prop.CollectionID)
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Property{}, store.Page{}, err
+		}
+		hostPage, err := s.deps.Store.GetPageByID(ctx, ws.ID, coll.PageID)
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Property{}, store.Page{}, err
+		}
+		mem, err := s.deps.Store.GetWorkspaceMembership(ctx, ws.ID, userID)
+		if err != nil {
+			return store.Workspace{}, store.Membership{}, store.Property{}, store.Page{}, err
+		}
+		return ws, mem, prop, hostPage, nil
 	}
 	return store.Workspace{}, store.Membership{}, store.Property{}, store.Page{}, dbview.ErrNotFound
 }
@@ -256,6 +250,7 @@ func mapProjectedRowToView(wsSlug string, pr dbview.ProjectedRow, propOrder []st
 		StatusClass:   statusClassFor(status),
 		Priority:      pr.Priority,
 		PriorityClass: priorityClassFor(pr.Priority),
+		OwnerID:       pr.OwnerID,
 		OwnerName:     ownerName,
 		OwnerInitials: ownerInitials,
 		OwnerColor:    ownerColor,
@@ -343,21 +338,34 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		})
 	}
 
+	dbMembers := make([]view.DatabaseMember, 0, len(members))
+	for _, m := range members {
+		dbMembers = append(dbMembers, view.DatabaseMember{
+			ID:       m.UserID,
+			Name:     m.DisplayName,
+			Initials: initialsOf(m.DisplayName),
+			Color:    m.AvatarColor,
+		})
+	}
+
 	return view.DatabaseViewData{
-		CollectionID: proj.Collection.ID,
-		PageID:       proj.Collection.PageID,
-		Title:        proj.Collection.Name,
-		ActiveViewID: proj.View.ID,
-		ActiveKind:   proj.View.Kind,
-		ActiveFilter: proj.QuickFilter,
-		ActiveSort:   proj.SortBy,
-		CanEdit:      canEdit,
-		HasMore:      proj.HasMore,
-		NextCursor:   proj.NextCursor,
-		Tabs:         tabs,
-		Properties:   props,
-		Rows:         rows,
-		BoardColumns: boardCols,
+		CollectionID:  proj.Collection.ID,
+		PageID:        proj.Collection.PageID,
+		WorkspaceSlug: ws.Slug,
+		Title:         proj.Collection.Name,
+		ActiveViewID:  proj.View.ID,
+		ActiveKind:    proj.View.Kind,
+		ActiveFilter:  proj.QuickFilter,
+		ActiveSort:    proj.SortBy,
+		ActiveSortDir: proj.SortDir,
+		CanEdit:       canEdit,
+		HasMore:       proj.HasMore,
+		NextCursor:    proj.NextCursor,
+		Tabs:          tabs,
+		Properties:    props,
+		Rows:          rows,
+		Members:       dbMembers,
+		BoardColumns:  boardCols,
 	}, nil
 }
 
@@ -469,6 +477,21 @@ func (s *Server) renderRowDetailPage(
 		})
 	}
 
+	dbMembers := make([]view.DatabaseMember, 0, len(members))
+	for _, m := range members {
+		dbMembers = append(dbMembers, view.DatabaseMember{
+			ID:       m.UserID,
+			Name:     m.DisplayName,
+			Initials: initialsOf(m.DisplayName),
+			Color:    m.AvatarColor,
+		})
+	}
+	if collName != "" && len(crumbs) >= 1 {
+		collCrumb := view.Breadcrumb{Label: collName, Href: collHref}
+		crumbs = append(crumbs[:len(crumbs)-1], collCrumb, crumbs[len(crumbs)-1])
+	}
+	shareModal := s.buildShareModalData(ctx, r, wctx, page, detail.CanShare, teamspaces)
+
 	pageByID := make(map[string]store.Page, len(sidebarPages))
 	for _, sp := range sidebarPages {
 		pageByID[sp.ID] = sp
@@ -497,8 +520,10 @@ func (s *Server) renderRowDetailPage(
 		CollectionName: collName,
 		CollectionHref: collHref,
 		Properties:     fields,
+		Members:        dbMembers,
 		BlockTree:      blockTree,
 		Drawer:         &drawer,
+		ShareModal:     &shareModal,
 		CanEdit:        editableCanvas,
 		Notice:         notice,
 		Error:          errMsg,
@@ -614,6 +639,7 @@ func (s *Server) handleAPICollectionCreate(w http.ResponseWriter, r *http.Reques
 		Name         string  `json:"name"`
 		Title        string  `json:"title"`
 		RowIDPrefix  string  `json:"row_id_prefix"`
+		Template     string  `json:"template"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &body); err != nil {
@@ -644,6 +670,7 @@ func (s *Server) handleAPICollectionCreate(w http.ResponseWriter, r *http.Reques
 		ParentPageID: body.ParentPageID,
 		Name:         name,
 		RowIDPrefix:  body.RowIDPrefix,
+		Template:     body.Template,
 		CreatedBy:    p.UserID,
 	})
 	if err != nil {
@@ -864,6 +891,24 @@ func (s *Server) handleAPICollectionRowCreate(w http.ResponseWriter, r *http.Req
 		if err := json.Unmarshal(raw, &body); err != nil {
 			writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
 			return
+		}
+	}
+
+	if body.Values == nil {
+		body.Values = map[string]json.RawMessage{}
+	}
+	if props, pErr := s.dbViewSvc.ListProperties(r.Context(), ws.ID, coll.ID); pErr == nil {
+		for _, pr := range props {
+			if pr.Type == dbview.PropStatus {
+				if _, exists := body.Values[pr.ID]; !exists {
+					if cfg, cErr := dbview.ParsePropertyConfig(pr.Config); cErr == nil && len(cfg.Options) > 0 {
+						if b, mErr := json.Marshal(cfg.Options[0].ID); mErr == nil {
+							body.Values[pr.ID] = b
+						}
+					}
+				}
+				break
+			}
 		}
 	}
 
@@ -1103,6 +1148,30 @@ func (s *Server) handleAPIViewPatch(w http.ResponseWriter, r *http.Request) {
 			"version":              updated.ConfigVersion,
 		},
 	})
+}
+
+// DELETE /api/v1/views/{viewID}
+func (s *Server) handleAPIViewDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	viewID := strings.TrimSpace(r.PathValue("viewID"))
+	ws, mem, v, hostPage, err := s.resolveAccessibleView(r.Context(), p.UserID, viewID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load view.")
+		return
+	}
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to delete this view.", false, nil)
+		return
+	}
+	if err := s.deps.Store.DeleteViewSoft(r.Context(), ws.ID, v.ID, s.nowFn().UTC()); err != nil {
+		s.writeDBViewError(w, r, err, "Unable to delete view.")
+		return
+	}
+	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_view_delete", "collection", v.CollectionID, "allow", ws.ID, map[string]any{"view_id": v.ID})
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // A19: POST /api/v1/collections/{collectionID}/properties

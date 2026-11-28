@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -361,6 +364,32 @@ func (p *Pool) handleBackup(ctx context.Context, job store.Job) error {
 	if err != nil {
 		return err
 	}
+	pruneOldBackups(destDir, 16)
 	metrics.SetGauge("metis_backup_last_success_timestamp_seconds", manifest.Timestamp.Unix())
 	return nil
+}
+
+func pruneOldBackups(destDir string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		return
+	}
+	var dbFiles []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "metis-backup-") && strings.HasSuffix(e.Name(), ".db") {
+			dbFiles = append(dbFiles, e.Name())
+		}
+	}
+	if len(dbFiles) <= keep {
+		return
+	}
+	sort.Strings(dbFiles)
+	for _, name := range dbFiles[:len(dbFiles)-keep] {
+		base := strings.TrimSuffix(name, ".db")
+		_ = os.Remove(filepath.Join(destDir, name))
+		_ = os.Remove(filepath.Join(destDir, base+".json"))
+	}
 }

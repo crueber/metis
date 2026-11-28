@@ -50,7 +50,10 @@ function makeValidTestPNG(width = 160, height = 72) {
 
 const SELECT_ALL = process.platform === 'darwin' ? 'Meta+a' : 'Control+a';
 const MOD_B = process.platform === 'darwin' ? 'Meta+b' : 'Control+b';
+const MOD_K = process.platform === 'darwin' ? 'Meta+k' : 'Control+k';
 const MOD_Z = process.platform === 'darwin' ? 'Meta+z' : 'Control+z';
+const MOD_ENTER = process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter';
+const MOD_SHIFT_M = process.platform === 'darwin' ? 'Meta+Shift+m' : 'Control+Shift+m';
 
 function parsePageVersion(text) {
   const m = String(text || '').match(/v(\d+)/);
@@ -173,11 +176,11 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         const h1 = page.locator('#page-title-h1');
         await h1.click();
         await page.keyboard.press('End');
-        await page.keyboard.press('Enter');
+        await page.keyboard.press('Tab');
 
-        // Confirm focus moved out of H1 into first block
-        const focusedAfterH1Enter = await page.evaluate(() => Boolean(document.activeElement?.closest('#page-blocks .block-editable')));
-        expect(focusedAfterH1Enter, 'Pressing Enter in H1 should focus first block').toBe(true);
+        // Confirm pressing Tab in H1 focuses first block (no mouse click needed!)
+        const focusedAfterH1Tab = await page.evaluate(() => Boolean(document.activeElement?.closest('#page-blocks .block-editable')));
+        expect(focusedAfterH1Tab, 'Pressing Tab in H1 should focus first block').toBe(true);
 
         await page.keyboard.type('Alpha');
         await page.keyboard.press('Enter');
@@ -234,17 +237,49 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.press('Shift+Tab');
         await expect(page.locator('#page-blocks .block').nth(1)).toHaveAttribute('data-depth', '0');
 
-        // Markdown input rules: Enter -> '## ' -> Heading 2, Enter -> '[] ' -> To-do, Enter -> '---' -> Divider
+        // Markdown input rules (H1/H2/Todo) + Todo Enter continuation + Empty Todo exit + Divider auto-focus + Inline Link + Live @ Mention + Code Tab/Exit
         await page.keyboard.press('End');
         await page.keyboard.press('Enter');
-        await page.keyboard.type('## Markdown Heading');
-        await expect(page.locator('#page-blocks .block[data-block-type="heading"]').first()).toContainText('Markdown Heading');
+        await page.keyboard.type('# Markdown H1');
+        await expect(page.locator('#page-blocks .block[data-block-type="heading"] h1.doc-h1').first()).toContainText('Markdown H1');
 
         await page.keyboard.press('Enter');
-        await page.keyboard.type('[] Keyboard Todo');
-        await expect(page.locator('#page-blocks .block[data-block-type="todo"]').first()).toContainText('Keyboard Todo');
+        await page.keyboard.type('## Markdown Heading');
+        await expect(page.locator('#page-blocks .block[data-block-type="heading"] h2.doc-h2').first()).toContainText('Markdown Heading');
 
-        // Formatting (Mod+B) + Undo (Mod+Z) check on Alpha paragraph (including SELECT_ALL element-node range!)
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('[] Keyboard Todo One');
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"]').first()).toContainText('Keyboard Todo One');
+
+        // Press Enter in non-empty todo -> MUST create a SECOND todo, NOT a paragraph!
+        await page.keyboard.press('Enter');
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(2);
+        await page.keyboard.type('Keyboard Todo Two');
+        // Mod+Enter toggles todo checkbox!
+        await page.keyboard.press(MOD_ENTER);
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-checkbox').nth(1)).toBeChecked();
+
+        // Press Enter -> third empty todo -> press Enter again -> exits checklist to paragraph!
+        await page.keyboard.press('Enter');
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(3);
+        await page.keyboard.press('Enter');
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(2);
+
+        // Type '---' -> inserts divider (no 422!) and auto-focuses a paragraph below!
+        await page.keyboard.type('---');
+        await expect(page.locator('#page-blocks .block[data-block-type="divider"]')).toHaveCount(1);
+        await page.keyboard.type('After divider without mouse ');
+
+        // Live @ mention filtering & keyboard selection!
+        await page.keyboard.type('@dog');
+        const mentionPop = page.locator('#mention-popover');
+        await expect(mentionPop).toBeVisible();
+        await expect(mentionPop.locator('.slash-item.active')).toContainText('@Dogfood User');
+        await page.keyboard.press('Enter');
+        await expect(mentionPop).toBeHidden();
+        await expect(page.locator('#page-blocks [data-mention]').first()).toContainText('@Dogfood User');
+
+        // Formatting (Mod+B) + Undo (Mod+Z) + Inline Link Popover (Mod+K, ZERO window.prompt!)
         const alphaEd = page.locator('#page-blocks .block .block-editable').first();
         await alphaEd.click();
         await page.keyboard.press(SELECT_ALL);
@@ -253,12 +288,49 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.press(MOD_Z);
         await expect(alphaEd.locator('b, strong')).toHaveCount(0);
 
+        await page.keyboard.press(SELECT_ALL);
+        await page.keyboard.press(MOD_K);
+        const linkPop = page.locator('#link-popover');
+        await expect(linkPop).toBeVisible();
+        await page.locator('#link-url-input').fill('https://example.com/metis');
+        await page.keyboard.press('Enter');
+        await expect(linkPop).toBeHidden();
+        await expect(alphaEd.locator('a[href="https://example.com/metis"]')).toContainText('Alpha');
+
+        // Comments drawer Mod+Shift+M + Esc on desktop (1280px)
+        await page.keyboard.press(MOD_SHIFT_M);
+        await expect(page.locator('#right-drawer')).not.toHaveClass(/hidden/);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#right-drawer')).toHaveClass(/hidden/);
+
         await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
         await page.reload({ waitUntil: 'networkidle' });
         const persistedTexts = await page.locator('#page-blocks .block[data-block-type="paragraph"] .block-editable').allTextContents();
-        expect(persistedTexts.map((t) => t.trim()).filter(Boolean)).toEqual(['Alpha', 'BetaGamma']);
-        await expect(page.locator('#page-blocks .block[data-block-type="heading"]').first()).toContainText('Markdown Heading');
-        await expect(page.locator('#page-blocks .block[data-block-type="todo"]').first()).toContainText('Keyboard Todo');
+        expect(persistedTexts.map((t) => t.trim()).filter(Boolean)).toEqual(['Alpha', 'BetaGamma', 'After divider without mouse @Dogfood User']);
+        await expect(page.locator('#page-blocks .block[data-block-type="heading"] h1.doc-h1').first()).toContainText('Markdown H1');
+        await expect(page.locator('#page-blocks .block[data-block-type="heading"] h2.doc-h2').first()).toContainText('Markdown Heading');
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(2);
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-checkbox').nth(1)).toBeChecked();
+        await expect(page.locator('#page-blocks .block[data-block-type="divider"]')).toHaveCount(1);
+        await expect(page.locator('#page-blocks a[href="https://example.com/metis"]').first()).toContainText('Alpha');
+
+        // Verify /subpage cleans up "/sub" on the parent page before navigating AND auto-focuses H1 on the new subpage
+        const parentUrl = page.url();
+        await page.locator('#page-blocks .block[data-block-type="paragraph"] .block-editable').last().click();
+        await page.keyboard.press('End');
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('/sub');
+        await expect(page.locator('#slash-popover')).toBeVisible();
+        await Promise.all([
+          page.waitForURL((u) => u.toString() !== parentUrl),
+          page.keyboard.press('Enter'),
+        ]);
+        await expect(page.locator('#page-title-h1')).toBeFocused();
+        await page.keyboard.type('Child Page');
+        await page.keyboard.press('Tab');
+        expect(await page.evaluate(() => Boolean(document.activeElement?.closest('#page-blocks .block-editable')))).toBe(true);
+        await page.goto(parentUrl, { waitUntil: 'networkidle' });
+        await expect(page.locator('#page-blocks')).not.toContainText('/sub');
 
         await monitor.assertClean('DeepUX-2-KeyboardNav');
       });
@@ -282,6 +354,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
 
         const requiredIds = [
           '#slash-opt-paragraph',
+          '#slash-opt-h1',
           '#slash-opt-h2',
           '#slash-opt-h3',
           '#slash-opt-todo',
@@ -315,6 +388,14 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await expect(codeEd).toBeVisible();
         expect((await codeEd.textContent()).trim()).not.toContain('/co');
         await page.keyboard.type('SELECT 42 AS answer;');
+        // Tab in code block inserts 2 spaces (does NOT indent block), Mod+Enter exits to paragraph below!
+        await page.keyboard.press('Enter');
+        await page.keyboard.press('Tab');
+        await page.keyboard.type('RETURN 1;');
+        await expect(codeEd).toContainText('  RETURN 1;');
+        await page.keyboard.press(MOD_ENTER);
+        await page.keyboard.type('Exited code block cleanly');
+        await expect(page.locator('#page-blocks .block[data-block-type="paragraph"]').last()).toContainText('Exited code block cleanly');
 
         // Replace with clean starting blocks for the rich document test: add 2 paragraphs first
         // Let's create a fresh clean page for exact index verification of Table & DB
@@ -370,7 +451,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
           `Table left (${beforeReloadGeometry.tLeft}) should align flush with paragraph left (${beforeReloadGeometry.pLeft}) — no weird indent!`
         ).toBeLessThanOrEqual(8);
 
-        // Edit table cells with Tab navigation
+        // Edit table cells with Tab navigation (and Tab on last cell auto-appends a new row!)
         const header0 = tableBlock.locator('.table-cell-editable').nth(0);
         await header0.click();
         await page.keyboard.press(SELECT_ALL);
@@ -382,22 +463,28 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.type('SQLite WAL');
         await page.keyboard.press('Tab'); // row 1 col 1
         await page.keyboard.type('Core');
-
-        // Add row, delete row, add row again & add column
-        await tableBlock.locator('[data-table-add-row]').click();
+        await page.keyboard.press('Tab'); // last cell Tab -> auto-appends row 2 and focuses col 0!
         await expect(tableBlock.locator('tbody tr')).toHaveCount(2);
-        await tableBlock.locator('[data-table-del-row]').click();
-        await expect(tableBlock.locator('tbody tr')).toHaveCount(1);
+        await page.keyboard.type('Wails Desktop');
+
+        // Test + Row / - Row / + Column / - Column buttons
         await tableBlock.locator('[data-table-add-row]').click();
+        await expect(tableBlock.locator('tbody tr')).toHaveCount(3);
+        await tableBlock.locator('[data-table-del-row]').click();
+        await expect(tableBlock.locator('tbody tr')).toHaveCount(2);
         await tableBlock.locator('[data-table-add-col]').click();
         await expect(tableBlock.locator('thead th')).toHaveCount(3);
-        await expect(tableBlock.locator('tbody tr')).toHaveCount(2);
+        await tableBlock.locator('[data-table-add-col]').click();
+        await expect(tableBlock.locator('thead th')).toHaveCount(4);
+        await tableBlock.locator('[data-table-del-col]').click();
+        await expect(tableBlock.locator('thead th')).toHaveCount(3);
 
-        // Edit newly added row 2 col 0
+        // Escape inside a table cell exits cleanly to an editable paragraph below!
         const newRowCell = tableBlock.locator('tbody tr').nth(1).locator('td').nth(0);
         await newRowCell.click();
-        await page.keyboard.type('Wails Desktop');
-        await newRowCell.blur();
+        await page.keyboard.press('Escape');
+        await page.keyboard.type('Below table via Escape');
+        await expect(page.locator('#page-blocks .block[data-block-type="paragraph"]').last()).toContainText('Below table via Escape');
 
         await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
 
@@ -433,23 +520,45 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
       // 5. Image & File blocks via slash menu (upload, naturalWidth > 0, alt/caption, download 200, reload persistence)
       // =========================================================================
       await test.step('5. Image & File blocks: upload PNG & TXT via slash menu, verify render/download & reload persistence', async () => {
-        // Upload Image via slash menu (#slash-trigger -> #slash-opt-image)
-        const [imgUploadResp] = await Promise.all([
+        // CRITICAL UX CHECK: Insert image BETWEEN existing blocks via '/img' -> MUST open a NEW empty paragraph below the image, NOT drop focus into the pre-existing block below!
+        const firstPara = page.locator('#page-blocks > .block[data-block-type="paragraph"] .block-editable').first();
+        await firstPara.click();
+        await page.keyboard.press('End');
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('/img');
+        await expect(page.locator('#slash-opt-image')).toBeVisible();
+        const [midImgResp] = await Promise.all([
           page.waitForResponse((r) => r.url().includes('/api/v1/files') && r.request().method() === 'POST'),
           (async () => {
-            await page.click('#slash-trigger');
-            await expect(page.locator('#slash-opt-image')).toBeVisible();
-            const fileChooserPromise = page.waitForEvent('filechooser');
-            await page.click('#slash-opt-image');
-            const chooser = await fileChooserPromise;
+            const chooserPromise = page.waitForEvent('filechooser');
+            await page.keyboard.press('Enter');
+            const chooser = await chooserPromise;
             await chooser.setFiles({
-              name: 'diagram.png',
+              name: 'mid-diagram.png',
               mimeType: 'image/png',
               buffer: makeValidTestPNG(),
             });
           })(),
         ]);
-        expect(imgUploadResp.status()).toBeLessThan(300);
+        expect(midImgResp.status()).toBeLessThan(300);
+
+        const activeBelowMidImg = await page.evaluate(() => {
+          const ae = document.activeElement;
+          const b = ae?.closest?.('.block[data-block-id]');
+          const prev = b?.previousElementSibling;
+          const next = b?.nextElementSibling;
+          return {
+            isPara: b?.dataset?.blockType === 'paragraph',
+            text: ae?.textContent || '',
+            prevType: prev?.dataset?.blockType || '',
+            nextText: next?.textContent?.trim() || '',
+          };
+        });
+        expect(activeBelowMidImg.isPara, 'Focus after mid-doc image insert must land in a paragraph').toBe(true);
+        expect(activeBelowMidImg.prevType, 'Focused paragraph must be immediately below the newly inserted image').toBe('image');
+        expect(activeBelowMidImg.text, 'Focused paragraph below image must be a BRAND NEW empty field, not the pre-existing block!').toBe('');
+        expect(activeBelowMidImg.nextText, 'Pre-existing block below must remain intact below the new paragraph').toContain('Paragraph Beta right above table.');
+        await page.keyboard.type('Fresh line directly below mid-doc image');
 
         const imgBlock = page.locator('#page-blocks .block[data-block-type="image"]').first();
         await expect(imgBlock).toBeVisible();
@@ -457,11 +566,17 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await expect(imgEl).toBeVisible();
         await expect.poll(async () => imgEl.evaluate((el) => el.complete && el.naturalWidth > 0)).toBe(true);
 
-        // Edit caption & alt text
+        // Edit caption -> pressing Enter in caption opens a NEW empty paragraph (not dumping into 'Fresh line...'!)
         const cap = imgBlock.locator('[data-image-caption]');
         await cap.click();
         await cap.fill('Architecture overview figure');
-        await cap.blur();
+        await page.keyboard.press('Enter');
+        const activeAfterCap = await page.evaluate(() => ({
+          isPara: document.activeElement?.closest?.('.block[data-block-id]')?.dataset?.blockType === 'paragraph',
+          text: document.activeElement?.textContent || '',
+        }));
+        expect(activeAfterCap.isPara).toBe(true);
+        expect(activeAfterCap.text, 'Pressing Enter in image caption should open a fresh empty paragraph rather than dropping into non-empty text').toBe('');
         const altInput = imgBlock.locator('[data-image-alt]');
         await altInput.fill('Terracotta sample diagram');
         await altInput.blur();
@@ -491,7 +606,12 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         const fileHref = await fileLink.getAttribute('href');
         expect(fileHref).toMatch(/^\/f\//);
 
-        // Verify download endpoint returns 200 OK with exact content
+        // Clicking the uploaded file link must trigger an actual download in browser mode (and /f/{id} returns 200 OK)
+        const [download] = await Promise.all([
+          page.waitForEvent('download'),
+          fileLink.click(),
+        ]);
+        expect(download.suggestedFilename()).toBe('notes.txt');
         const dlResp = await page.request.get(`${server.baseURL}${fileHref}`);
         expect(dlResp.status()).toBe(200);
         expect(await dlResp.text()).toContain('Metis offline-first architecture notes.');
@@ -528,27 +648,64 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         const dbSection = dbBlock.locator('[data-island="dbview"]');
         await expect(dbSection).toBeVisible({ timeout: 10_000 });
 
-        // Add 2 rows inline
-        for (const title of ['Ship Debounced Batching', 'Polish Table Alignment']) {
+        // Blank general-purpose Database (NOT a hardcoded Task Tracker!)
+        const dbTitle = dbSection.locator('.db-title-group .doc-h2');
+        await expect(dbTitle).toHaveText('Untitled Database');
+        await dbTitle.click();
+        await page.keyboard.press(SELECT_ALL);
+        await page.keyboard.type('Architecture Inventory');
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes('/api/v1/pages/') && r.request().method() === 'PATCH'),
+          page.keyboard.press('Enter'),
+        ]);
+
+        // Add 2 rows inline — clicking + New row auto-selects "Untitled" so typing immediately replaces it!
+        for (const title of ['SQLite WAL Engine', 'Wails Asset Bridge']) {
           await Promise.all([
             page.waitForResponse((r) => r.url().includes('/rows') && r.request().method() === 'POST'),
             dbSection.locator('[data-db-add-row]').first().click(),
           ]);
-          const lastEditable = dbSection.locator('.db-cell-editable').last();
-          await lastEditable.click();
-          await page.keyboard.press(SELECT_ALL);
-          await lastEditable.fill(title);
+          await page.keyboard.type(title);
           await Promise.all([
             page.waitForResponse((r) => r.url().includes('/values') && r.request().method() === 'PATCH'),
-            lastEditable.press('Enter'),
+            page.keyboard.press('Enter'),
           ]);
         }
 
-        // Also edit Priority select and Due date inline on row 1
-        const prioSel = dbSection.locator('[data-row-prop-select]').first();
+        // Verify blank starter columns (Name, Category, Notes) and edit Category + Notes inline
+        await expect(dbSection.locator('thead')).toContainText('Name');
+        await expect(dbSection.locator('thead')).toContainText('Category');
+        await expect(dbSection.locator('thead')).toContainText('Notes');
+        const catSel = dbSection.locator('[data-row-prop-select]').first();
         await Promise.all([
           page.waitForResponse((r) => r.url().includes('/values') && r.request().method() === 'PATCH'),
-          prioSel.selectOption({ label: 'High' }),
+          catSel.selectOption({ label: 'General' }),
+        ]);
+        const notesInp = dbSection.locator('[data-row-prop-input][type="text"]').first();
+        await notesInp.fill('Single writer WAL');
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes('/values') && r.request().method() === 'PATCH'),
+          notesInp.blur(),
+        ]);
+
+        // Rename "Notes" column to "Summary" via column edit button
+        await dbSection.locator('[data-db-edit-prop]').last().click();
+        const editBar = dbSection.locator('.db-schema-bar');
+        await expect(editBar).toBeVisible();
+        await editBar.locator('input[name="name"]').fill('Summary');
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes('/api/v1/properties/') && r.request().method() === 'PATCH'),
+          editBar.locator('button[type="submit"]').click(),
+        ]);
+        await expect(dbSection.locator('thead')).toContainText('Summary');
+
+        // Add custom Date property via + Property and fill value
+        await dbSection.locator('[data-db-toggle-prop]').first().click();
+        await editBar.locator('input[name="name"]').fill('Reviewed On');
+        await editBar.locator('select[name="type"]').selectOption('date');
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes('/properties') && r.request().method() === 'POST'),
+          editBar.locator('button[type="submit"]').click(),
         ]);
         const dueInp = dbSection.locator('[data-row-prop-input][type="date"]').first();
         await dueInp.fill('2026-12-15');
@@ -557,23 +714,20 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
           dueInp.blur(),
         ]);
 
-        await expect(dbSection).toContainText('Ship Debounced Batching');
-        await expect(dbSection).toContainText('Polish Table Alignment');
+        await expect(dbSection).toContainText('SQLite WAL Engine');
+        await expect(dbSection).toContainText('Wails Asset Bridge');
 
-        // Switch Table -> Board
+        // Switch Table -> Board (grouped dynamically by Category: General / Reference / Archive) and move row 1 to Reference!
         await dbSection.locator('.view-tab[data-db-view-kind="board"]').click();
         await expect(dbSection.locator('.db-board')).toBeVisible();
-        await expect(dbSection.locator('.board-col')).toHaveCount(3);
-
-        // Drag first card ("Ship Debounced Batching") to "In Progress" column
-        const card = dbSection.locator('.board-card', { hasText: 'Ship Debounced Batching' }).first();
-        const inProgressCol = dbSection.locator('.board-col[data-board-status="In Progress"]');
+        const card = dbSection.locator('.board-card', { hasText: 'SQLite WAL Engine' }).first();
+        const refCol = dbSection.locator('.board-col[data-board-status="Reference"]');
         await Promise.all([
           page.waitForResponse((r) => r.url().includes('/values') && r.request().method() === 'PATCH'),
-          card.dragTo(inProgressCol),
+          card.locator('[data-board-move][data-target-status="Reference"]').click(),
         ]);
-        await expect(inProgressCol.locator('.board-count')).toHaveText('1');
-        await expect(inProgressCol).toContainText('Ship Debounced Batching');
+        await expect(refCol.locator('.board-count')).toHaveText('1');
+        await expect(refCol).toContainText('SQLite WAL Engine');
 
         // Switch to List
         await dbSection.locator('.view-tab[data-db-view-kind="list"]').click();
@@ -595,7 +749,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.goto(`${server.baseURL}/w/${wsSlug}/p/${richPageId}`, { waitUntil: 'networkidle' });
         await page.reload({ waitUntil: 'networkidle' });
 
-        // Assert embedded Database is STILL there at the exact same position with BOTH rows and "In Progress"!
+        // Assert embedded Database is STILL there at the exact same position with BOTH rows, custom title, and "Reference"!
         const orderAfterNav = await page.evaluate(() =>
           Array.from(document.querySelectorAll('#page-blocks > .block[data-block-id]')).map((b) => b.dataset.blockType)
         );
@@ -603,18 +757,69 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
 
         const reloadedDb = page.locator('#page-blocks .block[data-block-type="database"] [data-island="dbview"]').first();
         await expect(reloadedDb).toBeVisible();
+        await expect(reloadedDb.locator('.db-title-group .doc-h2')).toHaveText('Architecture Inventory');
         // Assert persisted active view ("List") survived navigation + hard reload!
         await expect(reloadedDb.locator('.db-list')).toBeVisible();
-        await expect(reloadedDb).toContainText('Ship Debounced Batching');
-        await expect(reloadedDb).toContainText('Polish Table Alignment');
-        await expect(reloadedDb).toContainText('In Progress');
-        await expect(reloadedDb).toContainText('High');
+        await expect(reloadedDb).toContainText('SQLite WAL Engine');
+        await expect(reloadedDb).toContainText('Wails Asset Bridge');
+        await expect(reloadedDb).toContainText('Reference');
 
-        // Switch to Table view and verify Due date also persisted, then wait for synced before screenshots
+        // Switch to Table view and verify Summary column + Reviewed On date persisted
         await reloadedDb.locator('.view-tab[data-db-view-kind="table"]').click();
         await expect(reloadedDb.locator('.db-table')).toBeVisible();
+        await expect(reloadedDb.locator('thead')).toContainText('Summary');
         await expect(reloadedDb.locator('[data-row-prop-input][type="date"]').first()).toHaveValue('2026-12-15');
+
+        // Schema CRUD: add a custom "Estimate" number property via + Property, fill value, and verify persistence
+        await reloadedDb.locator('[data-db-toggle-prop]').first().click();
+        const schemaBar = reloadedDb.locator('.db-schema-bar');
+        await expect(schemaBar).toBeVisible();
+        await schemaBar.locator('input[name="name"]').fill('Estimate');
+        await schemaBar.locator('select[name="type"]').selectOption('number');
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes('/properties') && r.request().method() === 'POST'),
+          schemaBar.locator('button[type="submit"]').click(),
+        ]);
+        await expect(reloadedDb.locator('thead')).toContainText('Estimate');
+        const numInp = reloadedDb.locator('[data-row-prop-input][type="number"]').first();
+        await numInp.fill('5');
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes('/values') && r.request().method() === 'PATCH'),
+          numInp.blur(),
+        ]);
+
+        // Clipboard image paste -> uploads PNG, inserts 2nd image block + fresh paragraph below!
+        const lastPara = page.locator('#page-blocks .block[data-block-type="paragraph"] .block-editable').last();
+        await lastPara.click();
+        const pngB64 = makeValidTestPNG(80, 40).toString('base64');
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes('/api/v1/files') && r.request().method() === 'POST'),
+          lastPara.evaluate((ed, b64) => {
+            const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+            const dt = new DataTransfer();
+            dt.items.add(new File([bin], 'clipboard-shot.png', { type: 'image/png' }));
+            ed.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+          }, pngB64),
+        ]);
+        await expect(page.locator('#page-blocks .block[data-block-type="image"]')).toHaveCount(2);
+        // Focus must land in a fresh editable paragraph right below the pasted image
+        await page.keyboard.type('After pasted image');
+        await expect(page.locator('#page-blocks')).toContainText('After pasted image');
+
+        // Delete that paragraph via Mod+Shift+Backspace, then restore it with Mod+Z!
+        const MOD_SHIFT_BS = process.platform === 'darwin' ? 'Meta+Shift+Backspace' : 'Control+Shift+Backspace';
+        await page.keyboard.press(MOD_SHIFT_BS);
+        await expect(page.locator('#page-blocks')).not.toContainText('After pasted image');
+        await page.keyboard.press(MOD_Z);
+        await expect(page.locator('#page-blocks')).toContainText('After pasted image');
+
         await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
+        await page.reload({ waitUntil: 'networkidle' });
+        await expect(page.locator('#page-blocks .block[data-block-type="image"]')).toHaveCount(2);
+        await expect(page.locator('#page-blocks')).toContainText('After pasted image');
+        const reloadedDb2 = page.locator('#page-blocks .block[data-block-type="database"] [data-island="dbview"]').first();
+        await expect(reloadedDb2.locator('thead')).toContainText('Estimate');
+        await expect(reloadedDb2.locator('[data-row-prop-input][type="number"]').first()).toHaveValue('5');
 
         // =========================================================================
         // 7. Light & Warm Dark screenshots + WCAG 2.2 AA audit on the full rich doc page
@@ -631,11 +836,15 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await runAxeAudit(page, 'Rich Doc Page (Warm Dark)');
 
         // Scroll down to capture Table + Image + File + Embedded Database clearly too
-        await reloadedDb.scrollIntoViewIfNeeded();
+        await reloadedDb2.scrollIntoViewIfNeeded();
         await captureScreenshot(page, '08-deep-ux-db-dark.png', 'Rich Doc Page scrolled to Embedded Database (Warm Dark)');
 
         await monitor.assertClean('DeepUX-6-7-EmbeddedDB-A11y');
       });
+    } catch (err) {
+      const errLines = server.getLogs().split('\n').filter((l) => /ERROR|500|409|ops|lease/i.test(l)).slice(-20).join('\n');
+      if (errLines) console.error('=== SERVER LOGS ===\n' + errLines);
+      throw err;
     } finally {
       await context.close();
       await server.stop();

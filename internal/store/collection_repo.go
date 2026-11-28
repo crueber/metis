@@ -80,13 +80,13 @@ type CollectionRow struct {
 }
 
 type RowCellValue struct {
-	PropertyID string
-	Value      string
-	SortText   *string
-	SortNum    *float64
-	SortTS     *string
-	Version    int64
-	UpdatedAt  time.Time
+	PropertyID string    `json:"property_id"`
+	Value      string    `json:"value"`
+	SortText   *string   `json:"sort_text,omitempty"`
+	SortNum    *float64  `json:"sort_num,omitempty"`
+	SortTS     *string   `json:"sort_ts,omitempty"`
+	Version    int64     `json:"version"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 type RowValuePatch struct {
@@ -113,6 +113,7 @@ type CreateCollectionInput struct {
 	ParentPageID *string
 	Name         string
 	RowIDPrefix  string
+	Template     string // "" / "task_tracker" (default) or "blank"
 	CreatedBy    string
 }
 
@@ -140,7 +141,11 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 	}
 	prefix := strings.ToUpper(strings.TrimSpace(in.RowIDPrefix))
 	if len(prefix) < 2 || len(prefix) > 6 {
-		prefix = "MET"
+		if strings.EqualFold(strings.TrimSpace(in.Template), "blank") {
+			prefix = "DB"
+		} else {
+			prefix = "MET"
+		}
 	}
 
 	nowStr := formatTime(now)
@@ -173,29 +178,48 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 		return Collection{}, Page{}, err
 	}
 
+	var ownerMemberID *string
+	if teamspaceID == nil {
+		if in.ParentPageID != nil && *in.ParentPageID != "" {
+			var parentOwner sql.NullString
+			_ = tx.QueryRowContext(ctx, `SELECT owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, in.WorkspaceID, *in.ParentPageID).Scan(&parentOwner)
+			if parentOwner.Valid && parentOwner.String != "" {
+				v := parentOwner.String
+				ownerMemberID = &v
+			}
+		}
+		if ownerMemberID == nil {
+			var memID string
+			if merr := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND teamspace_id IS NULL AND user_id = ?;`, in.WorkspaceID, in.CreatedBy).Scan(&memID); merr == nil && memID != "" {
+				ownerMemberID = &memID
+			}
+		}
+	}
+
 	hostPage := Page{
-		ID:           ids.New(),
-		WorkspaceID:  in.WorkspaceID,
-		TeamspaceID:  teamspaceID,
-		ParentPageID: in.ParentPageID,
-		Kind:         "collection",
-		Title:        name,
-		Slug:         slug,
-		Depth:        depth,
-		OrderKey:     orderKey,
-		Version:      1,
-		ACLEpoch:     1,
-		CreatedBy:    in.CreatedBy,
-		UpdatedBy:    in.CreatedBy,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		ID:            ids.New(),
+		WorkspaceID:   in.WorkspaceID,
+		TeamspaceID:   teamspaceID,
+		ParentPageID:  in.ParentPageID,
+		OwnerMemberID: ownerMemberID,
+		Kind:          "collection",
+		Title:         name,
+		Slug:          slug,
+		Depth:         depth,
+		OrderKey:      orderKey,
+		Version:       1,
+		ACLEpoch:      1,
+		CreatedBy:     in.CreatedBy,
+		UpdatedBy:     in.CreatedBy,
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO page (
-			id, workspace_id, teamspace_id, parent_page_id, kind, title, slug, depth,
+			id, workspace_id, teamspace_id, parent_page_id, owner_member_id, kind, title, slug, depth,
 			restricted, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at
-		) VALUES (?, ?, ?, ?, 'collection', ?, ?, ?, 0, ?, 1, 1, ?, ?, ?, ?);`,
-		hostPage.ID, hostPage.WorkspaceID, nullStringPtr(hostPage.TeamspaceID), nullStringPtr(hostPage.ParentPageID),
+		) VALUES (?, ?, ?, ?, ?, 'collection', ?, ?, ?, 0, ?, 1, 1, ?, ?, ?, ?);`,
+		hostPage.ID, hostPage.WorkspaceID, nullStringPtr(hostPage.TeamspaceID), nullStringPtr(hostPage.ParentPageID), nullStringPtr(hostPage.OwnerMemberID),
 		hostPage.Title, hostPage.Slug, hostPage.Depth, hostPage.OrderKey,
 		hostPage.CreatedBy, hostPage.UpdatedBy, nowStr, nowStr); err != nil {
 		return Collection{}, Page{}, err
@@ -218,25 +242,35 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 		return Collection{}, Page{}, err
 	}
 
-	defaultProps := []struct {
+	type seedProp struct {
 		name   string
 		typ    string
 		config string
 		pos    string
-	}{
-		{"Title", "title", `{}`, "0001"},
-		{"Status", "status", `{"options":[{"id":"todo","label":"To Do","color":"slate"},{"id":"doing","label":"In Progress","color":"amber"},{"id":"done","label":"Done","color":"sage"}]}`, "0002"},
-		{"Priority", "select", `{"options":[{"id":"low","label":"Low","color":"slate"},{"id":"medium","label":"Medium","color":"amber"},{"id":"high","label":"High","color":"accent"}]}`, "0003"},
-		{"Owner", "person", `{}`, "0004"},
-		{"Due", "date", `{}`, "0005"},
 	}
-	var statusPropID string
+	var defaultProps []seedProp
+	if strings.EqualFold(strings.TrimSpace(in.Template), "blank") {
+		defaultProps = []seedProp{
+			{"Name", "title", `{}`, "0001"},
+			{"Category", "select", `{"options":[{"id":"general","label":"General","color":"slate"},{"id":"reference","label":"Reference","color":"amber"},{"id":"archive","label":"Archive","color":"sage"}]}`, "0002"},
+			{"Notes", "text", `{}`, "0003"},
+		}
+	} else {
+		defaultProps = []seedProp{
+			{"Title", "title", `{}`, "0001"},
+			{"Status", "status", `{"options":[{"id":"todo","label":"To Do","color":"slate"},{"id":"doing","label":"In Progress","color":"amber"},{"id":"done","label":"Done","color":"sage"}]}`, "0002"},
+			{"Priority", "select", `{"options":[{"id":"low","label":"Low","color":"slate"},{"id":"medium","label":"Medium","color":"amber"},{"id":"high","label":"High","color":"accent"}]}`, "0003"},
+			{"Owner", "person", `{}`, "0004"},
+			{"Due", "date", `{}`, "0005"},
+		}
+	}
+	var groupPropID string
 	propIDs := make([]string, 0, len(defaultProps))
 	for _, dp := range defaultProps {
 		pid := ids.New()
 		propIDs = append(propIDs, pid)
-		if dp.typ == "status" {
-			statusPropID = pid
+		if (dp.typ == "status" || dp.typ == "select") && groupPropID == "" {
+			groupPropID = pid
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO property (id, workspace_id, collection_id, name, type, config, position, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
@@ -247,6 +281,10 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 
 	visBytes, _ := json.Marshal(propIDs)
 	visJSON := string(visBytes)
+	var boardGroupPtr *string
+	if groupPropID != "" {
+		boardGroupPtr = &groupPropID
+	}
 	defaultViews := []struct {
 		name    string
 		slug    string
@@ -255,7 +293,7 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 		groupBy *string
 	}{
 		{"Table", "table", "table", "0001", nil},
-		{"Board", "board", "board", "0002", &statusPropID},
+		{"Board", "board", "board", "0002", boardGroupPtr},
 		{"List", "list", "list", "0003", nil},
 	}
 	for _, dv := range defaultViews {
@@ -1002,6 +1040,45 @@ func (s *Store) SetRowValues(ctx context.Context, workspaceID, rowPageID, actorI
 		return nil
 	})
 	return newPageVersion, updatedCells, err
+}
+
+func (s *Store) DeleteViewSoft(ctx context.Context, workspaceID, viewID string, now time.Time) error {
+	nowStr := formatTime(now)
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		var collID string
+		if err := tx.QueryRowContext(ctx, `SELECT collection_id FROM view WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, viewID).Scan(&collID); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		var cnt int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM view WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL;`, workspaceID, collID).Scan(&cnt); err != nil {
+			return err
+		}
+		if cnt <= 1 {
+			return fmt.Errorf("%w: cannot delete the last view", ErrConflict)
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE view SET deleted_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, nowStr, workspaceID, viewID)
+		return err
+	})
+}
+
+func (s *Store) GetPropertyByID(ctx context.Context, workspaceID, propertyID string) (Property, error) {
+	var p Property
+	var createdStr, updatedStr string
+	var del sql.NullString
+	err := s.reader.QueryRowContext(ctx, `SELECT id, workspace_id, collection_id, name, type, config, position, created_at, updated_at, deleted_at
+		FROM property WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, propertyID).Scan(
+		&p.ID, &p.WorkspaceID, &p.CollectionID, &p.Name, &p.Type, &p.Config, &p.Position, &createdStr, &updatedStr, &del)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Property{}, ErrNotFound
+	}
+	if err != nil {
+		return Property{}, err
+	}
+	p.CreatedAt, _ = parseTime(createdStr)
+	p.UpdatedAt, _ = parseTime(updatedStr)
+	return p, nil
 }
 
 // ListUserAssignedTasks returns live collection rows assigned to userID via a 'person' property for Home "My Tasks".
