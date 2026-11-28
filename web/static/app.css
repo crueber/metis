@@ -693,9 +693,9 @@ code {
 }
 
 .brand-mark {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
   background-color: #faf8f5;
   border: 1px solid var(--border-strong);
   display: grid;
