@@ -1,3 +1,16 @@
+{{define "move_page_opts"}}
+{{- $p := .Page -}}
+{{- $cur := .CurrentID -}}
+{{- $prefix := .Prefix -}}
+{{- if ne $p.ID $cur -}}
+  {{- $label := $p.Title -}}
+  {{- if $prefix}}{{$label = printf "%s / %s" $prefix $p.Title}}{{end -}}
+  <option value="p:{{$p.ID}}">{{$label}}</option>
+  {{- range $p.Children -}}
+    {{template "move_page_opts" (dict "Page" . "CurrentID" $cur "Prefix" $label)}}
+  {{- end -}}
+{{- end -}}
+{{end}}
 {{define "topbar"}}
 <header class="topbar">
   <div class="topbar-left">
@@ -59,7 +72,7 @@
   </div>
 </header>
 {{if and .ShowPageControls .CanEdit}}
-<dialog class="modal modal-sm" id="move-page-modal" aria-label="Move page">
+<dialog class="modal modal-picker" id="move-page-modal" aria-label="Move page">
   <div class="modal-head modal-head-simple">
     <div class="modal-head-top">
       <span class="modal-title">Move page</span>
@@ -70,9 +83,15 @@
   </div>
   <form id="move-page-form">
     <div class="modal-content">
-      <div class="form-field">
-        <label for="move-page-dest">Destination</label>
-        <select class="select-compact" id="move-page-dest" name="dest" autofocus>
+      <div class="form-field fuzzy-picker">
+        <label for="move-page-search">Destination</label>
+        <div class="fp-search-wrap">
+          <svg class="fp-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+          <input class="fp-input" id="move-page-search" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="move-page-results" data-fuzzy-select="move-page-dest" placeholder="Fuzzy find a space or page…" autocomplete="off" autofocus>
+        </div>
+        <div class="fp-results hidden" id="move-page-results" role="listbox" aria-label="Matching destinations"></div>
+        <label class="sr-only" for="move-page-dest">Choose destination from list</label>
+        <select class="select-compact" id="move-page-dest" name="dest">
           <optgroup label="Spaces">
             <option value="ts:">My Docs (Private)</option>
             {{range .Teamspaces}}
@@ -81,16 +100,19 @@
           </optgroup>
           {{if or .PrivatePages .Teamspaces}}
           <optgroup label="Nest under page">
-            {{range .PrivatePages}}{{if ne .ID $.PageID}}<option value="p:{{.ID}}">{{.Title}}</option>{{end}}{{end}}
-            {{range .Teamspaces}}{{$ts := .Name}}{{range .Pages}}{{if ne .ID $.PageID}}<option value="p:{{.ID}}">{{$ts}} / {{.Title}}</option>{{end}}{{end}}{{end}}
+            {{range .PrivatePages}}{{template "move_page_opts" (dict "Page" . "CurrentID" $.PageID "Prefix" "")}}{{end}}
+            {{range .Teamspaces}}{{$ts := .Name}}{{range .Pages}}{{template "move_page_opts" (dict "Page" . "CurrentID" $.PageID "Prefix" $ts)}}{{end}}{{end}}
           </optgroup>
           {{end}}
         </select>
       </div>
     </div>
-    <div class="modal-footer modal-footer-end">
-      <button class="btn" id="cancel-move-page" type="button">Cancel</button>
-      <button class="btn btn-accent" type="submit">Move</button>
+    <div class="modal-footer">
+      <span class="fp-hint"><span class="kbd">↑↓</span> Navigate · <span class="kbd">↵</span> Select</span>
+      <span class="modal-footer-actions">
+        <button class="btn" id="cancel-move-page" type="button">Cancel</button>
+        <button class="btn btn-accent" type="submit">Move</button>
+      </span>
     </div>
   </form>
 </dialog>

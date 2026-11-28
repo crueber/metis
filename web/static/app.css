@@ -3192,6 +3192,11 @@ dialog.modal-sm {
   margin: 16vh auto auto;
 }
 
+dialog.modal-picker {
+  width: 440px;
+  margin: 14vh auto auto;
+}
+
 .modal-head {
   padding: 11px 14px 0;
   border-bottom: 1px solid var(--border);
@@ -3207,13 +3212,133 @@ dialog.modal-sm {
 }
 
 dialog.modal-sm .select-compact,
-dialog.modal-sm .input-compact {
+dialog.modal-sm .input-compact,
+dialog.modal-picker .select-compact,
+dialog.modal-picker .input-compact {
   width: 100%;
   height: 32px;
 }
 
-dialog.modal-sm .form-field {
+dialog.modal-sm .form-field,
+dialog.modal-picker .form-field {
   margin-bottom: 0;
+}
+
+.modal-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Unified Fuzzy Page/Destination Picker (Move Page, Home Pin, Link Page) */
+.fuzzy-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fp-search-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background-color: var(--bg-canvas);
+  color: var(--ink-secondary);
+}
+
+.fp-search-wrap:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-tint);
+}
+
+.fp-icon {
+  flex-shrink: 0;
+}
+
+.fp-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: var(--fs-chrome);
+  outline: none;
+}
+
+.fp-input::placeholder {
+  color: var(--ink-secondary);
+}
+
+.fp-results {
+  max-height: 176px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  background-color: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fp-opt {
+  width: 100%;
+  min-height: var(--hit-min);
+  padding: 5px 8px;
+  border-radius: var(--r-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  font-size: var(--fs-chrome);
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.fp-opt:hover,
+.fp-opt.is-active {
+  background-color: var(--bg-hover);
+}
+
+.fp-opt.is-selected {
+  background-color: var(--accent-tint);
+}
+
+.fp-opt-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fp-opt-title mark.kw {
+  padding: 0;
+  font-weight: 600;
+}
+
+.fp-opt-meta {
+  flex-shrink: 0;
+  font-size: var(--fs-micro);
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.fp-empty {
+  padding: 8px;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+
+.fp-hint {
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .modal-head-top {
@@ -3999,11 +4124,16 @@ dialog.modal-sm .form-field {
   right: 0;
   top: 100%;
   margin-top: 4px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
+  max-height: 180px;
+  overflow-y: auto;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
   box-shadow: var(--shadow-popover);
   padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   z-index: 40;
 }
 
@@ -4158,8 +4288,10 @@ dialog.modal-sm .form-field {
   white-space: nowrap;
 }
 .home-todo-src:hover { color: var(--accent-ink); text-decoration: underline; }
-.home-pin-form { display: flex; gap: 6px; margin: 6px 0 14px; }
-.home-pin-form .select-compact { flex: 1; min-width: 0; height: 26px; }
+.home-pin-form { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 14px; }
+.home-pin-row { display: flex; align-items: center; gap: 6px; }
+.home-pin-form .select-compact { flex: 1; min-width: 0; height: 28px; }
+.home-pin-form .fp-search-wrap { height: 28px; }
 .db-cols-wrap { position: relative; display: inline-flex; }
 .db-cols-pop { position: absolute; right: 0; top: 100%; margin-top: 4px; z-index: 40; min-width: 150px; padding: 6px 8px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--r-md); box-shadow: var(--shadow-popover); display: flex; flex-direction: column; gap: 4px; }
 .db-col-opt {

@@ -44,10 +44,10 @@ export async function withRetry(fn, { maxAttempts = 3, baseDelayMs = 250, maxDel
   throw last;
 }
 
-export const get = (u, o) => request('GET', u, undefined, o);
+export const get = (u, o) => request('GET', u, null, o);
 export const post = (u, b, o) => request('POST', u, b, o);
 export const patch = (u, b, o) => request('PATCH', u, b, o);
-export const del = (u, o) => request('DELETE', u, undefined, o);
+export const del = (u, o) => request('DELETE', u, null, o);
 export const errMsg = (e, fb) => (e instanceof ApiError ? e.message : fb);
 
 export function uuidv7() {

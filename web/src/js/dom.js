@@ -28,9 +28,9 @@ export function el(tag, attrs = null, ...children) {
   return n;
 }
 
-export const clearChildren = (n) => { while (n?.firstChild) n.removeChild(n.firstChild); };
+export const clearChildren = (n) => { n?.replaceChildren(); };
 export const setCE = (n, on) => n?.setAttribute('contenteditable', on ? 'plaintext-only' : 'false');
-export const focusElement = (t) => { t?.focus?.({ preventScroll: false }); };
+export const focusElement = (t) => { t?.focus?.(); };
 export const emit = (t, d) => document.dispatchEvent(new CustomEvent(t, { detail: d }));
 export const enc = encodeURIComponent;
 export const hit = (e, s) => e.target?.closest?.(s);
@@ -48,18 +48,14 @@ export function setTabActive(tabs, active) {
 }
 
 export function readBootstrap() {
-  try { return JSON.parse(document.getElementById('page-bootstrap')?.textContent || '{}') || {}; } catch { return {}; }
+  try { return JSON.parse($('#page-bootstrap')?.textContent || '{}') || {}; } catch { return {}; }
 }
 
 export async function copyText(t) {
   const s = String(t || '');
   if (!s) return false;
-  try { if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(s); return true; } } catch {}
-  try {
-    const a = el('textarea', { style: 'position:fixed;opacity:0' });
-    a.value = s; document.body.appendChild(a); a.select();
-    const ok = document.execCommand('copy'); a.remove(); return ok;
-  } catch { return false; }
+  try { await navigator.clipboard.writeText(s); return true; } catch {}
+  try { const a = el('textarea'); a.value = s; document.body.append(a); a.select(); const ok = document.execCommand('copy'); a.remove(); return ok; } catch { return false; }
 }
 
 export const skeletons = (n = 3) => el('div', { className: 'skeleton-stack', 'aria-busy': 'true' }, Array.from({ length: n }, () => el('div', 'skeleton-line')));

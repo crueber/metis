@@ -31,6 +31,23 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePage: %v", err)
 	}
+	parentPg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Design Guidelines",
+		CreatedBy:   alice.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreatePage parent: %v", err)
+	}
+	childPg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID:  ws.ID,
+		ParentPageID: &parentPg.ID,
+		Title:        "Typography Scale",
+		CreatedBy:    alice.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreatePage child: %v", err)
+	}
 
 	// Insert a block into Source Spec
 	opsBody, _ := json.Marshal(map[string]any{
@@ -70,9 +87,43 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		t.Fatalf("GET page got %d", recPg.Code)
 	}
 	html := recPg.Body.String()
-	for _, want := range []string{`data-paction="duplicate"`, `data-paction="move"`, `id="move-page-modal"`, `id="page-icon-btn"`, `id="page-icon-picker"`, `data-quick-new-parent`, `data-quick-new-ts`, `draggable="true"`} {
+	for _, want := range []string{
+		`data-paction="duplicate"`,
+		`data-paction="move"`,
+		`id="move-page-modal"`,
+		`id="move-page-search"`,
+		`id="move-page-results"`,
+		`data-fuzzy-select="move-page-dest"`,
+		`value="p:` + parentPg.ID + `">Design Guidelines</option>`,
+		`value="p:` + childPg.ID + `">Design Guidelines / Typography Scale</option>`,
+		`id="page-icon-btn"`,
+		`id="page-icon-picker"`,
+		`data-quick-new-parent`,
+		`data-quick-new-ts`,
+		`draggable="true"`,
+	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("page HTML missing %s", want)
+		}
+	}
+	if strings.Contains(html, `value="p:`+pg.ID+`"`) {
+		t.Errorf("move page picker should exclude current page %s", pg.ID)
+	}
+
+	// Verify Home screen renders the unified fuzzy-find Pin page picker
+	reqHome := httptest.NewRequest(http.MethodGet, base+"/w/"+ws.Slug+"/home", nil)
+	for _, c := range cookies {
+		reqHome.AddCookie(c)
+	}
+	recHome := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recHome, reqHome)
+	if recHome.Code != http.StatusOK {
+		t.Fatalf("GET home got %d", recHome.Code)
+	}
+	homeHTML := recHome.Body.String()
+	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`} {
+		if !strings.Contains(homeHTML, want) {
+			t.Errorf("home HTML missing %s", want)
 		}
 	}
 

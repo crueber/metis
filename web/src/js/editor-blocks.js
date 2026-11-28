@@ -64,15 +64,7 @@ export async function uploadEditorFile(file, pageId) {
 function buildTableCell(tag, rowIdx, colIdx, spans, canEdit, isHeader) {
   const cell = el(tag, {
     ...(isHeader ? { scope: 'col' } : {}),
-    ...(canEdit ? {
-      className: 'table-cell-editable',
-      contenteditable: 'plaintext-only',
-      spellcheck: 'false',
-      role: 'textbox',
-      'aria-multiline': 'false',
-      'aria-label': isHeader ? 'Table header cell' : 'Table cell',
-      dataset: { cellRow: String(rowIdx), cellCol: String(colIdx) },
-    } : {}),
+    ...(canEdit ? { className: 'table-cell-editable', ...edAttrs(true, isHeader ? 'Table header cell' : 'Table cell'), 'aria-multiline': 'false', dataset: { cellRow: String(rowIdx), cellCol: String(colIdx) } } : {}),
   });
   renderSpansToElement(cell, spans || []);
   return cell;
@@ -81,6 +73,7 @@ function buildTableCell(tag, rowIdx, colIdx, spans, canEdit, isHeader) {
 const DEFAULT_TABLE_ROWS = [[[{ t: 'text', v: 'Column 1' }], [{ t: 'text', v: 'Column 2' }]], [[{ t: 'text', v: '' }], [{ t: 'text', v: '' }]]];
 
 export const DEFAULT_BLOCK_PROPS = {
+  paragraph: ['paragraph', () => ({ text: [] })],
   'heading-1': ['heading', () => ({ level: 1, text: [] })],
   'heading-2': ['heading', () => ({ level: 2, text: [] })],
   'heading-3': ['heading', () => ({ level: 3, text: [] })],
@@ -162,7 +155,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     highlightCodeEl(codeEl);
   } else if (type === 'heading') {
     const lvl = props.level === 1 ? 1 : props.level === 3 ? 3 : 2;
-    const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, contenteditable: canEdit ? 'plaintext-only' : 'false', spellcheck: 'false', 'aria-label': `Heading ${lvl}`, dataset: { field: 'text' } });
+    const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, ...edAttrs(canEdit, `Heading ${lvl}`) });
     renderSpansToElement(h, props.text || []);
     content.appendChild(h);
   } else if (type === 'image') {
@@ -361,7 +354,7 @@ export function stepPopoverKeydown(e, popover, activeIdx, onIdx, onSelect, onClo
     if (items.length) {
       const next = (activeIdx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       onIdx(next);
-      items.forEach((it, i) => { it.classList.toggle('active', i === next); it.setAttribute('aria-selected', i === next ? 'true' : 'false'); });
+      items.forEach((it, i) => { it.classList.toggle('active', i === next); it.setAttribute('aria-selected', String(i === next)); });
       items[next].scrollIntoView({ block: 'nearest' });
       if (ed && items[next].id) ed.setAttribute('aria-activedescendant', items[next].id);
     }
@@ -479,7 +472,10 @@ export function bindLinkPageSearch(linkPopover, bootstrap) {
       try {
         const res = await get(`/api/v1/search?q=${enc(q)}&limit=5&workspace_id=${enc(bootstrap.workspace_id || '')}`);
         clearChildren(box);
-        for (const h of res?.results || []) box.appendChild(el('button', { className: 'ws-menu-item', type: 'button', role: 'option', textContent: h.title || 'Untitled', dataset: { linkPageHref: h.href || `/w/${bootstrap.workspace_slug}/p/${h.page_id}` } }));
+        for (const h of res?.results || []) box.appendChild(el('button', { className: 'fp-opt', type: 'button', role: 'option', dataset: { linkPageHref: h.href || `/w/${bootstrap.workspace_slug}/p/${h.page_id}` } },
+          el('span', 'fp-opt-title', h.title || 'Untitled'),
+          h.container_name ? el('span', 'fp-opt-meta', h.container_name) : null
+        ));
         box.classList.toggle('hidden', !box.children.length);
       } catch {}
     }, 180);

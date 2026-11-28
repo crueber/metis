@@ -14,17 +14,15 @@ function initCommentsDrawer() {
     document.body.classList.toggle('drawer-open', open);
     if (toggleBtn) { toggleBtn.classList.toggle('active', open); toggleBtn.setAttribute('aria-expanded', String(open)); }
   };
+  const getPageId = () => $('.drawer-shell', drawer)?.dataset.pageId;
   const selectTab = (name) => {
     const tab = $(`.drawer-tab[data-drawer-tab="${CSS.escape(name)}"]`, drawer);
     if (tab) setTabActive($$('.drawer-tab', drawer), tab);
-    $('#drawer-panel-comments', drawer)?.classList.toggle('hidden', name !== 'comments');
-    $('#drawer-reply-footer', drawer)?.classList.toggle('hidden', name !== 'comments');
-    $('#drawer-panel-backlinks', drawer)?.classList.toggle('hidden', name !== 'backlinks');
-    $('#drawer-panel-history', drawer)?.classList.toggle('hidden', name !== 'history');
+    for (const [id, show] of [['#drawer-panel-comments', name === 'comments'], ['#drawer-reply-footer', name === 'comments'], ['#drawer-panel-backlinks', name === 'backlinks'], ['#drawer-panel-history', name === 'history']]) $(id, drawer)?.classList.toggle('hidden', !show);
     if (name === 'history') loadHistory();
   };
   async function loadHistory() {
-    const panel = $('#drawer-panel-history', drawer), pageId = $('.drawer-shell', drawer)?.dataset.pageId;
+    const panel = $('#drawer-panel-history', drawer), pageId = getPageId();
     if (!panel || !pageId) return;
     clearChildren(panel);
     panel.appendChild(skeletons(3));
@@ -95,7 +93,7 @@ function initCommentsDrawer() {
     if (tab) { selectTab(tab.dataset.drawerTab || 'comments'); return; }
     const prevBtn = hit(e, '[data-history-preview]');
     if (prevBtn) {
-      const card = prevBtn.closest('.history-card'), pageId = $('.drawer-shell', drawer)?.dataset.pageId, ver = prevBtn.dataset.historyPreview;
+      const card = prevBtn.closest('.history-card'), pageId = getPageId(), ver = prevBtn.dataset.historyPreview;
       if (!card || !pageId || !ver) return;
       const existing = $('.history-preview', card);
       if (existing) { existing.remove(); prevBtn.textContent = 'Preview'; return; }
@@ -114,7 +112,7 @@ function initCommentsDrawer() {
     }
     const resBtn = hit(e, '[data-history-restore]');
     if (resBtn) {
-      const pageId = $('.drawer-shell', drawer)?.dataset.pageId, ver = resBtn.dataset.historyRestore;
+      const pageId = getPageId(), ver = resBtn.dataset.historyRestore;
       if (!pageId || !ver || !confirm('Restore this version? A new revision will be saved.')) return;
       resBtn.disabled = true;
       try {
@@ -190,7 +188,7 @@ function initCommentsDrawer() {
   drawer.addEventListener('submit', async (e) => {
     if (e.target.id !== 'comment-reply-form') return;
     e.preventDefault();
-    const pageId = $('.drawer-shell', drawer)?.dataset.pageId, input = $('#comment-reply-input', drawer), submit = $('#comment-reply-submit', drawer);
+    const pageId = getPageId(), input = $('#comment-reply-input', drawer), submit = $('#comment-reply-submit', drawer);
     const text = (input?.value || '').trim();
     if (!pageId || !text) return;
     if (submit) submit.disabled = true;

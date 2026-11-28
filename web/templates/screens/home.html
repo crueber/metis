@@ -114,16 +114,24 @@
         <div class="empty-card">No pinned pages yet. Pin key docs from the page menu or below.</div>
         {{end}}
         {{if .PinCandidates}}
-        <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/home/pin" class="home-pin-form">
+        <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/home/pin" class="home-pin-form fuzzy-picker">
           <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
           <input type="hidden" name="action" value="pin">
-          <label class="sr-only" for="home-pin-select">Pin page to Home</label>
-          <select class="select-compact" id="home-pin-select" name="page_id">
-            {{range .PinCandidates}}
-            <option value="{{.ID}}">{{.Title}}</option>
-            {{end}}
-          </select>
-          <button class="btn btn-xs" type="submit">Pin</button>
+          <label class="sr-only" for="home-pin-search">Fuzzy find page to pin</label>
+          <div class="fp-search-wrap">
+            <svg class="fp-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+            <input class="fp-input" id="home-pin-search" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="home-pin-results" data-fuzzy-select="home-pin-select" placeholder="Fuzzy find a page to pin…" autocomplete="off">
+          </div>
+          <div class="fp-results hidden" id="home-pin-results" role="listbox" aria-label="Matching pages to pin"></div>
+          <div class="home-pin-row">
+            <label class="sr-only" for="home-pin-select">Pin page to Home</label>
+            <select class="select-compact" id="home-pin-select" name="page_id">
+              {{range .PinCandidates}}
+              <option value="{{.ID}}">{{.Title}}</option>
+              {{end}}
+            </select>
+            <button class="btn btn-xs" type="submit">Pin</button>
+          </div>
         </form>
         {{end}}
 

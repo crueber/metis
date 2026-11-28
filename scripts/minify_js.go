@@ -356,7 +356,7 @@ func minifyJS(src string) string {
 					k++
 				}
 				switch src[j+1 : k] {
-				case "getSelection", "confirm", "innerWidth", "innerHeight", "matchMedia", "print", "location", "history":
+				case "getSelection", "confirm", "innerWidth", "innerHeight", "matchMedia", "print", "location", "history", "addEventListener":
 					i = j + 1
 					continue
 				}
@@ -828,12 +828,13 @@ func shortenFuncScopes(toks []jsTok) {
 		}
 	}
 
-	// Process innermost functions first so inner locals reuse `e,t,n,r,i,o,s,a` cleanly.
+	// Process outermost scopes first so hot outer bindings get 1-char names
+	// and inner scopes that do not reference them can reuse the same low-entropy letters.
 	sort.Slice(scopes, func(i, j int) bool {
 		li := scopes[i].bClose - scopes[i].pStart
 		lj := scopes[j].bClose - scopes[j].pStart
 		if li != lj {
-			return li < lj
+			return li > lj
 		}
 		return scopes[i].pStart < scopes[j].pStart
 	})
@@ -983,16 +984,36 @@ func shortenFuncScopes(toks []jsTok) {
 
 		renames := make(map[string]string)
 		pi := 0
-		for _, c := range cands {
-			for pi < len(shortPool) && (used[string(shortPool[pi])] || jsReserved[string(shortPool[pi])]) {
+		nextShortLocal := func(origLen int) (string, bool) {
+			for pi < len(shortPool) {
+				sh := string(shortPool[pi])
 				pi++
+				if !used[sh] && !jsReserved[sh] {
+					used[sh] = true
+					return sh, true
+				}
 			}
-			if pi >= len(shortPool) {
+			if origLen <= 2 {
+				return "", false
+			}
+			const twoA = "etnriosaulcdmhpbfgyvwkxjqz"
+			const twoB = "etnriosaulcdmhpbfgyvwkxjqz0123456789"
+			for pi-len(shortPool) < len(twoA)*len(twoB) {
+				k := pi - len(shortPool)
+				pi++
+				sh := string(twoA[k/len(twoB)]) + string(twoB[k%len(twoB)])
+				if !used[sh] && !jsReserved[sh] {
+					used[sh] = true
+					return sh, true
+				}
+			}
+			return "", false
+		}
+		for _, c := range cands {
+			sh, ok := nextShortLocal(len(c.name))
+			if !ok {
 				break
 			}
-			sh := string(shortPool[pi])
-			pi++
-			used[sh] = true
 			renames[c.name] = sh
 		}
 		if len(renames) == 0 {
@@ -1006,6 +1027,106 @@ func shortenFuncScopes(toks []jsTok) {
 			}
 		}
 	}
+}
+
+// mergeConsecutiveDecls folds adjacent `const a=1;const b=2;` (and `let`) statements at safe
+// statement boundaries into `const a=1,b=2;` without altering lexical scope or evaluation order.
+func mergeConsecutiveDecls(toks []jsTok) []jsTok {
+	var sig []int
+	for idx, t := range toks {
+		if t.kind != tokSpace {
+			sig = append(sig, idx)
+		}
+	}
+	drop := make([]bool, len(toks))
+	replaceComma := make([]bool, len(toks))
+	parenDepth := 0
+	bracketDepth := 0
+	// Track active decl kind ("const" or "let") per brace depth; "" means not in a mergeable decl.
+	declAtBrace := []string{""}
+	stmtStart := true
+
+	for si, idx := range sig {
+		t := toks[idx]
+		if t.kind == tokPunct {
+			switch t.val {
+			case "(":
+				parenDepth++
+				stmtStart = false
+			case ")":
+				if parenDepth > 0 {
+					parenDepth--
+				}
+				stmtStart = false
+			case "[":
+				bracketDepth++
+				stmtStart = false
+			case "]":
+				if bracketDepth > 0 {
+					bracketDepth--
+				}
+				stmtStart = false
+			case "{":
+				declAtBrace = append(declAtBrace, "")
+				stmtStart = true
+			case "}":
+				if len(declAtBrace) > 1 {
+					declAtBrace = declAtBrace[:len(declAtBrace)-1]
+				}
+				// Block closing might end a function/object literal inside a const initializer,
+				// or end an if/for block; conservatively stay in current decl if paren/bracket > 0 or already active.
+				if declAtBrace[len(declAtBrace)-1] == "" {
+					stmtStart = true
+				}
+			case ";":
+				if parenDepth == 0 && bracketDepth == 0 {
+					cur := declAtBrace[len(declAtBrace)-1]
+					if cur != "" && si+2 < len(sig) {
+						nextKw := toks[sig[si+1]]
+						afterKw := toks[sig[si+2]]
+						if nextKw.kind == tokIdent && nextKw.val == cur &&
+							(afterKw.kind == tokIdent || (afterKw.kind == tokPunct && (afterKw.val == "[" || afterKw.val == "{"))) {
+							replaceComma[idx] = true
+							// Drop the second `const`/`let` keyword and any space tokens immediately between `;` and afterKw.
+							for k := idx + 1; k < sig[si+2]; k++ {
+								drop[k] = true
+							}
+							stmtStart = false
+							continue
+						}
+					}
+					declAtBrace[len(declAtBrace)-1] = ""
+					stmtStart = true
+				}
+			default:
+				stmtStart = false
+			}
+			continue
+		}
+		if t.kind == tokIdent && parenDepth == 0 && bracketDepth == 0 {
+			if stmtStart && (t.val == "const" || t.val == "let") {
+				declAtBrace[len(declAtBrace)-1] = t.val
+				stmtStart = false
+				continue
+			}
+			if t.val == "of" || t.val == "in" {
+				declAtBrace[len(declAtBrace)-1] = ""
+			}
+		}
+		stmtStart = false
+	}
+
+	out := make([]jsTok, 0, len(toks))
+	for i, t := range toks {
+		if drop[i] {
+			continue
+		}
+		if replaceComma[i] {
+			t.val = ","
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 func shortenPrivateIdents(src string) string {
@@ -1304,11 +1425,13 @@ func shortenPrivateIdents(src string) string {
 			isObjKey := next == ":" && len(emitBrace) > 0 && !emitBrace[len(emitBrace)-1] && (prev == "{" || prev == ",")
 			if !isProp && !isObjKey {
 				if r, ok := renames[t.val]; ok {
-					out.WriteString(r)
-					continue
+					toks[i].val = r
 				}
 			}
 		}
+	}
+	toks = mergeConsecutiveDecls(toks)
+	for _, t := range toks {
 		out.WriteString(t.val)
 	}
 	return out.String()
@@ -1418,7 +1541,7 @@ func shortenInternalExports(rels []string, files map[string]string) {
 		return cands[i].name < cands[j].name
 	})
 
-	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	const alphabet = "etnriosaulcdmhpbfgyvwkxjqzETNRIOSAULCDMHPBFGYVWKXJQZ0123456789"
 	nextShort := 0
 	genShort := func() string {
 		for {
@@ -1427,8 +1550,10 @@ func shortenInternalExports(rels []string, files map[string]string) {
 			var s string
 			if n < len(alphabet) {
 				s = "_" + string(alphabet[n])
+			} else if n < 2*len(alphabet) {
+				s = "$" + string(alphabet[n-len(alphabet)])
 			} else {
-				m := n - len(alphabet)
+				m := n - 2*len(alphabet)
 				s = "$" + string(alphabet[m/len(alphabet)]) + string(alphabet[m%len(alphabet)])
 			}
 			if !allIdents[s] && !jsReserved[s] {

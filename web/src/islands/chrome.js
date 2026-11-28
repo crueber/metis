@@ -7,7 +7,7 @@ import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
 const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m));
-const pageHref = (slug, id) => `/w/${enc(slug)}/p/${enc(id)}`;
+const pageHref = (slug, id) => `/w/${enc(slug)}/p/${enc(id)}`, isOn = (b, a = 'aria-pressed') => b?.getAttribute(a) === 'true';
 let lastMobileTrigger = null;
 
 function bindMenuToggle(trigger, menu, focusFirst = false) {
@@ -93,12 +93,10 @@ function initWorkspaceSwitcher() {
   const wsModal = $('#new-ws-modal'), wsForm = $('#new-ws-form');
   $('#btn-new-workspace', menu)?.addEventListener('click', () => { setOpen(false); wsModal?.showModal?.(); focusElement($('#new-ws-name', wsModal)); });
   for (const id of ['#close-new-ws', '#cancel-new-ws']) $(id, wsModal)?.addEventListener('click', () => wsModal?.close?.());
-  wsForm?.addEventListener('submit', async (e) => {
+  wsForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const name = ($('#new-ws-name', wsForm)?.value || '').trim();
-    if (!name) return;
-    try { const slug = (await post('/api/v1/workspaces', { name }))?.workspace?.slug; if (slug) location.assign(`/w/${enc(slug)}/home`); }
-    catch (err) { fail(err); }
+    if (name) post('/api/v1/workspaces', { name }).then((r) => { if (r?.workspace?.slug) location.assign(`/w/${enc(r.workspace.slug)}/home`); }).catch(fail);
   });
 }
 
@@ -126,7 +124,7 @@ function initFavoriteToggle() {
   favBtn.addEventListener('click', async () => {
     const pageId = favBtn.dataset.pageId || bootstrap.page_id;
     if (!pageId) return;
-    const prev = favBtn.getAttribute('aria-pressed') === 'true', next = !prev;
+    const prev = isOn(favBtn), next = !prev;
     const setFav = (v) => { favBtn.setAttribute('aria-pressed', String(v)); favBtn.classList.toggle('is-favorited', v); };
     setFav(next);
     try {
@@ -273,11 +271,9 @@ function initShareModal() {
     finally { sel.disabled = false; }
   });
   const generalSel = $('#share-general-role', modal);
-  generalSel?.addEventListener('change', async () => {
+  generalSel?.addEventListener('change', () => {
     const prev = generalSel.dataset.currentRole || '', next = generalSel.value;
-    if (!pageApi) return;
-    try { await patch(`${pageApi}/share`, { general_role: next || null }); generalSel.dataset.currentRole = next; showToast('Updated access'); }
-    catch (err) { generalSel.value = prev; fail(err); }
+    if (pageApi) patch(`${pageApi}/share`, { general_role: next || null }).then(() => { generalSel.dataset.currentRole = next; showToast('Updated access'); }).catch((err) => { generalSel.value = prev; fail(err); });
   });
   const pubToggle = $('#pub-toggle', modal), indexToggle = $('#index-toggle', modal), pubBox = $('#pub-url-box', modal), pubField = $('#pub-url-field', modal), copyPubBtn = $('#copy-pub-url', modal);
   const savePublish = async (pubChecked, idxChecked) => {
@@ -287,10 +283,10 @@ function initShareModal() {
     if (pubField) pubField.textContent = res?.publish?.url || (pubChecked ? pubField.textContent : 'Not published');
   };
   const bindSwitch = (btn, key, onMsg) => btn?.addEventListener('click', async () => {
-    const prev = btn.getAttribute('aria-checked') === 'true', next = !prev;
+    const prev = isOn(btn, 'aria-checked'), next = !prev;
     btn.setAttribute('aria-checked', String(next));
     try {
-      await savePublish(key === 'pub' ? next : pubToggle?.getAttribute('aria-checked') === 'true', key === 'idx' ? next : indexToggle?.getAttribute('aria-checked') === 'true');
+      await savePublish(key === 'pub' ? next : isOn(pubToggle, 'aria-checked'), key === 'idx' ? next : isOn(indexToggle, 'aria-checked'));
       if (onMsg) showToast(onMsg(next));
     } catch (err) { btn.setAttribute('aria-checked', String(prev)); fail(err); }
   });
@@ -312,11 +308,9 @@ function initShareModal() {
       showToast('Link created');
     } catch (err) { fail(err); }
   });
-  on(modal, 'click', '[data-revoke-link]', async (_e, btn) => {
+  on(modal, 'click', '[data-revoke-link]', (_e, btn) => {
     const lid = btn.dataset.revokeLink;
-    if (!lid) return;
-    try { await del(`/api/v1/share-links/${enc(lid)}`); btn.closest('.access-row')?.remove(); showToast('Link revoked'); }
-    catch (err) { fail(err); }
+    if (lid) del(`/api/v1/share-links/${enc(lid)}`).then(() => { btn.closest('.access-row')?.remove(); showToast('Link revoked'); }).catch(fail);
   });
 
   const copyUrl = async (url, okMsg, labelEl) => {
@@ -393,75 +387,63 @@ function initPageMenu() {
       if (act === 'history') return emit('metis:open-history');
       if (act === 'print') return window.print();
       if (act === 'copy-link') return copyText(location.href).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed'));
-      if (act === 'move') { moveModal?.showModal?.(); focusElement($('#move-page-dest', moveModal)); return; }
-      if (act === 'duplicate' && pid) {
-        try { const nid = (await post(`/api/v1/pages/${enc(pid)}/duplicate`, {}))?.page?.id; if (nid && slug) location.assign(pageHref(slug, nid)); }
-        catch (err) { fail(err); }
-      } else if (act === 'subpage' && pid) {
-        try { const nid = (await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pid, title: 'Untitled' }))?.page?.id; if (nid && slug) location.assign(pageHref(slug, nid)); }
-        catch (err) { fail(err); }
-      } else if (act === 'delete' && pid && confirm('Move this page to trash?')) {
-        try { await del(`/api/v1/pages/${enc(pid)}`); location.assign(`/w/${enc(slug || '')}/home`); }
-        catch (err) { fail(err); }
+      if (act === 'move') {
+        const ms = $('#move-page-search', moveModal);
+        if (ms) { ms.value = ''; ms.dispatchEvent(new Event('input')); }
+        moveModal?.showModal?.();
+        focusElement(ms || $('#move-page-dest', moveModal));
+        return;
       }
+      if (act === 'duplicate' && pid) post(`/api/v1/pages/${enc(pid)}/duplicate`, {}).then((r) => { if (r?.page?.id && slug) location.assign(pageHref(slug, r.page.id)); }).catch(fail);
+      else if (act === 'subpage' && pid) post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pid, title: 'Untitled' }).then((r) => { if (r?.page?.id && slug) location.assign(pageHref(slug, r.page.id)); }).catch(fail);
+      else if (act === 'delete' && pid && confirm('Move this page to trash?')) del(`/api/v1/pages/${enc(pid)}`).then(() => location.assign(`/w/${enc(slug || '')}/home`)).catch(fail);
     });
   }
+  const movePage = (pid, payload) => patch(`/api/v1/pages/${enc(pid)}`, payload).then(() => { moveModal?.close?.(); location.reload(); }).catch(fail);
   for (const id of ['#close-move-page', '#cancel-move-page']) $(id, moveModal)?.addEventListener('click', () => moveModal?.close?.());
-  moveForm?.addEventListener('submit', async (e) => {
+  moveForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const pid = bootstrap.page_id, raw = $('#move-page-dest', moveForm)?.value || '';
-    if (!pid) return;
-    const payload = raw.startsWith('p:') ? { parent_page_id: raw.slice(2) } : { teamspace_id: raw.startsWith('ts:') ? (raw.slice(3) || null) : null, parent_page_id: null };
-    try { await patch(`/api/v1/pages/${enc(pid)}`, payload); moveModal?.close?.(); location.reload(); }
-    catch (err) { fail(err); }
+    if (pid) movePage(pid, raw.startsWith('p:') ? { parent_page_id: raw.slice(2) } : { teamspace_id: raw.startsWith('ts:') ? (raw.slice(3) || null) : null, parent_page_id: null });
   });
   const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker');
   if (iconBtn && iconPop) {
     const setIconOpen = bindMenuToggle(iconBtn, iconPop);
-    on(iconPop, 'click', '[data-pick-icon]', async (_e, it) => {
+    on(iconPop, 'click', '[data-pick-icon]', (_e, it) => {
       setIconOpen(false);
       const pid = bootstrap.page_id, icon = it.dataset.pickIcon || '';
-      if (!pid) return;
-      try {
-        await patch(`/api/v1/pages/${enc(pid)}`, { icon });
-        iconBtn.textContent = icon || '📄';
-        showToast(icon ? 'Icon updated' : 'Icon cleared');
-      } catch (err) { fail(err); }
+      if (pid) patch(`/api/v1/pages/${enc(pid)}`, { icon }).then(() => { iconBtn.textContent = icon || '📄'; showToast(icon ? 'Icon updated' : 'Icon cleared'); }).catch(fail);
     });
   }
   const sb = $('#sidebar');
   if (sb) {
-    on(sb, 'click', '[data-fav-teamspace]', async (e, b) => {
+    on(sb, 'click', '[data-fav-teamspace]', (e, b) => {
       e.preventDefault(); e.stopPropagation();
-      const prev = b.getAttribute('aria-pressed') === 'true', next = !prev;
+      const prev = isOn(b), next = !prev;
       const setSt = (v) => { b.setAttribute('aria-pressed', String(v)); b.classList.toggle('is-fav', v); b.textContent = v ? '★' : '☆'; };
       setSt(next);
-      const ids = $$('[data-fav-teamspace]', sb).filter((x) => x.getAttribute('aria-pressed') === 'true').map((x) => x.dataset.favTeamspace);
-      try { await patch('/api/v1/me/preferences', { favorite_teamspaces: ids }); showToast(next ? 'Teamspace favorited' : 'Removed from favorites'); }
-      catch (err) { setSt(prev); fail(err); }
+      const ids = $$('[data-fav-teamspace]', sb).filter((x) => isOn(x)).map((x) => x.dataset.favTeamspace);
+      patch('/api/v1/me/preferences', { favorite_teamspaces: ids }).then(() => showToast(next ? 'Teamspace favorited' : 'Removed from favorites')).catch((err) => { setSt(prev); fail(err); });
     });
-    on(sb, 'click', '[data-quick-new-ts],[data-quick-new-parent]', async (e, b) => {
+    on(sb, 'click', '[data-quick-new-ts],[data-quick-new-parent]', (e, b) => {
       e.preventDefault(); e.stopPropagation();
       const body = { workspace_id: bootstrap.workspace_id, title: 'Untitled' };
       if ('quickNewParent' in b.dataset) body.parent_page_id = b.dataset.quickNewParent;
       else if (b.dataset.quickNewTs) body.teamspace_id = b.dataset.quickNewTs;
-      try { const nid = (await post('/api/v1/pages', body))?.page?.id; if (nid && bootstrap.workspace_slug) location.assign(pageHref(bootstrap.workspace_slug, nid)); }
-      catch (err) { fail(err); }
+      post('/api/v1/pages', body).then((r) => { if (r?.page?.id && bootstrap.workspace_slug) location.assign(pageHref(bootstrap.workspace_slug, r.page.id)); }).catch(fail);
     });
     let dragPid = '';
     sb.addEventListener('dragstart', (e) => { const a = hit(e, 'a[data-page-id]'); if (a) { dragPid = a.dataset.pageId; e.dataTransfer?.setData('text/plain', dragPid); } });
     sb.addEventListener('dragend', () => { dragPid = ''; $$('.nav-drop-over', sb).forEach((x) => x.classList.remove('nav-drop-over')); });
     sb.addEventListener('dragover', (e) => { const t = dragPid && hit(e, '[data-drop-parent],[data-drop-ts]'); if (t && t.dataset.dropParent !== dragPid) { e.preventDefault(); t.classList.add('nav-drop-over'); } });
     sb.addEventListener('dragleave', (e) => { hit(e, '[data-drop-parent],[data-drop-ts]')?.classList.remove('nav-drop-over'); });
-    sb.addEventListener('drop', async (e) => {
+    sb.addEventListener('drop', (e) => {
       const t = dragPid && hit(e, '[data-drop-parent],[data-drop-ts]');
       if (!t || t.dataset.dropParent === dragPid) return;
       e.preventDefault();
       t.classList.remove('nav-drop-over');
       const pid = dragPid; dragPid = '';
-      const payload = 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { teamspace_id: t.dataset.dropTs || null, parent_page_id: null };
-      try { await patch(`/api/v1/pages/${enc(pid)}`, payload); location.reload(); }
-      catch (err) { fail(err); }
+      movePage(pid, 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { teamspace_id: t.dataset.dropTs || null, parent_page_id: null });
     });
   }
 }
@@ -478,9 +460,53 @@ function initTablistKeys() {
   });
 }
 
+function initFuzzyPickers() {
+  for (const inp of $$('input[data-fuzzy-select]')) {
+    const sel = $('select', inp.closest('.fuzzy-picker')), box = inp.parentElement?.nextElementSibling;
+    if (!sel || !box) continue;
+    let ms = [], act = 0;
+    const setOpen = (v) => { box.classList.toggle('hidden', !v); inp.setAttribute('aria-expanded', String(v)); };
+    const pick = (m) => { if (!m) return; sel.value = m.v; inp.value = m.l; setOpen(false); };
+    const render = () => {
+      const q = inp.value.trim().toLowerCase();
+      clearChildren(box);
+      if (!q) { ms = []; return setOpen(false); }
+      ms = [...sel.options].map((o) => {
+        const l = o.textContent.trim(), s = l.toLowerCase(), h = [];
+        let qi = 0, sc = 0, run = 0;
+        for (let i = 0; i < s.length && qi < q.length; i++) {
+          if (s[i] === q[qi]) { h.push(i); sc += 10 + run++ * 8 + (!i || ' /:-'.includes(s[i - 1]) ? 15 : 0); qi++; } else run = 0;
+        }
+        return qi === q.length ? { v: o.value, l, g: o.parentElement?.label || '', sc: sc - s.length * 0.1, h } : null;
+      }).filter(Boolean).sort((a, b) => b.sc - a.sc);
+      act = 0;
+      if (!ms.length) box.appendChild(el('div', 'fp-empty', 'No matches'));
+      else {
+        sel.value = ms[0].v;
+        ms.forEach((m, i) => box.appendChild(el('button', { className: `fp-opt${i ? '' : ' is-active'}`, type: 'button', role: 'option', 'aria-selected': String(!i), onClick: () => pick(m) },
+          el('span', 'fp-opt-title', [...m.l].map((c, j) => (m.h.includes(j) ? el('mark', 'kw', c) : c))),
+          m.g && el('span', 'fp-opt-meta', m.g))));
+      }
+      setOpen(true);
+    };
+    inp.addEventListener('input', render);
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!ms.length) return;
+        e.preventDefault();
+        act = (act + (e.key === 'ArrowDown' ? 1 : -1) + ms.length) % ms.length;
+        $$('.fp-opt', box).forEach((r, i) => { r.classList.toggle('is-active', i === act); r.setAttribute('aria-selected', String(i === act)); if (i === act) r.scrollIntoView({ block: 'nearest' }); });
+        sel.value = ms[act].v;
+      } else if (e.key === 'Enter' && !box.classList.contains('hidden') && ms[act]) { e.preventDefault(); pick(ms[act]); }
+      else if (e.key === 'Escape' && inp.value) { e.preventDefault(); e.stopPropagation(); inp.value = ''; render(); }
+    });
+    sel.addEventListener('change', () => { inp.value = ''; setOpen(false); });
+  }
+}
+
 function boot() {
   htmlEl.classList.add('js');
-  initTheme(); initDensity(); initSidebarCollapse(); initWorkspaceSwitcher(); initNewPage(); initFavoriteToggle(); initInlineTitleRename(); initMobileDrawer(); initSettingsEnhancements(); initShareModal(); initRealtimeChrome(); initDesktopDownloads(); initPageMenu(); initTablistKeys();
+  initTheme(); initDensity(); initSidebarCollapse(); initWorkspaceSwitcher(); initNewPage(); initFavoriteToggle(); initInlineTitleRename(); initMobileDrawer(); initSettingsEnhancements(); initShareModal(); initRealtimeChrome(); initDesktopDownloads(); initPageMenu(); initFuzzyPickers(); initTablistKeys();
 }
 
 boot();
