@@ -63,6 +63,7 @@ type BlockView struct {
 	CodeCaption  string
 	CodeBody     string
 	FileID       string
+	MediaQuery   string
 	FileName     string
 	FileSizeText string
 	FileMime     string

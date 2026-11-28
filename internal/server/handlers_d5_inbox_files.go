@@ -566,10 +566,56 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, r, http.StatusServiceUnavailable, "unavailable", "Service Unavailable", "Blob storage is not configured.", true)
 		return
 	}
-	p, _ := auth.PrincipalFromContext(r.Context())
 	fileID := strings.TrimSpace(r.PathValue("fileID"))
 	if fileID == "" {
 		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "File not found.", false)
+		return
+	}
+
+	// BE-22 / RUN-04: Signed short-lived share/public media token on /f/{fileID}?st=...
+	if stTok := strings.TrimSpace(r.URL.Query().Get("st")); stTok != "" && strings.HasPrefix(r.URL.Path, "/f/") {
+		claims, ok := s.verifyShareMediaToken(stTok, s.nowFn().UTC())
+		if !ok || claims.FileID != fileID {
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Invalid or expired media token.", false)
+			return
+		}
+		sl, slErr := s.deps.Store.GetShareLinkByID(r.Context(), claims.WorkspaceID, claims.ShareLinkID)
+		if slErr != nil {
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Share link unavailable.", false)
+			return
+		}
+		pg, pgErr := s.deps.Store.GetPageByID(r.Context(), claims.WorkspaceID, claims.PageID)
+		if pgErr != nil || pg.DeletedAt != nil {
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+			return
+		}
+		if !s.evalShareLinkDecision(r.Context(), sl, pg).Allowed {
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Share access revoked or expired.", false)
+			return
+		}
+		rec, ferr := s.deps.Store.GetFileByID(r.Context(), claims.WorkspaceID, fileID)
+		if ferr != nil || rec.DeletedAt != nil || rec.Status != "ready" {
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "File not found.", false)
+			return
+		}
+		if rec.PageID == nil || *rec.PageID != claims.PageID {
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "File does not belong to shared page.", false)
+			return
+		}
+		_, f, info, err := s.blobSvc.OpenFile(r.Context(), claims.WorkspaceID, rec.ID)
+		if err != nil {
+			s.writeErrorResponse(w, r, blob.HTTPErrorStatus(err), "not_found", "Not Found", "File blob unavailable.", false)
+			return
+		}
+		defer f.Close()
+		blob.ServingHeaders(w, rec.MIME, rec.Name, rec.SHA256)
+		http.ServeContent(w, r, rec.Name, info.ModTime(), f)
+		return
+	}
+
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Authentication required to access this file.", false)
 		return
 	}
 

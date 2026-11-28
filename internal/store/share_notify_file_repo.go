@@ -361,6 +361,14 @@ func (s *Store) GetShareLinkByTokenHash(ctx context.Context, tokenHash string) (
 	return sl, err
 }
 
+func (s *Store) GetShareLinkByID(ctx context.Context, workspaceID, shareLinkID string) (ShareLink, error) {
+	sl, err := scanShareLink(s.reader.QueryRowContext(ctx, selectShareLinkCols+` WHERE workspace_id = ? AND id = ?;`, workspaceID, shareLinkID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return ShareLink{}, ErrNotFound
+	}
+	return sl, err
+}
+
 func (s *Store) GetPublishedPageBySlug(ctx context.Context, slug string, now time.Time) (ShareLink, Page, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()

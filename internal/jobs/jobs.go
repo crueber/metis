@@ -8,10 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
 	"path/filepath"
-	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -48,32 +45,38 @@ type Handler func(ctx context.Context, job store.Job) error
 type Runner = Pool
 
 type Options struct {
-	Workers           int
-	PollInterval      time.Duration
-	LockDuration      time.Duration
-	BackupDir         string
-	ExportDir         string
-	SessionIdleTTL    time.Duration
-	Blobs             *blob.Service
-	EnableScheduler   bool
-	SchedulerInterval time.Duration
-	Clock             func() time.Time
+	Workers            int
+	PollInterval       time.Duration
+	LockDuration       time.Duration
+	BackupDir          string
+	BackupTarget       string
+	BackupKey          string
+	BackupAgeRecipient string
+	ExportDir          string
+	SessionIdleTTL     time.Duration
+	Blobs              *blob.Service
+	EnableScheduler    bool
+	SchedulerInterval  time.Duration
+	Clock              func() time.Time
 }
 
 // Pool executes durable jobs from the store across a fixed number of worker goroutines.
 type Pool struct {
-	store             *store.Store
-	mailer            mailer.Mailer
-	blobs             *blob.Service
-	backupDir         string
-	exportDir         string
-	sessionIdleTTL    time.Duration
-	workers           int
-	pollInterval      time.Duration
-	lockDuration      time.Duration
-	enableScheduler   bool
-	schedulerInterval time.Duration
-	clock             func() time.Time
+	store              *store.Store
+	mailer             mailer.Mailer
+	blobs              *blob.Service
+	backupDir          string
+	backupTarget       string
+	backupKey          string
+	backupAgeRecipient string
+	exportDir          string
+	sessionIdleTTL     time.Duration
+	workers            int
+	pollInterval       time.Duration
+	lockDuration       time.Duration
+	enableScheduler    bool
+	schedulerInterval  time.Duration
+	clock              func() time.Time
 
 	mu       sync.RWMutex
 	handlers map[string]Handler
@@ -132,20 +135,23 @@ func NewPool(st *store.Store, m mailer.Mailer, opts Options) *Pool {
 	}
 
 	p := &Pool{
-		store:             st,
-		mailer:            m,
-		blobs:             blobSvc,
-		backupDir:         backupDir,
-		exportDir:         exportDir,
-		sessionIdleTTL:    idleTTL,
-		workers:           workers,
-		pollInterval:      poll,
-		lockDuration:      lockDur,
-		enableScheduler:   opts.EnableScheduler,
-		schedulerInterval: schedInterval,
-		clock:             clock,
-		handlers:          make(map[string]Handler),
-		lastRun:           make(map[string]time.Time),
+		store:              st,
+		mailer:             m,
+		blobs:              blobSvc,
+		backupDir:          backupDir,
+		backupTarget:       opts.BackupTarget,
+		backupKey:          opts.BackupKey,
+		backupAgeRecipient: opts.BackupAgeRecipient,
+		exportDir:          exportDir,
+		sessionIdleTTL:     idleTTL,
+		workers:            workers,
+		pollInterval:       poll,
+		lockDuration:       lockDur,
+		enableScheduler:    opts.EnableScheduler,
+		schedulerInterval:  schedInterval,
+		clock:              clock,
+		handlers:           make(map[string]Handler),
+		lastRun:            make(map[string]time.Time),
 	}
 
 	p.Register(KindSendEmail, p.handleSendEmail)
@@ -364,32 +370,19 @@ func (p *Pool) handleBackup(ctx context.Context, job store.Job) error {
 	if err != nil {
 		return err
 	}
-	pruneOldBackups(destDir, 16)
-	metrics.SetGauge("metis_backup_last_success_timestamp_seconds", manifest.Timestamp.Unix())
-	return nil
-}
-
-func pruneOldBackups(destDir string, keep int) {
-	if keep <= 0 {
-		return
-	}
-	entries, err := os.ReadDir(destDir)
-	if err != nil {
-		return
-	}
-	var dbFiles []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasPrefix(e.Name(), "metis-backup-") && strings.HasSuffix(e.Name(), ".db") {
-			dbFiles = append(dbFiles, e.Name())
+	now := p.clock().UTC()
+	if p.backupTarget != "" {
+		localDBPath := filepath.Join(destDir, manifest.DBFile)
+		if err := store.ShipBackupOffhost(ctx, localDBPath, &manifest, p.backupTarget, p.backupKey, p.backupAgeRecipient, now); err != nil {
+			return err
 		}
 	}
-	if len(dbFiles) <= keep {
-		return
+	store.PruneBackups(destDir, now, store.DefaultRetentionPolicy)
+	metrics.SetGauge("metis_backup_last_success_timestamp_seconds", manifest.Timestamp.Unix())
+	age := int64(now.Sub(manifest.Timestamp).Seconds())
+	if age < 0 {
+		age = 0
 	}
-	sort.Strings(dbFiles)
-	for _, name := range dbFiles[:len(dbFiles)-keep] {
-		base := strings.TrimSuffix(name, ".db")
-		_ = os.Remove(filepath.Join(destDir, name))
-		_ = os.Remove(filepath.Join(destDir, base+".json"))
-	}
+	metrics.SetGauge("metis_backup_age_seconds", age)
+	return nil
 }

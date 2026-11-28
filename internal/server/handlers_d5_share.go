@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1044,7 +1047,78 @@ func (s *Server) handleInviteAcceptPost(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
-func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, pageID string) ([]view.BlockView, error) {
+const shareMediaTokenTTL = 15 * time.Minute
+
+type shareMediaTokenClaims struct {
+	WorkspaceID string    `json:"ws"`
+	PageID      string    `json:"pg"`
+	ShareLinkID string    `json:"sl"`
+	FileID      string    `json:"fid"`
+	ExpiresAt   time.Time `json:"exp"`
+}
+
+func (s *Server) signShareMediaToken(claims shareMediaTokenClaims) (string, error) {
+	raw, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	payload := base64.RawURLEncoding.EncodeToString(raw)
+	mac := hmac.New(sha256.New, s.secretKey)
+	_, _ = mac.Write([]byte("share-media:"))
+	_, _ = mac.Write([]byte(payload))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return payload + "." + sig, nil
+}
+
+func (s *Server) verifyShareMediaToken(tok string, now time.Time) (shareMediaTokenClaims, bool) {
+	parts := strings.Split(tok, ".")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return shareMediaTokenClaims{}, false
+	}
+	mac := hmac.New(sha256.New, s.secretKey)
+	_, _ = mac.Write([]byte("share-media:"))
+	_, _ = mac.Write([]byte(parts[0]))
+	wantSig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if !hmac.Equal([]byte(parts[1]), []byte(wantSig)) {
+		return shareMediaTokenClaims{}, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return shareMediaTokenClaims{}, false
+	}
+	var claims shareMediaTokenClaims
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		return shareMediaTokenClaims{}, false
+	}
+	if claims.WorkspaceID == "" || claims.PageID == "" || claims.ShareLinkID == "" || claims.FileID == "" {
+		return shareMediaTokenClaims{}, false
+	}
+	if !now.UTC().Before(claims.ExpiresAt.UTC()) {
+		return shareMediaTokenClaims{}, false
+	}
+	return claims, true
+}
+
+func (s *Server) attachShareMediaQueries(nodes []view.BlockView, wsID, pageID, shareLinkID string, exp time.Time) {
+	for i := range nodes {
+		if nodes[i].FileID != "" && (nodes[i].Type == "image" || nodes[i].Type == "file") {
+			if tok, err := s.signShareMediaToken(shareMediaTokenClaims{
+				WorkspaceID: wsID,
+				PageID:      pageID,
+				ShareLinkID: shareLinkID,
+				FileID:      nodes[i].FileID,
+				ExpiresAt:   exp,
+			}); err == nil {
+				nodes[i].MediaQuery = "?st=" + url.QueryEscape(tok)
+			}
+		}
+		if len(nodes[i].Children) > 0 {
+			s.attachShareMediaQueries(nodes[i].Children, wsID, pageID, shareLinkID, exp)
+		}
+	}
+}
+
+func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, wsID, pageID, shareLinkID string) ([]view.BlockView, error) {
 	rawBlocks, err := s.deps.Store.ListLiveBlocksWindow(ctx, pageID, initialPageBlockLimit, 0)
 	if err != nil {
 		return nil, err
@@ -1063,6 +1137,9 @@ func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, pageID string
 		})
 	}
 	tree, _, _, err := view.BuildBlockTree(inputs, false, nil)
+	if err == nil && shareLinkID != "" {
+		s.attachShareMediaQueries(tree, wsID, pageID, shareLinkID, s.nowFn().UTC().Add(shareMediaTokenTTL))
+	}
 	return tree, err
 }
 
@@ -1127,7 +1204,7 @@ func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), pg.ID)
+	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), sl.WorkspaceID, pg.ID, sl.ID)
 	if err != nil {
 		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to render published page.")
 		return
@@ -1263,7 +1340,7 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 		return
 	}
 
-	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), pg.ID)
+	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), sl.WorkspaceID, pg.ID, sl.ID)
 	if err != nil {
 		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to render shared page.")
 		return

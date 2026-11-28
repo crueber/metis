@@ -43,6 +43,7 @@ type Config struct {
 	Mailer              string        `json:"mailer"` // smtp, console, noop
 	ClamAVAddr          string        `json:"clamav_addr"`
 	BackupTarget        string        `json:"backup_target"`
+	BackupAgeRecipient  string        `json:"backup_age_recipient"`
 	Dev                 bool          `json:"dev"`
 }
 
@@ -92,6 +93,7 @@ var validEnvKeys = map[string]bool{
 	"METIS_MAILER":                true,
 	"METIS_CLAMAV_ADDR":           true,
 	"METIS_BACKUP_TARGET":         true,
+	"METIS_BACKUP_AGE_RECIPIENT":  true,
 	"METIS_DEV":                   true,
 }
 
@@ -248,6 +250,7 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 	resolveString("mailer", &cfg.Mailer, "METIS_MAILER")
 	resolveString("clamav-addr", &cfg.ClamAVAddr, "METIS_CLAMAV_ADDR")
 	resolveString("backup-target", &cfg.BackupTarget, "METIS_BACKUP_TARGET")
+	resolveString("backup-age-recipient", &cfg.BackupAgeRecipient, "METIS_BACKUP_AGE_RECIPIENT")
 	if err := resolveBool("dev", &cfg.Dev, "METIS_DEV"); err != nil {
 		return cfg, err
 	}

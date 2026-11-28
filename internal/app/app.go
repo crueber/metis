@@ -142,12 +142,15 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 	}
 
 	runner := jobs.NewRunner(st, m, jobs.Options{
-		Workers:         jobs.DefaultWorkers,
-		BackupDir:       filepath.Join(cfg.DataDir, "backups"),
-		ExportDir:       filepath.Join(cfg.DataDir, "exports"),
-		SessionIdleTTL:  cfg.SessionIdle,
-		Blobs:           blobSvc,
-		EnableScheduler: true,
+		Workers:            jobs.DefaultWorkers,
+		BackupDir:          filepath.Join(cfg.DataDir, "backups"),
+		BackupTarget:       cfg.BackupTarget,
+		BackupKey:          cfg.SecretKey,
+		BackupAgeRecipient: cfg.BackupAgeRecipient,
+		ExportDir:          filepath.Join(cfg.DataDir, "exports"),
+		SessionIdleTTL:     cfg.SessionIdle,
+		Blobs:              blobSvc,
+		EnableScheduler:    true,
 	})
 
 	renderer, err := view.NewRenderer(build)

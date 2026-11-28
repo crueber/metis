@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -20,24 +21,48 @@ type BlobManifestEntry struct {
 }
 
 type BackupManifest struct {
-	DBFile    string              `json:"db_file"`
-	Timestamp time.Time           `json:"timestamp"`
-	SHA256    string              `json:"sha256"`
-	SizeBytes int64               `json:"size_bytes"`
-	Blobs     []BlobManifestEntry `json:"blobs,omitempty"`
+	DBFile          string              `json:"db_file"`
+	ManifestFile    string              `json:"manifest_file,omitempty"`
+	Timestamp       time.Time           `json:"timestamp"`
+	SHA256          string              `json:"sha256"`
+	SizeBytes       int64               `json:"size_bytes"`
+	Blobs           []BlobManifestEntry `json:"blobs,omitempty"`
+	Encrypted       bool                `json:"encrypted,omitempty"`
+	Cipher          string              `json:"cipher,omitempty"`
+	EncryptedFile   string              `json:"encrypted_file,omitempty"`
+	EncryptedSHA256 string              `json:"encrypted_sha256,omitempty"`
+	OffhostTarget   string              `json:"offhost_target,omitempty"`
+}
+
+// SnapshotManifestPath returns the per-snapshot manifest filename for a given backup DB or encrypted archive path.
+func SnapshotManifestPath(backupPath string) string {
+	dir := filepath.Dir(backupPath)
+	base := filepath.Base(backupPath)
+	for _, ext := range []string{".age", ".enc", ".db"} {
+		base = strings.TrimSuffix(base, ext)
+	}
+	return filepath.Join(dir, base+".manifest.json")
 }
 
 // Backup writes a consistent VACUUM INTO SQLite snapshot, fsyncs it, hashes it,
-// records the content-addressed blob manifest, and writes manifest.json.
+// records the content-addressed blob manifest, and writes both a per-snapshot manifest
+// (<snapshot>.manifest.json) and the latest manifest.json pointer.
 func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, error) {
 	if err := os.MkdirAll(destDir, 0700); err != nil {
 		return BackupManifest{}, fmt.Errorf("failed to create backup dest dir: %w", err)
 	}
 
 	now := time.Now().UTC()
-	dbFile := fmt.Sprintf("metis-%s.db", now.Format("20060102T150405Z"))
+	tsBase := now.Format("20060102T150405Z")
+	dbFile := fmt.Sprintf("metis-%s.db", tsBase)
 	backupDBPath := filepath.Join(destDir, dbFile)
-	_ = os.Remove(backupDBPath)
+	for seq := 1; ; seq++ {
+		if _, err := os.Stat(backupDBPath); os.IsNotExist(err) {
+			break
+		}
+		dbFile = fmt.Sprintf("metis-%s-%03d.db", tsBase, seq)
+		backupDBPath = filepath.Join(destDir, dbFile)
+	}
 
 	if _, err := s.writer.ExecContext(ctx, "VACUUM INTO ?;", backupDBPath); err != nil {
 		return BackupManifest{}, fmt.Errorf("VACUUM INTO failed: %w", err)
@@ -53,43 +78,105 @@ func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, err
 		return BackupManifest{}, fmt.Errorf("failed to build blob manifest: %w", err)
 	}
 
+	snapManifestPath := SnapshotManifestPath(backupDBPath)
 	manifest := BackupManifest{
-		DBFile:    dbFile,
-		Timestamp: now,
-		SHA256:    sum,
-		SizeBytes: sizeBytes,
-		Blobs:     blobs,
+		DBFile:       dbFile,
+		ManifestFile: filepath.Base(snapManifestPath),
+		Timestamp:    now,
+		SHA256:       sum,
+		SizeBytes:    sizeBytes,
+		Blobs:        blobs,
 	}
 
-	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
-	if err != nil {
+	if err := writeBackupManifestFiles(destDir, snapManifestPath, manifest); err != nil {
 		return BackupManifest{}, err
-	}
-	manifestPath := filepath.Join(destDir, "manifest.json")
-	if err := os.WriteFile(manifestPath, manifestBytes, 0600); err != nil {
-		return BackupManifest{}, fmt.Errorf("failed to write manifest.json: %w", err)
 	}
 
 	return manifest, nil
 }
 
-// Restore restores a database backup (verifying manifest.json if present) and optional blobs directory.
+func writeBackupManifestFiles(destDir, snapManifestPath string, manifest BackupManifest) error {
+	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(snapManifestPath, manifestBytes, 0600); err != nil {
+		return fmt.Errorf("failed to write snapshot manifest: %w", err)
+	}
+	latestPath := filepath.Join(destDir, "manifest.json")
+	if err := os.WriteFile(latestPath, manifestBytes, 0600); err != nil {
+		return fmt.Errorf("failed to write manifest.json: %w", err)
+	}
+	return nil
+}
+
+// Restore restores a plaintext or encrypted database backup (verifying its per-snapshot manifest)
+// and optional blobs directory.
 func Restore(dbBackupPath, blobsSrcDir, targetDataDir string) error {
+	return RestoreWithKey(dbBackupPath, blobsSrcDir, targetDataDir, "", "")
+}
+
+// RestoreWithKey restores a plaintext or encrypted (.enc / .age) backup using the provided
+// backupKey (for built-in XChaCha20-Poly1305) or ageIdentityFile (for .age archives),
+// verifying the per-snapshot manifest checksum before replacing metis.db.
+func RestoreWithKey(dbBackupPath, blobsSrcDir, targetDataDir, backupKey, ageIdentityFile string) error {
 	if err := os.MkdirAll(targetDataDir, 0700); err != nil {
 		return err
 	}
 
-	manifestPath := filepath.Join(filepath.Dir(dbBackupPath), "manifest.json")
-	if mb, err := os.ReadFile(manifestPath); err == nil {
-		var manifest BackupManifest
+	var manifest BackupManifest
+	hasManifest := false
+	snapManifestPath := SnapshotManifestPath(dbBackupPath)
+	if mb, err := os.ReadFile(snapManifestPath); err == nil {
 		if err := json.Unmarshal(mb, &manifest); err == nil && manifest.SHA256 != "" {
-			actualSum, _, err := hashFile(dbBackupPath)
+			hasManifest = true
+		}
+	} else {
+		legacyManifestPath := filepath.Join(filepath.Dir(dbBackupPath), "manifest.json")
+		if mb, err := os.ReadFile(legacyManifestPath); err == nil {
+			var cand BackupManifest
+			if err := json.Unmarshal(mb, &cand); err == nil && cand.SHA256 != "" {
+				baseName := filepath.Base(dbBackupPath)
+				if cand.DBFile == "" || cand.DBFile == baseName || cand.EncryptedFile == baseName {
+					manifest = cand
+					hasManifest = true
+				}
+			}
+		}
+	}
+
+	plainPath := dbBackupPath
+	if strings.HasSuffix(dbBackupPath, ".enc") || strings.HasSuffix(dbBackupPath, ".age") {
+		if hasManifest && manifest.EncryptedSHA256 != "" {
+			encSum, _, err := hashFile(dbBackupPath)
 			if err != nil {
-				return fmt.Errorf("failed to hash backup db: %w", err)
+				return fmt.Errorf("failed to hash encrypted backup: %w", err)
 			}
-			if actualSum != manifest.SHA256 {
-				return fmt.Errorf("backup db checksum mismatch: got %s, expected %s", actualSum, manifest.SHA256)
+			if encSum != manifest.EncryptedSHA256 {
+				return fmt.Errorf("encrypted backup checksum mismatch: got %s, expected %s", encSum, manifest.EncryptedSHA256)
 			}
+		}
+		tmpFile, err := os.CreateTemp(targetDataDir, ".metis-restore-*.db")
+		if err != nil {
+			return fmt.Errorf("failed to create temp restore file: %w", err)
+		}
+		tmpPath := tmpFile.Name()
+		_ = tmpFile.Close()
+		defer os.Remove(tmpPath)
+
+		if err := DecryptBackupFile(context.Background(), dbBackupPath, tmpPath, backupKey, ageIdentityFile); err != nil {
+			return fmt.Errorf("failed to decrypt backup: %w", err)
+		}
+		plainPath = tmpPath
+	}
+
+	if hasManifest {
+		actualSum, _, err := hashFile(plainPath)
+		if err != nil {
+			return fmt.Errorf("failed to hash backup db: %w", err)
+		}
+		if actualSum != manifest.SHA256 {
+			return fmt.Errorf("backup db checksum mismatch: got %s, expected %s", actualSum, manifest.SHA256)
 		}
 	}
 
@@ -98,7 +185,7 @@ func Restore(dbBackupPath, blobsSrcDir, targetDataDir string) error {
 	_ = os.Remove(targetDB + "-wal")
 	_ = os.Remove(targetDB + "-shm")
 
-	if err := copyAndSyncFile(dbBackupPath, targetDB, 0600); err != nil {
+	if err := copyAndSyncFile(plainPath, targetDB, 0600); err != nil {
 		return fmt.Errorf("failed to restore db backup: %w", err)
 	}
 

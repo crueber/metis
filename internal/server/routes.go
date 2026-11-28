@@ -222,7 +222,7 @@ func (s *Server) registerRoutes() error {
 		{"POST /api/v1/workspaces/{workspaceID}/invites", CapWorkspaceAdmin, s.handleAPIWorkspaceInviteCreate},
 		{"POST /api/v1/files", CapPageEdit, s.handleAPIFileUpload},
 		{"GET /api/v1/files/{fileID}", CapPageView, s.handleAPIFileServe},
-		{"GET /f/{fileID}", CapPageView, s.handleAPIFileServe},
+		{"GET /f/{fileID}", CapPublic, s.handleAPIFileServe},
 		{"POST /api/v1/ws-ticket", CapSession, s.handleAPIWSTicketCreate},
 		{"GET /api/v1/ws", CapPublic, s.handleAPIWSConnect},
 		{"POST /api/v1/workspaces/{workspaceID}/export", CapWorkspaceAdmin, s.handleAPIWorkspaceExportCreate},
