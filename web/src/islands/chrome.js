@@ -6,7 +6,7 @@ import { $, $$, btn, clearChildren, copyText, el, emit, enc, focusElement, getFo
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
-const bootstrap = readBootstrap(), htmlEl = document.documentElement, fail = (err, m = 'Request failed') => showToast(errMsg(err, m));
+const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m));
 const pageHref = (slug, id) => `/w/${enc(slug)}/p/${enc(id)}`;
 let lastMobileTrigger = null;
 
@@ -54,7 +54,7 @@ function initDensity() {
   const btn = $('#toggle-density');
   btn?.addEventListener('click', async () => {
     const prev = htmlEl.dataset.density === 'tight' ? 'tight' : 'compact', next = prev === 'tight' ? 'compact' : 'tight';
-    const setD = (v) => { htmlEl.dataset.density = v; btn.setAttribute('aria-pressed', v === 'tight' ? 'true' : 'false'); const l = $('#density-label'); if (l) l.textContent = v === 'tight' ? 'Tight' : 'Compact'; };
+    const setD = (v) => { htmlEl.dataset.density = v; btn.setAttribute('aria-pressed', String(v === 'tight')); const l = $('#density-label'); if (l) l.textContent = v === 'tight' ? 'Tight' : 'Compact'; };
     setD(next);
     try { await patch('/api/v1/me/preferences', { density: next }); }
     catch (err) { setD(prev); fail(err); }
@@ -65,7 +65,7 @@ function initSidebarCollapse() {
   on(document, 'click', '[data-collapsible] .nav-section-header', async (_e, btn) => {
     const group = btn.closest('[data-collapsible]');
     if (!group) return;
-    btn.setAttribute('aria-expanded', group.classList.toggle('collapsed') ? 'false' : 'true');
+    btn.setAttribute('aria-expanded', String(!group.classList.toggle('collapsed')));
     const state = {};
     for (const g of $$('[data-collapsible]')) if (g.dataset.collapsible) state[g.dataset.collapsible] = g.classList.contains('collapsed');
     try { await patch('/api/v1/me/preferences', { sidebar_collapsed: state }); } catch {}
@@ -75,7 +75,7 @@ function initSidebarCollapse() {
     if (!list) return;
     const collapsed = list.classList.toggle('collapsed');
     btn.classList.toggle('is-collapsed', collapsed);
-    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    btn.setAttribute('aria-expanded', String(!collapsed));
   });
 }
 
@@ -219,7 +219,7 @@ function initSettingsEnhancements() {
       const res = await post(`/api/v1/workspaces/${enc(wsId)}/export`, {});
       const dl = res?.export?.download_url || res?.download_url;
       if (!dl) throw new Error('Missing export URL');
-      if (bootstrap.is_standalone || location.protocol === 'wails:') {
+      if (isDesk) {
         const u = new URL(dl, location.href);
         await post('/_desktop/open-file', { path: u.pathname + u.search, filename: `metis-export-${bootstrap.workspace_slug || 'workspace'}.zip` });
         showToast('Export ready');
@@ -367,16 +367,18 @@ function initRealtimeChrome() {
 }
 
 function initDesktopDownloads() {
-  if (!bootstrap.is_standalone && location.protocol !== 'wails:') return;
-  on(document, 'click', 'a[href]', async (e, link) => {
+  if (!isDesk) return;
+  window.print = () => post('/_desktop/print').catch(fail);
+  document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'p') { e.preventDefault(); window.print(); } });
+  on(document, 'click', 'a[href]', (e, link) => {
     const raw = link.getAttribute('href') || '';
     if (!raw || raw.startsWith('#')) return;
     const u = new URL(link.href, location.href);
-    if (u.origin !== location.origin && /^(https?:|mailto:)$/.test(u.protocol)) { e.preventDefault(); post('/_desktop/open-url', { url: u.href }).catch(() => showToast('Unable to open link')); }
-    else if (u.origin === location.origin && (link.hasAttribute('download') || link.classList.contains('doc-file-link'))) {
+    if (u.origin !== location.origin) {
+      if (/^(https?:|mailto:)$/.test(u.protocol)) { e.preventDefault(); post('/_desktop/open-url', { url: u.href }).catch(fail); }
+    } else if (link.hasAttribute('download') || link.classList.contains('doc-file-link')) {
       e.preventDefault();
-      try { showToast(`Opened ${(await post('/_desktop/open-file', { path: u.pathname + u.search, filename: link.getAttribute('download') || '' }))?.name || 'file'}`); }
-      catch (err) { fail(err); }
+      post('/_desktop/open-file', { path: u.pathname + u.search, filename: link.getAttribute('download') || '' }).then((r) => showToast(`Opened ${r?.name || 'file'}`)).catch(fail);
     }
   });
 }

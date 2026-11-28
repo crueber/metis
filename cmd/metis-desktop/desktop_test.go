@@ -90,7 +90,7 @@ func TestDesktopZeroPortInProcessAssetHandler(t *testing.T) {
 		t.Fatal("expected standalone App.Run to refuse binding TCP listeners")
 	}
 
-	opts := newWailsOptions(standaloneApp, func(string) error { return nil }, func(string) error { return nil })
+	opts := newWailsOptions(standaloneApp, func(string) error { return nil }, func(string) error { return nil }, func() error { return nil })
 	if opts.Assets.Handler == nil {
 		t.Fatal("expected Wails AssetOptions.Handler to be wired")
 	}
@@ -204,7 +204,7 @@ func TestWailsRedirectHandlerFollowsRedirectsAndPreservesCookies(t *testing.T) {
 		}
 	}()
 
-	h := newDesktopHandler(standaloneApp, func(string) error { return nil }, func(string) error { return nil }, nil)
+	h := newDesktopHandler(standaloneApp, func(string) error { return nil }, func(string) error { return nil }, func() error { return nil }, nil)
 	ws := standaloneApp.OwnerWorkspace()
 	owner := standaloneApp.OwnerPrincipal()
 	pages, err := standaloneApp.Store().ListSidebarPages(ctx, ws.ID, owner.UserID)
@@ -358,7 +358,7 @@ func TestDesktopOpenFileHandler(t *testing.T) {
 	h := newDesktopHandler(standaloneApp, func(p string) error {
 		openedPath = p
 		return nil
-	}, func(string) error { return nil }, func(d string) {
+	}, func(string) error { return nil }, func() error { return nil }, func(d string) {
 		tempDirs = append(tempDirs, d)
 	})
 
@@ -418,5 +418,45 @@ func TestDesktopOpenFileHandler(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("bad path %q got %d, want 400", bad, rec.Code)
 		}
+	}
+}
+
+func TestDesktopPrintHandler(t *testing.T) {
+	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+
+	called := 0
+	h := desktopFileOpenHandler(base, nil, nil, func() error {
+		called++
+		return nil
+	}, nil)
+
+	getReq := httptest.NewRequest(http.MethodGet, "wails://wails.localhost/_desktop/print", nil)
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, getReq)
+	if getRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /_desktop/print status = %d, want 405", getRec.Code)
+	}
+
+	postReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/print", strings.NewReader("{}"))
+	postRec := httptest.NewRecorder()
+	h.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusOK || called != 1 {
+		t.Fatalf("POST /_desktop/print status=%d called=%d body=%s", postRec.Code, called, postRec.Body.String())
+	}
+
+	hNil := desktopFileOpenHandler(base, nil, nil, nil, nil)
+	nilRec := httptest.NewRecorder()
+	hNil.ServeHTTP(nilRec, httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/print", nil))
+	if nilRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil print handler status = %d, want 503", nilRec.Code)
+	}
+
+	hErr := desktopFileOpenHandler(base, nil, nil, func() error { return errors.New("boom") }, nil)
+	errRec := httptest.NewRecorder()
+	hErr.ServeHTTP(errRec, httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/print", nil))
+	if errRec.Code != http.StatusInternalServerError {
+		t.Fatalf("error print handler status = %d, want 500", errRec.Code)
 	}
 }

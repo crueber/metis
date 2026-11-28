@@ -53,12 +53,30 @@ func newDesktopStandaloneApp(ctx context.Context, dataDir, buildVersion, buildCo
 	})
 }
 
-func newDesktopHandler(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, onTempDir func(string)) http.Handler {
-	return desktopFileOpenHandler(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, onTempDir)
+func newDesktopHandler(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, onTempDir func(string)) http.Handler {
+	return desktopFileOpenHandler(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, onTempDir)
 }
 
-func desktopFileOpenHandler(next http.Handler, openFile func(string) error, openURL func(string) error, onTempDir func(string)) http.Handler {
+func desktopFileOpenHandler(next http.Handler, openFile func(string) error, openURL func(string) error, printPage func() error, onTempDir func(string)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_desktop/print" {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if printPage == nil {
+				http.Error(w, "desktop print unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := printPage(); err != nil {
+				http.Error(w, "unable to print page", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"printed": true})
+			return
+		}
 		if r.URL.Path == "/_desktop/open-url" {
 			if r.Method != http.MethodPost {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -412,7 +430,7 @@ func writeBufferedResponse(w http.ResponseWriter, priorSetCookies []string, rec 
 	}
 }
 
-func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openURL func(string) error) application.Options {
+func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error) application.Options {
 	var tempMu sync.Mutex
 	var tempDirs []string
 	trackTempDir := func(dir string) {
@@ -424,7 +442,7 @@ func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openUR
 		Name:        "Metis",
 		Description: "Local-first personal knowledge management and workspace app",
 		Assets: application.AssetOptions{
-			Handler: newDesktopHandler(standaloneApp, openFile, openURL, trackTempDir),
+			Handler: newDesktopHandler(standaloneApp, openFile, openURL, printPage, trackTempDir),
 		},
 		OnShutdown: func() {
 			tempMu.Lock()
@@ -476,6 +494,7 @@ func main() {
 	}()
 
 	var wailsApp *application.App
+	var mainWin *application.WebviewWindow
 	openFile := func(path string) error {
 		if wailsApp == nil {
 			return fmt.Errorf("desktop app not initialized")
@@ -488,13 +507,22 @@ func main() {
 		}
 		return wailsApp.Browser.OpenURL(u)
 	}
-	wailsApp = application.New(newWailsOptions(standaloneApp, openFile, openURL))
+	printPage := func() error {
+		if mainWin == nil {
+			return fmt.Errorf("desktop window not initialized")
+		}
+		go func() {
+			_ = mainWin.Print()
+		}()
+		return nil
+	}
+	wailsApp = application.New(newWailsOptions(standaloneApp, openFile, openURL, printPage))
 	unsubRealtime := standaloneApp.RegisterLocalRealtimeSink(func(ev string, payload any) {
 		wailsApp.Event.Emit(ev, payload)
 	})
 	defer unsubRealtime()
 
-	wailsApp.Window.NewWithOptions(mainWindowOptions(standaloneApp.DefaultHomePath()))
+	mainWin = wailsApp.Window.NewWithOptions(mainWindowOptions(standaloneApp.DefaultHomePath()))
 
 	if err := wailsApp.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "metis-desktop runtime error: %v\n", err)
