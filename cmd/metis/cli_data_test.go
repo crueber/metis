@@ -356,9 +356,31 @@ func TestCLIRemoteWebModeEndToEnd(t *testing.T) {
 	// 10. pages delete
 	execCLI("", "pages", "delete", created.Page.ID, "--json")
 
-	// 11. auth logout
-	execCLI("", "auth", "logout", "--json")
+	// 10b. Plaintext http:// for non-loopback host MUST be rejected!
+	{
+		var out, errBuf bytes.Buffer
+		code := runWithIO([]string{"auth", "login", "--url", "http://notes.example.com", "--email", "agent@example.com", "--password-stdin"}, strings.NewReader(password+"\n"), &out, &errBuf, env)
+		if code == 0 || !strings.Contains(errBuf.String(), "https://") {
+			t.Fatalf("expected non-loopback http:// login to be rejected, code=%d stderr=%s", code, errBuf.String())
+		}
+	}
+
+	// Capture saved profile before logout to verify server-side session revocation.
+	savedProf, _, err := loadCLIProfile(env)
+	if err != nil || savedProf == nil || savedProf.SessionCookie == "" {
+		t.Fatalf("loadCLIProfile before logout: %v", err)
+	}
+
+	// 11. auth logout MUST revoke server-side session AND remove cli.json.
+	logoutJSON := execCLI("", "auth", "logout", "--json")
+	if !strings.Contains(logoutJSON, `"revoked_remote": true`) {
+		t.Fatalf("expected revoked_remote=true on logout, got: %s", logoutJSON)
+	}
 	if _, err := os.Stat(cliConfigPath); !os.IsNotExist(err) {
 		t.Errorf("expected cli.json to be removed after logout")
+	}
+	staleBackend := newRemoteBackend(*savedProf)
+	if _, err := staleBackend.ListWorkspaces(ctx); err == nil {
+		t.Fatalf("expected stale session cookie to be rejected after auth logout")
 	}
 }

@@ -183,13 +183,21 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
 			return 2
 		}
+		revokedRemote := false
+		if prof, _, perr := loadCLIProfile(getenv); perr == nil && prof != nil && prof.URL != "" && prof.SessionCookie != "" {
+			if rerr := logoutRemote(context.Background(), *prof); rerr != nil {
+				fmt.Fprintf(stderr, "warning: could not revoke remote session on %s: %v\n", prof.URL, rerr)
+			} else {
+				revokedRemote = true
+			}
+		}
 		path, err := removeCLIProfile(getenv)
 		if err != nil {
 			fmt.Fprintf(stderr, "logout error: %v\n", err)
 			return 1
 		}
 		if asJSON {
-			return writeCLIJSON(stdout, map[string]any{"logged_out": true, "profile_path": path})
+			return writeCLIJSON(stdout, map[string]any{"logged_out": true, "revoked_remote": revokedRemote, "profile_path": path})
 		}
 		fmt.Fprintf(stdout, "Cleared remote CLI profile (%s); CLI will now use local mode by default.\n", path)
 		return 0

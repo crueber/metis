@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -318,6 +319,9 @@ func openCLIBackend(ctx context.Context, opts cliOptions, getenv func(string) st
 	if !explicitLocal && (remoteURL != "" || (prof != nil && prof.URL != "" && prof.SessionCookie != "")) {
 		if remoteURL == "" {
 			remoteURL = prof.URL
+		}
+		if _, _, err := validateRemoteURL(remoteURL); err != nil {
+			return nil, err
 		}
 		if prof == nil || prof.SessionCookie == "" {
 			return nil, fmt.Errorf("not logged in to %s; run: metis auth login --url %s --email <email> --password-stdin", remoteURL, remoteURL)
@@ -969,11 +973,79 @@ func (r *remoteBackend) Mode() string   { return "remote" }
 func (r *remoteBackend) Target() string { return r.prof.URL }
 func (r *remoteBackend) Actor() string  { return r.prof.Email }
 
-func loginRemote(ctx context.Context, baseURL, email, password, workspace string) (cliProfile, error) {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+func isLoopbackHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func validateRemoteURL(raw string) (string, *url.URL, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return cliProfile{}, fmt.Errorf("invalid server URL %q (must start with http:// or https://)", baseURL)
+		return "", nil, fmt.Errorf("invalid server URL %q (must start with https:// or loopback http://)", baseURL)
+	}
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return "", nil, fmt.Errorf("refusing insecure http:// URL %q for non-loopback host %q; use https://", baseURL, u.Hostname())
+	}
+	return baseURL, u, nil
+}
+
+func logoutRemote(ctx context.Context, prof cliProfile) error {
+	baseURL, u, err := validateRemoteURL(prof.URL)
+	if err != nil {
+		return err
+	}
+	form := url.Values{}
+	if prof.CSRFToken != "" {
+		form.Set("csrf_token", prof.CSRFToken)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/logout", strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", u.Scheme+"://"+u.Host)
+	if prof.CSRFToken != "" {
+		req.Header.Set("X-CSRF-Token", prof.CSRFToken)
+	}
+	var cookies []string
+	if prof.SessionCookieName != "" && prof.SessionCookie != "" {
+		cookies = append(cookies, prof.SessionCookieName+"="+prof.SessionCookie)
+	}
+	if prof.CSRFCookieName != "" && prof.CSRFToken != "" {
+		cookies = append(cookies, prof.CSRFCookieName+"="+prof.CSRFToken)
+	}
+	if len(cookies) > 0 {
+		req.Header.Set("Cookie", strings.Join(cookies, "; "))
+	}
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("server logout returned HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func loginRemote(ctx context.Context, baseURL, email, password, workspace string) (cliProfile, error) {
+	baseURL, u, err := validateRemoteURL(baseURL)
+	if err != nil {
+		return cliProfile{}, err
 	}
 
 	client := &http.Client{

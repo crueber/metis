@@ -121,7 +121,7 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		t.Fatalf("GET home got %d", recHome.Code)
 	}
 	homeHTML := recHome.Body.String()
-	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `href="/favicon.ico"`, `apple-touch-icon.png`, `stroke="#0F4C81"`, `id="btn-new-menu"`, `id="new-page-menu"`, `data-tpl="meeting"`, `data-kind="collection" data-tpl="tasks"`} {
+	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `href="/favicon.ico"`, `apple-touch-icon.png`, `stroke="#0F4C81"`, `id="btn-new-menu"`, `id="new-page-menu"`, `data-tpl="meeting"`, `data-kind="collection" data-tpl="tasks"`, `data-kind="collection" data-tpl="notes"`, `data-kind="collection" data-tpl="reading"`} {
 		if !strings.Contains(homeHTML, want) {
 			t.Errorf("home HTML missing %s", want)
 		}
@@ -154,6 +154,56 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 	}
 	if tplBlocks, err := env.store.ListLiveBlocksByPage(ctx, tplResp.Page.ID); err != nil || len(tplBlocks) < 5 {
 		t.Fatalf("expected seeded meeting template blocks, got %d err=%v", len(tplBlocks), err)
+	}
+
+	// Verify Notes and Reading List database templates create collections with expected titles & schemas
+	for _, tc := range []struct {
+		tpl       string
+		wantTitle string
+		wantProp  string
+	}{
+		{"notes", "Notes", "Topic"},
+		{"reading", "Reading List", "Author"},
+	} {
+		dbBody, _ := json.Marshal(map[string]any{"workspace_id": ws.ID, "kind": "collection", "template": tc.tpl})
+		reqDB := httptest.NewRequest(http.MethodPost, base+"/api/v1/pages", bytes.NewReader(dbBody))
+		reqDB.Header.Set("Content-Type", "application/json")
+		reqDB.Header.Set("Accept", "application/json")
+		reqDB.Header.Set("Origin", base)
+		reqDB.Header.Set("X-CSRF-Token", csrf)
+		for _, c := range cookies {
+			reqDB.AddCookie(c)
+		}
+		recDB := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(recDB, reqDB)
+		if recDB.Code != http.StatusCreated {
+			t.Fatalf("create %s db template got %d: %s", tc.tpl, recDB.Code, recDB.Body.String())
+		}
+		var dbResp struct {
+			Page struct {
+				Title string `json:"title"`
+			} `json:"page"`
+			Collection struct {
+				ID string `json:"id"`
+			} `json:"collection"`
+		}
+		_ = json.Unmarshal(recDB.Body.Bytes(), &dbResp)
+		if dbResp.Page.Title != tc.wantTitle {
+			t.Fatalf("db template %s title = %q, want %q", tc.tpl, dbResp.Page.Title, tc.wantTitle)
+		}
+		props, perr := env.store.ListProperties(ctx, ws.ID, dbResp.Collection.ID)
+		if perr != nil {
+			t.Fatalf("list properties %s: %v", tc.tpl, perr)
+		}
+		foundProp := false
+		for _, pr := range props {
+			if pr.Name == tc.wantProp {
+				foundProp = true
+			}
+		}
+		if !foundProp {
+			t.Fatalf("db template %s missing expected property %q (got %+v)", tc.tpl, tc.wantProp, props)
+		}
 	}
 
 	// Verify fluid vs fixed editor width preference persists via PATCH /api/v1/me/preferences

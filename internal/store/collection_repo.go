@@ -135,15 +135,30 @@ func (s *Store) CreateCollection(ctx context.Context, in CreateCollectionInput) 
 }
 
 func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in CreateCollectionInput) (Collection, Page, error) {
+	tpl := strings.ToLower(strings.TrimSpace(in.Template))
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		name = "Untitled Database"
+		switch tpl {
+		case "notes":
+			name = "Notes"
+		case "reading", "reading_list":
+			name = "Reading List"
+		case "tasks", "task_tracker":
+			name = "Task Tracker"
+		default:
+			name = "Untitled Database"
+		}
 	}
 	prefix := strings.ToUpper(strings.TrimSpace(in.RowIDPrefix))
 	if len(prefix) < 2 || len(prefix) > 6 {
-		if strings.EqualFold(strings.TrimSpace(in.Template), "blank") {
+		switch tpl {
+		case "blank":
 			prefix = "DB"
-		} else {
+		case "notes":
+			prefix = "NOTE"
+		case "reading", "reading_list":
+			prefix = "READ"
+		default:
 			prefix = "MET"
 		}
 	}
@@ -249,13 +264,31 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 		pos    string
 	}
 	var defaultProps []seedProp
-	if strings.EqualFold(strings.TrimSpace(in.Template), "blank") {
+	switch tpl {
+	case "blank":
 		defaultProps = []seedProp{
 			{"Name", "title", `{}`, "0001"},
 			{"Category", "select", `{"options":[{"id":"general","label":"General","color":"slate"},{"id":"reference","label":"Reference","color":"amber"},{"id":"archive","label":"Archive","color":"sage"}]}`, "0002"},
 			{"Notes", "text", `{}`, "0003"},
 		}
-	} else {
+	case "notes":
+		defaultProps = []seedProp{
+			{"Title", "title", `{}`, "0001"},
+			{"Topic", "select", `{"options":[{"id":"idea","label":"Idea","color":"amber"},{"id":"meeting","label":"Meeting","color":"accent"},{"id":"reference","label":"Reference","color":"sage"},{"id":"journal","label":"Journal","color":"slate"}]}`, "0002"},
+			{"Pinned", "checkbox", `{}`, "0003"},
+			{"Date", "date", `{}`, "0004"},
+			{"Summary", "text", `{}`, "0005"},
+		}
+	case "reading", "reading_list":
+		defaultProps = []seedProp{
+			{"Title", "title", `{}`, "0001"},
+			{"Status", "status", `{"options":[{"id":"to_read","label":"To Read","color":"slate"},{"id":"reading","label":"Reading","color":"amber"},{"id":"finished","label":"Finished","color":"sage"}]}`, "0002"},
+			{"Author", "text", `{}`, "0003"},
+			{"Type", "select", `{"options":[{"id":"book","label":"Book","color":"accent"},{"id":"article","label":"Article","color":"amber"},{"id":"paper","label":"Paper","color":"sage"},{"id":"video","label":"Video","color":"slate"}]}`, "0004"},
+			{"Rating", "select", `{"options":[{"id":"5","label":"5 / 5","color":"sage"},{"id":"4","label":"4 / 5","color":"sage"},{"id":"3","label":"3 / 5","color":"amber"},{"id":"2","label":"2 / 5","color":"slate"},{"id":"1","label":"1 / 5","color":"slate"}]}`, "0005"},
+			{"Finished", "date", `{}`, "0006"},
+		}
+	default:
 		defaultProps = []seedProp{
 			{"Title", "title", `{}`, "0001"},
 			{"Status", "status", `{"options":[{"id":"todo","label":"To Do","color":"slate"},{"id":"doing","label":"In Progress","color":"amber"},{"id":"done","label":"Done","color":"sage"}]}`, "0002"},

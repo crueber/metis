@@ -15,9 +15,11 @@ It works seamlessly in **two modes** with identical subcommands and ` + "`--json
 1. **Local mode (default when no remote URL is configured)**
    - Reads and writes the local SQLite WAL database directly (zero network ports, works offline and concurrently alongside the running Metis desktop app).
    - Auto-discovers the desktop database at the platform config directory (` + "`~/Library/Application Support/Metis/metis.db`" + ` on macOS, ` + "`~/.config/Metis/metis.db`" + ` on Linux, ` + "`%AppData%\\Metis\\metis.db`" + ` on Windows), or honors ` + "`--data-dir`" + ` / ` + "`--db`" + ` / ` + "`METIS_DATA_DIR`" + ` / ` + "`METIS_DB_URL`" + `.
+   - **Trust model**: Local mode operates with the caller's OS filesystem permissions on a single-user standalone SQLite database (no server ACL/audit gate). Never point local mode (` + "`--db`" + ` / ` + "`--as`" + `) at a shared multi-user production server database; always use Remote mode (` + "`https://`" + `) for multi-user deployments.
 2. **Remote / Web mode**
    - Connects to a hosted Metis web server when ` + "`--url <https://...>`" + `, ` + "`METIS_URL`" + `, or a saved login session (` + "`metis auth login`" + `) is active.
-   - Authenticates using session + CSRF cookies saved with ` + "`0600`" + ` permissions in the user config directory (` + "`cli.json`" + `). Never prints credentials or session tokens.
+   - Requires ` + "`https://`" + ` for all non-loopback hosts (plaintext ` + "`http://`" + ` is rejected except for ` + "`localhost`" + ` / ` + "`127.0.0.1`" + ` / ` + "`::1`" + `).
+   - Authenticates using session + CSRF cookies saved with ` + "`0600`" + ` permissions in the user config directory (` + "`cli.json`" + `). ` + "`metis auth logout`" + ` revokes the server-side session via ` + "`POST /logout`" + ` before deleting ` + "`cli.json`" + `. Never prints credentials or session tokens.
 
 ## Mode Selection & Global Flags
 
