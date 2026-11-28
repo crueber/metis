@@ -440,6 +440,18 @@ func (s *Store) CreateProperty(ctx context.Context, workspaceID, collectionID, n
 			}
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE view_config
+			SET visible_property_ids = json_insert(visible_property_ids, '$[#]', ?),
+				version = version + 1,
+				updated_at = ?
+			WHERE workspace_id = ?
+				AND view_id IN (SELECT id FROM view WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL)
+				AND json_valid(visible_property_ids)
+				AND json_array_length(visible_property_ids) > 0;`,
+			prop.ID, nowStr, workspaceID, workspaceID, collectionID); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, collectionID)
 		return err
 	})

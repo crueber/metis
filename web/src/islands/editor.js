@@ -62,27 +62,22 @@ function initEditor() {
   const copySelectedBlocks = async () => {
     const txt = allBlocksInOrder().filter((n) => selectedBlocks.has(n.dataset.blockId)).map((n) => {
       const m = blockMap.get(n.dataset.blockId);
-      return m?.type === 'code' ? (m.props?.code || '') : spansPlainText(m?.props?.text) || (n.textContent || '').trim();
+      return m?.type === 'code' ? (m.props?.code || '') : (spansPlainText(m?.props?.text) || (n.textContent || '').trim());
     }).filter(Boolean).join('\n\n');
     if (await copyText(txt)) showToast(`Copied ${selectedBlocks.size} blocks`);
   };
   const deleteSelectedBlocks = () => {
     const ordered = allBlocksInOrder().filter((n) => selectedBlocks.has(n.dataset.blockId));
     if (!ordered.length) return;
-    const prevEl = ordered[0].previousElementSibling, nextEl = ordered[ordered.length - 1].nextElementSibling;
+    const target = ordered[0].previousElementSibling || ordered[ordered.length - 1].nextElementSibling;
     const items = ordered.map((bEl) => {
       const id = bEl.dataset.blockId, mod = blockMap.get(id);
       return { blockId: id, afterId: bEl.previousElementSibling?.dataset?.blockId || null, type: mod?.type || 'paragraph', depth: mod?.depth || 0, props: cloneProps(mod?.props) };
     });
     pushUndo({ kind: 'batch-delete', items });
-    for (const bEl of [...ordered].reverse()) {
-      const id = bEl.dataset.blockId;
-      bEl.remove(); blockMap.delete(id);
-      queueOp({ op: 'delete', block_id: id });
-    }
+    for (const bEl of [...ordered].reverse()) { const id = bEl.dataset.blockId; bEl.remove(); blockMap.delete(id); queueOp({ op: 'delete', block_id: id }); }
     clearSel();
     announce(`Deleted ${items.length} blocks`);
-    const target = prevEl || nextEl;
     if (target) focusElement(editableEl(target) || target);
   };
   const cycleCalloutIcon = (bEl) => {
@@ -908,11 +903,9 @@ function initEditor() {
       }
       if (!mod && !e.shiftKey && e.key.length === 1) clearSel();
     }
-    if (mod && key === 'a' && !hit(e, 'input, textarea')) {
-      const len = ed ? (ed.textContent || '').length : 0;
-      const caret = ed ? getCaretOffset(ed) : null;
-      const allInBlock = !ed || len === 0 || (caret && Math.abs(caret.focus - caret.anchor) >= len);
-      if (allInBlock) {
+    if (mod && key === 'a' && (ed || (!hit(e, 'input,textarea') && !e.target?.isContentEditable))) {
+      const len = ed ? (ed.textContent || '').length : 0, c = ed && getCaretOffset(ed);
+      if (!ed || !len || (c && Math.abs(c.focus - c.anchor) >= len)) {
         const all = allBlocksInOrder().map((n) => n.dataset.blockId);
         if (all.length) { e.preventDefault(); selectAnchorId = all[0]; selectRange(all[0], all[all.length - 1]); return; }
       }
