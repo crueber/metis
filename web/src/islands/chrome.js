@@ -318,10 +318,10 @@ function initShareModal() {
   $('#create-share-link-btn', modal)?.addEventListener('click', async () => {
     if (!pageApi) return;
     const role = $('#share-link-role', modal)?.value || 'view';
-    const expires_in_hours = Number($('#share-link-expiry', modal)?.value || 0);
+    const expires_in_hours = Number($('#share-link-expiry', modal)?.value || 168);
     const pwInp = $('#share-link-password', modal), password = (pwInp?.value || '').trim();
     try {
-      const res = await post(`${pageApi}/share/links`, { role, ...(expires_in_hours > 0 ? { expires_in_hours } : {}), ...(password ? { password } : {}) }), lid = res?.link?.id || '';
+      const res = await post(`${pageApi}/share/links`, { role, expires_in_hours, ...(password ? { password } : {}) }), lid = res?.link?.id || '';
       if (pwInp) pwInp.value = '';
       if (res?.link?.url) $('#share-links-list', modal)?.append(el('div', { className: 'access-row', dataset: { linkId: lid } },
         el('span', 'pub-url-field', res.link.url),

@@ -57,10 +57,13 @@ type CreatePageInput struct {
 	CollectionID  *string
 	OwnerMemberID *string
 	Kind          string
-	Title         string
-	Icon          *string
-	AfterPageID   *string
-	CreatedBy     string
+	Title              string
+	Icon               *string
+	AfterPageID        *string
+	Restricted         bool
+	GeneralRole        *string
+	CopyACLFromPageIDs []string
+	CreatedBy          string
 }
 
 type PageSlugResolution struct {
@@ -152,6 +155,8 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 			Icon:          in.Icon,
 			Slug:          slug,
 			Depth:         depth,
+			Restricted:    in.Restricted,
+			GeneralRole:   in.GeneralRole,
 			OrderKey:      orderKey,
 			Version:       1,
 			ACLEpoch:      1,
@@ -161,16 +166,30 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 			UpdatedAt:     now,
 		}
 
+		restrictedInt := 0
+		if created.Restricted {
+			restrictedInt = 1
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
 				id, workspace_id, teamspace_id, parent_page_id, collection_id, owner_member_id,
-				kind, title, icon, slug, depth, restricted, order_key, version, acl_epoch,
+				kind, title, icon, slug, depth, restricted, general_role, order_key, version, acl_epoch,
 				created_by, updated_by, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 1, 1, ?, ?, ?, ?);`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?);`,
 			created.ID, created.WorkspaceID, nullStringPtr(created.TeamspaceID), nullStringPtr(created.ParentPageID),
 			nullStringPtr(created.CollectionID), nullStringPtr(created.OwnerMemberID),
 			created.Kind, created.Title, nullStringPtr(created.Icon), created.Slug, created.Depth,
+			restrictedInt, nullStringPtr(created.GeneralRole),
 			created.OrderKey, created.CreatedBy, created.UpdatedBy, nowStr, nowStr); err != nil {
 			return err
+		}
+
+		for _, srcACLPageID := range in.CopyACLFromPageIDs {
+			if srcACLPageID == "" {
+				continue
+			}
+			if err := copyPageACLTx(ctx, tx, created.WorkspaceID, srcACLPageID, created.ID, in.CreatedBy, nowStr); err != nil {
+				return err
+			}
 		}
 
 		if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
@@ -705,12 +724,42 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 		}
 		origDepth := cur.Depth
 
-		// Check parent liveness if parent_page_id is set
+		// Check parent liveness if parent_page_id is set. If detaching to root because the
+		// parent is still trashed or missing, preserve any inherited ancestor restriction/ACLs
+		// so restoring a child never widens its visibility beyond its trashed parent chain.
+		var inheritedRestrictedAncID string
 		if cur.ParentPageID != nil && *cur.ParentPageID != "" {
 			var parentDeleted sql.NullString
 			var parentDepth int
 			err := tx.QueryRowContext(ctx, `SELECT deleted_at, depth FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, *cur.ParentPageID).Scan(&parentDeleted, &parentDepth)
 			if errors.Is(err, sql.ErrNoRows) || parentDeleted.Valid {
+				if !cur.Restricted {
+					var ancID string
+					var ancGeneral sql.NullString
+					aerr := tx.QueryRowContext(ctx, `
+						WITH RECURSIVE anc(id, parent_page_id, restricted, general_role, lvl) AS (
+							SELECT id, parent_page_id, restricted, general_role, 1
+							FROM page WHERE workspace_id = ? AND id = ?
+							UNION ALL
+							SELECT p.id, p.parent_page_id, p.restricted, p.general_role, a.lvl + 1
+							FROM page p JOIN anc a ON p.id = a.parent_page_id AND p.workspace_id = ?
+							WHERE a.lvl < 10
+						)
+						SELECT id, general_role FROM anc WHERE restricted = 1 ORDER BY lvl ASC LIMIT 1;`,
+						workspaceID, *cur.ParentPageID, workspaceID).Scan(&ancID, &ancGeneral)
+					if aerr == nil && ancID != "" {
+						cur.Restricted = true
+						if ancGeneral.Valid && ancGeneral.String != "" {
+							v := ancGeneral.String
+							cur.GeneralRole = &v
+						} else {
+							cur.GeneralRole = nil
+						}
+						inheritedRestrictedAncID = ancID
+					} else if aerr != nil && !errors.Is(aerr, sql.ErrNoRows) {
+						return aerr
+					}
+				}
 				cur.ParentPageID = nil
 				cur.Depth = 0
 			} else if err != nil {
@@ -741,12 +790,23 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 		cur.UpdatedBy = updatedBy
 		cur.UpdatedAt = nowUTC
 
+		restrictedInt := 0
+		if cur.Restricted {
+			restrictedInt = 1
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE page
-			SET parent_page_id = ?, depth = ?, slug = ?, order_key = ?, deleted_at = NULL, archived_at = NULL,
+			SET parent_page_id = ?, depth = ?, slug = ?, order_key = ?, restricted = ?, general_role = ?,
+				deleted_at = NULL, archived_at = NULL,
 				version = ?, acl_epoch = ?, updated_by = ?, updated_at = ?
 			WHERE workspace_id = ? AND id = ?;`,
-			nullStringPtr(cur.ParentPageID), cur.Depth, cur.Slug, cur.OrderKey, cur.Version, cur.ACLEpoch, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
+			nullStringPtr(cur.ParentPageID), cur.Depth, cur.Slug, cur.OrderKey, restrictedInt, nullStringPtr(cur.GeneralRole),
+			cur.Version, cur.ACLEpoch, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
 			return err
+		}
+		if inheritedRestrictedAncID != "" {
+			if err := copyPageACLTx(ctx, tx, workspaceID, inheritedRestrictedAncID, cur.ID, updatedBy, nowStr); err != nil {
+				return err
+			}
 		}
 
 		// Restore soft-deleted descendants and collections/rows cascaded at the same deletion timestamp.
@@ -895,6 +955,38 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 		return err
 	})
 	return restored, err
+}
+
+func copyPageACLTx(ctx context.Context, tx *sql.Tx, workspaceID, srcPageID, dstPageID, actorID, nowStr string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT user_id, role FROM page_acl WHERE workspace_id = ? AND page_id = ?;`, workspaceID, srcPageID)
+	if err != nil {
+		return err
+	}
+	type aclRow struct {
+		userID string
+		role   string
+	}
+	var grants []aclRow
+	for rows.Next() {
+		var g aclRow
+		if err := rows.Scan(&g.userID, &g.role); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		grants = append(grants, g)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, g := range grants {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO page_acl (id, workspace_id, page_id, user_id, role, created_by, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(page_id, user_id) DO NOTHING;`,
+			ids.New(), workspaceID, dstPageID, g.userID, g.role, actorID, nowStr, nowStr); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func uniquePageSlugTx(ctx context.Context, tx *sql.Tx, workspaceID, base, excludePageID string) (string, error) {

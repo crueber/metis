@@ -125,6 +125,7 @@ func (s *Server) handleWorkspaceTrashRestorePost(w http.ResponseWriter, r *http.
 	}
 	s.recordAudit(ctx, r, wctx.principal.UserID, "user", "page_restore", "page", restored.ID, "allow", wctx.ws.ID, nil)
 	s.publishTreeInv(ctx, wctx.ws.ID)
+	s.publishPageACLChanged(ctx, wctx.ws.ID, restored.ID)
 	http.Redirect(w, r, "/w/"+wctx.ws.Slug+"/p/"+restored.ID, http.StatusSeeOther)
 }
 
@@ -153,19 +154,55 @@ func (s *Server) handleAPIPageDuplicate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Check whether src or any ancestor is restricted. Duplicating a restricted page
+	// requires share capability (full access / workspace admin) and clones restriction,
+	// general_role, owner, and page_acl grants atomically so the copy never widens access.
+	var restrictedSrc *store.Page
+	var copyACLPageIDs []string
+	if src.Restricted {
+		cp := src
+		restrictedSrc = &cp
+		copyACLPageIDs = append(copyACLPageIDs, src.ID)
+	}
+	if chain, aerr := s.deps.Store.GetPageAncestry(r.Context(), ws.ID, src.ID); aerr == nil {
+		for i := len(chain) - 1; i >= 0; i-- {
+			if chain[i].Restricted {
+				if restrictedSrc == nil {
+					cp := chain[i]
+					restrictedSrc = &cp
+				}
+				if chain[i].ID != src.ID {
+					copyACLPageIDs = append(copyACLPageIDs, chain[i].ID)
+				}
+				break
+			}
+		}
+	}
+	if restrictedSrc != nil && !s.canSharePageACL(r.Context(), w, r, ws, mem, src) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Full access is required to duplicate a restricted page.", false, nil)
+		return
+	}
+
 	title := strings.TrimSpace(src.Title)
 	if title == "" {
 		title = "Untitled"
 	}
-	copyPg, err := s.deps.Store.CreatePage(r.Context(), store.CreatePageInput{
-		WorkspaceID:  ws.ID,
-		TeamspaceID:  src.TeamspaceID,
-		ParentPageID: src.ParentPageID,
-		Kind:         "doc",
-		Title:        title + " (Copy)",
-		Icon:         src.Icon,
-		CreatedBy:    p.UserID,
-	})
+	createIn := store.CreatePageInput{
+		WorkspaceID:        ws.ID,
+		TeamspaceID:        src.TeamspaceID,
+		ParentPageID:       src.ParentPageID,
+		OwnerMemberID:      src.OwnerMemberID,
+		Kind:               "doc",
+		Title:              title + " (Copy)",
+		Icon:               src.Icon,
+		CreatedBy:          p.UserID,
+		CopyACLFromPageIDs: copyACLPageIDs,
+	}
+	if restrictedSrc != nil {
+		createIn.Restricted = true
+		createIn.GeneralRole = restrictedSrc.GeneralRole
+	}
+	copyPg, err := s.deps.Store.CreatePage(r.Context(), createIn)
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to duplicate page.", true, nil)
 		return

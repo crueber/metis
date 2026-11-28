@@ -59,6 +59,7 @@
 
     <form class="reply-form public-comment-form" method="POST" action="{{.CommentActionURL}}">
       {{if .CSRFToken}}<input type="hidden" name="csrf_token" value="{{.CSRFToken}}">{{end}}
+      {{if .UnlockToken}}<input type="hidden" name="unlock_token" value="{{.UnlockToken}}">{{end}}
       <input class="input-compact" name="body" type="text" required placeholder="Add a comment..." aria-label="Comment">
       <button class="btn btn-primary btn-xs" type="submit">Post</button>
     </form>

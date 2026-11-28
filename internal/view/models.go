@@ -566,6 +566,7 @@ type PublicPageData struct {
 	ActionURL        string
 	CommentActionURL string
 	CSRFToken        string
+	UnlockToken      string
 	Error            string
 	Notice           string
 	BlockTree        []BlockView

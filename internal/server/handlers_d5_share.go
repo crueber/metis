@@ -239,7 +239,7 @@ func (s *Server) handleAPIPageShareLinkCreate(w http.ResponseWriter, r *http.Req
 	var body struct {
 		Role           string `json:"role"`
 		Password       string `json:"password"`
-		ExpiresInHours int    `json:"expires_in_hours"`
+		ExpiresInHours *int   `json:"expires_in_hours"`
 		MaxUses        *int   `json:"max_uses"`
 		AllowIndex     bool   `json:"allow_index"`
 	}
@@ -260,12 +260,17 @@ func (s *Server) handleAPIPageShareLinkCreate(w http.ResponseWriter, r *http.Req
 	}
 
 	const (
-		maxShareExpiryHours = 90 * 24 // 90 days max per security spec
-		maxShareUses        = 10000
-		minSharePasswordLen = 8
+		defaultShareExpiryHours = 7 * 24  // 7 days default per plan 08
+		maxShareExpiryHours     = 90 * 24 // 90 days max per plan 08
+		maxShareUses            = 10000
+		minSharePasswordLen     = 8
 	)
-	if body.ExpiresInHours < 0 || body.ExpiresInHours > maxShareExpiryHours {
-		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "expires_in_hours must be between 0 and 2160 (90 days).", false, []FieldError{{Field: "expires_in_hours", Code: "invalid"}})
+	expHours := defaultShareExpiryHours
+	if body.ExpiresInHours != nil {
+		expHours = *body.ExpiresInHours
+	}
+	if expHours < 1 || expHours > maxShareExpiryHours {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "expires_in_hours must be between 1 and 2160 (90 days).", false, []FieldError{{Field: "expires_in_hours", Code: "invalid"}})
 		return
 	}
 	if body.MaxUses != nil && (*body.MaxUses <= 0 || *body.MaxUses > maxShareUses) {
@@ -292,12 +297,9 @@ func (s *Server) handleAPIPageShareLinkCreate(w http.ResponseWriter, r *http.Req
 		}
 		pwHash = &h
 	}
-	var expAt *time.Time
 	now := s.nowFn().UTC()
-	if body.ExpiresInHours > 0 {
-		t := now.Add(time.Duration(body.ExpiresInHours) * time.Hour)
-		expAt = &t
-	}
+	expTime := now.Add(time.Duration(expHours) * time.Hour)
+	expAt := &expTime
 
 	sl, err := s.deps.Store.CreateShareLink(r.Context(), store.CreateShareLinkInput{
 		WorkspaceID:  ws.ID,
@@ -1287,10 +1289,43 @@ func (s *Server) signShareCSRF(shareLinkID string, now time.Time) string {
 	return fmt.Sprintf("%d.%s", bucket, base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
 }
 
+func (s *Server) signShareUnlock(shareLinkID, passwordHash string, now time.Time) string {
+	bucket := now.UTC().Unix() / 3600
+	mac := hmac.New(sha256.New, s.secretKey)
+	_, _ = mac.Write([]byte(fmt.Sprintf("share-unlock:%s:%s:%d", shareLinkID, passwordHash, bucket)))
+	return fmt.Sprintf("%d.%s", bucket, base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
+}
+
+func (s *Server) verifyShareUnlock(tok, shareLinkID, passwordHash string, now time.Time) bool {
+	parts := strings.SplitN(strings.TrimSpace(tok), ".", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return false
+	}
+	curBucket := now.UTC().Unix() / 3600
+	for _, b := range []int64{curBucket, curBucket - 1} {
+		if parts[0] != fmt.Sprintf("%d", b) {
+			continue
+		}
+		mac := hmac.New(sha256.New, s.secretKey)
+		_, _ = mac.Write([]byte(fmt.Sprintf("share-unlock:%s:%s:%d", shareLinkID, passwordHash, b)))
+		want := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+		if hmac.Equal([]byte(parts[1]), []byte(want)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) verifyShareCSRF(r *http.Request, shareLinkID string, now time.Time) bool {
-	// Strict same-origin check when Origin or Referer is present.
+	// Reject explicitly cross-site requests. Note: browsers send Origin: null on same-origin
+	// POSTs from pages served with Referrer-Policy: no-referrer, so Origin: null falls through
+	// to the mandatory HMAC csrf_token check bound to shareLinkID + hour bucket.
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		return false
+	}
 	expectedOrigin := strings.ToLower(s.effectiveBaseURL(r))
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin != "" && !strings.EqualFold(origin, "null") {
 		if strings.ToLower(strings.TrimRight(origin, "/")) != expectedOrigin {
 			return false
 		}
@@ -1381,6 +1416,7 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 		}
 	}
 
+	var unlockTok string
 	if sl.PasswordHash != nil && *sl.PasswordHash != "" {
 		if !isPost {
 			_ = s.deps.View.Render(w, http.StatusOK, "public_page", view.PublicPageData{
@@ -1392,26 +1428,31 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 			})
 			return
 		}
-		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharepw:"+s.clientIP(r)); !allowed {
-			s.writeRateLimited(w, r, retryAfter, "error", nil)
-			return
-		}
-		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharepw-link:"+sl.ID); !allowed {
-			s.writeRateLimited(w, r, retryAfter, "error", nil)
-			return
-		}
-		pw := r.FormValue("password")
-		matched, _, verr := auth.VerifyPassword(r.Context(), pw, *sl.PasswordHash)
-		if verr != nil || !matched {
-			_ = s.deps.View.Render(w, http.StatusForbidden, "public_page", view.PublicPageData{
-				Title:            fallbackTitle(pg.Title),
-				Kind:             "share",
-				PasswordRequired: true,
-				ActionURL:        actionURL,
-				CSRFToken:        shareCSRF,
-				Error:            "Incorrect password.",
-			})
-			return
+		if s.verifyShareUnlock(r.FormValue("unlock_token"), sl.ID, *sl.PasswordHash, now) {
+			unlockTok = s.signShareUnlock(sl.ID, *sl.PasswordHash, now)
+		} else {
+			if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharepw:"+s.clientIP(r)); !allowed {
+				s.writeRateLimited(w, r, retryAfter, "error", nil)
+				return
+			}
+			if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharepw-link:"+sl.ID); !allowed {
+				s.writeRateLimited(w, r, retryAfter, "error", nil)
+				return
+			}
+			pw := r.FormValue("password")
+			matched, _, verr := auth.VerifyPassword(r.Context(), pw, *sl.PasswordHash)
+			if verr != nil || !matched {
+				_ = s.deps.View.Render(w, http.StatusForbidden, "public_page", view.PublicPageData{
+					Title:            fallbackTitle(pg.Title),
+					Kind:             "share",
+					PasswordRequired: true,
+					ActionURL:        actionURL,
+					CSRFToken:        shareCSRF,
+					Error:            "Incorrect password.",
+				})
+				return
+			}
+			unlockTok = s.signShareUnlock(sl.ID, *sl.PasswordHash, now)
 		}
 	}
 
@@ -1484,6 +1525,7 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 		ActionURL:        actionURL,
 		CommentActionURL: actionURL,
 		CSRFToken:        shareCSRF,
+		UnlockToken:      unlockTok,
 		Notice:           notice,
 		Error:            errMsg,
 		BlockTree:        tree,

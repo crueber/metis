@@ -1409,6 +1409,7 @@ func (s *Server) handleAPIPageRestore(w http.ResponseWriter, r *http.Request) {
 
 	s.recordAudit(r.Context(), r, p.UserID, "user", "page_restore", "page", restored.ID, "allow", ws.ID, nil)
 	s.publishTreeInv(r.Context(), ws.ID)
+	s.publishPageACLChanged(r.Context(), ws.ID, restored.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"page": map[string]any{
 			"id":      restored.ID,
