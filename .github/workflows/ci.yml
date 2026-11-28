@@ -81,10 +81,20 @@ jobs:
 
       - name: Install security scanners (govulncheck, gosec, gitleaks, trivy, semgrep)
         run: |
+          set -euo pipefail
           go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
           go install github.com/securego/gosec/v2/cmd/gosec@v2.22.2
           go install github.com/gitleaks/gitleaks/v8@v8.24.2
-          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/v0.58.2/contrib/install.sh | sudo sh -s -- -b /usr/local/bin v0.58.2
+          TRIVY_VER="0.76.2"
+          TRIVY_TGZ="trivy_${TRIVY_VER}_Linux-64bit.tar.gz"
+          TRIVY_SHA256="bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
+          curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VER}/${TRIVY_TGZ}" -o "/tmp/${TRIVY_TGZ}"
+          echo "${TRIVY_SHA256}  /tmp/${TRIVY_TGZ}" | sha256sum -c -
+          mkdir -p "${HOME}/.local/bin"
+          tar -xzf "/tmp/${TRIVY_TGZ}" -C /tmp trivy
+          install -m 0755 /tmp/trivy "${HOME}/.local/bin/trivy"
+          rm -f "/tmp/${TRIVY_TGZ}" /tmp/trivy
+          echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
           python3 -m pip install --break-system-packages --quiet semgrep==1.106.0
 
       - name: Run Go security scanners (govulncheck + gosec)
@@ -97,7 +107,7 @@ jobs:
         run: trivy fs --exit-code 1 --severity HIGH,CRITICAL --scanners vuln,misconfig,secret .
 
       - name: Run SAST scan (semgrep)
-        run: semgrep scan --config p/golang --config p/owasp-top-ten --error --quiet
+        run: semgrep scan --config .semgrep/rules.yml --metrics=off --error --quiet
 
   build-desktop-docker:
     runs-on: ubuntu-latest

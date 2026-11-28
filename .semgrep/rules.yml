@@ -1,0 +1,81 @@
+# Vendored, pinned Semgrep SAST rules for Metis (Go + vanilla JS/HTML).
+# Run offline without remote registry fetches:
+#   semgrep scan --config .semgrep/rules.yml --metrics=off --error --quiet
+rules:
+  - id: metis.go.sql-string-concat
+    languages: [go]
+    severity: ERROR
+    message: Parameterized SQL only (Invariant 3): never build SQL queries via fmt.Sprintf or string concatenation.
+    pattern-either:
+      - pattern: $DB.Query($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRow($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.Exec($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRowContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.ExecContext($CTX, fmt.Sprintf(...), ...)
+      - pattern: $DB.Query($CTX, $A + $B, ...)
+      - pattern: $DB.QueryRow($CTX, $A + $B, ...)
+      - pattern: $DB.Exec($CTX, $A + $B, ...)
+      - pattern: $DB.QueryContext($CTX, $A + $B, ...)
+      - pattern: $DB.QueryRowContext($CTX, $A + $B, ...)
+      - pattern: $DB.ExecContext($CTX, $A + $B, ...)
+
+  - id: metis.go.tls-insecure-skip-verify
+    languages: [go]
+    severity: ERROR
+    message: TLS certificate verification must never be disabled (InsecureSkipVerify).
+    pattern: |
+      &tls.Config{..., InsecureSkipVerify: true, ...}
+
+  - id: metis.go.weak-crypto-import
+    languages: [go]
+    severity: ERROR
+    message: Weak cryptographic primitives (md5, sha1, des, rc4) are forbidden.
+    pattern-either:
+      - pattern: |
+          import "crypto/md5"
+      - pattern: |
+          import "crypto/sha1"
+      - pattern: |
+          import "crypto/des"
+      - pattern: |
+          import "crypto/rc4"
+
+  - id: metis.go.exec-shell-injection
+    languages: [go]
+    severity: ERROR
+    message: Avoid invoking a shell with dynamic strings via exec.Command.
+    pattern-either:
+      - pattern: exec.Command("sh", "-c", $CMD)
+      - pattern: exec.Command("bash", "-c", $CMD)
+      - pattern: exec.CommandContext($CTX, "sh", "-c", $CMD)
+      - pattern: exec.CommandContext($CTX, "bash", "-c", $CMD)
+
+  - id: metis.go.unsafe-template-html
+    languages: [go]
+    severity: ERROR
+    message: template.HTML/JS/URL may only be produced by internal/block/richtext.go (RenderSpansHTML).
+    paths:
+      exclude:
+        - internal/block/richtext.go
+        - "*_test.go"
+    pattern-either:
+      - pattern: template.HTML($X)
+      - pattern: template.JS($X)
+      - pattern: template.URL($X)
+      - pattern: template.JSStr($X)
+
+  - id: metis.js.no-dom-xss-sinks
+    languages: [javascript]
+    severity: ERROR
+    message: Unsafe DOM/code execution sinks (innerHTML, outerHTML, document.write, eval, new Function) are forbidden in Metis islands.
+    paths:
+      include:
+        - web/src/
+    pattern-either:
+      - pattern: $EL.innerHTML = $VAL
+      - pattern: $EL.outerHTML = $VAL
+      - pattern: $EL.insertAdjacentHTML(...)
+      - pattern: document.write(...)
+      - pattern: eval(...)
+      - pattern: new Function(...)

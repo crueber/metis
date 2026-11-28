@@ -6,8 +6,57 @@ import {
   startMetisServer,
 } from './helpers.mjs';
 
+async function waitForRecipientEmailURL(server, page, recipientEmail, urlRegex, excludeURLs = new Set()) {
+  const toRe = new RegExp(`^To:\\s*.*${recipientEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'im');
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const emails = server.getEmails();
+    for (let i = emails.length - 1; i >= 0; i--) {
+      if (!toRe.test(emails[i])) continue;
+      const m = emails[i].match(urlRegex);
+      if (m && !excludeURLs.has(m[0])) return m[0];
+    }
+    await page.waitForTimeout(100);
+  }
+  return null;
+}
+
+async function signupVerifyAndLoginUser(server, page, { name, email, password, excludeURLs = new Set() }) {
+  await page.goto(`${server.baseURL}/signup`, { waitUntil: 'networkidle' });
+  await page.fill('#name', name);
+  await page.fill('#email', email);
+  await page.fill('#password', password);
+  await Promise.all([
+    page.waitForURL(/\/login\?verify=sent/),
+    page.click('button[type="submit"]'),
+  ]);
+
+  const verifyURL = await waitForRecipientEmailURL(
+    server,
+    page,
+    email,
+    /https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\<>]+/,
+    excludeURLs
+  );
+  expect(verifyURL, `Expected verification URL for ${email} in local SMTP emails`).toBeTruthy();
+  excludeURLs.add(verifyURL);
+
+  await page.goto(verifyURL, { waitUntil: 'networkidle' });
+  await expect(page.locator('.form-notice')).toContainText(/verified/i);
+  await page.goto(`${server.baseURL}/login`, { waitUntil: 'networkidle' });
+  await page.fill('#email', email);
+  await page.fill('#password', password);
+  await Promise.all([
+    page.waitForURL(/\/w\/[^/]+\/home/),
+    page.click('button[type="submit"]'),
+  ]);
+  const wsMatch = page.url().match(/\/w\/([^/]+)\/home/);
+  expect(wsMatch).toBeTruthy();
+  return { wsSlug: wsMatch[1], verifyURL };
+}
+
 test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
-  test('J1-J10 full end-to-end human journeys & accessibility', async ({ browser }) => {
+  test('J1-J8 end-to-end onboarding, editor, database, comments, search, trash & share', async ({ browser }) => {
     const server = await startMetisServer();
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
@@ -29,21 +78,15 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
           page.click('button[type="submit"]'),
         ]);
 
-        // Wait briefly for console mailer output in server logs
-        let verifyURL = null;
-        const deadline = Date.now() + 5000;
-        while (Date.now() < deadline) {
-          const mailText = server.getEmails().join('\n');
-          const m = mailText.match(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/);
-          if (m) {
-            verifyURL = m[0];
-            break;
-          }
-          await page.waitForTimeout(100);
-        }
+        const verifyURL = await waitForRecipientEmailURL(
+          server,
+          page,
+          'alice@example.com',
+          /https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\<>]+/
+        );
         expect(
           verifyURL,
-          `Expected console mailer output to contain /verify-email?token=... URL. Server logs:\n${server.getLogs()}`
+          `Expected SMTP email for alice@example.com to contain /verify-email?token=... URL. Server logs:\n${server.getLogs()}`
         ).toBeTruthy();
 
         await page.goto(verifyURL, { waitUntil: 'networkidle' });
@@ -482,174 +525,179 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         }
         await monitor.assertClean('J8');
       });
+    } finally {
+      await context.close();
+      await server.stop();
+    }
+  });
 
-      // =========================================================================
-      // J9: Inbox
-      // =========================================================================
-      await test.step('J9: Invite second user, mention Alice to trigger Inbox notification, test tabs/read/unread/mark-all', async () => {
-        // 1) Alice invites Bob via Settings -> Members
-        await page.goto(`${server.baseURL}/w/${wsSlug}/settings/members`, { waitUntil: 'networkidle' });
-        await page.fill('#invite_email', 'bob@example.com');
-        await Promise.all([
-          page.waitForResponse((r) => r.url().includes('/settings/members') && r.request().method() === 'POST'),
-          page.click('form:has(#invite_email) button[type="submit"]'),
-        ]);
-        await expect(page.locator('.form-notice')).toBeVisible();
+  // =========================================================================
+  // J9: Invite, recipient-scoped verification & Inbox WCAG 2.2 AA (isolated)
+  // =========================================================================
+  test('J9: Invite second user, verify by recipient, mention Alice & audit Inbox WCAG 2.2 AA', async ({ browser }) => {
+    const server = await startMetisServer();
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const monitor = await attachStrictMonitors(page);
+    const seenVerifyURLs = new Set();
 
-        // Grab invite URL from console mailer logs
-        let inviteURL = null;
-        const invDeadline = Date.now() + 5000;
-        while (Date.now() < invDeadline) {
-          const mailText = server.getEmails().join('\n');
-          const m = mailText.match(/https?:\/\/127\.0\.0\.1:\d+\/invites\/[^\s"\\]+/);
-          if (m) {
-            inviteURL = m[0];
-            break;
-          }
-          await page.waitForTimeout(100);
-        }
-        expect(inviteURL, 'Expected invite URL in local SMTP emails').toBeTruthy();
-
-        // 2) Bob signs up, verifies email, logs in, accepts invite, and @mentions Alice on testPageId
-        const bobContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-        const bobPage = await bobContext.newPage();
-        const bobMonitor = await attachStrictMonitors(bobPage);
-        try {
-          await bobPage.goto(`${server.baseURL}/signup`, { waitUntil: 'networkidle' });
-          await bobPage.fill('#name', 'Bob Collaborator');
-          await bobPage.fill('#email', 'bob@example.com');
-          await bobPage.fill('#password', 'correct-horse-battery-staple-2');
-          await Promise.all([
-            bobPage.waitForURL(/\/login\?verify=sent/),
-            bobPage.click('button[type="submit"]'),
-          ]);
-
-          let bobVerifyURL = null;
-          const vDeadline = Date.now() + 5000;
-          while (Date.now() < vDeadline) {
-            const mailText = server.getEmails().join('\n');
-            const matches = [...mailText.matchAll(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/g)];
-            if (matches.length >= 2) {
-              bobVerifyURL = matches[matches.length - 1][0];
-              break;
-            }
-            await bobPage.waitForTimeout(100);
-          }
-          expect(bobVerifyURL, 'Expected Bob verification URL in console mailer logs').toBeTruthy();
-
-          await bobPage.goto(bobVerifyURL, { waitUntil: 'networkidle' });
-          await bobPage.goto(`${server.baseURL}/login`, { waitUntil: 'networkidle' });
-          await bobPage.fill('#email', 'bob@example.com');
-          await bobPage.fill('#password', 'correct-horse-battery-staple-2');
-          await Promise.all([
-            bobPage.waitForURL(/\/w\/[^/]+\/home/),
-            bobPage.click('button[type="submit"]'),
-          ]);
-
-          await bobPage.goto(inviteURL, { waitUntil: 'networkidle' });
-          await Promise.all([
-            bobPage.waitForURL(new RegExp(`/w/${wsSlug}/`)),
-            bobPage.click('button[type="submit"]'),
-          ]);
-
-          // Bob opens the shared "Welcome to Personal" page in General teamspace and @mentions Alice
-          await bobPage.locator('#sidebar .nav-item[data-page-id]').filter({ hasText: 'Welcome to Personal' }).first().click();
-          await bobPage.waitForURL(new RegExp(`/w/${wsSlug}/p/`));
-          await bobPage.click('#slash-trigger');
-          await bobPage.click('#slash-opt-paragraph');
-          await bobPage.keyboard.type('Ping @');
-          await expect(bobPage.locator('#mention-popover')).toBeVisible();
-          await bobPage.locator('#mention-popover [data-mention-id]').filter({ hasText: 'Alice' }).first().click();
-          await expect(bobPage.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10000 });
-          await bobMonitor.assertClean('J9-bob');
-        } finally {
-          await bobContext.close();
-        }
-
-        // 3) Alice opens Inbox and tests filter tabs, select item, mark read/unread, mark all read
-        await page.goto(`${server.baseURL}/w/${wsSlug}/inbox`, { waitUntil: 'networkidle' });
-        await expect(page.locator('[data-inbox-filter="all"]')).toBeVisible();
-        await expect(page.locator('[data-inbox-filter="unread"]')).toBeVisible();
-        await expect(page.locator('[data-inbox-filter="mentions"]')).toBeVisible();
-
-        await expect(page.locator('.notif-item').first()).toBeVisible();
-        await page.locator('.notif-item .notif-row-link').first().click();
-        await expect(page.locator('#preview-toggle-read')).toBeVisible();
-
-        // Mark read -> Mark unread -> filter tabs -> Mark all read
-        await Promise.all([
-          page.waitForResponse((r) => r.url().includes('/api/v1/notifications/') && r.request().method() === 'PATCH'),
-          page.click('#preview-toggle-read'),
-        ]);
-        await expect(page.locator('#preview-toggle-read')).toHaveText('Mark unread');
-
-        await Promise.all([
-          page.waitForResponse((r) => r.url().includes('/api/v1/notifications/') && r.request().method() === 'PATCH'),
-          page.click('#preview-toggle-read'),
-        ]);
-        await expect(page.locator('#preview-toggle-read')).toHaveText('Mark as read');
-
-        await page.click('[data-inbox-filter="mentions"]');
-        await expect(page.locator('.notif-item').first()).toBeVisible();
-        await page.click('[data-inbox-filter="unread"]');
-        await expect(page.locator('.notif-item').first()).toBeVisible();
-        await page.click('[data-inbox-filter="all"]');
-
-        await captureScreenshot(page, '05-inbox.png', 'Inbox two-pane view');
-        await runAxeAudit(page, 'Inbox');
-
-        await Promise.all([
-          page.waitForResponse((r) => r.url().includes('/api/v1/notifications/read-all') && r.request().method() === 'POST'),
-          page.click('#mark-all-read-btn'),
-        ]);
-        await expect(page.locator('#inbox-tab-unread-count')).toHaveText('0');
-
-        await monitor.assertClean('J9');
+    try {
+      const { wsSlug } = await signupVerifyAndLoginUser(server, page, {
+        name: 'Alice Tester',
+        email: 'alice@example.com',
+        password: 'correct-horse-battery-staple-1',
+        excludeURLs: seenVerifyURLs,
       });
 
-      // =========================================================================
-      // J10: Settings, Responsive (<=1024px) & WCAG 2.2 AA
-      // =========================================================================
-      await test.step('J10: Settings navigation, <=1024px responsive drawer + Esc, axe-core', async () => {
-        await page.goto(`${server.baseURL}/w/${wsSlug}/settings`, { waitUntil: 'networkidle' });
-        await expect(page).toHaveURL(new RegExp(`/w/${wsSlug}/settings/account`));
-        await runAxeAudit(page, 'Settings Account');
+      // 1) Alice invites Bob via Settings -> Members
+      await page.goto(`${server.baseURL}/w/${wsSlug}/settings/members`, { waitUntil: 'networkidle' });
+      await page.fill('#invite_email', 'bob@example.com');
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/settings/members') && r.request().method() === 'POST'),
+        page.click('form:has(#invite_email) button[type="submit"]'),
+      ]);
+      await expect(page.locator('.form-notice')).toBeVisible();
 
-        await page.click(`a[href="/w/${wsSlug}/settings/workspace"]`);
-        await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/workspace`));
-        await runAxeAudit(page, 'Settings Workspace');
+      const inviteURL = await waitForRecipientEmailURL(
+        server,
+        page,
+        'bob@example.com',
+        /https?:\/\/127\.0\.0\.1:\d+\/invites\/[^\s"\\<>]+/
+      );
+      expect(inviteURL, 'Expected invite URL for bob@example.com in local SMTP emails').toBeTruthy();
 
-        await page.click(`a[href="/w/${wsSlug}/settings/members"]`);
-        await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/members`));
-        await runAxeAudit(page, 'Settings Members');
+      // 2) Bob signs up, verifies using Bob's recipient-scoped email, logs in, asserts accept form, accepts invite, and @mentions Alice
+      const bobContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      const bobPage = await bobContext.newPage();
+      const bobMonitor = await attachStrictMonitors(bobPage);
+      try {
+        await signupVerifyAndLoginUser(server, bobPage, {
+          name: 'Bob Collaborator',
+          email: 'bob@example.com',
+          password: 'correct-horse-battery-staple-2',
+          excludeURLs: seenVerifyURLs,
+        });
 
-        await page.click(`a[href="/w/${wsSlug}/settings/teamspaces"]`);
-        await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/teamspaces`));
-        await runAxeAudit(page, 'Settings Teamspaces');
+        await bobPage.goto(inviteURL, { waitUntil: 'networkidle' });
+        const acceptBtn = bobPage.locator('form[action*="/invites/"] button[type="submit"]');
+        await expect(acceptBtn, 'Expected invite accept submit button (not NeedsVerify branch)').toBeVisible();
+        await Promise.all([
+          bobPage.waitForURL(new RegExp(`/w/${wsSlug}/`)),
+          acceptBtn.click(),
+        ]);
 
-        // Responsive <= 1024px (900x720)
-        await page.setViewportSize({ width: 900, height: 720 });
-        await expect(async () => {
-          const sidebarBoxClosed = await page.locator('#sidebar').boundingBox();
-          expect(sidebarBoxClosed.x + sidebarBoxClosed.width).toBeLessThanOrEqual(0);
-        }).toPass();
+        // Bob opens the shared "Welcome to Personal" page in General teamspace and @mentions Alice
+        await bobPage.locator('#sidebar .nav-item[data-page-id]').filter({ hasText: 'Welcome to Personal' }).first().click();
+        await bobPage.waitForURL(new RegExp(`/w/${wsSlug}/p/`));
+        await bobPage.click('#slash-trigger');
+        await bobPage.click('#slash-opt-paragraph');
+        await bobPage.keyboard.type('Ping @');
+        await expect(bobPage.locator('#mention-popover')).toBeVisible();
+        await bobPage.locator('#mention-popover [data-mention-id]').filter({ hasText: 'Alice' }).first().click();
+        await expect(bobPage.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10000 });
+        await bobMonitor.assertClean('J9-bob');
+      } finally {
+        await bobContext.close();
+      }
 
-        await page.click('#mobile-menu-btn');
-        await expect(page.locator('#sidebar')).toHaveClass(/mobile-open/);
-        await expect(async () => {
-          const sidebarBoxOpen = await page.locator('#sidebar').boundingBox();
-          expect(sidebarBoxOpen.x).toBeGreaterThanOrEqual(0);
-        }).toPass();
+      // 3) Alice opens Inbox and tests filter tabs, select item, mark read/unread, mark all read + axe
+      await page.goto(`${server.baseURL}/w/${wsSlug}/inbox`, { waitUntil: 'networkidle' });
+      await expect(page.locator('[data-inbox-filter="all"]')).toBeVisible();
+      await expect(page.locator('[data-inbox-filter="unread"]')).toBeVisible();
+      await expect(page.locator('[data-inbox-filter="mentions"]')).toBeVisible();
 
-        await page.keyboard.press('Escape');
-        await expect(page.locator('#sidebar')).not.toHaveClass(/mobile-open/);
-        await expect(async () => {
-          const sidebarBoxAfterEsc = await page.locator('#sidebar').boundingBox();
-          expect(sidebarBoxAfterEsc.x + sidebarBoxAfterEsc.width).toBeLessThanOrEqual(0);
-        }).toPass();
+      await expect(page.locator('.notif-item').first()).toBeVisible();
+      await page.locator('.notif-item .notif-row-link').first().click();
+      await expect(page.locator('#preview-toggle-read')).toBeVisible();
 
-        await monitor.assertClean('J10');
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/v1/notifications/') && r.request().method() === 'PATCH'),
+        page.click('#preview-toggle-read'),
+      ]);
+      await expect(page.locator('#preview-toggle-read')).toHaveText('Mark unread');
+
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/v1/notifications/') && r.request().method() === 'PATCH'),
+        page.click('#preview-toggle-read'),
+      ]);
+      await expect(page.locator('#preview-toggle-read')).toHaveText('Mark as read');
+
+      await page.click('[data-inbox-filter="mentions"]');
+      await expect(page.locator('.notif-item').first()).toBeVisible();
+      await page.click('[data-inbox-filter="unread"]');
+      await expect(page.locator('.notif-item').first()).toBeVisible();
+      await page.click('[data-inbox-filter="all"]');
+
+      await captureScreenshot(page, '05-inbox.png', 'Inbox two-pane view');
+      await runAxeAudit(page, 'Inbox');
+
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/v1/notifications/read-all') && r.request().method() === 'POST'),
+        page.click('#mark-all-read-btn'),
+      ]);
+      await expect(page.locator('#inbox-tab-unread-count')).toHaveText('0');
+
+      await monitor.assertClean('J9');
+    } finally {
+      await context.close();
+      await server.stop();
+    }
+  });
+
+  // =========================================================================
+  // J10: Settings, Responsive (<=1024px) & WCAG 2.2 AA (isolated)
+  // =========================================================================
+  test('J10: Settings navigation, <=1024px responsive drawer + Esc, WCAG 2.2 AA', async ({ browser }) => {
+    const server = await startMetisServer();
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    const monitor = await attachStrictMonitors(page);
+
+    try {
+      const { wsSlug } = await signupVerifyAndLoginUser(server, page, {
+        name: 'Alice Settings',
+        email: 'alice-settings@example.com',
+        password: 'correct-horse-battery-staple-3',
       });
+
+      await page.goto(`${server.baseURL}/w/${wsSlug}/settings`, { waitUntil: 'networkidle' });
+      await expect(page).toHaveURL(new RegExp(`/w/${wsSlug}/settings/account`));
+      await runAxeAudit(page, 'Settings Account');
+
+      await page.click(`a[href="/w/${wsSlug}/settings/workspace"]`);
+      await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/workspace`));
+      await runAxeAudit(page, 'Settings Workspace');
+
+      await page.click(`a[href="/w/${wsSlug}/settings/members"]`);
+      await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/members`));
+      await runAxeAudit(page, 'Settings Members');
+
+      await page.click(`a[href="/w/${wsSlug}/settings/teamspaces"]`);
+      await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/teamspaces`));
+      await runAxeAudit(page, 'Settings Teamspaces');
+
+      // Responsive <= 1024px (900x720)
+      await page.setViewportSize({ width: 900, height: 720 });
+      await expect(async () => {
+        const sidebarBoxClosed = await page.locator('#sidebar').boundingBox();
+        expect(sidebarBoxClosed.x + sidebarBoxClosed.width).toBeLessThanOrEqual(0);
+      }).toPass();
+
+      await page.click('#mobile-menu-btn');
+      await expect(page.locator('#sidebar')).toHaveClass(/mobile-open/);
+      await expect(async () => {
+        const sidebarBoxOpen = await page.locator('#sidebar').boundingBox();
+        expect(sidebarBoxOpen.x).toBeGreaterThanOrEqual(0);
+      }).toPass();
+
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#sidebar')).not.toHaveClass(/mobile-open/);
+      await expect(async () => {
+        const sidebarBoxAfterEsc = await page.locator('#sidebar').boundingBox();
+        expect(sidebarBoxAfterEsc.x + sidebarBoxAfterEsc.width).toBeLessThanOrEqual(0);
+      }).toPass();
+
+      await monitor.assertClean('J10');
     } finally {
       await context.close();
       await server.stop();
