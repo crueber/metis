@@ -40,6 +40,8 @@
         <button class="btn btn-ghost btn-xs icon-btn" id="page-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="page-menu" aria-label="Page actions" title="Page actions">⋯</button>
         <div class="ws-menu page-actions-menu" id="page-menu" role="menu" aria-label="Page actions" hidden>
           {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="subpage">New subpage</button>{{end}}
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="duplicate">Duplicate page</button>{{end}}
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="move">Move page…</button>{{end}}
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="history">Version history</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="copy-link">Copy page link</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="print">Print / Save PDF</button>
@@ -49,4 +51,29 @@
     {{end}}
   </div>
 </header>
+{{if and .ShowPageControls .CanEdit}}
+<dialog class="modal" id="move-page-modal" aria-label="Move page">
+  <div class="modal-head">
+    <div class="modal-head-top">
+      <span class="modal-title">Move page</span>
+      <button class="btn btn-ghost btn-xs icon-btn" id="close-move-page" aria-label="Close dialog" type="button">×</button>
+    </div>
+  </div>
+  <form class="modal-content" id="move-page-form">
+    <div class="form-field">
+      <label for="move-page-dest">Destination</label>
+      <select class="select-compact" id="move-page-dest" name="dest">
+        <option value="ts:">My Docs (Private)</option>
+        {{range .Teamspaces}}
+        <option value="ts:{{.ID}}">Teamspace: {{.Name}}</option>
+        {{end}}
+      </select>
+    </div>
+    <div class="modal-footer">
+      <button class="btn" id="cancel-move-page" type="button">Cancel</button>
+      <button class="btn btn-accent" type="submit">Move</button>
+    </div>
+  </form>
+</dialog>
+{{end}}
 {{end}}

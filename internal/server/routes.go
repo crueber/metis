@@ -209,6 +209,7 @@ func (s *Server) registerRoutes() error {
 		{"PATCH /api/v1/pages/{pageID}", CapPageEdit, s.handleAPIPagePatch},
 		{"DELETE /api/v1/pages/{pageID}", CapPageEdit, s.handleAPIPageDelete},
 		{"POST /api/v1/pages/{pageID}/restore", CapPageEdit, s.handleAPIPageRestore},
+		{"POST /api/v1/pages/{pageID}/duplicate", CapPageView, s.handleAPIPageDuplicate},
 		{"GET /api/v1/pages/{pageID}/snapshot", CapPageView, s.handleAPIPageSnapshot},
 		{"GET /api/v1/pages/{pageID}/history", CapPageView, s.handleAPIPageHistoryList},
 		{"GET /api/v1/pages/{pageID}/history/{version}", CapPageView, s.handleAPIPageHistoryVersionGet},

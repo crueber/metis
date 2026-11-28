@@ -1,12 +1,15 @@
 {{define "nav_page_branch"}}
 {{- $p := .Page -}}
 {{- $ws := .WorkspaceSlug -}}
-<a class="nav-item{{if $p.IsActive}} active{{end}}" href="/w/{{$ws}}/p/{{$p.ID}}" data-page-id="{{$p.ID}}">
-  <span class="nav-item-left">
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
-    <span class="nav-label">{{$p.Title}}</span>
-  </span>
-</a>
+<div class="nav-row-wrap">
+  <a class="nav-item{{if $p.IsActive}} active{{end}}" href="/w/{{$ws}}/p/{{$p.ID}}" data-page-id="{{$p.ID}}" data-drop-parent="{{$p.ID}}" draggable="true">
+    <span class="nav-item-left">
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+      <span class="nav-label">{{$p.Title}}</span>
+    </span>
+  </a>
+  <button class="nav-quick-add" type="button" data-quick-new-parent="{{$p.ID}}" aria-label="New subpage in {{$p.Title}}" title="New subpage">+</button>
+</div>
 {{- if $p.Children}}
 <div class="nav-nested">
   {{- range $p.Children}}
@@ -97,13 +100,16 @@
       </button>
       <div class="nav-list">
         {{range .Teamspaces}}
-          <button class="nav-item{{if .IsCollapsed}} is-collapsed{{end}}" data-tree-toggle="tree-ts-{{.ID}}" type="button" aria-expanded="{{if .IsCollapsed}}false{{else}}true{{end}}">
-            <span class="nav-item-left">
-              <span class="nav-caret" aria-hidden="true"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
-              <span class="team-dot {{teamDotClass .Color}}" aria-hidden="true"></span>
-              <span class="nav-label">{{.Name}}</span>
-            </span>
-          </button>
+          <div class="nav-row-wrap">
+            <button class="nav-item{{if .IsCollapsed}} is-collapsed{{end}}" data-tree-toggle="tree-ts-{{.ID}}" data-drop-ts="{{.ID}}" type="button" aria-expanded="{{if .IsCollapsed}}false{{else}}true{{end}}">
+              <span class="nav-item-left">
+                <span class="nav-caret" aria-hidden="true"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
+                <span class="team-dot {{teamDotClass .Color}}" aria-hidden="true"></span>
+                <span class="nav-label">{{.Name}}</span>
+              </span>
+            </button>
+            <button class="nav-quick-add" type="button" data-quick-new-ts="{{.ID}}" aria-label="New page in {{.Name}}" title="New page in {{.Name}}">+</button>
+          </div>
           <div class="nav-nested{{if .IsCollapsed}} collapsed{{end}}" id="tree-ts-{{.ID}}">
             {{range .Pages}}
               {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}
@@ -123,13 +129,16 @@
         <span>Private</span>
       </button>
       <div class="nav-list">
-        <button class="nav-item" data-tree-toggle="tree-private" type="button" aria-expanded="true">
-          <span class="nav-item-left">
-            <span class="nav-caret" aria-hidden="true"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z"/></svg>
-            <span class="nav-label">My Docs</span>
-          </span>
-        </button>
+        <div class="nav-row-wrap">
+          <button class="nav-item" data-tree-toggle="tree-private" data-drop-ts="" type="button" aria-expanded="true">
+            <span class="nav-item-left">
+              <span class="nav-caret" aria-hidden="true"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z"/></svg>
+              <span class="nav-label">My Docs</span>
+            </span>
+          </button>
+          <button class="nav-quick-add" type="button" data-quick-new-ts="" aria-label="New private page" title="New private page">+</button>
+        </div>
         <div class="nav-nested" id="tree-private">
           {{range .PrivatePages}}
             {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}

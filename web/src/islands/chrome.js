@@ -385,23 +385,77 @@ function initDesktopDownloads() {
 }
 
 function initPageMenu() {
-  const btnEl = $('#page-menu-btn'), menu = $('#page-menu');
-  if (!btnEl || !menu) return;
-  const setOpen = bindMenuToggle(btnEl, menu);
-  on(menu, 'click', '[data-paction]', async (_e, it) => {
-    setOpen(false);
-    const act = it.dataset.paction, pid = bootstrap.page_id, slug = bootstrap.workspace_slug;
-    if (act === 'history') return emit('metis:open-history');
-    if (act === 'print') return window.print();
-    if (act === 'copy-link') return navigator.clipboard?.writeText(location.href).then(() => showToast('Link copied'), () => showToast('Copy failed'));
-    if (act === 'subpage' && pid) {
-      try { const nid = (await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pid, title: 'Untitled' }))?.page?.id; if (nid && slug) location.assign(pageHref(slug, nid)); }
-      catch (err) { fail(err); }
-    } else if (act === 'delete' && pid && confirm('Move this page to trash?')) {
-      try { await del(`/api/v1/pages/${enc(pid)}`); location.assign(`/w/${enc(slug || '')}/home`); }
-      catch (err) { fail(err); }
-    }
+  const btnEl = $('#page-menu-btn'), menu = $('#page-menu'), moveModal = $('#move-page-modal'), moveForm = $('#move-page-form');
+  if (btnEl && menu) {
+    const setOpen = bindMenuToggle(btnEl, menu);
+    on(menu, 'click', '[data-paction]', async (_e, it) => {
+      setOpen(false);
+      const act = it.dataset.paction, pid = bootstrap.page_id, slug = bootstrap.workspace_slug;
+      if (act === 'history') return emit('metis:open-history');
+      if (act === 'print') return window.print();
+      if (act === 'copy-link') return navigator.clipboard?.writeText(location.href).then(() => showToast('Link copied'), () => showToast('Copy failed'));
+      if (act === 'move') return moveModal?.showModal?.();
+      if (act === 'duplicate' && pid) {
+        try { const nid = (await post(`/api/v1/pages/${enc(pid)}/duplicate`, {}))?.page?.id; if (nid && slug) location.assign(pageHref(slug, nid)); }
+        catch (err) { fail(err); }
+      } else if (act === 'subpage' && pid) {
+        try { const nid = (await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pid, title: 'Untitled' }))?.page?.id; if (nid && slug) location.assign(pageHref(slug, nid)); }
+        catch (err) { fail(err); }
+      } else if (act === 'delete' && pid && confirm('Move this page to trash?')) {
+        try { await del(`/api/v1/pages/${enc(pid)}`); location.assign(`/w/${enc(slug || '')}/home`); }
+        catch (err) { fail(err); }
+      }
+    });
+  }
+  for (const id of ['#close-move-page', '#cancel-move-page']) $(id, moveModal)?.addEventListener('click', () => moveModal?.close?.());
+  moveForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pid = bootstrap.page_id, raw = $('#move-page-dest', moveForm)?.value || '';
+    if (!pid) return;
+    const tsId = raw.startsWith('ts:') ? (raw.slice(3) || null) : null;
+    try { await patch(`/api/v1/pages/${enc(pid)}`, { teamspace_id: tsId, parent_page_id: null }); moveModal?.close?.(); location.reload(); }
+    catch (err) { fail(err); }
   });
+  const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker');
+  if (iconBtn && iconPop) {
+    const setIconOpen = bindMenuToggle(iconBtn, iconPop);
+    on(iconPop, 'click', '[data-pick-icon]', async (_e, it) => {
+      setIconOpen(false);
+      const pid = bootstrap.page_id, icon = it.dataset.pickIcon || '';
+      if (!pid) return;
+      try {
+        await patch(`/api/v1/pages/${enc(pid)}`, { icon });
+        iconBtn.textContent = icon || '📄';
+        showToast(icon ? 'Icon updated' : 'Icon cleared');
+      } catch (err) { fail(err); }
+    });
+  }
+  const sb = $('#sidebar');
+  if (sb) {
+    on(sb, 'click', '[data-quick-new-ts],[data-quick-new-parent]', async (e, b) => {
+      e.preventDefault(); e.stopPropagation();
+      const body = { workspace_id: bootstrap.workspace_id, title: 'Untitled' };
+      if ('quickNewParent' in b.dataset) body.parent_page_id = b.dataset.quickNewParent;
+      else if (b.dataset.quickNewTs) body.teamspace_id = b.dataset.quickNewTs;
+      try { const nid = (await post('/api/v1/pages', body))?.page?.id; if (nid && bootstrap.workspace_slug) location.assign(pageHref(bootstrap.workspace_slug, nid)); }
+      catch (err) { fail(err); }
+    });
+    let dragPid = '';
+    sb.addEventListener('dragstart', (e) => { const a = hit(e, 'a[data-page-id]'); if (a) { dragPid = a.dataset.pageId; e.dataTransfer?.setData('text/plain', dragPid); } });
+    sb.addEventListener('dragend', () => { dragPid = ''; $$('.nav-drop-over', sb).forEach((x) => x.classList.remove('nav-drop-over')); });
+    sb.addEventListener('dragover', (e) => { const t = dragPid && hit(e, '[data-drop-parent],[data-drop-ts]'); if (t && t.dataset.dropParent !== dragPid) { e.preventDefault(); t.classList.add('nav-drop-over'); } });
+    sb.addEventListener('dragleave', (e) => { hit(e, '[data-drop-parent],[data-drop-ts]')?.classList.remove('nav-drop-over'); });
+    sb.addEventListener('drop', async (e) => {
+      const t = dragPid && hit(e, '[data-drop-parent],[data-drop-ts]');
+      if (!t || t.dataset.dropParent === dragPid) return;
+      e.preventDefault();
+      t.classList.remove('nav-drop-over');
+      const pid = dragPid; dragPid = '';
+      const payload = 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { teamspace_id: t.dataset.dropTs || null, parent_page_id: null };
+      try { await patch(`/api/v1/pages/${enc(pid)}`, payload); location.reload(); }
+      catch (err) { fail(err); }
+    });
+  }
 }
 
 function initTablistKeys() {

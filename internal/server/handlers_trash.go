@@ -1,11 +1,15 @@
 package server
 
 import (
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"git.packden.us/crueber/metis/internal/acl"
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/internal/view"
 )
@@ -122,4 +126,120 @@ func (s *Server) handleWorkspaceTrashRestorePost(w http.ResponseWriter, r *http.
 	s.recordAudit(ctx, r, wctx.principal.UserID, "user", "page_restore", "page", restored.ID, "allow", wctx.ws.ID, nil)
 	s.publishTreeInv(ctx, wctx.ws.ID)
 	http.Redirect(w, r, "/w/"+wctx.ws.Slug+"/p/"+restored.ID, http.StatusSeeOther)
+}
+
+// POST /api/v1/pages/{pageID}/duplicate
+func (s *Server) handleAPIPageDuplicate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, src, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) || src.DeletedAt != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, src) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		return
+	}
+	if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, src.TeamspaceID, src.ParentPageID) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to duplicate this page here.", false, nil)
+		return
+	}
+
+	title := strings.TrimSpace(src.Title)
+	if title == "" {
+		title = "Untitled"
+	}
+	copyPg, err := s.deps.Store.CreatePage(r.Context(), store.CreatePageInput{
+		WorkspaceID:  ws.ID,
+		TeamspaceID:  src.TeamspaceID,
+		ParentPageID: src.ParentPageID,
+		Kind:         "doc",
+		Title:        title + " (Copy)",
+		Icon:         src.Icon,
+		CreatedBy:    p.UserID,
+	})
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to duplicate page.", true, nil)
+		return
+	}
+
+	srcBlocks, err := s.deps.Store.ListLiveBlocksByPage(r.Context(), src.ID)
+	if err == nil && len(srcBlocks) > 0 {
+		now := s.nowFn().UTC()
+		batchID := ids.New()
+		idMap := make(map[string]string, len(srcBlocks))
+		for _, b := range srcBlocks {
+			idMap[b.ID] = ids.New()
+		}
+		_ = s.deps.Store.WithTx(r.Context(), func(tx *sql.Tx) error {
+			newVer, berr := s.deps.Store.BumpPageVersionTx(r.Context(), tx, ws.ID, copyPg.ID, p.UserID, nil, now)
+			if berr != nil {
+				return berr
+			}
+			for _, b := range srcBlocks {
+				var newParent *string
+				if b.ParentBlockID != nil {
+					if mapped, ok := idMap[*b.ParentBlockID]; ok {
+						v := mapped
+						newParent = &v
+					}
+				}
+				nb := store.Block{
+					ID:            idMap[b.ID],
+					WorkspaceID:   ws.ID,
+					PageID:        copyPg.ID,
+					ParentBlockID: newParent,
+					Depth:         b.Depth,
+					OrderKey:      b.OrderKey,
+					Type:          b.Type,
+					Props:         b.Props,
+					PlainText:     b.PlainText,
+					Version:       1,
+					CreatedBy:     p.UserID,
+					UpdatedBy:     p.UserID,
+					CreatedAt:     now,
+					UpdatedAt:     now,
+				}
+				inserted, ierr := s.deps.Store.InsertBlockTx(r.Context(), tx, nb)
+				if ierr != nil {
+					return ierr
+				}
+				rawAfter, _ := json.Marshal(inserted)
+				afterStr := string(rawAfter)
+				_, _ = s.deps.Store.AppendBlockRevisionTx(r.Context(), tx, store.BlockRevision{
+					WorkspaceID:  ws.ID,
+					PageID:       copyPg.ID,
+					BlockID:      inserted.ID,
+					PageVersion:  newVer,
+					BlockVersion: 1,
+					Op:           "insert",
+					OpID:         ids.New(),
+					BatchID:      batchID,
+					ActorID:      p.UserID,
+					After:        &afterStr,
+					CreatedAt:    now,
+				})
+				_ = s.deps.Store.UpsertBlockFTSTx(r.Context(), tx, ws.ID, copyPg.ID, inserted.ID, copyPg.Title, inserted.PlainText)
+			}
+			return s.deps.Store.RebuildPageFTSBodyTx(r.Context(), tx, ws.ID, copyPg.ID)
+		})
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "page_duplicate", "page", copyPg.ID, "allow", ws.ID, map[string]any{"source_page_id": src.ID})
+	s.publishTreeInv(r.Context(), ws.ID)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"page": map[string]any{
+			"id":    copyPg.ID,
+			"title": copyPg.Title,
+			"slug":  copyPg.Slug,
+		},
+	})
 }

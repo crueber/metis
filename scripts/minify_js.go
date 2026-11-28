@@ -21,8 +21,8 @@ func main() {
 
 	srcRoot := filepath.Join("web", "src")
 	dstRoot := filepath.Join("web", "static")
-	count := 0
-	var drifted []string
+	var rels []string
+	minified := make(map[string]string)
 	err := filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -38,7 +38,21 @@ func main() {
 		if err != nil {
 			return err
 		}
-		out := shortenPrivateIdents(minifyJS(string(raw)))
+		rels = append(rels, rel)
+		minified[rel] = minifyJS(string(raw))
+		return nil
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "minify-js error: %v\n", err)
+		os.Exit(1)
+	}
+	sort.Strings(rels)
+	shortenInternalExports(rels, minified)
+
+	count := 0
+	var drifted []string
+	for _, rel := range rels {
+		out := shortenPrivateIdents(minified[rel])
 		dst := filepath.Join(dstRoot, rel)
 		if *checkOnly {
 			cur, rerr := os.ReadFile(dst)
@@ -46,20 +60,17 @@ func main() {
 				drifted = append(drifted, dst)
 			}
 			count++
-			return nil
+			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
+			fmt.Fprintf(os.Stderr, "minify-js error: %v\n", err)
+			os.Exit(1)
 		}
 		if err := os.WriteFile(dst, []byte(out), 0o644); err != nil {
-			return err
+			fmt.Fprintf(os.Stderr, "minify-js error: %v\n", err)
+			os.Exit(1)
 		}
 		count++
-		return nil
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "minify-js error: %v\n", err)
-		os.Exit(1)
 	}
 	if *checkOnly {
 		if len(drifted) > 0 {
@@ -907,4 +918,148 @@ func shortenPrivateIdents(src string) string {
 		out.WriteString(t.val)
 	}
 	return out.String()
+}
+
+// shortenInternalExports consistently renames internal ES module exports across
+// all files in web/src (export sites, import clauses, and call sites in lockstep).
+func shortenInternalExports(rels []string, files map[string]string) {
+	tokenized := make(map[string][]jsTok, len(rels))
+	allIdents := make(map[string]bool)
+	exported := make(map[string]bool)
+	unsafe := make(map[string]bool)
+	counts := make(map[string]int)
+
+	for _, rel := range rels {
+		toks := lexJS(files[rel])
+		tokenized[rel] = toks
+		var sig []int
+		for i, t := range toks {
+			if t.kind != tokSpace {
+				sig = append(sig, i)
+			}
+		}
+		var braceIsBlock []bool
+		inImport := false
+		for si, idx := range sig {
+			t := toks[idx]
+			prev, prevKind, next := "", tokOther, ""
+			if si > 0 {
+				prev = toks[sig[si-1]].val
+				prevKind = toks[sig[si-1]].kind
+			}
+			if si+1 < len(sig) {
+				next = toks[sig[si+1]].val
+			}
+			if t.kind == tokIdent && t.val == "import" && len(braceIsBlock) == 0 && next != "(" {
+				inImport = true
+			}
+			if t.kind == tokPunct && t.val == "{" {
+				isBlk := si == 0 || prev == ")" || prev == "=>" || prev == ";" || prev == "{" || prev == "}" ||
+					(prevKind == tokIdent && (prev == "else" || prev == "try" || prev == "catch" || prev == "finally" || prev == "do"))
+				braceIsBlock = append(braceIsBlock, isBlk)
+				continue
+			}
+			if t.kind == tokPunct && t.val == "}" {
+				if len(braceIsBlock) > 0 {
+					braceIsBlock = braceIsBlock[:len(braceIsBlock)-1]
+				}
+				if inImport && len(braceIsBlock) == 0 && next != "from" {
+					inImport = false
+				}
+				continue
+			}
+			if inImport && len(braceIsBlock) == 0 && t.kind == tokPunct && t.val == ";" {
+				inImport = false
+			}
+			if t.kind != tokIdent {
+				continue
+			}
+			name := t.val
+			allIdents[name] = true
+			counts[name]++
+			if jsReserved[name] || len(name) < 5 {
+				unsafe[name] = true
+			}
+			if prev == "." || prev == "?." || next == ":" {
+				unsafe[name] = true
+			}
+			isImportSpec := inImport && len(braceIsBlock) == 1 && !braceIsBlock[0]
+			if !isImportSpec && len(braceIsBlock) > 0 && !braceIsBlock[len(braceIsBlock)-1] {
+				if prev == "{" || prev == "," || next == "," || next == "}" || next == "=" || next == "(" {
+					unsafe[name] = true
+				}
+			}
+			// Detect top-level `export [async] function NAME` or `export const|let|class NAME`
+			if len(braceIsBlock) == 0 {
+				if (prev == "function" || prev == "const" || prev == "let" || prev == "class") && si >= 2 {
+					p2 := toks[sig[si-2]].val
+					if p2 == "export" || (p2 == "async" && si >= 3 && toks[sig[si-3]].val == "export") {
+						exported[name] = true
+					}
+				}
+			}
+		}
+	}
+
+	type cand struct {
+		name  string
+		score int
+	}
+	var cands []cand
+	for name := range exported {
+		if unsafe[name] {
+			continue
+		}
+		c := counts[name]
+		if c >= 2 {
+			cands = append(cands, cand{name: name, score: (len(name) - 2) * c})
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		return cands[i].name < cands[j].name
+	})
+
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	nextShort := 0
+	genShort := func() string {
+		for {
+			n := nextShort
+			nextShort++
+			var s string
+			if n < len(alphabet) {
+				s = "_" + string(alphabet[n])
+			} else {
+				m := n - len(alphabet)
+				s = "$" + string(alphabet[m/len(alphabet)]) + string(alphabet[m%len(alphabet)])
+			}
+			if !allIdents[s] && !jsReserved[s] {
+				allIdents[s] = true
+				return s
+			}
+		}
+	}
+
+	renames := make(map[string]string, len(cands))
+	for _, c := range cands {
+		renames[c.name] = genShort()
+	}
+
+	for _, rel := range rels {
+		toks := tokenized[rel]
+		var out bytes.Buffer
+		out.Grow(len(files[rel]))
+		for _, t := range toks {
+			if t.kind == tokIdent {
+				if r, ok := renames[t.val]; ok {
+					out.WriteString(r)
+					continue
+				}
+			}
+			out.WriteString(t.val)
+		}
+		files[rel] = out.String()
+	}
 }
