@@ -3769,11 +3769,12 @@ dialog#share-modal {
   right: 0;
   left: auto;
   top: calc(100% + 4px);
+  bottom: auto;
   min-width: 170px;
 }
 
 .ws-menu-item.danger {
-  color: var(--danger, #b53a2a);
+  color: var(--accent-ink);
 }
 
 .link-page-results {

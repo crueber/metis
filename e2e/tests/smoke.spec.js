@@ -138,6 +138,15 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await expect(page.locator('#breadcrumbs .crumb-current')).toHaveText('Smoke Architecture Spec');
       await page.reload({ waitUntil: 'networkidle' });
       await expect(page.locator('#page-title-h1')).toHaveText('Smoke Architecture Spec');
+      await page.click('#page-menu-btn');
+      const menu = page.locator('#page-menu');
+      await expect(menu).toBeVisible();
+      const menuBox = await menu.boundingBox();
+      const lastItemBox = await menu.locator('.ws-menu-item').last().boundingBox();
+      expect(menuBox.height).toBeGreaterThan(80);
+      expect(lastItemBox.y + lastItemBox.height).toBeLessThanOrEqual(menuBox.y + menuBox.height + 1);
+      await page.keyboard.press('Escape');
+      await expect(menu).not.toBeVisible();
       await monitor.assertClean('S03');
     } finally {
       await context.close();
