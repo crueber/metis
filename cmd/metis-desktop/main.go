@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -58,11 +59,44 @@ func newDesktopHandler(standaloneApp *app.App, openFile func(string) error, open
 	return desktopFileOpenHandler(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, onTempDir)
 }
 
+func verifyDesktopSameOriginAndCSRF(r *http.Request) bool {
+	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && sfs != "same-origin" && sfs != "none" {
+		return false
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" {
+			return false
+		}
+		allowedHost := strings.EqualFold(u.Host, r.Host) || strings.EqualFold(u.Host, "wails.localhost")
+		allowedScheme := u.Scheme == "wails" || u.Scheme == "http" || u.Scheme == "https"
+		if !allowedHost || !allowedScheme {
+			return false
+		}
+	}
+	hdrTok := strings.TrimSpace(r.Header.Get("X-CSRF-Token"))
+	if hdrTok == "" {
+		return false
+	}
+	var cookieTok string
+	for _, name := range []string{"__Host-metis_csrf", "metis_csrf"} {
+		if c, err := r.Cookie(name); err == nil && strings.TrimSpace(c.Value) != "" {
+			cookieTok = strings.TrimSpace(c.Value)
+			break
+		}
+	}
+	return cookieTok != "" && subtle.ConstantTimeCompare([]byte(hdrTok), []byte(cookieTok)) == 1
+}
+
 func desktopFileOpenHandler(next http.Handler, openFile func(string) error, openURL func(string) error, printPage func() error, onTempDir func(string)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/_desktop/print" {
 			if r.Method != http.MethodPost {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !verifyDesktopSameOriginAndCSRF(r) {
+				http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
 				return
 			}
 			if printPage == nil {
@@ -81,6 +115,10 @@ func desktopFileOpenHandler(next http.Handler, openFile func(string) error, open
 		if r.URL.Path == "/_desktop/open-url" {
 			if r.Method != http.MethodPost {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !verifyDesktopSameOriginAndCSRF(r) {
+				http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
 				return
 			}
 			raw, err := io.ReadAll(io.LimitReader(r.Body, 8*1024))
@@ -119,6 +157,10 @@ func desktopFileOpenHandler(next http.Handler, openFile func(string) error, open
 		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !verifyDesktopSameOriginAndCSRF(r) {
+			http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
 			return
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 16*1024))

@@ -110,7 +110,6 @@ type ExportFileRef struct {
 	MIME       string    `json:"mime"`
 	SizeBytes  int64     `json:"size_bytes"`
 	SHA256     string    `json:"sha256"`
-	StorageKey string    `json:"storage_key"`
 	Width      *int      `json:"width,omitempty"`
 	Height     *int      `json:"height,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -400,7 +399,6 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 				MIME:       f.MIME,
 				SizeBytes:  f.SizeBytes,
 				SHA256:     f.SHA256,
-				StorageKey: f.StorageKey,
 				Width:      f.Width,
 				Height:     f.Height,
 				CreatedAt:  f.CreatedAt,
@@ -754,7 +752,7 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 			ef := ExportFileRef{
 				ID: f.ID, PageID: f.PageID, BlockID: f.BlockID, UploaderID: f.UploaderID,
 				Name: f.Name, MIME: f.MIME, SizeBytes: f.SizeBytes, SHA256: f.SHA256,
-				StorageKey: f.StorageKey, Width: f.Width, Height: f.Height, CreatedAt: f.CreatedAt,
+				Width: f.Width, Height: f.Height, CreatedAt: f.CreatedAt,
 			}
 			files = append(files, ef)
 			if !first {

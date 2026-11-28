@@ -534,6 +534,46 @@ func (s *Store) MovePage(ctx context.Context, workspaceID, pageID string, newPar
 		nowStr := formatTime(nowUTC)
 		depthDelta := newDepth - cur.Depth
 
+		// F11: If moving out of a restricted ancestor's subtree and the page is not already
+		// restricted itself, atomically propagate the nearest restricted ancestor's restriction
+		// and ACL grants onto the moved page so it cannot leak into an open teamspace.
+		var inheritFrom *Page
+		if !cur.Restricted && cur.ParentPageID != nil && *cur.ParentPageID != "" {
+			oldAnc, aerr := listPageAncestorsTx(ctx, tx, workspaceID, *cur.ParentPageID)
+			if aerr != nil {
+				return aerr
+			}
+			var nearestRestricted *Page
+			for i := range oldAnc {
+				if oldAnc[i].Restricted {
+					nearestRestricted = &oldAnc[i]
+					break
+				}
+			}
+			if nearestRestricted != nil {
+				staysUnder := false
+				if newParentID != nil && *newParentID != "" {
+					if *newParentID == nearestRestricted.ID {
+						staysUnder = true
+					} else {
+						newAnc, nerr := listPageAncestorsTx(ctx, tx, workspaceID, *newParentID)
+						if nerr != nil {
+							return nerr
+						}
+						for _, a := range newAnc {
+							if a.ID == nearestRestricted.ID {
+								staysUnder = true
+								break
+							}
+						}
+					}
+				}
+				if !staysUnder {
+					inheritFrom = nearestRestricted
+				}
+			}
+		}
+
 		cur.ParentPageID = newParentID
 		cur.TeamspaceID = targetTeamspace
 		cur.OwnerMemberID = targetOwner
@@ -543,14 +583,32 @@ func (s *Store) MovePage(ctx context.Context, workspaceID, pageID string, newPar
 		cur.ACLEpoch++
 		cur.UpdatedBy = updatedBy
 		cur.UpdatedAt = nowUTC
+		if inheritFrom != nil {
+			cur.Restricted = true
+			cur.GeneralRole = inheritFrom.GeneralRole
+		}
 
+		restrictedInt := 0
+		if cur.Restricted {
+			restrictedInt = 1
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE page
 			SET parent_page_id = ?, teamspace_id = ?, owner_member_id = ?, depth = ?, order_key = ?,
+				restricted = ?, general_role = ?,
 				version = ?, acl_epoch = ?, updated_by = ?, updated_at = ?
 			WHERE workspace_id = ? AND id = ?;`,
 			nullStringPtr(cur.ParentPageID), nullStringPtr(cur.TeamspaceID), nullStringPtr(cur.OwnerMemberID),
-			cur.Depth, cur.OrderKey, cur.Version, cur.ACLEpoch, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
+			cur.Depth, cur.OrderKey, restrictedInt, nullStringPtr(cur.GeneralRole),
+			cur.Version, cur.ACLEpoch, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
 			return err
+		}
+		if inheritFrom != nil {
+			if err := copyPageACLTx(ctx, tx, workspaceID, inheritFrom.ID, pageID, updatedBy, nowStr); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE workspace SET acl_epoch = acl_epoch + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID); err != nil {
+				return err
+			}
 		}
 
 		// Update descendants' depth, teamspace, owner_member_id, and acl_epoch
@@ -955,6 +1013,47 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 		return err
 	})
 	return restored, err
+}
+
+// ListPageAncestors returns the page identified by startPageID and its parent chain up to root.
+func (s *Store) ListPageAncestors(ctx context.Context, workspaceID, startPageID string) ([]Page, error) {
+	var out []Page
+	curID := startPageID
+	for depth := 0; curID != "" && depth < MaxPageDepth+2; depth++ {
+		pg, err := s.GetPageByID(ctx, workspaceID, curID)
+		if errors.Is(err, ErrNotFound) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pg)
+		if pg.ParentPageID == nil || *pg.ParentPageID == "" || *pg.ParentPageID == curID {
+			break
+		}
+		curID = *pg.ParentPageID
+	}
+	return out, nil
+}
+
+func listPageAncestorsTx(ctx context.Context, tx *sql.Tx, workspaceID, startPageID string) ([]Page, error) {
+	var out []Page
+	curID := startPageID
+	for depth := 0; curID != "" && depth < MaxPageDepth+2; depth++ {
+		pg, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ?;`, workspaceID, curID))
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pg)
+		if pg.ParentPageID == nil || *pg.ParentPageID == "" || *pg.ParentPageID == curID {
+			break
+		}
+		curID = *pg.ParentPageID
+	}
+	return out, nil
 }
 
 func copyPageACLTx(ctx context.Context, tx *sql.Tx, workspaceID, srcPageID, dstPageID, actorID, nowStr string) error {

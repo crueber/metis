@@ -397,10 +397,17 @@ func TestDesktopOpenFileHandler(t *testing.T) {
 		t.Fatalf("unmarshal upload response: %v", err)
 	}
 
-	// Open the uploaded file via POST /_desktop/open-file
+	// Open the uploaded file via POST /_desktop/open-file (requires same-origin + CSRF token, F12)
+	const deskCSRF = "desktop-csrf-test-token"
+	attachDesktopCSRF := func(req *http.Request) {
+		req.Header.Set("Origin", "wails://wails.localhost")
+		req.Header.Set("X-CSRF-Token", deskCSRF)
+		req.AddCookie(&http.Cookie{Name: "metis_csrf", Value: deskCSRF})
+	}
 	openBody, _ := json.Marshal(map[string]string{"path": upResp.File.URL, "filename": upResp.File.Name})
 	openReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-file", bytes.NewReader(openBody))
 	openReq.Header.Set("Content-Type", "application/json")
+	attachDesktopCSRF(openReq)
 	openRec := httptest.NewRecorder()
 	h.ServeHTTP(openRec, openReq)
 	if openRec.Code != http.StatusOK {
@@ -419,6 +426,7 @@ func TestDesktopOpenFileHandler(t *testing.T) {
 		b, _ := json.Marshal(map[string]string{"path": bad})
 		req := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-file", bytes.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
+		attachDesktopCSRF(req)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest {
@@ -438,6 +446,19 @@ func TestDesktopPrintHandler(t *testing.T) {
 		return nil
 	}, nil)
 
+	const deskCSRF = "desktop-print-csrf"
+	newPrintReq := func(withCSRF bool, origin string) *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/print", strings.NewReader("{}"))
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if withCSRF {
+			req.Header.Set("X-CSRF-Token", deskCSRF)
+			req.AddCookie(&http.Cookie{Name: "metis_csrf", Value: deskCSRF})
+		}
+		return req
+	}
+
 	getReq := httptest.NewRequest(http.MethodGet, "wails://wails.localhost/_desktop/print", nil)
 	getRec := httptest.NewRecorder()
 	h.ServeHTTP(getRec, getReq)
@@ -445,23 +466,34 @@ func TestDesktopPrintHandler(t *testing.T) {
 		t.Fatalf("GET /_desktop/print status = %d, want 405", getRec.Code)
 	}
 
-	postReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/print", strings.NewReader("{}"))
+	// F12: missing CSRF or cross-origin Origin MUST be rejected with 403
+	noCSRFRec := httptest.NewRecorder()
+	h.ServeHTTP(noCSRFRec, newPrintReq(false, "wails://wails.localhost"))
+	if noCSRFRec.Code != http.StatusForbidden || called != 0 {
+		t.Fatalf("missing CSRF POST /_desktop/print status=%d called=%d, want 403", noCSRFRec.Code, called)
+	}
+	badOriginRec := httptest.NewRecorder()
+	h.ServeHTTP(badOriginRec, newPrintReq(true, "https://evil.example"))
+	if badOriginRec.Code != http.StatusForbidden || called != 0 {
+		t.Fatalf("cross-origin POST /_desktop/print status=%d called=%d, want 403", badOriginRec.Code, called)
+	}
+
 	postRec := httptest.NewRecorder()
-	h.ServeHTTP(postRec, postReq)
+	h.ServeHTTP(postRec, newPrintReq(true, "wails://wails.localhost"))
 	if postRec.Code != http.StatusOK || called != 1 {
 		t.Fatalf("POST /_desktop/print status=%d called=%d body=%s", postRec.Code, called, postRec.Body.String())
 	}
 
 	hNil := desktopFileOpenHandler(base, nil, nil, nil, nil)
 	nilRec := httptest.NewRecorder()
-	hNil.ServeHTTP(nilRec, httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/print", nil))
+	hNil.ServeHTTP(nilRec, newPrintReq(true, "wails://wails.localhost"))
 	if nilRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("nil print handler status = %d, want 503", nilRec.Code)
 	}
 
 	hErr := desktopFileOpenHandler(base, nil, nil, func() error { return errors.New("boom") }, nil)
 	errRec := httptest.NewRecorder()
-	hErr.ServeHTTP(errRec, httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/print", nil))
+	hErr.ServeHTTP(errRec, newPrintReq(true, "wails://wails.localhost"))
 	if errRec.Code != http.StatusInternalServerError {
 		t.Fatalf("error print handler status = %d, want 500", errRec.Code)
 	}

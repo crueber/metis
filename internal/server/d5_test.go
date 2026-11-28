@@ -166,10 +166,14 @@ func TestD5SharingPublishInvitesAccessRequestsAndACL(t *testing.T) {
 	if _, err := env.store.UpsertPageACL(ctx, ws.ID, sharedPage.ID, editor.ID, "edit", owner.ID, env.now); err != nil {
 		t.Fatal(err)
 	}
-	// A26: page edit can read share settings (can_share=false), CANNOT call A27 share link or A29 publish or A30 invite (403)
+	// A26 (F10): page edit CANNOT read share settings/grantee emails (403); full/owner gets 200
 	recA26 := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+sharedPage.ID+"/share", editorCookies, "", nil, nil)
-	if recA26.Code != http.StatusOK || !strings.Contains(recA26.Body.String(), `"can_share":false`) {
-		t.Fatalf("A26 for page edit got %d: %s", recA26.Code, recA26.Body.String())
+	if recA26.Code != http.StatusForbidden {
+		t.Fatalf("A26 for page edit got %d, want 403: %s", recA26.Code, recA26.Body.String())
+	}
+	recA26Owner := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+sharedPage.ID+"/share", ownerCookies, "", nil, nil)
+	if recA26Owner.Code != http.StatusOK || !strings.Contains(recA26Owner.Body.String(), `"can_share":true`) {
+		t.Fatalf("A26 for owner got %d: %s", recA26Owner.Code, recA26Owner.Body.String())
 	}
 	if rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+sharedPage.ID+"/share/links", editorCookies, editorCSRF, nil, []byte(`{"role":"view"}`)); rec.Code != http.StatusForbidden {
 		t.Fatalf("R5 page edit share link create got %d, want 403", rec.Code)

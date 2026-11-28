@@ -53,22 +53,25 @@ func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx 
 }
 
 func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceContext, pg store.Page, canShare bool, teamspaces []store.Teamspace, grantsRaw []store.PageACL, linksRaw []store.ShareLink) view.ShareModalData {
-	grants := make([]view.ShareGrantRow, 0, len(grantsRaw))
-	for _, g := range grantsRaw {
-		name := g.UserDisplayName
-		if name == "" {
-			name = g.UserEmail
+	var grants []view.ShareGrantRow
+	if canShare {
+		grants = make([]view.ShareGrantRow, 0, len(grantsRaw))
+		for _, g := range grantsRaw {
+			name := g.UserDisplayName
+			if name == "" {
+				name = g.UserEmail
+			}
+			grants = append(grants, view.ShareGrantRow{
+				GrantID:     g.ID,
+				UserID:      g.UserID,
+				DisplayName: name,
+				Email:       g.UserEmail,
+				Initials:    initialsOf(name),
+				AvatarColor: g.UserAvatarColor,
+				Role:        g.Role,
+				IsSelf:      g.UserID == wctx.principal.UserID,
+			})
 		}
-		grants = append(grants, view.ShareGrantRow{
-			GrantID:     g.ID,
-			UserID:      g.UserID,
-			DisplayName: name,
-			Email:       g.UserEmail,
-			Initials:    initialsOf(name),
-			AvatarColor: g.UserAvatarColor,
-			Role:        g.Role,
-			IsSelf:      g.UserID == wctx.principal.UserID,
-		})
 	}
 
 	var inherited []view.ShareInheritedRow
@@ -99,6 +102,9 @@ func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceCon
 			published = true
 			allowIndex = l.AllowIndex
 			publicURL = base + "/pub/" + l.Slug
+			continue
+		}
+		if !canShare {
 			continue
 		}
 		exp := ""
@@ -188,9 +194,9 @@ func (s *Server) handleAPIPageShareGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapEditContent)
+	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
 	if !dec.Allowed {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Edit permission is required to view share settings.", false, nil)
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Full access permission is required to view share settings.", false, nil)
 		return
 	}
 

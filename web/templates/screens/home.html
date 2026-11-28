@@ -101,12 +101,14 @@
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
               <span class="nav-label">{{.Title}}</span>
             </a>
+            {{if $.CanManagePins}}
             <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/home/pin" class="inline-form">
               <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
               <input type="hidden" name="page_id" value="{{.ID}}">
               <input type="hidden" name="action" value="unpin">
               <button class="btn btn-ghost btn-xs" type="submit" aria-label="Unpin {{.Title}}">Unpin</button>
             </form>
+            {{end}}
           </div>
           {{end}}
         </div>

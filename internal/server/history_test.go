@@ -87,44 +87,27 @@ func TestPageVersionHistoryAPIAndACL(t *testing.T) {
 		"block_id": b1,
 	}})
 
-	// 1) Viewer Bob can list history (can_edit=false) and preview v2, but CANNOT restore (403).
-	reqList := httptest.NewRequest(http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/history", nil)
-	reqList.Header.Set("Accept", "application/json")
+	// 1) F6: Viewer Bob CANNOT list history, preview versions, or restore (all 403).
+	reqListDeny := httptest.NewRequest(http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/history", nil)
+	reqListDeny.Header.Set("Accept", "application/json")
 	for _, c := range bobCookies {
-		reqList.AddCookie(c)
+		reqListDeny.AddCookie(c)
 	}
-	recList := httptest.NewRecorder()
-	env.server.Handler().ServeHTTP(recList, reqList)
-	if recList.Code != http.StatusOK {
-		t.Fatalf("viewer GET /history got %d: %s", recList.Code, recList.Body.String())
-	}
-	var listResp struct {
-		CurrentVersion int  `json:"current_version"`
-		CanEdit        bool `json:"can_edit"`
-		Sessions       []struct {
-			Version        int   `json:"version"`
-			EndPageVersion int64 `json:"end_page_version"`
-		} `json:"sessions"`
-	}
-	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
-		t.Fatalf("unmarshal history: %v", err)
-	}
-	if listResp.CurrentVersion != v3 || listResp.CanEdit || len(listResp.Sessions) < 1 {
-		t.Fatalf("unexpected viewer history response: %+v", listResp)
+	recListDeny := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recListDeny, reqListDeny)
+	if recListDeny.Code != http.StatusForbidden {
+		t.Fatalf("F6: viewer GET /history got %d, want 403: %s", recListDeny.Code, recListDeny.Body.String())
 	}
 
-	reqPrev := httptest.NewRequest(http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/history/2", nil)
-	reqPrev.Header.Set("Accept", "application/json")
+	reqPrevDeny := httptest.NewRequest(http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/history/2", nil)
+	reqPrevDeny.Header.Set("Accept", "application/json")
 	for _, c := range bobCookies {
-		reqPrev.AddCookie(c)
+		reqPrevDeny.AddCookie(c)
 	}
-	recPrev := httptest.NewRecorder()
-	env.server.Handler().ServeHTTP(recPrev, reqPrev)
-	if recPrev.Code != http.StatusOK {
-		t.Fatalf("viewer GET /history/2 got %d: %s", recPrev.Code, recPrev.Body.String())
-	}
-	if !bytes.Contains(recPrev.Body.Bytes(), []byte("Original paragraph")) {
-		t.Fatalf("expected reconstructed preview text, got %s", recPrev.Body.String())
+	recPrevDeny := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recPrevDeny, reqPrevDeny)
+	if recPrevDeny.Code != http.StatusForbidden {
+		t.Fatalf("F6: viewer GET /history/2 got %d, want 403: %s", recPrevDeny.Code, recPrevDeny.Body.String())
 	}
 
 	reqDeny := httptest.NewRequest(http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/history/2/restore", nil)
@@ -140,7 +123,46 @@ func TestPageVersionHistoryAPIAndACL(t *testing.T) {
 		t.Fatalf("expected 403 for viewer restore, got %d: %s", recDeny.Code, recDeny.Body.String())
 	}
 
-	// 2) Editor Alice restores v2 -> 200, live blocks contain "Original paragraph" again.
+	// 2) Editor/Owner Alice CAN list history, preview v2, and restore v2 -> 200.
+	reqList := httptest.NewRequest(http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/history", nil)
+	reqList.Header.Set("Accept", "application/json")
+	for _, c := range aliceCookies {
+		reqList.AddCookie(c)
+	}
+	recList := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("owner GET /history got %d: %s", recList.Code, recList.Body.String())
+	}
+	var listResp struct {
+		CurrentVersion int  `json:"current_version"`
+		CanEdit        bool `json:"can_edit"`
+		Sessions       []struct {
+			Version        int   `json:"version"`
+			EndPageVersion int64 `json:"end_page_version"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal history: %v", err)
+	}
+	if listResp.CurrentVersion != v3 || !listResp.CanEdit || len(listResp.Sessions) < 1 {
+		t.Fatalf("unexpected owner history response: %+v", listResp)
+	}
+
+	reqPrev := httptest.NewRequest(http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/history/2", nil)
+	reqPrev.Header.Set("Accept", "application/json")
+	for _, c := range aliceCookies {
+		reqPrev.AddCookie(c)
+	}
+	recPrev := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recPrev, reqPrev)
+	if recPrev.Code != http.StatusOK {
+		t.Fatalf("owner GET /history/2 got %d: %s", recPrev.Code, recPrev.Body.String())
+	}
+	if !bytes.Contains(recPrev.Body.Bytes(), []byte("Original paragraph")) {
+		t.Fatalf("expected reconstructed preview text, got %s", recPrev.Body.String())
+	}
+
 	reqRes := httptest.NewRequest(http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/history/2/restore", nil)
 	reqRes.Header.Set("Accept", "application/json")
 	reqRes.Header.Set("Origin", base)

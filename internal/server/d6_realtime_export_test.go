@@ -229,18 +229,26 @@ func TestD6WorkspaceZIPExportAndSecretExclusion(t *testing.T) {
 		DownloadURL string `json:"download_url"`
 	}
 	_ = json.Unmarshal(recExp.Body.Bytes(), &expResp)
-	if expResp.DownloadURL == "" {
-		t.Fatalf("missing download_url: %s", recExp.Body.String())
+	if expResp.DownloadURL == "" || strings.Contains(expResp.DownloadURL, "token=") {
+		t.Fatalf("F13: expected token-free download_url, got: %s", recExp.Body.String())
 	}
 
-	// Tampered token -> 403
-	if rec := doAuthedForm(env, http.MethodGet, base+expResp.DownloadURL+"tamper", ownerCookies, nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("tampered export token got %d, want 403", rec.Code)
+	// Query-string token MUST be rejected (400) and missing cookie MUST be rejected (403)
+	if rec := doAuthedForm(env, http.MethodGet, base+expResp.DownloadURL+"?token=leaked", ownerCookies, nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("query-string export token got %d, want 400", rec.Code)
+	}
+	if rec := doAuthedForm(env, http.MethodGet, base+expResp.DownloadURL, ownerCookies, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("missing export cookie got %d, want 403", rec.Code)
 	}
 
-	recDL := doAuthedForm(env, http.MethodGet, base+expResp.DownloadURL, ownerCookies, nil)
+	dlCookies := append(append([]*http.Cookie{}, ownerCookies...), recExp.Result().Cookies()...)
+	recDL := doAuthedForm(env, http.MethodGet, base+expResp.DownloadURL, dlCookies, nil)
 	if recDL.Code != http.StatusOK || recDL.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("download export failed: code=%d ct=%q", recDL.Code, recDL.Header().Get("Content-Type"))
+	}
+	// One-time export download cannot be replayed (410 Gone)
+	if recReplay := doAuthedForm(env, http.MethodGet, base+expResp.DownloadURL, dlCookies, nil); recReplay.Code != http.StatusGone {
+		t.Fatalf("F13: replayed export download got %d, want 410", recReplay.Code)
 	}
 
 	zr, err := zip.NewReader(bytes.NewReader(recDL.Body.Bytes()), int64(recDL.Body.Len()))
@@ -256,8 +264,8 @@ func TestD6WorkspaceZIPExportAndSecretExclusion(t *testing.T) {
 		b, _ := io.ReadAll(rc)
 		_ = rc.Close()
 		txt := string(b)
-		if strings.Contains(txt, "$argon2id$") || strings.Contains(txt, "super-secret-share-pw") || strings.Contains(txt, "token_hash") {
-			t.Fatalf("export file %s leaked secret/hash!", f.Name)
+		if strings.Contains(txt, "$argon2id$") || strings.Contains(txt, "super-secret-share-pw") || strings.Contains(txt, "token_hash") || strings.Contains(txt, "storage_key") {
+			t.Fatalf("export file %s leaked secret/hash/storage_key!", f.Name)
 		}
 		switch {
 		case f.Name == "workspace.json":

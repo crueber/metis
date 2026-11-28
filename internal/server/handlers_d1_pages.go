@@ -300,6 +300,11 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	canManagePins := isWorkspaceAdmin(wctx.mem.Role)
+	if !canManagePins {
+		pinCandidates = nil
+	}
+
 	shell := s.buildShellData(ctx, w, r, wctx, "home", "Home", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
 	shell.RecentPages = recentItems
 	data := view.HomeData{
@@ -309,6 +314,7 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 		RecentPages:     recentItems,
 		PinnedPages:     pinnedPages,
 		PinCandidates:   pinCandidates,
+		CanManagePins:   canManagePins,
 		Tasks:           homeTasks,
 		Checklist:       checklist,
 		TaskTrackerHref: taskTrackerHref,
@@ -387,6 +393,11 @@ func (s *Server) handleWorkspaceHomePinPost(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if !s.requireCSRF(w, r) {
+		return
+	}
+	if !isWorkspaceAdmin(wctx.mem.Role) {
+		s.recordAudit(r.Context(), r, wctx.principal.UserID, "user", "workspace_pin", "workspace", wctx.ws.ID, "deny", wctx.ws.ID, map[string]any{"reason": "admin_required"})
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace admin permission is required to manage pinned pages.", false)
 		return
 	}
 	ctx := r.Context()
@@ -1175,13 +1186,14 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title        *string `json:"title"`
-		Icon         *string `json:"icon"`
-		ParentPageID *string `json:"parent_page_id"`
-		HasParent    bool
-		TeamspaceID  *string `json:"teamspace_id"`
-		HasTeamspace bool
-		AfterPageID  *string `json:"after_page_id"`
+		Title                 *string `json:"title"`
+		Icon                  *string `json:"icon"`
+		ParentPageID          *string `json:"parent_page_id"`
+		HasParent             bool
+		TeamspaceID           *string `json:"teamspace_id"`
+		HasTeamspace          bool
+		AfterPageID           *string `json:"after_page_id"`
+		ConfirmRestrictedMove bool    `json:"confirm_restricted_move"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &body); err != nil {
@@ -1286,10 +1298,47 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
+			// F11: Moving a page out of a restricted ancestor requires workspace admin or explicit confirmation;
+			// store.MovePage atomically propagates the ancestor's restriction and page_acl grants.
+			if !page.Restricted && page.ParentPageID != nil && *page.ParentPageID != "" {
+				oldAnc, aerr := s.deps.Store.ListPageAncestors(r.Context(), ws.ID, *page.ParentPageID)
+				if aerr != nil {
+					writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to inspect ancestor permissions.", true, nil)
+					return
+				}
+				var restrictedAncID string
+				for _, anc := range oldAnc {
+					if anc.Restricted {
+						restrictedAncID = anc.ID
+						break
+					}
+				}
+				if restrictedAncID != "" {
+					staysUnder := false
+					if targetParent != nil && *targetParent != "" {
+						if *targetParent == restrictedAncID {
+							staysUnder = true
+						} else if newAnc, nerr := s.deps.Store.ListPageAncestors(r.Context(), ws.ID, *targetParent); nerr == nil {
+							for _, anc := range newAnc {
+								if anc.ID == restrictedAncID {
+									staysUnder = true
+									break
+								}
+							}
+						}
+					}
+					if !staysUnder && !isWorkspaceAdmin(mem.Role) && !body.ConfirmRestrictedMove {
+						s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "leaving_restricted_ancestor", "restricted_ancestor_id": restrictedAncID})
+						writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Moving a page out of a restricted ancestor requires workspace admin permission or explicit confirmation.", false, nil)
+						return
+					}
+				}
+			}
 		}
 
 		fromParent := ptrString(page.ParentPageID)
 		fromTS := ptrString(page.TeamspaceID)
+		wasRestricted := page.Restricted
 		page, err = s.deps.Store.MovePage(r.Context(), ws.ID, page.ID, targetParent, targetTS, body.AfterPageID, p.UserID, now)
 		if err != nil {
 			switch {
@@ -1303,6 +1352,9 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to move page.", true, nil)
 			}
 			return
+		}
+		if !wasRestricted && page.Restricted {
+			s.publishPageACLChanged(r.Context(), ws.ID, page.ID)
 		}
 		if parentChanging || tsChanging {
 			s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "allow", ws.ID, map[string]any{

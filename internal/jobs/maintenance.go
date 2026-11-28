@@ -23,7 +23,7 @@ const (
 	JobRetention               = 7 * 24 * time.Hour
 	NotificationRetention      = 90 * 24 * time.Hour
 	AuditPseudonymizeRetention = 90 * 24 * time.Hour
-	AuditPruneRetention        = 365 * 24 * time.Hour
+	AuditPruneRetention        = 400 * 24 * time.Hour
 )
 
 type maintenanceCadence struct {

@@ -633,7 +633,8 @@ func TestWave4FileBlobLifecycleAndCappedDiskExport(t *testing.T) {
 	if _, err := os.Stat(se.FilePath); err != nil {
 		t.Fatalf("expected export file on disk at %s: %v", se.FilePath, err)
 	}
-	recDL := doAuthedJSONWithHeaders(env, http.MethodGet, base+expResp.DownloadURL, ownerCookies, ownerCSRF, nil, nil)
+	dlCookies := append(append([]*http.Cookie{}, ownerCookies...), recExp.Result().Cookies()...)
+	recDL := doAuthedJSONWithHeaders(env, http.MethodGet, base+expResp.DownloadURL, dlCookies, ownerCSRF, nil, nil)
 	if recDL.Code != http.StatusOK {
 		t.Fatalf("export download status=%d", recDL.Code)
 	}

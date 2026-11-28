@@ -58,12 +58,12 @@ func (s *Server) handleAPIPageHistoryList(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
-	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
-		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageEdit)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Edit permission is required to view page history.", false, nil)
 		return
 	}
-	canEdit := s.canEditPageACL(r.Context(), w, r, ws, mem, pg)
+	canEdit := true
 
 	sessions, err := s.pageSvc.ListRevisionSessions(r.Context(), ws.ID, pg.ID, page.DefaultRevisionSessionGap)
 	if err != nil {
@@ -144,9 +144,9 @@ func (s *Server) handleAPIPageHistoryVersionGet(w http.ResponseWriter, r *http.R
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
-	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
-		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageEdit)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Edit permission is required to view page history.", false, nil)
 		return
 	}
 

@@ -187,6 +187,7 @@ type HomeData struct {
 	RecentPages     []RecentPageItem
 	PinnedPages     []FavoriteRowItem
 	PinCandidates   []FavoriteRowItem
+	CanManagePins   bool
 	Tasks           []HomeTaskItem
 	Checklist       []HomeChecklistItem
 	TaskTrackerHref string

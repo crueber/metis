@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -480,7 +479,16 @@ func (s *Server) handleAPIWorkspaceExportCreate(w http.ResponseWriter, r *http.R
 	}
 	s.exportsMu.Unlock()
 
-	downloadURL := fmt.Sprintf("/api/v1/exports/%s?token=%s", exportID, url.QueryEscape(tok))
+	downloadURL := fmt.Sprintf("/api/v1/exports/%s", exportID)
+	http.SetCookie(w, &http.Cookie{
+		Name:     "metis_export_tok",
+		Value:    tok,
+		Path:     downloadURL,
+		HttpOnly: true,
+		Secure:   !s.deps.Config.Dev,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   int(exportDownloadTTL.Seconds()),
+	})
 	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_export_create", "workspace", ws.ID, "allow", ws.ID, map[string]any{"export_id": exportID, "size_bytes": sizeBytes})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"export_id":    exportID,
@@ -494,7 +502,14 @@ func (s *Server) handleAPIWorkspaceExportCreate(w http.ResponseWriter, r *http.R
 func (s *Server) handleAPIWorkspaceExportDownload(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
 	exportID := strings.TrimSpace(r.PathValue("exportID"))
-	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	if r.URL.Query().Get("token") != "" {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Export tokens must not be passed in the URL query string.", false, nil)
+		return
+	}
+	var tok string
+	if c, err := r.Cookie("metis_export_tok"); err == nil {
+		tok = strings.TrimSpace(c.Value)
+	}
 	claims, ok := s.verifyExportToken(tok)
 	if !ok || claims.ExportID != exportID {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Invalid or expired export token.", false, nil)
@@ -511,10 +526,26 @@ func (s *Server) handleAPIWorkspaceExportDownload(w http.ResponseWriter, r *http
 		return
 	}
 
+	// Consume the export one-time atomically to prevent token replay (F13).
 	s.exportsMu.Lock()
 	item, exists := s.exports[exportID]
+	if exists {
+		delete(s.exports, exportID)
+	}
 	s.exportsMu.Unlock()
+	http.SetCookie(w, &http.Cookie{
+		Name:     "metis_export_tok",
+		Value:    "",
+		Path:     fmt.Sprintf("/api/v1/exports/%s", exportID),
+		HttpOnly: true,
+		Secure:   !s.deps.Config.Dev,
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
 	if !exists || !s.nowFn().UTC().Before(item.ExpiresAt) || item.FilePath == "" {
+		if item.FilePath != "" {
+			_ = os.Remove(item.FilePath)
+		}
 		writeProblem(w, r, http.StatusGone, "export_expired", "Gone", "Export archive is no longer available.", false, nil)
 		return
 	}
@@ -524,7 +555,10 @@ func (s *Server) handleAPIWorkspaceExportDownload(w http.ResponseWriter, r *http
 		writeProblem(w, r, http.StatusGone, "export_expired", "Gone", "Export archive is no longer available.", false, nil)
 		return
 	}
-	defer f.Close()
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(item.FilePath)
+	}()
 
 	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_export_download", "workspace", item.WorkspaceID, "allow", item.WorkspaceID, map[string]any{"export_id": exportID})
 	w.Header().Set("Content-Type", "application/zip")

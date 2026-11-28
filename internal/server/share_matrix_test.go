@@ -430,10 +430,10 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 				assertUnauthorizedStatus("A10 "+actor.name+"/"+pgSpec.name, recComment.Code)
 			}
 
-			// (e) A26 GET /api/v1/pages/{pageID}/share (edit+ allowed; comment/view/none denied)
+			// (e) A26 GET /api/v1/pages/{pageID}/share (F10: ONLY full/admin_override allowed; edit/comment/view/none denied)
 			recShareGet := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+pgSpec.page.ID+"/share", actor.cookies, "", nil, nil)
 			totalHTTPRequests++
-			if roleAllows(eff, "share_read") {
+			if roleAllows(eff, "share") {
 				if recShareGet.Code != http.StatusOK {
 					t.Fatalf("A26 share GET (%s, %s, eff=%s): got %d", actor.name, pgSpec.name, eff, recShareGet.Code)
 				}
