@@ -84,6 +84,13 @@
                 </select>
               </div>
               {{end}}
+              <div class="form-field">
+                <label for="pref_width">Editor width</label>
+                <select class="select-compact" id="pref_width" name="width">
+                  <option value="fixed"{{if ne .Width "fluid"}} selected{{end}}>Fixed (720px reading measure)</option>
+                  <option value="fluid"{{if eq .Width "fluid"}} selected{{end}}>Fluid (Full width)</option>
+                </select>
+              </div>
             </div>
             <div class="settings-actions">
               <button class="btn btn-primary" type="submit">Save appearance</button>

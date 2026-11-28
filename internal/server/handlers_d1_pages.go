@@ -830,6 +830,7 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		body.WorkspaceID = strings.TrimSpace(r.FormValue("workspace_id"))
 		body.Kind = strings.TrimSpace(r.FormValue("kind"))
 		body.Title = strings.TrimSpace(r.FormValue("title"))
+		body.Template = strings.TrimSpace(r.FormValue("template"))
 		if ts := strings.TrimSpace(r.FormValue("teamspace_id")); ts != "" {
 			body.TeamspaceID = &ts
 		}
@@ -893,6 +894,9 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Kind == "collection" {
+		if strings.TrimSpace(body.Title) == "" && strings.EqualFold(strings.TrimSpace(body.Template), "tasks") {
+			body.Title = "Task Tracker"
+		}
 		coll, page, cerr := s.dbViewSvc.CreateCollection(r.Context(), store.CreateCollectionInput{
 			WorkspaceID:  targetWS.ID,
 			TeamspaceID:  body.TeamspaceID,
@@ -918,7 +922,17 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	page, err := s.deps.Store.CreatePage(r.Context(), store.CreatePageInput{
+	tplKey := strings.ToLower(strings.TrimSpace(body.Template))
+	tplSpec := docTemplateSpec(tplKey)
+	if strings.TrimSpace(body.Title) == "" && tplSpec.title != "" {
+		body.Title = tplSpec.title
+	}
+	if body.Icon == nil && tplSpec.icon != "" {
+		ic := tplSpec.icon
+		body.Icon = &ic
+	}
+
+	createdPage, err := s.deps.Store.CreatePage(r.Context(), store.CreatePageInput{
 		WorkspaceID:  targetWS.ID,
 		TeamspaceID:  body.TeamspaceID,
 		ParentPageID: body.ParentPageID,
@@ -942,23 +956,97 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.recordAudit(r.Context(), r, p.UserID, "user", "page_create", "page", page.ID, "allow", targetWS.ID, nil)
+	if len(tplSpec.ops) > 0 && s.pageSvc != nil {
+		if resp, berr := s.pageSvc.ApplyBatch(r.Context(), page.BatchRequest{
+			WorkspaceID: targetWS.ID,
+			PageID:      createdPage.ID,
+			ActorID:     p.UserID,
+			BaseVersion: int64(createdPage.Version),
+			Ops:         tplSpec.ops,
+		}); berr == nil {
+			createdPage.Version = int(resp.PageVersion)
+		}
+	}
+
+	s.recordAudit(r.Context(), r, p.UserID, "user", "page_create", "page", createdPage.ID, "allow", targetWS.ID, nil)
 	s.publishTreeInv(r.Context(), targetWS.ID)
 
 	acceptJSON := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json")
 	if !isJSON && !acceptJSON {
-		http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s", targetWS.Slug, page.ID), http.StatusSeeOther)
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s", targetWS.Slug, createdPage.ID), http.StatusSeeOther)
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"page": map[string]any{
-			"id":      page.ID,
-			"version": page.Version,
-			"slug":    page.Slug,
-			"title":   page.Title,
+			"id":      createdPage.ID,
+			"version": createdPage.Version,
+			"slug":    createdPage.Slug,
+			"title":   createdPage.Title,
 		},
 	})
+}
+
+type docTemplate struct {
+	title string
+	icon  string
+	ops   []page.Op
+}
+
+func docTemplateSpec(name string) docTemplate {
+	mk := func(typ string, props map[string]any) page.Op {
+		raw, _ := json.Marshal(props)
+		return page.Op{OpID: ids.New(), Kind: "insert", ClientBlockID: ids.New(), Type: typ, Props: raw}
+	}
+	txt := func(v string) []map[string]any {
+		if v == "" {
+			return []map[string]any{}
+		}
+		return []map[string]any{{"t": "text", "v": v}}
+	}
+	switch name {
+	case "meeting":
+		return docTemplate{
+			title: "Meeting Notes",
+			icon:  "📝",
+			ops: []page.Op{
+				mk("callout", map[string]any{"icon": "note", "tone": "neutral", "text": txt("Date, attendees, and meeting goal.")}),
+				mk("heading", map[string]any{"level": 2, "text": txt("Agenda")}),
+				mk("paragraph", map[string]any{"text": txt("")}),
+				mk("heading", map[string]any{"level": 2, "text": txt("Decisions & Notes")}),
+				mk("paragraph", map[string]any{"text": txt("")}),
+				mk("heading", map[string]any{"level": 2, "text": txt("Action Items")}),
+				mk("todo", map[string]any{"checked": false, "text": txt("Follow up on next steps")}),
+			},
+		}
+	case "brief":
+		return docTemplate{
+			title: "Project Brief",
+			icon:  "📐",
+			ops: []page.Op{
+				mk("callout", map[string]any{"icon": "info", "tone": "info", "text": txt("One-sentence summary of what we are building and why.")}),
+				mk("heading", map[string]any{"level": 2, "text": txt("Goals & Success Criteria")}),
+				mk("paragraph", map[string]any{"text": txt("")}),
+				mk("heading", map[string]any{"level": 2, "text": txt("Scope & Non-Goals")}),
+				mk("paragraph", map[string]any{"text": txt("")}),
+				mk("heading", map[string]any{"level": 2, "text": txt("Milestones")}),
+				mk("todo", map[string]any{"checked": false, "text": txt("Define milestones and owners")}),
+			},
+		}
+	case "daily":
+		return docTemplate{
+			title: "Daily Note — " + time.Now().Format("2006-01-02"),
+			icon:  "📅",
+			ops: []page.Op{
+				mk("heading", map[string]any{"level": 2, "text": txt("Top Priorities")}),
+				mk("todo", map[string]any{"checked": false, "text": txt("")}),
+				mk("heading", map[string]any{"level": 2, "text": txt("Notes & Scratchpad")}),
+				mk("paragraph", map[string]any{"text": txt("")}),
+			},
+		}
+	default:
+		return docTemplate{}
+	}
 }
 
 func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
@@ -1362,6 +1450,13 @@ func (s *Server) handleAPIPreferencesPatch(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			patch["density"] = str
+		case "width":
+			str, ok := v.(string)
+			if !ok || (str != "fixed" && str != "fluid") {
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid width.", false, []FieldError{{Field: "width", Code: "invalid"}})
+				return
+			}
+			patch["width"] = str
 		case "sidebar_collapsed", "collapsed_sections":
 			patch["collapsed_sections"] = v
 		case "favorite_teamspaces":
@@ -1392,6 +1487,7 @@ func (s *Server) handleAPIPreferencesPatch(w http.ResponseWriter, r *http.Reques
 		"prefs": map[string]any{
 			"theme":              prefs.Theme,
 			"density":            prefs.Density,
+			"width":              prefs.Width,
 			"collapsed_sections": prefs.CollapsedSections,
 			"sidebar_collapsed":  prefs.CollapsedSections,
 		},

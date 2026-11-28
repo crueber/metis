@@ -671,6 +671,8 @@ code {
 }
 
 .sidebar-brand {
+  position: relative;
+  z-index: 45;
   height: var(--header-h);
   padding: 0 10px 0 12px;
   display: flex;
@@ -706,6 +708,8 @@ code {
 }
 
 .sidebar-quickfind {
+  position: relative;
+  z-index: 1;
   padding: 4px 10px 6px;
   flex-shrink: 0;
 }
@@ -739,6 +743,8 @@ code {
 }
 
 .sidebar-scroll {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1514,6 +1520,16 @@ code {
 .page-canvas {
   max-width: 720px;
   margin: 0 auto;
+}
+
+html[data-width="fluid"] .page-canvas,
+html[data-width="fluid"] .home-inner {
+  max-width: 100%;
+}
+
+#toggle-width[aria-pressed="true"] {
+  color: var(--accent-ink);
+  background-color: var(--bg-active);
 }
 
 .page-header {
@@ -4280,7 +4296,48 @@ dialog.modal-picker .form-field {
 }
 
 /* Wave 3 UI additions: sidebar actions, resend verify, Home checklist/pins, DB columns & Row Peek */
-.sidebar-brand-actions { display: inline-flex; align-items: center; gap: 2px; }
+.sidebar-brand-actions { position: relative; display: inline-flex; align-items: center; }
+.new-split-btn {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background-color: var(--bg-elevated);
+  overflow: hidden;
+}
+.new-split-main,
+.new-split-caret {
+  border: 0;
+  border-radius: 0;
+  height: 24px;
+  min-height: 24px;
+}
+.new-split-main { width: 24px; padding: 0; }
+.new-split-caret {
+  width: 18px;
+  padding: 0;
+  border-left: 1px solid var(--border);
+  color: var(--ink-secondary);
+}
+.new-split-caret:hover { color: var(--ink-primary); }
+.new-page-menu {
+  left: auto;
+  right: 0;
+  top: 100%;
+  bottom: auto;
+  margin-top: 4px;
+  margin-bottom: 0;
+  min-width: 184px;
+  z-index: 60;
+}
+.new-menu-label {
+  padding: 5px 8px 3px;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-secondary);
+}
 .auth-resend-details {
   margin-top: 8px;
   font-size: var(--fs-mono);

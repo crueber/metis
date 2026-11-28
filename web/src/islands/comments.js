@@ -25,16 +25,16 @@ function initCommentsDrawer() {
     const panel = $('#drawer-panel-history', drawer), pageId = getPageId();
     if (!panel || !pageId) return;
     clearChildren(panel);
-    panel.appendChild(skeletons(3));
+    panel.append(skeletons(3));
     try {
       const res = await get(`/api/v1/pages/${enc(pageId)}/history`);
       const list = res?.sessions || [];
       clearChildren(panel);
-      if (!list.length) { panel.appendChild(el('div', 'empty-card', 'No revision history yet.')); return; }
+      if (!list.length) { panel.append(el('div', 'empty-card', 'No revision history yet.')); return; }
       const wrap = el('div', { className: 'history-list', id: 'page-history-list' });
       for (const s of list) {
         const edits = `${s.op_count} ${s.op_count === 1 ? 'edit' : 'edits'} · ${s.block_count} ${s.block_count === 1 ? 'block' : 'blocks'}`;
-        wrap.appendChild(el('article', { className: 'history-card', dataset: { historyVersion: String(s.end_page_version) } },
+        wrap.append(el('article', { className: 'history-card', dataset: { historyVersion: String(s.end_page_version) } },
           el('div', 'history-head',
             el('span', { className: 'history-ver', textContent: `v${s.version}` }),
             s.is_current ? el('span', 'meta-pill sync-synced', 'Current') : null,
@@ -53,10 +53,10 @@ function initCommentsDrawer() {
           )
         ));
       }
-      panel.appendChild(wrap);
+      panel.append(wrap);
     } catch (err) {
       clearChildren(panel);
-      panel.appendChild(el('div', 'empty-card', el('span', { textContent: `${errMsg(err, 'Unable to load history')} ` }), btn('btn-xs', 'Retry', { onClick: loadHistory })));
+      panel.append(el('div', 'empty-card', el('span', { textContent: `${errMsg(err, 'Unable to load history')} ` }), btn('btn-xs', 'Retry', { onClick: loadHistory })));
     }
   }
   toggleBtn?.addEventListener('click', () => setDrawerOpen(drawer.classList.contains('hidden')));
@@ -102,9 +102,9 @@ function initCommentsDrawer() {
         const snap = await get(`/api/v1/pages/${enc(pageId)}/history/${enc(ver)}`);
         const box = el('div', 'history-preview');
         const blocks = snap?.blocks || [];
-        if (!blocks.length) box.appendChild(el('div', 'history-preview-line is-muted', '(Empty page)'));
-        else for (const b of blocks.slice(0, 30)) box.appendChild(el('div', { className: 'history-preview-line', textContent: b.plain_text || `[${b.type}]` }));
-        card.appendChild(box);
+        if (!blocks.length) box.append(el('div', 'history-preview-line is-muted', '(Empty page)'));
+        else for (const b of blocks.slice(0, 30)) box.append(el('div', { className: 'history-preview-line', textContent: b.plain_text || `[${b.type}]` }));
+        card.append(box);
         prevBtn.textContent = 'Hide preview';
       } catch (err) { fail(err); }
       finally { prevBtn.disabled = false; }
@@ -198,7 +198,7 @@ function initCommentsDrawer() {
       if (openThread) {
         const res = await post(`/api/v1/threads/${enc(openThread.dataset.threadId)}/comments`, { body: [{ t: 'text', v: text }], client_op_id: clientOpId });
         const list = $('.comment-thread', openThread);
-        list?.appendChild(buildCommentCard(res?.comment, text));
+        list?.append(buildCommentCard(res?.comment, text));
         const cntEl = $('[data-thread-count]', openThread), n = list ? list.children.length : 1;
         if (cntEl) cntEl.textContent = `${n} ${n === 1 ? 'comment' : 'comments'}`;
       } else {
@@ -206,9 +206,9 @@ function initCommentsDrawer() {
         const res = await post(`/api/v1/pages/${enc(pageId)}/threads`, payload);
         const tid = res?.thread?.id || 'new';
         let stack = $('#comment-thread-list', drawer);
-        if (!stack) { $('#comments-empty-state', drawer)?.remove(); stack = el('div', { className: 'thread-stack', id: 'comment-thread-list' }); $('#drawer-panel-comments', drawer)?.appendChild(stack); }
+        if (!stack) { $('#comments-empty-state', drawer)?.remove(); stack = el('div', { className: 'thread-stack', id: 'comment-thread-list' }); $('#drawer-panel-comments', drawer)?.append(stack); }
         const anchorNode = el('span', null, pendingBlockId ? el('a', { className: 'text-link', href: `#b-${pendingBlockId}`, textContent: `Anchored on block ${pendingBlockId.slice(-6)}` }) : 'Page discussion', ' · ', el('span', { className: 'thread-reply-count', dataset: { threadCount: '' }, textContent: '1 comment' }));
-        stack.appendChild(el('article', { className: 'thread-group', dataset: { threadId: tid, threadStatus: 'open' } },
+        stack.append(el('article', { className: 'thread-group', dataset: { threadId: tid, threadStatus: 'open' } },
           el('div', 'anchor-banner', anchorNode, el('span', 'settings-inline-row',
             btn('btn-ghost btn-xs', 'Reply', { dataset: { threadReply: tid } }),
             btn('btn-xs', 'Resolve', { dataset: { threadResolve: tid } })

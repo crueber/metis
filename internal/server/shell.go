@@ -123,6 +123,10 @@ func (s *Server) buildShellData(
 	if density != "tight" {
 		density = "compact"
 	}
+	width := wctx.prefs.Width
+	if width != "fluid" {
+		width = "fixed"
+	}
 
 	collapsed := view.SidebarCollapseState{
 		Favorites:  wctx.prefs.CollapsedSections["favorites"],
@@ -272,6 +276,7 @@ func (s *Server) buildShellData(
 		Theme:                    theme,
 		ResolvedTheme:            resolvedTheme,
 		Density:                  density,
+		Width:                    width,
 		TightDensityFlag:         true,
 		CSRFToken:                csrfTok,
 		Workspace:                activeWSSummary,
@@ -306,6 +311,7 @@ func (s *Server) buildShellData(
 			PageVersion:        pageVersion,
 			Theme:              theme,
 			Density:            density,
+			Width:              width,
 			SidebarCollapsed:   collapsed,
 			IsStandalone:       wctx.principal.IsStandalone,
 		},

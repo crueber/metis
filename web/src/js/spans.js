@@ -124,12 +124,12 @@ export function renderSpansToElement(target, spans) {
   clearChildren(target);
   for (const s of spans || []) {
     if (!s?.v) continue;
-    if (s.t === 'code') { target.appendChild(el('code', null, s.v)); continue; }
-    if (s.t === 'mention') { target.appendChild(el('span', { 'data-mention': '', 'data-user-id': s.id || '', contenteditable: 'false', textContent: s.v })); continue; }
+    if (s.t === 'code') { target.append(el('code', null, s.v)); continue; }
+    if (s.t === 'mention') { target.append(el('span', { 'data-mention': '', 'data-user-id': s.id || '', contenteditable: 'false', textContent: s.v })); continue; }
     let node = document.createTextNode(s.v);
     for (const m of [...(s.m || [])].reverse()) if ('bisu'.includes(m)) node = el(m, null, node);
     if (s.t === 'link' && s.href && ALLOWED_SCHEMES.test(s.href)) node = el('a', { href: s.href, rel: 'noopener noreferrer nofollow ugc' }, node);
-    target.appendChild(node);
+    target.append(node);
   }
 }
 

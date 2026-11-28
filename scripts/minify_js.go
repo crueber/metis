@@ -1494,7 +1494,7 @@ func shortenInternalExports(rels []string, files map[string]string) {
 			name := t.val
 			allIdents[name] = true
 			counts[name]++
-			if jsReserved[name] || len(name) < 4 {
+			if jsReserved[name] || len(name) < 3 {
 				unsafe[name] = true
 			}
 			if next == ":" && (len(braceIsBlock) == 0 || braceIsBlock[len(braceIsBlock)-1]) && (prev == "" || prev == ";" || prev == "{" || prev == "}") {

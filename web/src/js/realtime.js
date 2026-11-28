@@ -92,7 +92,6 @@ export function subscribeRealtime(topics, fn, opts = {}) {
 export const sendPresence = (topic, blockId = '') => { if (topic) sendWS({ type: 'presence', topic, ...(blockId ? { block_id: blockId } : {}) }); };
 
 export const onRealtimeStatus = (fn) => { statusHandlers.add(fn); return () => statusHandlers.delete(fn); };
-export const isRealtimeConnected = () => status === 'connected';
 export const saveRetryOps = (id, ops, ttl = 300000) => { try { const k = `metis:retry:${id}`; ops?.length ? sessionStorage.setItem(k, JSON.stringify({ expires: Date.now() + ttl, ops: ops.slice(0, 100) })) : sessionStorage.removeItem(k); } catch {} };
 export const loadRetryOps = (id) => { try { const k = `metis:retry:${id}`, p = JSON.parse(sessionStorage.getItem(k) || 'null'); if (p?.expires > Date.now() && p.ops?.length) return p.ops.slice(0, 100); if (p) sessionStorage.removeItem(k); } catch {} return []; };
 export const savePageDraft = (id, ops) => { try { if (ops?.length) sessionStorage.setItem(`metis:draft:${id}`, JSON.stringify({ ts: Date.now(), ops: ops.slice(0, 100) })); } catch {} };

@@ -31,7 +31,7 @@ function initInbox() {
     selectedId = root.dataset.selectedId = '';
     root.classList.remove('has-selection');
     $$('.notif-item.selected', listEl).forEach((n) => n.classList.remove('selected'));
-    if (previewEl) { clearChildren(previewEl); previewEl.appendChild(el('div', 'empty-card', 'Select a notification')); }
+    if (previewEl) { clearChildren(previewEl); previewEl.append(el('div', 'empty-card', 'Select a notification')); }
   };
 
   const syncRowUnread = (row, isRead) => {
@@ -74,7 +74,7 @@ function initInbox() {
           el('span', 'notif-time', n.time_label || '')),
         n.snippet ? el('div', 'notif-sub', n.snippet) : null));
     if (n.type === 'access_request') {
-      row.appendChild(el('div', 'notif-actions', ...(n.request_status === 'pending'
+      row.append(el('div', 'notif-actions', ...(n.request_status === 'pending'
         ? [btn('btn-accent btn-xs', 'Approve', { dataset: { reqAction: 'approve', reqId: n.access_request_id, notifId: n.id } }),
            btn('btn-xs', 'Decline', { dataset: { reqAction: 'decline', reqId: n.access_request_id, notifId: n.id } })]
         : [reqPill(n.request_status === 'approved', n.desired_role)])));
@@ -89,18 +89,18 @@ function initInbox() {
     clearPreview();
     history.replaceState(null, '', inboxUrl(`filter=${enc(filter)}`));
     clearChildren(listEl);
-    listEl?.appendChild(skeletons(4));
+    listEl?.append(skeletons(4));
     try {
       const res = await fetchNotifs(`filter=${enc(filter)}&limit=50`);
       if (typeof res?.unread === 'number') updateBadge(res.unread);
       clearChildren(listEl);
       const items = res?.items || [];
-      if (!items.length) listEl.appendChild(filter === 'unread' ? caughtUp() : el('div', 'empty-state', 'No notifications in this view.'));
-      else for (const it of items) { itemCache.set(it.id, it); listEl.appendChild(renderRow(it)); }
-      if (res?.next_cursor) listEl.appendChild(el('div', 'inbox-load-more-wrap', el('button', { className: 'btn btn-secondary btn-xs', id: 'inbox-load-more', type: 'button', textContent: 'Load more', dataset: { nextCursor: res.next_cursor } })));
+      if (!items.length) listEl.append(filter === 'unread' ? caughtUp() : el('div', 'empty-state', 'No notifications in this view.'));
+      else for (const it of items) { itemCache.set(it.id, it); listEl.append(renderRow(it)); }
+      if (res?.next_cursor) listEl.append(el('div', 'inbox-load-more-wrap', el('button', { className: 'btn btn-secondary btn-xs', id: 'inbox-load-more', type: 'button', textContent: 'Load more', dataset: { nextCursor: res.next_cursor } })));
     } catch (err) {
       clearChildren(listEl);
-      listEl?.appendChild(el('div', 'empty-state', el('span', { textContent: `${errMsg(err, 'Unable to load notifications')} ` }), btn('btn-xs', 'Retry', { onClick: () => reloadFilter(filter) })));
+      listEl?.append(el('div', 'empty-state', el('span', { textContent: `${errMsg(err, 'Unable to load notifications')} ` }), btn('btn-xs', 'Retry', { onClick: () => reloadFilter(filter) })));
       fail(err);
     }
   }
@@ -117,7 +117,7 @@ function initInbox() {
       $$('button', box).forEach((b) => { b.disabled = true; });
       try {
         const res = await post(`/api/v1/access-requests/${enc(reqId)}/decide`, { decision: action });
-        if (box) { clearChildren(box); box.appendChild(reqPill(action === 'approve', res?.grant?.role)); }
+        if (box) { clearChildren(box); box.append(reqPill(action === 'approve', res?.grant?.role)); }
         const row = reqBtn.closest('.notif-item');
         if (row && !row.classList.contains('is-read')) {
           row.classList.add('is-read');
@@ -180,7 +180,7 @@ function initInbox() {
       const tog = $('#preview-toggle-read', previewEl);
       if (tog) { tog.dataset.unread = 'false'; tog.textContent = 'Mark unread'; }
       updateBadge(typeof res?.unread === 'number' ? res.unread : 0);
-      if (activeFilter === 'unread') { clearChildren(listEl); listEl.appendChild(caughtUp()); clearPreview(); }
+      if (activeFilter === 'unread') { clearChildren(listEl); listEl.append(caughtUp()); clearPreview(); }
       showToast('Marked all notifications as read');
     } catch (err) { fail(err); }
   });

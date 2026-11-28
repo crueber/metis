@@ -85,7 +85,7 @@ function initEditor() {
     const next = CALLOUT_ICONS[(CALLOUT_ICONS.indexOf(mod.props?.icon || 'info') + 1) % CALLOUT_ICONS.length];
     aside.dataset.calloutIcon = next;
     clearChildren(iconWrap);
-    iconWrap.appendChild(calloutIconSvg(next));
+    iconWrap.append(calloutIconSvg(next));
     patchBlock(id, { icon: next });
   };
   const syncCodeCaption = (bEl) => {
@@ -142,8 +142,8 @@ function initEditor() {
   function showStatusBanner(msg, actionLabel, onAction) {
     if (!statusBanner) return;
     clearChildren(statusBanner);
-    statusBanner.appendChild(el('span', null, msg));
-    if (actionLabel && onAction) statusBanner.appendChild(el('button', { className: 'btn btn-xs', type: 'button', textContent: actionLabel, onClick: onAction }));
+    statusBanner.append(el('span', null, msg));
+    if (actionLabel && onAction) statusBanner.append(el('button', { className: 'btn btn-xs', type: 'button', textContent: actionLabel, onClick: onAction }));
     statusBanner.classList.remove('hidden');
   }
 
@@ -451,7 +451,7 @@ function initEditor() {
     const afterEl = exactAfterId ? blockElById(exactAfterId) : null;
     if (isPrepend && blocksContainer.firstElementChild) blocksContainer.insertBefore(dom, blocksContainer.firstElementChild);
     else if (afterEl?.parentElement) afterEl.parentElement.insertBefore(dom, afterEl.nextSibling);
-    else blocksContainer.appendChild(dom);
+    else blocksContainer.append(dom);
     registerBlock(newId, type, props);
     pushUndo({ kind: 'insert', blockId: newId, afterId: exactAfterId, type, props });
     queueOp({ op: 'insert', client_block_id: newId, after_id: exactAfterId, type, props, ...(exactAfterId ? {} : { prepend: isPrepend }) });
@@ -576,7 +576,7 @@ function initEditor() {
           for (const c of list) {
             const b = el('button', { className: 'slash-item', role: 'option', type: 'button', textContent: c.name || 'Database' });
             b.addEventListener('click', () => { mentionPopover.hidden = true; insertDb(c.id, c.default_view_id || ''); });
-            mentionPopover.appendChild(b);
+            mentionPopover.append(b);
           }
           mentionPopover.hidden = false;
           positionPopover(mentionPopover, tEl || slashTrigger, !tEl);
@@ -648,8 +648,8 @@ function initEditor() {
       const prev = blockEl.previousElementSibling;
       if (!bid(prev)) return false;
       const childWrap = $('.block-children', prev) || el('div', 'block-children');
-      if (!childWrap.parentElement) $('.block-body', prev)?.appendChild(childWrap);
-      childWrap.appendChild(blockEl);
+      if (!childWrap.parentElement) $('.block-body', prev)?.append(childWrap);
+      childWrap.append(blockEl);
     } else {
       const parentBlock = depth > 0 ? blockEl.parentElement?.closest('[data-block-id]') : null;
       if (!parentBlock?.parentElement) return false;
@@ -1175,7 +1175,7 @@ function initEditor() {
       const pEl = blockElById(loc.parentId);
       if (pEl) {
         container = $('.block-children', pEl) || el('div', 'block-children');
-        if (!container.parentElement) $('.block-body', pEl)?.appendChild(container);
+        if (!container.parentElement) $('.block-body', pEl)?.append(container);
       }
     }
     const afterEl = loc.afterId && blockElById(loc.afterId);

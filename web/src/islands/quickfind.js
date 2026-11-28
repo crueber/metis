@@ -6,11 +6,11 @@ function appendMarkedText(box, text) {
   let rest = String(text || '');
   while (rest) {
     const o = rest.indexOf('<mark>');
-    if (o < 0) { box.appendChild(document.createTextNode(rest)); break; }
-    if (o > 0) box.appendChild(document.createTextNode(rest.slice(0, o)));
+    if (o < 0) { box.append(rest); break; }
+    if (o > 0) box.append(rest.slice(0, o));
     const after = rest.slice(o + 6), c = after.indexOf('</mark>');
-    if (c < 0) { box.appendChild(document.createTextNode(after)); break; }
-    box.appendChild(el('mark', 'kw', after.slice(0, c)));
+    if (c < 0) { box.append(after); break; }
+    box.append(el('mark', 'kw', after.slice(0, c)));
     rest = after.slice(c + 7);
   }
 }
@@ -37,7 +37,7 @@ function initQuickFind() {
   };
   const restoreRecent = () => {
     clearChildren(resultsEl);
-    for (const n of initialRecent) resultsEl.appendChild(n.cloneNode(true));
+    for (const n of initialRecent) resultsEl.append(n.cloneNode(true));
     if (latencyEl) latencyEl.textContent = 'SQLite FTS5 · —';
     focusedIdx = 0; syncFocus();
   };
@@ -56,12 +56,12 @@ function initQuickFind() {
 
   function renderResults(hits, ms) {
     clearChildren(resultsEl);
-    resultsEl.appendChild(el('div', { className: 'qf-group-label', textContent: `Results (${hits.length})` }));
-    if (!hits.length) resultsEl.appendChild(el('div', 'qf-empty', 'No matching blocks found.'));
+    resultsEl.append(el('div', { className: 'qf-group-label', textContent: `Results (${hits.length})` }));
+    if (!hits.length) resultsEl.append(el('div', 'qf-empty', 'No matching blocks found.'));
     else hits.forEach((h, idx) => {
       const snip = h.snippet ? el('div', 'qf-result-snippet') : null;
       if (snip) appendMarkedText(snip, h.snippet);
-      resultsEl.appendChild(el('a', { className: 'qf-result', id: `qf-opt-${idx}`, href: h.href || `/w/${enc(wsSlug)}/p/${enc(h.page_id)}`, role: 'option' },
+      resultsEl.append(el('a', { className: 'qf-result', id: `qf-opt-${idx}`, href: h.href || `/w/${enc(wsSlug)}/p/${enc(h.page_id)}`, role: 'option' },
         el('div', 'qf-result-main', el('div', 'qf-result-title', h.title || 'Untitled'), el('div', 'qf-result-path', h.path || ''), snip),
         el('span', 'kbd', '↵')));
     });
@@ -83,7 +83,7 @@ function initQuickFind() {
     }
     const t0 = performance.now();
     clearChildren(resultsEl);
-    resultsEl.appendChild(skeletons(2));
+    resultsEl.append(skeletons(2));
     try {
       const res = await get(`/api/v1/search?${params}`, { signal: ctrl.signal });
       renderResults(res?.results || [], typeof res?.took_ms === 'number' ? res.took_ms : Math.max(1, Math.round(performance.now() - t0)));
@@ -91,7 +91,7 @@ function initQuickFind() {
       if (err?.name !== 'AbortError') {
         if (latencyEl) latencyEl.textContent = 'SQLite FTS5 · —';
         clearChildren(resultsEl);
-        resultsEl.appendChild(el('div', 'qf-empty', el('span', null, 'Search unavailable. '), btn('btn-xs', 'Retry', { onClick: runSearch })));
+        resultsEl.append(el('div', 'qf-empty', el('span', null, 'Search unavailable. '), btn('btn-xs', 'Retry', { onClick: runSearch })));
       }
     }
   }

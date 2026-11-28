@@ -83,6 +83,7 @@ type BootstrapData struct {
 	PageVersion        int                  `json:"page_version,omitempty"`
 	Theme              string               `json:"theme"`
 	Density            string               `json:"density"`
+	Width              string               `json:"width"`
 	SidebarCollapsed   SidebarCollapseState `json:"sidebar_collapsed"`
 	IsStandalone       bool                 `json:"is_standalone"`
 	CanEdit            bool                 `json:"can_edit,omitempty"`
@@ -100,6 +101,7 @@ type ShellData struct {
 	Theme                    string
 	ResolvedTheme            string
 	Density                  string
+	Width                    string
 	TightDensityFlag         bool
 	IncludeEditorScript      bool
 	IncludeDBViewScript      bool
@@ -722,6 +724,7 @@ type SettingsData struct {
 	Timezones               []TimezoneOption
 	Theme                   string
 	Density                 string
+	Width                   string
 	TightDensityFlag        bool
 	Sessions                []SessionItem
 	MFAEnabledFlag          bool

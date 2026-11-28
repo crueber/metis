@@ -27,18 +27,31 @@
       <span>Metis</span>
     </a>
     <div class="sidebar-brand-actions">
-      <button class="btn btn-ghost btn-xs icon-btn" id="btn-new-db" type="button" title="New database" aria-label="Create new database">
-        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M2.5 6.5h11M6.5 6.5V13"/></svg>
-      </button>
-      <form method="POST" action="/api/v1/pages" class="inline-form" id="new-page-form">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <input type="hidden" name="workspace_id" value="{{.Workspace.ID}}">
-        {{if .NewPageTeamspaceID}}<input type="hidden" name="teamspace_id" value="{{.NewPageTeamspaceID}}">{{end}}
-        {{if .NewPageParentPageID}}<input type="hidden" name="parent_page_id" value="{{.NewPageParentPageID}}">{{end}}
-        <button class="btn btn-ghost btn-xs icon-btn" id="btn-new-page" type="submit" title="New page" aria-label="Create new page">
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+      <div class="new-split-btn">
+        <form method="POST" action="/api/v1/pages" class="inline-form" id="new-page-form">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <input type="hidden" name="workspace_id" value="{{.Workspace.ID}}">
+          {{if .NewPageTeamspaceID}}<input type="hidden" name="teamspace_id" value="{{.NewPageTeamspaceID}}">{{end}}
+          {{if .NewPageParentPageID}}<input type="hidden" name="parent_page_id" value="{{.NewPageParentPageID}}">{{end}}
+          <button class="btn btn-ghost btn-xs new-split-main" id="btn-new-page" type="submit" title="New blank page" aria-label="Create new page">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+          </button>
+        </form>
+        <button class="btn btn-ghost btn-xs new-split-caret" id="btn-new-menu" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="new-page-menu" title="New from template or database" aria-label="New from template or database">
+          <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
         </button>
-      </form>
+      </div>
+      <div class="ws-menu new-page-menu" id="new-page-menu" role="menu" aria-label="Create new" hidden>
+        <div class="new-menu-label">Pages &amp; Templates</div>
+        <button class="ws-menu-item" role="menuitem" type="button" data-tpl="blank">Blank page</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-tpl="meeting">Meeting notes</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-tpl="brief">Project brief</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-tpl="daily">Daily note</button>
+        <div class="ws-menu-sep" role="separator"></div>
+        <div class="new-menu-label">Databases</div>
+        <button class="ws-menu-item" role="menuitem" type="button" id="btn-new-db" data-kind="collection" data-tpl="blank">Blank database</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-kind="collection" data-tpl="tasks">Task tracker</button>
+      </div>
     </div>
   </div>
 

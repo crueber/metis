@@ -35,6 +35,10 @@
   <div class="topbar-right">
     <div class="avatar-stack" id="topbar-presence-stack" aria-label="Active workspace members"></div>
     {{if .ShowPageControls}}
+      <button class="btn btn-ghost btn-xs icon-btn" id="toggle-width" type="button" aria-pressed="{{if eq .Width "fluid"}}true{{else}}false{{end}}" aria-label="Toggle full width" title="Toggle full / fixed width">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4v8M14 4v8M4.5 8h7M6.5 6 4.5 8l2 2M9.5 6l2 2-2 2"/></svg>
+      </button>
+
       <button class="btn btn-ghost btn-xs icon-btn btn-fav{{if .IsPageFavorited}} is-favorited{{end}}" id="btn-favorite-page" type="button" data-page-id="{{.PageID}}" aria-pressed="{{if .IsPageFavorited}}true{{else}}false{{end}}" aria-label="Toggle favorite" title="Toggle favorite">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="m8 2.2 1.85 3.75 4.15.6-3 2.92.71 4.13L8 11.65 4.29 13.6 5 9.47 2 6.55l4.15-.6L8 2.2Z"/></svg>
       </button>
@@ -55,6 +59,7 @@
           {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="subpage">New subpage</button>{{end}}
           {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="duplicate">Duplicate page</button>{{end}}
           {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="move">Move page…</button>{{end}}
+          <button class="ws-menu-item" role="menuitem" type="button" data-paction="width">{{if eq .Width "fluid"}}Fixed width{{else}}Full width{{end}}</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="history">Version history</button>
           <form method="POST" action="/w/{{.Workspace.Slug}}/home/pin">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">

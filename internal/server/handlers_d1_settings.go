@@ -90,6 +90,7 @@ func (s *Server) renderSettingsAccount(w http.ResponseWriter, r *http.Request, w
 		Timezones:          standardTimezones(user.Timezone),
 		Theme:              wctx.prefs.Theme,
 		Density:            wctx.prefs.Density,
+		Width:              wctx.prefs.Width,
 		TightDensityFlag:   true,
 		Sessions:           sessionItems,
 	})
@@ -208,6 +209,14 @@ func (s *Server) handleSettingsAppearancePost(w http.ResponseWriter, r *http.Req
 			return
 		}
 		patch["density"] = density
+	}
+	width := strings.TrimSpace(r.FormValue("width"))
+	if width != "" {
+		if width != "fixed" && width != "fluid" {
+			s.renderSettingsAccount(w, r, wctx, http.StatusUnprocessableEntity, "appearance", "", "Invalid editor width selection.")
+			return
+		}
+		patch["width"] = width
 	}
 
 	if _, err := s.deps.Store.PatchUserPreferences(r.Context(), wctx.principal.UserID, patch); err != nil {

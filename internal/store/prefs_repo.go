@@ -27,6 +27,7 @@ type PageSummary struct {
 type UserPreferences struct {
 	Theme              string          `json:"theme"`
 	Density            string          `json:"density"`
+	Width              string          `json:"width"`
 	CollapsedSections  map[string]bool `json:"collapsed_sections,omitempty"`
 	FavoriteTeamspaces []string        `json:"favorite_teamspaces,omitempty"`
 	Extra              map[string]any  `json:"-"`
@@ -190,6 +191,11 @@ func (s *Store) PatchUserPreferences(ctx context.Context, userID string, patch m
 				if !ok || (str != "compact" && str != "tight") {
 					return fmt.Errorf("invalid density %v", v)
 				}
+			case "width":
+				str, ok := v.(string)
+				if !ok || (str != "fixed" && str != "fluid") {
+					return fmt.Errorf("invalid width %v", v)
+				}
 			}
 			merged[k] = v
 		}
@@ -242,6 +248,7 @@ func decodePreferences(raw string) UserPreferences {
 	prefs := UserPreferences{
 		Theme:             "system",
 		Density:           "compact",
+		Width:             "fixed",
 		CollapsedSections: make(map[string]bool),
 		Extra:             make(map[string]any),
 	}
@@ -261,6 +268,10 @@ func decodePreferences(raw string) UserPreferences {
 		case "density":
 			if s, ok := v.(string); ok && (s == "compact" || s == "tight") {
 				prefs.Density = s
+			}
+		case "width":
+			if s, ok := v.(string); ok && (s == "fixed" || s == "fluid") {
+				prefs.Width = s
 			}
 		case "collapsed_sections":
 			if cm, ok := v.(map[string]any); ok {

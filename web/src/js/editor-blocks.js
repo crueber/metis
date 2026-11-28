@@ -10,7 +10,7 @@ function svgIcon(paths, size = 14) {
   for (const [tag, attrs] of paths) {
     const p = document.createElementNS(ns, tag);
     for (const [k, v] of Object.entries(attrs)) p.setAttribute(k, v);
-    s.appendChild(p);
+    s.append(p);
   }
   return s;
 }
@@ -35,14 +35,14 @@ export function highlightCodeEl(codeEl) {
   let last = 0, m;
   CODE_TOK_RE.lastIndex = 0;
   while ((m = CODE_TOK_RE.exec(raw))) {
-    if (m.index > last) frag.appendChild(document.createTextNode(raw.slice(last, m.index)));
+    if (m.index > last) frag.append(raw.slice(last, m.index));
     const t = m[0];
-    frag.appendChild(el('span', { className: t[0] === '/' || t[0] === '#' ? 'tok-cmt' : t[0] === '"' || t[0] === "'" ? 'tok-str' : /\d/.test(t[0]) ? 'tok-num' : 'tok-kw', textContent: t }));
+    frag.append(el('span', { className: t[0] === '/' || t[0] === '#' ? 'tok-cmt' : t[0] === '"' || t[0] === "'" ? 'tok-str' : /\d/.test(t[0]) ? 'tok-num' : 'tok-kw', textContent: t }));
     last = m.index + t.length;
   }
-  if (last < raw.length) frag.appendChild(document.createTextNode(raw.slice(last)));
+  if (last < raw.length) frag.append(raw.slice(last));
   clearChildren(codeEl);
-  codeEl.appendChild(frag);
+  codeEl.append(frag);
 }
 
 export function formatByteSize(n) {
@@ -91,17 +91,17 @@ export function buildStaticTableWrap(props, canEdit) {
     el('caption', 'sr-only', 'Table')
   );
   if (hasHeader && rows.length > 0) {
-    table.appendChild(el('thead', null, el('tr', null,
+    table.append(el('thead', null, el('tr', null,
       rows[0].map((c, ci) => buildTableCell('th', 0, ci, c, canEdit, true))
     )));
   }
   const tbody = el('tbody');
   for (let ri = hasHeader ? 1 : 0; ri < rows.length; ri++) {
-    tbody.appendChild(el('tr', { dataset: { rowIndex: String(ri) } },
+    tbody.append(el('tr', { dataset: { rowIndex: String(ri) } },
       rows[ri].map((c, ci) => buildTableCell('td', ri, ci, c, canEdit, false))
     ));
   }
-  table.appendChild(tbody);
+  table.append(tbody);
   const wrap = el('div', { className: 'db-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Table' }, table);
   if (!canEdit) return [wrap];
   return [wrap, el('div', 'table-actions',
@@ -127,29 +127,29 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     dataset: { blockId: id, blockType: type, blockVersion: '1', depth: String(depth), editorState: 'warm' },
   });
   if (canEdit) {
-    node.appendChild(el('button', { className: 'block-handle', type: 'button', 'aria-label': 'Block menu', dataset: { blockMenuTrigger: id }, textContent: '⋮⋮' }));
+    node.append(el('button', { className: 'block-handle', type: 'button', 'aria-label': 'Block menu', dataset: { blockMenuTrigger: id }, textContent: '⋮⋮' }));
   }
   const content = el('div', 'block-content');
   if (type === 'divider') {
-    content.appendChild(el('hr', { className: 'doc-divider', role: 'separator' }));
+    content.append(el('hr', { className: 'doc-divider', role: 'separator' }));
   } else if (type === 'todo') {
     const tid = `todo-txt-${id}`;
     const cb = el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-labelledby': tid, checked: Boolean(props.checked), disabled: !canEdit });
     const span = el('span', { id: tid, className: 'todo-text block-editable', ...edAttrs(canEdit, 'To-do item') });
     renderSpansToElement(span, props.text || []);
-    content.appendChild(el('ul', { className: 'todo-list', role: 'list' }, el('li', { className: `todo-item${props.checked ? ' done' : ''}` }, cb, span)));
+    content.append(el('ul', { className: 'todo-list', role: 'list' }, el('li', { className: `todo-item${props.checked ? ' done' : ''}` }, cb, span)));
   } else if (type === 'callout') {
     const ic = props.icon || 'info';
     const icon = el('span', { className: 'callout-icon', 'aria-hidden': 'true', title: canEdit ? 'Click to cycle callout icon' : null }, calloutIconSvg(ic));
     const body = el('div', { className: 'callout-body block-editable', ...edAttrs(canEdit, 'Callout') });
     renderSpansToElement(body, props.text || []);
-    content.appendChild(el('aside', { className: `doc-callout tone-${props.tone || 'neutral'}`, dataset: { calloutIcon: ic }, role: 'note' }, icon, body));
+    content.append(el('aside', { className: `doc-callout tone-${props.tone || 'neutral'}`, dataset: { calloutIcon: ic }, role: 'note' }, icon, body));
   } else if (type === 'code') {
     const langTxt = props.language || 'text';
     const codeEl = el('code', { className: 'block-editable', ...edAttrs(canEdit, 'Code block', 'code'), dataset: { field: 'code', lang: langTxt }, textContent: props.code || '' });
     const langNode = canEdit ? el('button', { className: 'code-lang', type: 'button', 'aria-label': `${langTxt}, change code language`, textContent: langTxt }) : el('span', 'code-lang', langTxt);
     const capNode = canEdit ? el('input', { className: 'input-compact code-caption-inp', type: 'text', value: props.caption || '', placeholder: 'Caption…', 'aria-label': 'Code caption', dataset: { codeCaption: '' } }) : (props.caption ? el('span', 'code-caption', props.caption) : null);
-    content.appendChild(el('div', 'code-block',
+    content.append(el('div', 'code-block',
       el('div', 'code-header', el('span', 'code-header-left', langNode, capNode), btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })),
       el('pre', 'code-pre', codeEl)));
     highlightCodeEl(codeEl);
@@ -157,46 +157,46 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     const lvl = props.level === 1 ? 1 : props.level === 3 ? 3 : 2;
     const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, ...edAttrs(canEdit, `Heading ${lvl}`) });
     renderSpansToElement(h, props.text || []);
-    content.appendChild(h);
+    content.append(h);
   } else if (type === 'image') {
     const fig = el('figure', 'doc-figure');
     if (props.file_id) {
-      fig.appendChild(el('img', { className: 'doc-image', src: `/f/${props.file_id}`, alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' }));
+      fig.append(el('img', { className: 'doc-image', src: `/f/${props.file_id}`, alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' }));
       if (canEdit) {
-        fig.appendChild(el('figcaption', { className: 'doc-figcaption doc-figcaption-edit', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-label': 'Image caption', textContent: props.caption || '', dataset: { imageCaption: '', placeholder: 'Add caption...' } }));
-        fig.appendChild(el('div', 'doc-image-meta',
+        fig.append(el('figcaption', { className: 'doc-figcaption doc-figcaption-edit', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-label': 'Image caption', textContent: props.caption || '', dataset: { imageCaption: '', placeholder: 'Add caption...' } }));
+        fig.append(el('div', 'doc-image-meta',
           el('input', { className: 'input-compact doc-image-alt', type: 'text', value: props.alt || '', placeholder: 'Alt text...', 'aria-label': 'Image alt text', dataset: { imageAlt: '' } }),
           el('span', { className: 'img-size-group', role: 'group', 'aria-label': 'Image width' },
             [['S', 240], ['M', 420], ['L', 580], ['Full', 720]].map(([l, w]) => btn('btn-ghost btn-xs', l, { dataset: { imageWidth: String(w) } })))));
       } else if (props.caption) {
-        fig.appendChild(el('figcaption', 'doc-figcaption', props.caption));
+        fig.append(el('figcaption', 'doc-figcaption', props.caption));
       }
     } else {
-      fig.appendChild(el('div', 'doc-media-empty', 'No image attached'));
+      fig.append(el('div', 'doc-media-empty', 'No image attached'));
     }
-    content.appendChild(fig);
+    content.append(fig);
   } else if (type === 'file') {
     const box = el('div', 'doc-file');
     if (props.file_id) {
-      box.appendChild(el('a', { className: 'doc-file-link', href: `/f/${props.file_id}`, download: props.name || 'file' },
+      box.append(el('a', { className: 'doc-file-link', href: `/f/${props.file_id}`, download: props.name || 'file' },
         svgIcon([['path', { d: 'M4 2.5h5.5L12.5 5.5v8h-8.5z' }], ['path', { d: 'M9.5 2.5v3h3' }]], 13),
         el('span', 'doc-file-name', props.name || 'Attachment'),
         el('span', 'doc-file-meta', formatByteSize(props.size_bytes))
       ));
     } else {
-      box.appendChild(el('span', 'doc-file-empty', 'Missing file attachment'));
+      box.append(el('span', 'doc-file-empty', 'Missing file attachment'));
     }
-    content.appendChild(box);
+    content.append(box);
   } else if (type === 'table') {
-    for (const part of buildStaticTableWrap(props, canEdit)) content.appendChild(part);
+    for (const part of buildStaticTableWrap(props, canEdit)) content.append(part);
   } else if (type === 'database') {
-    content.appendChild(el('div', { className: 'empty-card', textContent: 'Loading database…', dataset: { collectionId: props.collection_id || '', viewId: props.view_id || '' } }));
+    content.append(el('div', { className: 'empty-card', textContent: 'Loading database…', dataset: { collectionId: props.collection_id || '', viewId: props.view_id || '' } }));
   } else {
     const p = el('p', { className: 'doc-paragraph block-editable', ...edAttrs(canEdit, 'Paragraph') });
     renderSpansToElement(p, props.text || []);
-    content.appendChild(p);
+    content.append(p);
   }
-  node.appendChild(el('div', 'block-body', content));
+  node.append(el('div', 'block-body', content));
   return node;
 }
 
@@ -231,7 +231,7 @@ export function mutateTableStructure(blockEl, mod, kind, canEdit) {
   const content = $('.block-content', blockEl);
   if (content) {
     clearChildren(content);
-    for (const part of buildStaticTableWrap(nextProps, canEdit)) content.appendChild(part);
+    for (const part of buildStaticTableWrap(nextProps, canEdit)) content.append(part);
   }
   return nextProps;
 }
@@ -300,7 +300,7 @@ export async function mountInlineDatabase(contentEl, collId, viewId, pageId) {
   if (!parsed) throw new Error('Invalid database fragment');
   const sec = document.importNode(parsed, true);
   clearChildren(contentEl);
-  contentEl.appendChild(sec);
+  contentEl.append(sec);
   await import('../islands/dbview.js');
   emit('metis:mount-dbview', { element: sec });
 }
@@ -380,10 +380,10 @@ export async function filterMentionPopover(mentionPopover, blockEl, workspaceId,
   clearChildren(mentionPopover);
   mentionPopover.hidden = false;
   positionPopover(mentionPopover, blockEl, false);
-  if (!matched.length) { mentionPopover.appendChild(el('div', 'nav-empty', 'No matching members')); return 0; }
+  if (!matched.length) { mentionPopover.append(el('div', 'nav-empty', 'No matching members')); return 0; }
   matched.forEach((item, idx) => {
     const name = item.name || item.title || 'Member';
-    mentionPopover.appendChild(el('button', { className: `slash-item${idx === 0 ? ' active' : ''}`, id: `mention-opt-${idx}`, role: 'option', 'aria-selected': idx === 0 ? 'true' : 'false', type: 'button', textContent: `@${name}`, dataset: { mentionId: item.user_id || item.id || '', mentionName: `@${name}` } }));
+    mentionPopover.append(el('button', { className: `slash-item${idx === 0 ? ' active' : ''}`, id: `mention-opt-${idx}`, role: 'option', 'aria-selected': idx === 0 ? 'true' : 'false', type: 'button', textContent: `@${name}`, dataset: { mentionId: item.user_id || item.id || '', mentionName: `@${name}` } }));
   });
   return 0;
 }
@@ -451,7 +451,7 @@ export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit
       }
     } else {
       $('#page-empty-hint', blocksContainer)?.remove();
-      blocksContainer.appendChild(createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit));
+      blocksContainer.append(createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit));
     }
   }
   const leaseMap = new Map((snap.leases || []).filter((l) => l.block_id && l.holder_id !== userId).map((l) => [l.block_id, l]));
@@ -472,7 +472,7 @@ export function bindLinkPageSearch(linkPopover, bootstrap) {
       try {
         const res = await get(`/api/v1/search?q=${enc(q)}&limit=5&workspace_id=${enc(bootstrap.workspace_id || '')}`);
         clearChildren(box);
-        for (const h of res?.results || []) box.appendChild(el('button', { className: 'fp-opt', type: 'button', role: 'option', dataset: { linkPageHref: h.href || `/w/${bootstrap.workspace_slug}/p/${h.page_id}` } },
+        for (const h of res?.results || []) box.append(el('button', { className: 'fp-opt', type: 'button', role: 'option', dataset: { linkPageHref: h.href || `/w/${bootstrap.workspace_slug}/p/${h.page_id}` } },
           el('span', 'fp-opt-title', h.title || 'Untitled'),
           h.container_name ? el('span', 'fp-opt-meta', h.container_name) : null
         ));
@@ -489,7 +489,7 @@ export async function loadMorePageBlocks(btn, pageId, blockMap, blocksContainer,
     for (const b of snap?.blocks || []) {
       if (!b?.id || blockMap.has(b.id)) continue;
       blockMap.set(b.id, { ...b, props: b.props || {} });
-      blocksContainer.appendChild(createBlockDOM(b.id, b.type, b.props || {}, b.depth || 0, canEdit));
+      blocksContainer.append(createBlockDOM(b.id, b.type, b.props || {}, b.depth || 0, canEdit));
     }
     if (!snap?.has_more) btn.parentElement?.remove();
     return true;

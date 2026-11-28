@@ -121,10 +121,62 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		t.Fatalf("GET home got %d", recHome.Code)
 	}
 	homeHTML := recHome.Body.String()
-	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `href="/favicon.ico"`, `apple-touch-icon.png`, `stroke="#0F4C81"`} {
+	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `href="/favicon.ico"`, `apple-touch-icon.png`, `stroke="#0F4C81"`, `id="btn-new-menu"`, `id="new-page-menu"`, `data-tpl="meeting"`, `data-kind="collection" data-tpl="tasks"`} {
 		if !strings.Contains(homeHTML, want) {
 			t.Errorf("home HTML missing %s", want)
 		}
+	}
+
+	// Verify creating a page from the "meeting" template seeds title and starter blocks
+	tplBody, _ := json.Marshal(map[string]any{"workspace_id": ws.ID, "template": "meeting"})
+	reqTpl := httptest.NewRequest(http.MethodPost, base+"/api/v1/pages", bytes.NewReader(tplBody))
+	reqTpl.Header.Set("Content-Type", "application/json")
+	reqTpl.Header.Set("Accept", "application/json")
+	reqTpl.Header.Set("Origin", base)
+	reqTpl.Header.Set("X-CSRF-Token", csrf)
+	for _, c := range cookies {
+		reqTpl.AddCookie(c)
+	}
+	recTpl := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recTpl, reqTpl)
+	if recTpl.Code != http.StatusCreated {
+		t.Fatalf("create meeting template got %d: %s", recTpl.Code, recTpl.Body.String())
+	}
+	var tplResp struct {
+		Page struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"page"`
+	}
+	_ = json.Unmarshal(recTpl.Body.Bytes(), &tplResp)
+	if tplResp.Page.Title != "Meeting Notes" {
+		t.Fatalf("template page title = %q, want Meeting Notes", tplResp.Page.Title)
+	}
+	if tplBlocks, err := env.store.ListLiveBlocksByPage(ctx, tplResp.Page.ID); err != nil || len(tplBlocks) < 5 {
+		t.Fatalf("expected seeded meeting template blocks, got %d err=%v", len(tplBlocks), err)
+	}
+
+	// Verify fluid vs fixed editor width preference persists via PATCH /api/v1/me/preferences
+	reqW := httptest.NewRequest(http.MethodPatch, base+"/api/v1/me/preferences", strings.NewReader(`{"width":"fluid"}`))
+	reqW.Header.Set("Content-Type", "application/json")
+	reqW.Header.Set("Origin", base)
+	reqW.Header.Set("X-CSRF-Token", csrf)
+	for _, c := range cookies {
+		reqW.AddCookie(c)
+	}
+	recW := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recW, reqW)
+	if recW.Code != http.StatusOK || !strings.Contains(recW.Body.String(), `"width":"fluid"`) {
+		t.Fatalf("PATCH width pref got %d: %s", recW.Code, recW.Body.String())
+	}
+	reqPgFluid := httptest.NewRequest(http.MethodGet, base+"/w/"+ws.Slug+"/p/"+pg.ID, nil)
+	for _, c := range cookies {
+		reqPgFluid.AddCookie(c)
+	}
+	recPgFluid := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recPgFluid, reqPgFluid)
+	if !strings.Contains(recPgFluid.Body.String(), `data-width="fluid"`) || !strings.Contains(recPgFluid.Body.String(), `id="toggle-width"`) {
+		t.Errorf("expected persisted data-width=fluid and #toggle-width in rendered page")
 	}
 
 	// Verify /favicon.ico and static icon assets serve cleanly with proper MIME types
