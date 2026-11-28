@@ -1,7 +1,7 @@
 // D3 General-Purpose Database & S10 Row Properties Island (<= 9 KiB gzip, zero innerHTML).
 
 import { ApiError, del, errMsg, patch, post } from '../js/api.js';
-import { $, $$, clearChildren, el, focusElement, selectAllText, setTabActive } from '../js/dom.js';
+import { $, $$, clearChildren, el, focusElement, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { showToast } from '../js/toast.js';
 
 const FILTER_CYCLE = ['all', 'active', 'done'], PROP_TYPES = ['text', 'number', 'select', 'status', 'date', 'person', 'checkbox'];
@@ -43,7 +43,7 @@ function initDatabaseIsland(section) {
   const clearDrag = () => $$('.board-col.is-drag-over', section).forEach((c) => c.classList.remove('is-drag-over'));
 
   if (canEdit && titleEl && model.page_id) {
-    titleEl.contentEditable = 'plaintext-only';
+    setCE(titleEl, true);
     titleEl.spellcheck = false;
     titleEl.dataset.initialTitle = titleEl.textContent || 'Untitled Database';
     titleEl.setAttribute('aria-label', 'Database title');
@@ -459,12 +459,7 @@ function initDatabaseIsland(section) {
   section.addEventListener('dragover', (e) => { const c = dragRowId && e.target.closest?.('.board-col[data-board-status]'); if (c) { e.preventDefault(); clearDrag(); c.classList.add('is-drag-over'); } });
   section.addEventListener('dragleave', (e) => { const c = e.target.closest?.('.board-col[data-board-status]'); if (c && !c.contains(e.relatedTarget)) c.classList.remove('is-drag-over'); });
   section.addEventListener('dragend', () => { dragRowId = null; clearDrag(); });
-  section.addEventListener('drop', (e) => {
-    clearDrag();
-    const col = dragRowId && e.target.closest?.('.board-col[data-board-status]'), rowId = dragRowId;
-    dragRowId = null;
-    if (col) { e.preventDefault(); moveBoardRow(rowId, col.dataset.boardStatus); }
-  });
+  section.addEventListener('drop', (e) => { clearDrag(); const col = dragRowId && e.target.closest?.('.board-col[data-board-status]'), rowId = dragRowId; dragRowId = null; if (col) { e.preventDefault(); moveBoardRow(rowId, col.dataset.boardStatus); } });
 
   renderView();
 }

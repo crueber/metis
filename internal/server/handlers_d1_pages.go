@@ -407,6 +407,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to render page blocks.", true)
 		return
 	}
+	view.SetDeferEditable(blockTree)
 
 	q := r.URL.Query()
 	qView := strings.TrimSpace(q.Get("view"))

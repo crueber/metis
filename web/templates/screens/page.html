@@ -4,7 +4,7 @@
   <div class="page-canvas-wrap">
     <article class="page-canvas" data-page-id="{{.Page.ID}}" data-page-version="{{.Page.Version}}">
       <noscript>
-        <div class="form-notice" role="status">Editing needs JavaScript.</div>
+        <div class="form-notice" role="status">Read-only mode: editing requires JavaScript.</div>
       </noscript>
       {{if .Notice}}
       <div class="form-notice" role="status">{{.Notice}}</div>
@@ -35,7 +35,7 @@
             {{end}}
           </span>
           {{if and .Page.CanEdit (not .Page.IsArchived) (not .Shell.IsOffline)}}
-          <h1 class="page-h1" id="page-title-h1" contenteditable="plaintext-only" spellcheck="false" data-page-id="{{.Page.ID}}" data-initial-title="{{.Page.Title}}" aria-label="Page title">{{.Page.Title}}</h1>
+          <h1 class="page-h1" id="page-title-h1" data-editable-title="true" spellcheck="false" data-page-id="{{.Page.ID}}" data-initial-title="{{.Page.Title}}" aria-label="Page title">{{.Page.Title}}</h1>
           {{else}}
           <h1 class="page-h1" id="page-title-h1">{{.Page.Title}}</h1>
           {{end}}

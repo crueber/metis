@@ -28,6 +28,7 @@ export function el(tag, attrs = null, ...children) {
 }
 
 export const clearChildren = (n) => { while (n?.firstChild) n.removeChild(n.firstChild); };
+export const setCE = (n, on) => n?.setAttribute('contenteditable', on ? 'plaintext-only' : 'false');
 export const focusElement = (t) => { t?.focus?.({ preventScroll: false }); };
 export const selectAllText = (t) => { focusElement(t); const s = window.getSelection(); if (s && t) { const r = document.createRange(); r.selectNodeContents(t); s.removeAllRanges(); s.addRange(r); } };
 export const getFocusable = (c) => (c ? $$('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])', c).filter((n) => !n.hasAttribute('hidden')) : []);

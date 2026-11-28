@@ -2,13 +2,13 @@
 // Single delegated event surface on [data-island="editor"], zero innerHTML for user content.
 
 import { ApiError, del, errMsg, get, getCSRFToken, post, uuidv7 } from '../js/api.js';
-import { $, $$, clearChildren, el, focusElement, readBootstrap } from '../js/dom.js';
+import { $, $$, clearChildren, el, focusElement, readBootstrap, setCE } from '../js/dom.js';
 import { bindLinkPageSearch, createBlockDOM, DEFAULT_BLOCK_PROPS, filterMentionPopover, filterSlashItems, handleBlockMenuKeydown, handleCodeTab, handleTableCellKeydown, loadMorePageBlocks, matchMarkdownPrefix, mountInlineDatabase, mutateTableStructure, openBlockMenu, openLinkPopover, positionPopover, readTablePropsFromDOM, reconcileSnapshotBlocks, renderRemoteLeaseDOM, stepBlockFocus, stepPopoverKeydown, updateFloatingToolbar, uploadEditorFile } from '../js/editor-blocks.js';
 import { loadRetryOps, onRealtimeStatus, renderConflictCard, savePageDraft, saveRetryOps, subscribeRealtime } from '../js/realtime.js';
 import { applyFormatToCurrentSelection, applyLinkToRange, applyPasteToEditable, getCaretOffset, isCaretAtEdge, parseMarkdownBlocks, readSpansFromDOM, renderSpansToElement, setCaretOffset, snapGraphemeOffset, spansLength, splitSpansAt } from '../js/spans.js';
 import { showToast } from '../js/toast.js';
 
-const MAX_UNDO = 200, MAX_DEPTH = 4, BATCH_IDLE_MS = 800, BATCH_CEILING_MS = 2500, MAX_OPS_PER_BATCH = 100, LEASE_HEARTBEAT_MS = 5000, LEASE_IDLE_MS = 10000, TOOLBAR_DELAY_MS = 200, OFFLINE_RETRY_TTL_MS = 300000;
+// Limits: undo=200, depth=4, idle=800ms, ceiling=2500ms, batch=100, hb=5000ms, leaseIdle=10000ms, toolbar=200ms, retryTTL=300000ms
 
 function initEditor() {
   const root = $('[data-island="editor"]');
@@ -44,7 +44,7 @@ function initEditor() {
   const blockElById = (id) => $(`[data-block-id="${CSS.escape(id)}"]`, blocksContainer);
   const editableEl = (blockEl) => $('.block-editable', blockEl);
   const allBlocksInOrder = () => $$('.block[data-block-id]', blocksContainer);
-  const saveTransientRetry = () => saveRetryOps(pageId, pendingOps, OFFLINE_RETRY_TTL_MS);
+  const saveTransientRetry = () => saveRetryOps(pageId, pendingOps, 300000);
   const spansPlainText = (spans) => (spans || []).map((s) => s?.v || '').join('');
   const pageUrl = `/api/v1/pages/${encodeURIComponent(pageId)}`;
   const snapUrl = (since = 0) => `${pageUrl}/snapshot?since=${since}`;
@@ -58,12 +58,9 @@ function initEditor() {
   }
 
   function applyEditableControls(editable) {
-    const titleH1 = $('#page-title-h1');
-    if (titleH1 && canEdit) titleH1.setAttribute('contenteditable', editable ? 'plaintext-only' : 'false');
-    for (const bEl of allBlocksInOrder()) {
-      const ed = editableEl(bEl);
-      if (ed) ed.setAttribute('contenteditable', editable && !bEl.classList.contains('is-leased') ? 'plaintext-only' : 'false');
-    }
+    if (canEdit) setCE($('#page-title-h1'), editable);
+    for (const bEl of allBlocksInOrder()) setCE(editableEl(bEl), editable && !bEl.classList.contains('is-leased'));
+    for (const n of $$('.table-cell-editable, .doc-figcaption-edit', blocksContainer)) setCE(n, editable);
     for (const cb of $$('.todo-checkbox', blocksContainer)) cb.disabled = !editable;
     if (slashTrigger) slashTrigger.disabled = !editable;
   }
@@ -96,7 +93,7 @@ function initEditor() {
       return;
     }
     undoStack.push(entry);
-    if (undoStack.length > MAX_UNDO) undoStack.shift();
+    if (undoStack.length > 200) undoStack.shift();
     redoStack.length = 0;
     lastUndoTs = now;
     lastUndoBlockId = entry.blockId || null;
@@ -163,10 +160,10 @@ function initEditor() {
     }
     pendingOps.push(nextOp);
     setVersionPill('saving');
-    if (pendingOps.length >= MAX_OPS_PER_BATCH) { flushOps(); return; }
+    if (pendingOps.length >= 100) { flushOps(); return; }
     clearTimeout(flushTimer);
-    flushTimer = setTimeout(flushOps, BATCH_IDLE_MS);
-    if (!ceilingTimer) ceilingTimer = setTimeout(flushOps, BATCH_CEILING_MS);
+    flushTimer = setTimeout(flushOps, 800);
+    if (!ceilingTimer) ceilingTimer = setTimeout(flushOps, 2500);
   }
 
   async function flushOps(skipBlockId = null) {
@@ -208,7 +205,7 @@ function initEditor() {
     if (nextNeed === 0) return;
     flushing = true;
     const run = (async () => {
-      const batch = pendingOps.splice(0, nextNeed > 0 ? Math.min(nextNeed, MAX_OPS_PER_BATCH) : MAX_OPS_PER_BATCH);
+      const batch = pendingOps.splice(0, nextNeed > 0 ? Math.min(nextNeed, 100) : 100);
       try {
         const res = await post(`${pageUrl}/ops`, { base_version: pageVersion, atomic: true, client_id: connId, ops: batch }, { headers: { 'Idempotency-Key': uuidv7() } });
         if (typeof res?.page_version === 'number') pageVersion = res.page_version;
@@ -232,11 +229,11 @@ function initEditor() {
         } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
           revokedReadOnly = true; applyEditableControls(false); showReloadBanner('Session or permissions changed.');
         } else if (err instanceof ApiError && err.status === 422) { setVersionPill('synced'); showToast(err.message || 'Invalid edit rejected'); }
-        else { pendingOps.unshift(...batch.slice(0, MAX_OPS_PER_BATCH - pendingOps.length)); saveTransientRetry(); setVersionPill('offline'); showToast('Connection interrupted — retrying'); }
+        else { pendingOps.unshift(...batch.slice(0, 100 - pendingOps.length)); saveTransientRetry(); setVersionPill('offline'); showToast('Connection interrupted — retrying'); }
       } finally {
         flushing = false;
         flushPromise = null;
-        if (pendingOps.length && navigator.onLine && !conflictBatch.length && !skipBlockId) flushTimer = setTimeout(flushOps, BATCH_IDLE_MS);
+        if (pendingOps.length && navigator.onLine && !conflictBatch.length && !skipBlockId) flushTimer = setTimeout(flushOps, 800);
         else if (!pendingOps.length && !skipBlockId) {
           const bid = document.activeElement?.closest?.('.block-editable')?.closest?.('[data-block-id]')?.dataset?.blockId;
           if (bid && bid !== leasedBlockId && blockMap.has(bid)) acquireLease(bid);
@@ -269,13 +266,13 @@ function initEditor() {
         const bEl = blockElById(blockId);
         if (bEl) bEl.dataset.editorState = 'leased';
         clearInterval(leaseHeartbeat);
-        leaseHeartbeat = setInterval(() => { if (leasedBlockId) post(`${pageUrl}/leases`, { block_id: leasedBlockId, field: 'text', conn_id: connId }).catch(() => {}); }, LEASE_HEARTBEAT_MS);
+        leaseHeartbeat = setInterval(() => { if (leasedBlockId) post(`${pageUrl}/leases`, { block_id: leasedBlockId, field: 'text', conn_id: connId }).catch(() => {}); }, 5000);
         resetLeaseIdle();
-        if (pendingOps.length && !flushing && !flushTimer) flushTimer = setTimeout(flushOps, BATCH_IDLE_MS);
+        if (pendingOps.length && !flushing && !flushTimer) flushTimer = setTimeout(flushOps, 800);
         return Boolean(res);
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
-          editableEl(blockElById(blockId))?.setAttribute('contenteditable', 'false');
+          setCE(editableEl(blockElById(blockId)), false);
           showToast(err.detail || 'Editing in another tab or by another user');
         }
         return false;
@@ -301,7 +298,7 @@ function initEditor() {
     await dropLease(prev);
   }
 
-  const resetLeaseIdle = () => { clearTimeout(leaseIdleTimer); if (leasedBlockId) leaseIdleTimer = setTimeout(releaseLease, LEASE_IDLE_MS); };
+  const resetLeaseIdle = () => { clearTimeout(leaseIdleTimer); if (leasedBlockId) leaseIdleTimer = setTimeout(releaseLease, 10000); };
 
   function syncBlockTextModel(blockEl, recordUndo = true) {
     const id = blockEl.dataset.blockId, ed = editableEl(blockEl), mod = blockMap.get(id);
@@ -795,7 +792,7 @@ function initEditor() {
       }
       const depth = Number(blockEl.dataset.depth || 0);
       if (!e.shiftKey) {
-        if (depth >= MAX_DEPTH) { showToast('Maximum nesting depth is 5 levels'); return; }
+        if (depth >= 4) { showToast('Maximum nesting depth is 5 levels'); return; }
         const prev = blockEl.previousElementSibling;
         if (!prev?.dataset.blockId) return;
         let childWrap = $('.block-children', prev);
@@ -1041,7 +1038,7 @@ function initEditor() {
 
   $('.page-canvas-wrap')?.addEventListener('scroll', () => { if (toolbar) toolbar.hidden = true; }, { passive: true });
 
-  document.addEventListener('selectionchange', () => { clearTimeout(toolbarTimer); toolbarTimer = setTimeout(updateToolbar, TOOLBAR_DELAY_MS); });
+  document.addEventListener('selectionchange', () => { clearTimeout(toolbarTimer); toolbarTimer = setTimeout(updateToolbar, 200); });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { flushOps(); releaseLease(); } });
   document.addEventListener('metis:focus-first-block', () => {
     const first = allBlocksInOrder()[0];
@@ -1064,7 +1061,7 @@ function initEditor() {
   window.addEventListener('pagehide', () => {
     const csrf = getCSRFToken(), hdr = csrf ? { 'X-CSRF-Token': csrf } : {};
     if (pendingOps.length && navigator.onLine) {
-      fetch(`${pageUrl}/ops`, { method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() }, body: JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: pendingOps.splice(0, MAX_OPS_PER_BATCH) }), credentials: 'same-origin', keepalive: true }).catch(() => {});
+      fetch(`${pageUrl}/ops`, { method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() }, body: JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: pendingOps.splice(0, 100) }), credentials: 'same-origin', keepalive: true }).catch(() => {});
     }
     if (leasedBlockId) fetch(`${pageUrl}/leases/${encodeURIComponent(leasedBlockId)}?field=text&conn_id=${encodeURIComponent(connId)}`, { method: 'DELETE', headers: hdr, credentials: 'same-origin', keepalive: true }).catch(() => {});
   });
@@ -1085,7 +1082,7 @@ function initEditor() {
   const restoredOps = loadRetryOps(pageId);
   if (restoredOps.length) { pendingOps.push(...restoredOps); if (navigator.onLine) flushOps(); }
   if (!navigator.onLine) setOfflineReadOnly();
-  else setVersionPill(pendingOps.length ? 'saving' : 'synced');
+  else { applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); }
   document.addEventListener('click', (e) => {
     if (blockMenu && !blockMenu.hidden && !blockMenu.contains(e.target) && !e.target.closest?.('[data-block-menu-trigger]')) blockMenu.hidden = true;
     if (slashPopover && !slashPopover.hidden && !slashPopover.contains(e.target) && !e.target.closest?.('#slash-trigger')) closeSlashMenu();

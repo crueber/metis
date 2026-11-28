@@ -146,7 +146,16 @@
   box-sizing: border-box;
 }
 
-html, body {
+html {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-size: 100%;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+}
+
+body {
   margin: 0;
   padding: 0;
   height: 100%;
@@ -157,6 +166,14 @@ html, body {
   line-height: var(--lh-body);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* No-JS read-only safeguard (FE-02): hide JS-only editing controls until chrome.js adds html.js */
+html:not(.js) .add-block-wrap,
+html:not(.js) .block-gutter,
+html:not(.js) .table-actions,
+html:not(.js) .doc-image-meta {
+  display: none;
 }
 
 button, input, select, textarea {
@@ -212,8 +229,9 @@ code {
   background: var(--ink-muted);
 }
 
-/* Mandatory focus-visible rule (ADR-019) */
-:where(button, [role="tab"], [role="switch"], [role="menuitem"], a, input, select, textarea, [contenteditable]):focus-visible {
+/* Mandatory focus-visible rule (ADR-019, FE-A1) */
+:where(button, [role="tab"], [role="switch"], [role="menuitem"], a, input, select, textarea, [contenteditable]):focus-visible,
+:is(.page-h1, .block-editable, .table-cell-editable, .doc-figcaption-edit, .db-cell-input, [contenteditable]):focus-visible {
   outline: 2px solid var(--accent-ink);
   outline-offset: 2px;
   border-radius: var(--r-sm);
@@ -1954,7 +1972,6 @@ code {
 }
 
 .block-editable {
-  outline: none;
   border-radius: 3px;
   min-height: 1.48em;
 }
@@ -2326,7 +2343,6 @@ code {
 .table-cell-editable {
   padding: 4px 10px;
   min-width: 72px;
-  outline: none;
 }
 
 .table-cell-editable:focus {
@@ -2345,7 +2361,6 @@ code {
   min-height: 18px;
   padding: 2px 4px;
   border-radius: var(--r-sm);
-  outline: none;
 }
 
 .doc-figcaption-edit:empty::before {
@@ -2406,7 +2421,6 @@ code {
 .db-cell-input:focus {
   border-color: var(--ink-secondary);
   background-color: var(--bg-canvas);
-  outline: none;
 }
 
 .db-cell-check {

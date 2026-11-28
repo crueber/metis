@@ -1,7 +1,7 @@
 // Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
 
 import { get, getCSRFToken } from './api.js';
-import { $, $$, clearChildren, el, focusElement } from './dom.js';
+import { $, $$, clearChildren, el, focusElement, setCE } from './dom.js';
 import { focusElementAtEnd, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, spansLength } from './spans.js';
 
 function svgIcon(paths, size = 14) {
@@ -453,8 +453,7 @@ export function renderRemoteLeaseDOM(bEl, holder, leased, editableNow) {
   if (!bEl) return;
   $('.lease-pill', bEl)?.remove();
   bEl.classList.toggle('is-leased', leased);
-  const ed = $('.block-editable', bEl);
-  if (ed) ed.setAttribute('contenteditable', leased || !editableNow ? 'false' : 'plaintext-only');
+  setCE($('.block-editable', bEl), !leased && editableNow);
   if (leased && holder) {
     const body = $('.block-body', bEl) || bEl;
     body.insertBefore(el('div', { className: 'lease-pill' }, el('span', { className: 'lease-dot', 'aria-hidden': 'true' }), el('span', { textContent: `${holder.name || 'Someone'} is editing` })), body.firstChild);

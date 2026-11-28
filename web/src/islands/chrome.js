@@ -2,7 +2,7 @@
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
 import { del, errMsg, get, patch, post, withRetry } from '../js/api.js';
-import { $, $$, clearChildren, el, focusElement, getFocusable, on, readBootstrap, selectAllText, setTabActive } from '../js/dom.js';
+import { $, $$, clearChildren, el, focusElement, getFocusable, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
@@ -124,8 +124,9 @@ function initFavoriteToggle() {
 }
 
 function initInlineTitleRename() {
-  const h1 = $('#page-title-h1[contenteditable]');
+  const h1 = $('#page-title-h1[data-editable-title]');
   if (!h1) return;
+  setCE(h1, true);
   let committedTitle = (h1.dataset.initialTitle || h1.textContent || 'Untitled').trim() || 'Untitled', saving = false;
   if (committedTitle === 'Untitled' && !$('#page-blocks .block[data-block-id]')) selectAllText(h1);
   h1.addEventListener('keydown', (e) => {
@@ -383,6 +384,7 @@ function initPageMenu() {
 }
 
 function boot() {
+  htmlEl.classList.add('js');
   initTheme(); initDensity(); initSidebarCollapse(); initWorkspaceSwitcher(); initNewPage(); initFavoriteToggle(); initInlineTitleRename(); initMobileDrawer(); initSettingsEnhancements(); initShareModal(); initRealtimeChrome(); initDesktopDownloads(); initPageMenu();
 }
 

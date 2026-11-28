@@ -92,38 +92,40 @@ type BootstrapData struct {
 
 // ShellData provides the shared state required by layouts/app.html, sidebar, topbar, and Quick Find.
 type ShellData struct {
-	Title                 string
-	Screen                string
-	Theme                 string
-	ResolvedTheme         string
-	Density               string
-	TightDensityFlag      bool
-	IncludeEditorScript   bool
-	IncludeDBViewScript   bool
-	IncludeCommentsScript bool
-	IncludeInboxScript    bool
-	CSRFToken             string
-	Workspace             WorkspaceSummary
-	Workspaces            []WorkspaceSummary
-	User                  UserSummary
-	InboxUnreadCount      int
-	ActivePageID          string
-	Breadcrumbs           []Breadcrumb
-	Favorites             []NavPage
-	Teamspaces            []NavTeamspace
-	PrivatePages          []NavPage
-	SidebarCollapsed      SidebarCollapseState
-	ShowPageControls      bool
-	IsPageFavorited       bool
-	PageID                string
-	PageCommentCount      int
-	CanShare              bool
-	CanEdit               bool
-	IsOffline             bool
-	QuickFindTeamspace    string
-	QuickFindUser         string
-	RecentPages           []RecentPageItem
-	Bootstrap             BootstrapData
+	Title                    string
+	Screen                   string
+	Theme                    string
+	ResolvedTheme            string
+	Density                  string
+	TightDensityFlag         bool
+	IncludeEditorScript      bool
+	IncludeDBViewScript      bool
+	IncludeCommentsScript    bool
+	IncludeInboxScript       bool
+	CSRFToken                string
+	Workspace                WorkspaceSummary
+	Workspaces               []WorkspaceSummary
+	User                     UserSummary
+	InboxUnreadCount         int
+	ActivePageID             string
+	Breadcrumbs              []Breadcrumb
+	Favorites                []NavPage
+	Teamspaces               []NavTeamspace
+	PrivatePages             []NavPage
+	SidebarCollapsed         SidebarCollapseState
+	ShowPageControls         bool
+	IsPageFavorited          bool
+	PageID                   string
+	PageCommentCount         int
+	CanShare                 bool
+	CanEdit                  bool
+	IsOffline                bool
+	QuickFindTeamspace       string
+	QuickFindTeamspaceSlug   string
+	QuickFindTeamspaceActive bool
+	QuickFindUser            string
+	RecentPages              []RecentPageItem
+	Bootstrap                BootstrapData
 }
 
 // RecentPageItem represents a card in the Home Recently Visited grid or Quick Find Recent list.

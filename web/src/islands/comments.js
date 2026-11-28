@@ -1,7 +1,7 @@
 // D4 Comments & Backlinks Drawer Island (<= 5 KiB gzip, zero innerHTML).
 
 import { errMsg, patch, post } from '../js/api.js';
-import { $, $$, el, focusElement, setTabActive } from '../js/dom.js';
+import { $, $$, el, focusElement, setCE, setTabActive } from '../js/dom.js';
 import { showToast } from '../js/toast.js';
 
 function initCommentsDrawer() {
@@ -64,7 +64,7 @@ function initCommentsDrawer() {
       const card = editBtn.closest('.comment-card'), txtEl = $('.comment-text', card), cid = editBtn.dataset.commentEdit;
       if (!card || !txtEl || !cid) return;
       if (txtEl.isContentEditable) {
-        txtEl.contentEditable = 'false';
+        setCE(txtEl, false);
         editBtn.textContent = 'Edit';
         const next = (txtEl.textContent || '').trim();
         if (!next) return;
@@ -75,7 +75,7 @@ function initCommentsDrawer() {
           showToast('Comment updated');
         } catch (err) { fail(err); }
       } else {
-        txtEl.contentEditable = 'plaintext-only';
+        setCE(txtEl, true);
         editBtn.textContent = 'Save';
         focusElement(txtEl);
       }

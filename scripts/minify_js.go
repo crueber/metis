@@ -184,6 +184,10 @@ func minifyJS(src string) string {
 				j = n
 			}
 			tok := src[i:j]
+			if q == '"' && len(tok) >= 2 && !strings.ContainsAny(tok[1:len(tok)-1], "'\\") {
+				tok = "'" + tok[1:len(tok)-1] + "'"
+				q = '\''
+			}
 			out.WriteString(tok)
 			prevSig = q
 			prevTok = tok

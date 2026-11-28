@@ -203,12 +203,16 @@ func (s *Server) buildShellData(
 	}
 
 	qfTeamspace := ""
+	qfTeamspaceSlug := ""
+	qfTeamspaceActive := false
 	if activePageID != "" {
 		for _, sp := range sidebarPages {
 			if sp.ID == activePageID && sp.TeamspaceID != nil {
 				for _, ts := range teamspaces {
 					if ts.ID == *sp.TeamspaceID {
 						qfTeamspace = ts.Name
+						qfTeamspaceSlug = ts.Slug
+						qfTeamspaceActive = true
 						break
 					}
 				}
@@ -218,32 +222,35 @@ func (s *Server) buildShellData(
 	}
 	if qfTeamspace == "" && len(teamspaces) > 0 {
 		qfTeamspace = teamspaces[0].Name
+		qfTeamspaceSlug = teamspaces[0].Slug
 	}
 
 	return view.ShellData{
-		Title:              title,
-		Screen:             screen,
-		Theme:              theme,
-		ResolvedTheme:      resolvedTheme,
-		Density:            density,
-		TightDensityFlag:   false,
-		CSRFToken:          csrfTok,
-		Workspace:          activeWSSummary,
-		Workspaces:         wsSummaries,
-		User:               userSummary,
-		InboxUnreadCount:   unreadCount,
-		ActivePageID:       activePageID,
-		QuickFindTeamspace: qfTeamspace,
-		Breadcrumbs:        crumbs,
-		Favorites:          favNav,
-		Teamspaces:         navTeamspaces,
-		PrivatePages:       privateNav,
-		SidebarCollapsed:   collapsed,
-		ShowPageControls:   showPageControls,
-		IsPageFavorited:    isPageFavorited,
-		PageID:             activePageID,
-		CanShare:           canShare,
-		CanEdit:            canEdit,
+		Title:                    title,
+		Screen:                   screen,
+		Theme:                    theme,
+		ResolvedTheme:            resolvedTheme,
+		Density:                  density,
+		TightDensityFlag:         false,
+		CSRFToken:                csrfTok,
+		Workspace:                activeWSSummary,
+		Workspaces:               wsSummaries,
+		User:                     userSummary,
+		InboxUnreadCount:         unreadCount,
+		ActivePageID:             activePageID,
+		QuickFindTeamspace:       qfTeamspace,
+		QuickFindTeamspaceSlug:   qfTeamspaceSlug,
+		QuickFindTeamspaceActive: qfTeamspaceActive,
+		Breadcrumbs:              crumbs,
+		Favorites:                favNav,
+		Teamspaces:               navTeamspaces,
+		PrivatePages:             privateNav,
+		SidebarCollapsed:         collapsed,
+		ShowPageControls:         showPageControls,
+		IsPageFavorited:          isPageFavorited,
+		PageID:                   activePageID,
+		CanShare:                 canShare,
+		CanEdit:                  canEdit,
 		Bootstrap: view.BootstrapData{
 			WorkspaceID:      wctx.ws.ID,
 			WorkspaceSlug:    wctx.ws.Slug,

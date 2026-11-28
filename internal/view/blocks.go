@@ -43,17 +43,18 @@ type BootstrapBlock struct {
 
 // BlockView is the validated, sanitized view model for rendering a block template.
 type BlockView struct {
-	ID           string
-	ParentID     string
-	Depth        int
-	Type         string
-	OrderKey     string
-	Version      int64
-	CanEdit      bool
-	AriaLabel    string
-	TemplateName string
-	RichHTML     template.HTML
-	Lease        *ActiveLease
+	ID            string
+	ParentID      string
+	Depth         int
+	Type          string
+	OrderKey      string
+	Version       int64
+	CanEdit       bool
+	DeferEditable bool
+	AriaLabel     string
+	TemplateName  string
+	RichHTML      template.HTML
+	Lease         *ActiveLease
 
 	HeadingLevel int
 	Checked      bool
@@ -80,6 +81,17 @@ type BlockView struct {
 	Database     *DatabaseViewData
 
 	Children []BlockView
+}
+
+// SetDeferEditable marks every node in the block tree to omit SSR contenteditable
+// attributes so no-JS pages render read-only until the editor island activates them.
+func SetDeferEditable(nodes []BlockView) {
+	for i := range nodes {
+		nodes[i].DeferEditable = true
+		if len(nodes[i].Children) > 0 {
+			SetDeferEditable(nodes[i].Children)
+		}
+	}
 }
 
 // BuildBlockView validates and decodes a single block into a sanitized BlockView.

@@ -3,6 +3,9 @@
 <div class="page-split" data-island="editor" data-page-id="{{.Page.ID}}" data-page-version="{{.Page.Version}}" data-can-edit="{{if .CanEdit}}true{{else}}false{{end}}">
   <div class="page-canvas-wrap">
     <article class="page-canvas" data-page-id="{{.Page.ID}}" data-page-version="{{.Page.Version}}">
+      <noscript>
+        <div class="form-notice" role="status">Read-only mode: block editing requires JavaScript.</div>
+      </noscript>
       {{if .Notice}}<div class="form-notice" role="status">{{.Notice}}</div>{{end}}
       {{if .Error}}<div class="form-error" role="alert">{{.Error}}</div>{{end}}
 
@@ -12,7 +15,7 @@
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
           </span>
           {{if .CanEdit}}
-          <h1 class="page-h1" id="page-title-h1" contenteditable="plaintext-only" spellcheck="false" data-page-id="{{.Page.ID}}" data-initial-title="{{.Page.Title}}" aria-label="Row title">{{.Page.Title}}</h1>
+          <h1 class="page-h1" id="page-title-h1" data-editable-title="true" spellcheck="false" data-page-id="{{.Page.ID}}" data-initial-title="{{.Page.Title}}" aria-label="Row title">{{.Page.Title}}</h1>
           {{else}}
           <h1 class="page-h1" id="page-title-h1">{{.Page.Title}}</h1>
           {{end}}
