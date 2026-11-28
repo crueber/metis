@@ -800,7 +800,7 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 			if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE page_id = ? AND workspace_id = ?;`, pid, workspaceID); err != nil {
 				return err
 			}
-			bRows, berr := tx.QueryContext(ctx, `SELECT id, plain_text FROM block WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL ORDER BY order_key ASC;`, workspaceID, pid)
+			bRows, berr := tx.QueryContext(ctx, `SELECT id, plain_text FROM block WHERE page_id = ? AND deleted_at IS NULL ORDER BY order_key ASC;`, pid)
 			if berr != nil {
 				return berr
 			}
@@ -830,8 +830,8 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 				if strings.TrimSpace(bt.txt) == "" {
 					continue
 				}
-				if _, err := tx.ExecContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, text) VALUES (?, ?, ?, ?);`,
-					bt.id, pid, workspaceID, bt.txt); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES (?, ?, ?, ?, ?);`,
+					bt.id, pid, workspaceID, pTitle, bt.txt); err != nil {
 					return err
 				}
 			}

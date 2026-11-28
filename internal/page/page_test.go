@@ -150,6 +150,7 @@ func TestSplitMergeExactRoundtrip(t *testing.T) {
 			Kind:    "merge",
 			BlockID: b2ID,
 			IntoID:  b1ID,
+			LeaseID: lease.ID,
 		}},
 	})
 	if err != nil || mergeResp.PageVersion != 4 {

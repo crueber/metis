@@ -75,6 +75,8 @@ type Server struct {
 	hub          *realtime.Hub
 	exportsMu    sync.Mutex
 	exports      map[string]storedExport
+	renderRevMu  sync.RWMutex
+	renderRev    map[string]uint64
 }
 
 // New constructs a Server, registers all D0 routes through the deny-by-default capability guard,
@@ -175,6 +177,7 @@ func New(deps Deps) (*Server, error) {
 		notifySvc:  notifySvc,
 		aclCache:   aclCache,
 		exports:    make(map[string]storedExport),
+		renderRev:  make(map[string]uint64),
 	}
 
 	hub := deps.Hub
@@ -199,6 +202,11 @@ func New(deps Deps) (*Server, error) {
 		})
 	}
 	s.hub = hub
+	if s.pageSvc != nil && s.pageSvc.Leases() != nil && s.hub != nil {
+		s.pageSvc.Leases().SetOnExpire(func(l page.Lease) {
+			s.hub.PublishLease(l.WorkspaceID, "page:"+l.PageID, l.BlockID, l.Field, realtime.UserRef{ID: l.HolderID, Name: l.HolderName}, l.ExpiresAt, "expired")
+		})
+	}
 
 	reg.SetGaugeWithLabels("metis_build_info", metrics.Labels{"version": build}, 1)
 
@@ -215,6 +223,36 @@ func New(deps Deps) (*Server, error) {
 	s.handler = s.withMiddleware(core)
 	s.adminHandler = s.buildAdminHandler()
 	return s, nil
+}
+
+// invalidatePageRender bumps a page's ETag render generation without altering block OCC page.version.
+func (s *Server) invalidatePageRender(pageID string) uint64 {
+	if pageID == "" {
+		return 0
+	}
+	s.renderRevMu.Lock()
+	defer s.renderRevMu.Unlock()
+	s.renderRev[pageID]++
+	return s.renderRev[pageID]
+}
+
+func (s *Server) pageRenderRev(pageID string) uint64 {
+	if pageID == "" {
+		return 0
+	}
+	s.renderRevMu.RLock()
+	defer s.renderRevMu.RUnlock()
+	return s.renderRev[pageID]
+}
+
+// SweepRealtime expires stale block leases and presence entries, publishing realtime frames.
+func (s *Server) SweepRealtime(ctx context.Context) {
+	if s.pageSvc != nil && s.pageSvc.Leases() != nil {
+		s.pageSvc.Leases().SweepExpired(ctx)
+	}
+	if s.hub != nil {
+		s.hub.SweepExpiredPresence()
+	}
 }
 
 // Hub returns the realtime Hub attached to this Server.

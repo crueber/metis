@@ -152,7 +152,7 @@ function initEditor() {
     if (nextOp.block_id && nextOp.op !== 'insert' && nextOp.op !== 'delete') {
       const mod = blockMap.get(nextOp.block_id);
       if (mod) { nextOp.block_version = mod.version || 1; mod.version = nextOp.block_version + 1; }
-      if ((nextOp.op === 'update_text' || nextOp.op === 'split') && leasedBlockId === nextOp.block_id && leasedLeaseId) nextOp.lease_id = leasedLeaseId;
+      if ((nextOp.op === 'update_text' || nextOp.op === 'split' || nextOp.op === 'merge') && (leasedBlockId === nextOp.block_id || leasedBlockId === nextOp.into_id) && leasedLeaseId) nextOp.lease_id = leasedLeaseId;
     }
     if (nextOp.op === 'merge' && nextOp.into_id) {
       const intoMod = blockMap.get(nextOp.into_id);
@@ -185,7 +185,7 @@ function initEditor() {
         const o = pendingOps[i];
         if (o.op === 'insert' && o.client_block_id) created.add(o.client_block_id);
         if (o.op === 'split' && o.into_id) created.add(o.into_id);
-        if ((o.op === 'update_text' || o.op === 'split') && !o.lease_id && o.block_id && !created.has(o.block_id)) return i;
+        if ((o.op === 'update_text' || o.op === 'split' || o.op === 'merge') && !o.lease_id && o.block_id && !created.has(o.block_id) && !created.has(o.into_id)) return i;
       }
       return -1;
     };
@@ -197,7 +197,7 @@ function initEditor() {
         if (!ok && leasedBlockId !== tid) return;
       }
       for (const o of pendingOps) {
-        if ((o.op === 'update_text' || o.op === 'split') && o.block_id === tid && !o.lease_id && leasedLeaseId) o.lease_id = leasedLeaseId;
+        if ((o.op === 'update_text' || o.op === 'split' || o.op === 'merge') && (o.block_id === tid || o.into_id === tid) && !o.lease_id && leasedLeaseId) o.lease_id = leasedLeaseId;
       }
     }
     if (!pendingOps.length) return;

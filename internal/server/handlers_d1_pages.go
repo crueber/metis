@@ -293,7 +293,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	etag := fmt.Sprintf(`"p%d"`, page.Version)
+	etag := s.computePageETag(page)
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if inm := r.Header.Get("If-None-Match"); inm != "" && matchETag(inm, etag) {
@@ -317,8 +317,12 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hasMoreBlocks := len(rawBlocks) > initialPageBlockLimit
+	totalLiveBlocks := len(rawBlocks)
 	if hasMoreBlocks {
 		rawBlocks = rawBlocks[:initialPageBlockLimit]
+		if cnt, cerr := s.deps.Store.CountLiveBlocks(ctx, page.ID); cerr == nil && cnt > len(rawBlocks) {
+			totalLiveBlocks = cnt
+		}
 	}
 
 	isFav := false
@@ -422,7 +426,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("saved") == "1" {
 			notice = "Saved row properties."
 		}
-		s.renderRowDetailPage(w, r, wctx, page, detail, crumbs, teamspaces, sidebarPages, favSummaries, blockTree, bootBlocks, blockVersions, viewLeases, hasMoreBlocks, len(rawBlocks), notice, "")
+		s.renderRowDetailPage(w, r, wctx, page, detail, crumbs, teamspaces, sidebarPages, favSummaries, blockTree, bootBlocks, blockVersions, viewLeases, hasMoreBlocks, totalLiveBlocks, notice, "")
 		return
 	}
 
@@ -451,7 +455,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	shell.Bootstrap.Blocks = bootBlocks
 	shell.Bootstrap.Leases = viewLeases
 	shell.Bootstrap.HasMoreBlocks = hasMoreBlocks
-	shell.Bootstrap.TotalBlocks = len(rawBlocks)
+	shell.Bootstrap.TotalBlocks = totalLiveBlocks
 
 	if err := s.deps.View.Render(w, http.StatusOK, "page", view.PageData{
 		Shell:         shell,
@@ -462,7 +466,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		ShareModal:    &shareModal,
 		Leases:        viewLeases,
 		HasMoreBlocks: hasMoreBlocks,
-		TotalBlocks:   len(rawBlocks),
+		TotalBlocks:   totalLiveBlocks,
 	}); err != nil {
 		s.logger.Error("page render error", "request_id", RequestIDFromContext(ctx), "error", err)
 	}
@@ -1154,6 +1158,14 @@ func (s *Server) handleAPIPageStatePatch(w http.ResponseWriter, r *http.Request)
 			"favorited_at": favAt,
 		},
 	})
+}
+
+func (s *Server) computePageETag(page store.Page) string {
+	rev := s.pageRenderRev(page.ID)
+	if rev == 0 && page.ACLEpoch <= 1 {
+		return fmt.Sprintf(`"p%d"`, page.Version)
+	}
+	return fmt.Sprintf(`"p%d-a%d-r%d"`, page.Version, page.ACLEpoch, rev)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

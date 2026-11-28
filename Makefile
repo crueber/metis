@@ -58,6 +58,10 @@ assets: ## Minify vanilla JS from web/src into embedded web/static
 	@echo "==> Minifying JS assets (web/src -> web/static)"
 	$(GO) run ./scripts/minify_js.go
 
+assets-check: ## Verify web/static minified JS matches web/src
+	@echo "==> Checking JS asset freshness"
+	$(GO) run ./scripts/minify_js.go -check
+
 build: build-server build-desktop ## Build server and desktop binaries
 
 build-server: ## Build static sharing server binary (CGO_ENABLED=0)
@@ -86,7 +90,7 @@ package: ## Package distribution archives and Linux packages
 	@echo "==> Packaging distribution bundles"
 	@bash scripts/release.sh
 
-check: fmt-check lint test repo-check ## Gate: format, lint, tests, repository check
+check: fmt-check assets-check lint test repo-check ## Gate: format, assets, lint, tests, repository check
 
 repo-check: ## Verify repository baseline, workflows, and dependency licenses
 	@bash scripts/check-repo.sh

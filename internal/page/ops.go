@@ -1055,7 +1055,7 @@ func (s *Service) applyUpdateTextTx(
 		field = "text"
 	}
 	if bs == nil || !bs.createdInBatch[op.BlockID] {
-		if err := s.leases.ValidateHeld(ctx, req.PageID, op.BlockID, field, req.ActorID, op.LeaseID); err != nil {
+		if err := s.leases.ValidateHeldForConn(ctx, req.PageID, op.BlockID, field, req.ActorID, op.LeaseID, req.ConnID); err != nil {
 			code := "lease_held"
 			if errors.Is(err, ErrLeaseRequired) {
 				code = "lease_required"
@@ -1145,7 +1145,7 @@ func (s *Service) applyUpdatePropsTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, true) {
+	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, false) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "props_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrPropsConflict
 	}
 	bs.recordStartVersion(cur.ID, cur.Version)
@@ -1279,7 +1279,7 @@ func (s *Service) applySplitTx(
 	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
 	if bs == nil || !bs.createdInBatch[op.BlockID] {
-		if err := s.leases.ValidateHeld(ctx, req.PageID, op.BlockID, "text", req.ActorID, op.LeaseID); err != nil {
+		if err := s.leases.ValidateHeldForConn(ctx, req.PageID, op.BlockID, "text", req.ActorID, op.LeaseID, req.ConnID); err != nil {
 			code := "lease_held"
 			if errors.Is(err, ErrLeaseRequired) {
 				code = "lease_required"
@@ -1295,7 +1295,7 @@ func (s *Service) applySplitTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, true) {
+	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, false) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
 	}
 	bs.recordStartVersion(cur.ID, cur.Version)
@@ -1432,6 +1432,23 @@ func (s *Service) applyMergeTx(
 	now time.Time,
 	bs *batchExecState,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
+	if bs == nil || (!bs.createdInBatch[op.BlockID] && !bs.createdInBatch[op.IntoID]) {
+		errInto := s.leases.ValidateHeldForConn(ctx, req.PageID, op.IntoID, "text", req.ActorID, op.LeaseID, req.ConnID)
+		if errors.Is(errInto, ErrLeaseHeld) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.IntoID, "lease_held", errInto.Error(), errInto), errInto
+		}
+		if errInto != nil {
+			errSrc := s.leases.ValidateHeldForConn(ctx, req.PageID, op.BlockID, "text", req.ActorID, op.LeaseID, req.ConnID)
+			if errSrc != nil {
+				code := "lease_held"
+				if errors.Is(errSrc, ErrLeaseRequired) {
+					code = "lease_required"
+				}
+				return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, code, errSrc.Error(), errSrc), errSrc
+			}
+		}
+	}
+
 	src, err := s.store.GetBlockTx(ctx, tx, req.PageID, op.BlockID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && src.DeletedAt != nil) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "block_deleted", "source block not found", nil), ErrTextConflict
@@ -1849,7 +1866,7 @@ func (s *Service) applyConvertTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, true) {
+	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, false) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
 	}
 	bs.recordStartVersion(cur.ID, cur.Version)

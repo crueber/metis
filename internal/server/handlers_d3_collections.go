@@ -937,6 +937,7 @@ func (s *Server) handleAPICollectionRowCreate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	s.invalidatePageRender(hostPage.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_row_create", "page", row.Page.ID, "allow", ws.ID, map[string]any{"collection_id": coll.ID, "row_code": row.RowCode})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"row": map[string]any{
@@ -1063,6 +1064,7 @@ func (s *Server) handleAPICollectionViewCreate(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	s.invalidatePageRender(hostPage.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_view_create", "collection", coll.ID, "allow", ws.ID, map[string]any{"view_id": v.ID, "kind": v.Kind})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"view": map[string]any{
@@ -1146,6 +1148,7 @@ func (s *Server) handleAPIViewPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.invalidatePageRender(hostPage.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_view_update", "collection", updated.CollectionID, "allow", ws.ID, map[string]any{"view_id": updated.ID})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"view": map[string]any{
@@ -1183,6 +1186,7 @@ func (s *Server) handleAPIViewDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeDBViewError(w, r, err, "Unable to delete view.")
 		return
 	}
+	s.invalidatePageRender(hostPage.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_view_delete", "collection", v.CollectionID, "allow", ws.ID, map[string]any{"view_id": v.ID})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1234,6 +1238,7 @@ func (s *Server) handleAPICollectionPropertyCreate(w http.ResponseWriter, r *htt
 		return
 	}
 
+	s.invalidatePageRender(hostPage.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_property_create", "collection", coll.ID, "allow", ws.ID, map[string]any{"property_id": prop.ID, "type": prop.Type})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"property": map[string]any{
@@ -1285,6 +1290,7 @@ func (s *Server) handleAPIPropertyPatch(w http.ResponseWriter, r *http.Request) 
 			s.writeDBViewError(w, r, err, "Unable to delete property.")
 			return
 		}
+		s.invalidatePageRender(hostPage.ID)
 		s.recordAudit(r.Context(), r, p.UserID, "user", "collection_property_delete", "collection", prop.CollectionID, "allow", ws.ID, map[string]any{"property_id": prop.ID})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"property": map[string]any{
@@ -1319,6 +1325,7 @@ func (s *Server) handleAPIPropertyPatch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	s.invalidatePageRender(hostPage.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_property_update", "collection", prop.CollectionID, "allow", ws.ID, map[string]any{"property_id": prop.ID})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"property": map[string]any{

@@ -369,6 +369,12 @@ func (s *Store) UpdateSiblingOrderKeysTx(ctx context.Context, tx *sql.Tx, pageID
 	return nil
 }
 
+func (s *Store) CountLiveBlocks(ctx context.Context, pageID string) (int, error) {
+	var count int
+	err := s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM block WHERE page_id = ? AND deleted_at IS NULL;`, pageID).Scan(&count)
+	return count, err
+}
+
 func (s *Store) CountLiveBlocksTx(ctx context.Context, tx *sql.Tx, pageID string) (int, error) {
 	var count int
 	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block WHERE page_id = ? AND deleted_at IS NULL;`, pageID).Scan(&count)

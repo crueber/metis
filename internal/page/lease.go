@@ -73,8 +73,42 @@ type LeaseManager struct {
 	Now   func() time.Time
 	store *store.Store
 
-	mu     sync.Mutex
-	leases map[leaseKey]Lease
+	mu       sync.Mutex
+	leases   map[leaseKey]Lease
+	onExpire func(Lease)
+}
+
+// SetOnExpire registers a callback invoked whenever SweepExpired expires a lease.
+func (m *LeaseManager) SetOnExpire(fn func(Lease)) {
+	m.mu.Lock()
+	m.onExpire = fn
+	m.mu.Unlock()
+}
+
+// SweepExpired removes all leases whose ExpiresAt has passed, deletes their store rows,
+// invokes OnExpire for each expired lease, and returns the expired leases.
+func (m *LeaseManager) SweepExpired(ctx context.Context) []Lease {
+	now := m.nowUTC()
+	var expired []Lease
+	m.mu.Lock()
+	cb := m.onExpire
+	for k, l := range m.leases {
+		if !now.Before(l.ExpiresAt) {
+			expired = append(expired, l)
+			delete(m.leases, k)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, l := range expired {
+		if m.store != nil {
+			_ = m.store.DeleteLease(ctx, l.PageID, l.BlockID, l.Field, l.HolderID)
+		}
+		if cb != nil {
+			cb(l)
+		}
+	}
+	return expired
 }
 
 // NewLeaseManager constructs a LeaseManager with an optional store fallback and injectable clock.
@@ -224,6 +258,12 @@ func (m *LeaseManager) ReleaseByBlock(ctx context.Context, pageID, blockID strin
 
 // ValidateHeld verifies that holderID (and leaseID when non-empty) currently holds a live lease.
 func (m *LeaseManager) ValidateHeld(ctx context.Context, pageID, blockID, field, holderID, leaseID string) error {
+	return m.ValidateHeldForConn(ctx, pageID, blockID, field, holderID, leaseID, "")
+}
+
+// ValidateHeldForConn verifies that (holderID, connID) or matching leaseID currently holds a live lease.
+// Same-user requests from a different tab/connection that omit leaseID are denied with ErrLeaseHeld.
+func (m *LeaseManager) ValidateHeldForConn(ctx context.Context, pageID, blockID, field, holderID, leaseID, connID string) error {
 	field = normalizeLeaseField(field)
 	now := m.nowUTC()
 	key := leaseKey{pageID: pageID, blockID: blockID, field: field}
@@ -242,7 +282,19 @@ func (m *LeaseManager) ValidateHeld(ctx context.Context, pageID, blockID, field,
 			ExpiresAt:  cur.ExpiresAt,
 		}
 	}
-	if leaseID != "" && cur.ID != leaseID {
+	if leaseID != "" {
+		if cur.ID != leaseID {
+			return &LeaseConflictError{
+				HolderID:         cur.HolderID,
+				HolderName:       cur.HolderName,
+				ExpiresAt:        cur.ExpiresAt,
+				SameUserOtherTab: true,
+			}
+		}
+		return nil
+	}
+	// leaseID omitted: require matching connID when the lease is bound to a specific tab/connection.
+	if cur.ConnID != "" && connID != cur.ConnID {
 		return &LeaseConflictError{
 			HolderID:         cur.HolderID,
 			HolderName:       cur.HolderName,

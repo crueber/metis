@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -14,9 +15,13 @@ import (
 )
 
 func main() {
+	checkOnly := flag.Bool("check", false, "verify web/static matches minified web/src without writing")
+	flag.Parse()
+
 	srcRoot := filepath.Join("web", "src")
 	dstRoot := filepath.Join("web", "static")
 	count := 0
+	var drifted []string
 	err := filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -34,6 +39,14 @@ func main() {
 		}
 		out := minifyJS(string(raw))
 		dst := filepath.Join(dstRoot, rel)
+		if *checkOnly {
+			cur, rerr := os.ReadFile(dst)
+			if rerr != nil || string(cur) != out {
+				drifted = append(drifted, dst)
+			}
+			count++
+			return nil
+		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
@@ -46,6 +59,14 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "minify-js error: %v\n", err)
 		os.Exit(1)
+	}
+	if *checkOnly {
+		if len(drifted) > 0 {
+			fmt.Fprintf(os.Stderr, "stale minified JS assets (run 'make assets'): %s\n", strings.Join(drifted, ", "))
+			os.Exit(1)
+		}
+		fmt.Printf("Verified %d JS assets are fresh (%s == %s)\n", count, srcRoot, dstRoot)
+		return
 	}
 	fmt.Printf("Minified %d JS files from %s -> %s\n", count, srcRoot, dstRoot)
 }

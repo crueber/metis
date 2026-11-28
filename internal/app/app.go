@@ -194,6 +194,18 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 
 	jobsCtx, jobsCancel := context.WithCancel(context.Background())
 	runner.Start(jobsCtx)
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-jobsCtx.Done():
+				return
+			case <-ticker.C:
+				srv.SweepRealtime(jobsCtx)
+			}
+		}
+	}()
 
 	cleanup = false
 	return &App{

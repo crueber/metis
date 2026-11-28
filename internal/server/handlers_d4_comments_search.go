@@ -395,10 +395,6 @@ func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Reques
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
-	if pg.DeletedAt != nil {
-		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
-		return
-	}
 	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Commenting requires comment access or higher.", false, nil)
@@ -459,6 +455,7 @@ func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Reques
 	if len(th.Comments) > 0 {
 		firstComment = &th.Comments[0]
 	}
+	s.invalidatePageRender(pg.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "thread_create", "page", pg.ID, "allow", ws.ID, map[string]any{"thread_id": th.ID})
 	if s.hub != nil {
 		s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
@@ -482,10 +479,6 @@ func (s *Server) handleAPIThreadCommentCreate(w http.ResponseWriter, r *http.Req
 	ws, mem, th, pg, err := s.resolveAccessibleThread(r.Context(), p.UserID, threadID)
 	if err != nil {
 		s.writeCommentError(w, r, err, "Unable to load thread.")
-		return
-	}
-	if pg.DeletedAt != nil {
-		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
 	if pg.DeletedAt != nil {
@@ -540,6 +533,7 @@ func (s *Server) handleAPIThreadCommentCreate(w http.ResponseWriter, r *http.Req
 		w.Header().Set("Idempotent-Replayed", "true")
 		status = http.StatusOK
 	} else {
+		s.invalidatePageRender(pg.ID)
 		s.recordAudit(r.Context(), r, p.UserID, "user", "comment_create", "thread", th.ID, "allow", ws.ID, map[string]any{"comment_id": cm.ID})
 		if s.hub != nil {
 			s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
@@ -597,6 +591,7 @@ func (s *Server) handleAPIThreadPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.invalidatePageRender(pg.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "thread_status_update", "thread", th.ID, "allow", ws.ID, map[string]any{"status": updated.Status})
 	if s.hub != nil {
 		s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
@@ -650,7 +645,11 @@ func (s *Server) handleAPICommentPatch(w http.ResponseWriter, r *http.Request) {
 			s.writeCommentError(w, r, err, "Unable to delete comment.")
 			return
 		}
+		s.invalidatePageRender(pg.ID)
 		s.recordAudit(r.Context(), r, p.UserID, "user", "comment_delete", "comment", cm.ID, "allow", ws.ID, nil)
+		if s.hub != nil {
+			s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"comment": map[string]any{
 				"id":         cm.ID,
@@ -679,7 +678,11 @@ func (s *Server) handleAPICommentPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.invalidatePageRender(pg.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "comment_edit", "comment", cm.ID, "allow", ws.ID, nil)
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"comment": updated,
 	})
