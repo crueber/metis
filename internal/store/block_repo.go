@@ -12,21 +12,21 @@ import (
 )
 
 type Block struct {
-	ID            string
-	WorkspaceID   string
-	PageID        string
-	ParentBlockID *string
-	Depth         int
-	OrderKey      string
-	Type          string
-	Props         string
-	PlainText     string
-	Version       int64
-	CreatedBy     string
-	UpdatedBy     string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	DeletedAt     *time.Time
+	ID            string     `json:"id"`
+	WorkspaceID   string     `json:"workspace_id"`
+	PageID        string     `json:"page_id"`
+	ParentBlockID *string    `json:"parent_block_id,omitempty"`
+	Depth         int        `json:"depth"`
+	OrderKey      string     `json:"order_key"`
+	Type          string     `json:"type"`
+	Props         string     `json:"props"`
+	PlainText     string     `json:"plain_text,omitempty"`
+	Version       int64      `json:"version"`
+	CreatedBy     string     `json:"created_by,omitempty"`
+	UpdatedBy     string     `json:"updated_by,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
 }
 
 type BlockRevision struct {

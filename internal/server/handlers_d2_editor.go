@@ -99,6 +99,8 @@ func (s *Server) handleAPIPageSnapshot(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load block window.", true, nil)
 			return
 		}
+		var totalLive int
+		_ = s.deps.Store.Reader().QueryRowContext(r.Context(), `SELECT COUNT(*) FROM block WHERE page_id = ? AND deleted_at IS NULL;`, pageID).Scan(&totalLive)
 		leases := s.pageSvc.Leases().ListActive(r.Context(), pageID)
 		if leases == nil {
 			leases = []page.Lease{}
@@ -108,6 +110,8 @@ func (s *Server) handleAPIPageSnapshot(w http.ResponseWriter, r *http.Request) {
 			Blocks:      blocks,
 			Leases:      leases,
 			PageVersion: int64(pg.Version),
+			HasMore:     offset+len(blocks) < totalLive,
+			Total:       totalLive,
 		})
 		return
 	}

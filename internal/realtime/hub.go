@@ -95,10 +95,12 @@ type PresenceEntry struct {
 }
 
 type subPayload struct {
-	Type   string   `json:"type"`
-	Topics []string `json:"topics"`
-	Since  int64    `json:"since"`
-	Epoch  string   `json:"epoch,omitempty"`
+	Type    string   `json:"type"`
+	Topics  []string `json:"topics,omitempty"`
+	Since   int64    `json:"since,omitempty"`
+	Epoch   string   `json:"epoch,omitempty"`
+	Topic   string   `json:"topic,omitempty"`
+	BlockID string   `json:"block_id,omitempty"`
 }
 
 type HubOptions struct {
@@ -155,6 +157,7 @@ type clientConn struct {
 	hub         *Hub
 	ws          *websocket.Conn
 	userID      string
+	userRef     UserRef
 	workspaceID string
 	sessionID   string
 
@@ -198,6 +201,8 @@ type Hub struct {
 	sinks       map[string]localSink
 	presence    map[presenceKey]presenceRecord
 	activeCount int64
+	stopCh      chan struct{}
+	closeOnce   sync.Once
 }
 
 // NewHub constructs an in-process realtime Hub.
@@ -268,7 +273,7 @@ func NewHub(opts HubOptions) *Hub {
 		snapFn = defaultSnapshotURL
 	}
 
-	return &Hub{
+	h := &Hub{
 		epoch:          ids.New(),
 		tickets:        tickets,
 		allowedOrigins: origins,
@@ -292,6 +297,26 @@ func NewHub(opts HubOptions) *Hub {
 		userConns:      make(map[string]map[string]*clientConn),
 		sinks:          make(map[string]localSink),
 		presence:       make(map[presenceKey]presenceRecord),
+		stopCh:         make(chan struct{}),
+	}
+	go h.presenceSweeperLoop()
+	return h
+}
+
+func (h *Hub) presenceSweeperLoop() {
+	interval := PresenceTTL / 5
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-h.stopCh:
+			return
+		case <-t.C:
+			h.SweepExpiredPresence()
+		}
 	}
 }
 
@@ -327,6 +352,11 @@ func (h *Hub) ActiveConnections() int {
 
 // Close closes all active WebSocket connections and clears local sinks for graceful shutdown.
 func (h *Hub) Close() error {
+	h.closeOnce.Do(func() {
+		if h.stopCh != nil {
+			close(h.stopCh)
+		}
+	})
 	h.mu.Lock()
 	conns := make([]*clientConn, 0, len(h.conns))
 	for _, c := range h.conns {
@@ -443,6 +473,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	if uref.ID == "" {
 		uref.ID = claims.UserID
 	}
+	conn.userRef = uref
 
 	// Send initial hello frame.
 	conn.enqueue(Frame{
@@ -523,6 +554,13 @@ func (h *Hub) registerConn(c *clientConn) bool {
 }
 
 func (h *Hub) unregisterConn(c *clientConn) {
+	c.mu.Lock()
+	prevTopics := make([]string, 0, len(c.topics))
+	for t := range c.topics {
+		prevTopics = append(prevTopics, t)
+	}
+	c.mu.Unlock()
+
 	h.mu.Lock()
 	delete(h.conns, c.id)
 	if m := h.userConns[c.userID]; m != nil {
@@ -534,6 +572,12 @@ func (h *Hub) unregisterConn(c *clientConn) {
 	h.activeCount = int64(len(h.conns))
 	h.metrics.SetGaugeWithLabels("metis_ws_connections", metrics.Labels{"state": "open"}, h.activeCount)
 	h.mu.Unlock()
+
+	for _, t := range prevTopics {
+		if strings.HasPrefix(t, "page:") || strings.HasPrefix(t, "presence:") {
+			h.removeUserPresenceIfUnconnected(c.workspaceID, t, c.userID)
+		}
+	}
 	_ = c.ws.CloseNow()
 }
 
@@ -607,6 +651,19 @@ func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
 		})
 		return
 	}
+	if msg.Type == FramePresence {
+		topic := strings.TrimSpace(msg.Topic)
+		if topic == "" || (!strings.HasPrefix(topic, "page:") && !strings.HasPrefix(topic, "presence:")) {
+			return
+		}
+		c.mu.Lock()
+		subscribed := c.topics[topic]
+		c.mu.Unlock()
+		if subscribed || c.hub.authorizeTopic(ctx, c.userID, c.workspaceID, topic) {
+			c.hub.UpdatePresence(c.workspaceID, topic, c.userRef, strings.TrimSpace(msg.BlockID))
+		}
+		return
+	}
 	if msg.Type != "" && msg.Type != FrameSub {
 		c.enqueue(Frame{
 			Type:      FrameError,
@@ -655,6 +712,7 @@ func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
 	}
 
 	c.mu.Lock()
+	prevTopics := c.topics
 	c.topics = topicSet
 	c.mu.Unlock()
 
@@ -666,6 +724,12 @@ func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
 		Versions: versions,
 		Seq:      curSeq,
 	})
+
+	for t := range prevTopics {
+		if !topicSet[t] && (strings.HasPrefix(t, "page:") || strings.HasPrefix(t, "presence:")) {
+			c.hub.removeUserPresenceIfUnconnected(c.workspaceID, t, c.userID)
+		}
+	}
 
 	if needResync {
 		snapTopic := ""
@@ -1028,6 +1092,98 @@ func (h *Hub) ListPresence(workspaceID, topic string) []PresenceEntry {
 		return strings.Compare(a.ID, b.ID)
 	})
 	return active
+}
+
+// SweepExpiredPresence removes expired presence records and broadcasts updated presence frames
+// for every affected (workspace, topic).
+func (h *Hub) SweepExpiredPresence() int {
+	now := h.nowFn()
+	type topicKey struct {
+		wsID  string
+		topic string
+	}
+	affected := make(map[topicKey]bool)
+	removed := 0
+
+	h.mu.Lock()
+	for k, rec := range h.presence {
+		if !now.Before(rec.expiresAt) {
+			delete(h.presence, k)
+			affected[topicKey{wsID: k.workspaceID, topic: k.topic}] = true
+			removed++
+		}
+	}
+	if len(affected) == 0 {
+		h.mu.Unlock()
+		return 0
+	}
+	broadcasts := make(map[topicKey][]PresenceEntry, len(affected))
+	for tk := range affected {
+		broadcasts[tk] = []PresenceEntry{}
+	}
+	for k, rec := range h.presence {
+		tk := topicKey{wsID: k.workspaceID, topic: k.topic}
+		if _, ok := broadcasts[tk]; ok {
+			broadcasts[tk] = append(broadcasts[tk], rec.entry)
+		}
+	}
+	h.mu.Unlock()
+
+	for tk, active := range broadcasts {
+		slices.SortFunc(active, func(a, b PresenceEntry) int {
+			return strings.Compare(a.ID, b.ID)
+		})
+		h.broadcastEphemeral(tk.wsID, tk.topic, Frame{
+			Type:  FramePresence,
+			Topic: tk.topic,
+			Users: active,
+		})
+	}
+	return removed
+}
+
+func (h *Hub) removeUserPresenceIfUnconnected(workspaceID, topic, userID string) {
+	now := h.nowFn()
+	pk := presenceKey{workspaceID: workspaceID, topic: topic, userID: userID}
+
+	h.mu.Lock()
+	if _, exists := h.presence[pk]; !exists {
+		h.mu.Unlock()
+		return
+	}
+	for _, c := range h.userConns[userID] {
+		if c.workspaceID != workspaceID {
+			continue
+		}
+		c.mu.Lock()
+		stillSub := c.topics[topic]
+		c.mu.Unlock()
+		if stillSub {
+			h.mu.Unlock()
+			return
+		}
+	}
+	delete(h.presence, pk)
+	active := make([]PresenceEntry, 0)
+	for k, rec := range h.presence {
+		if !now.Before(rec.expiresAt) {
+			delete(h.presence, k)
+			continue
+		}
+		if k.workspaceID == workspaceID && k.topic == topic {
+			active = append(active, rec.entry)
+		}
+	}
+	h.mu.Unlock()
+
+	slices.SortFunc(active, func(a, b PresenceEntry) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	h.broadcastEphemeral(workspaceID, topic, Frame{
+		Type:  FramePresence,
+		Topic: topic,
+		Users: active,
+	})
 }
 
 // PublishACLChanged notifies subscribers of an ACL epoch change on pageID and immediately

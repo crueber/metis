@@ -25,29 +25,29 @@ var (
 )
 
 type Page struct {
-	ID            string
-	WorkspaceID   string
-	TeamspaceID   *string
-	ParentPageID  *string
-	CollectionID  *string
-	OwnerMemberID *string
-	GeneralRole   *string
-	Kind          string
-	Title         string
-	Icon          *string
-	Slug          string
-	Depth         int
-	Restricted    bool
-	RowNumber     *int
-	OrderKey      string
-	Version       int
-	ACLEpoch      int
-	CreatedBy     string
-	UpdatedBy     string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	ArchivedAt    *time.Time
-	DeletedAt     *time.Time
+	ID            string     `json:"id"`
+	WorkspaceID   string     `json:"workspace_id"`
+	TeamspaceID   *string    `json:"teamspace_id,omitempty"`
+	ParentPageID  *string    `json:"parent_page_id,omitempty"`
+	CollectionID  *string    `json:"collection_id,omitempty"`
+	OwnerMemberID *string    `json:"owner_member_id,omitempty"`
+	GeneralRole   *string    `json:"general_role,omitempty"`
+	Kind          string     `json:"kind"`
+	Title         string     `json:"title"`
+	Icon          *string    `json:"icon,omitempty"`
+	Slug          string     `json:"slug"`
+	Depth         int        `json:"depth"`
+	Restricted    bool       `json:"restricted"`
+	RowNumber     *int       `json:"row_number,omitempty"`
+	OrderKey      string     `json:"order_key"`
+	Version       int        `json:"version"`
+	ACLEpoch      int        `json:"acl_epoch"`
+	CreatedBy     string     `json:"created_by"`
+	UpdatedBy     string     `json:"updated_by"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	ArchivedAt    *time.Time `json:"archived_at,omitempty"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
 }
 
 type CreatePageInput struct {

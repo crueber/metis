@@ -33,15 +33,18 @@ func (s *Server) handleHomeRedirect(w http.ResponseWriter, r *http.Request) {
 	var target store.Workspace
 	if len(workspaces) == 0 {
 		ws, err := s.deps.Store.CreateWorkspace(r.Context(), "personal", "Personal", p.UserID)
+		for attempt := 0; errors.Is(err, store.ErrConflict) && attempt < 8; attempt++ {
+			uid := strings.ReplaceAll(strings.ToLower(ids.New()), "-", "")
+			suffix := uid
+			if len(suffix) > 12 {
+				suffix = suffix[len(suffix)-12:]
+			}
+			slug := "personal-" + suffix
+			ws, err = s.deps.Store.CreateWorkspace(r.Context(), slug, "Personal", p.UserID)
+		}
 		if err != nil {
-			if errors.Is(err, store.ErrConflict) {
-				slug := "personal-" + strings.ToLower(ids.New()[:6])
-				ws, err = s.deps.Store.CreateWorkspace(r.Context(), slug, "Personal", p.UserID)
-			}
-			if err != nil {
-				s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to initialize default workspace.", true)
-				return
-			}
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to initialize default workspace.", true)
+			return
 		}
 		target = ws
 		if p.SessionID != "" {

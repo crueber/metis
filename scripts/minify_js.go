@@ -341,6 +341,35 @@ func minifyJS(src string) string {
 			continue
 		}
 
+		// Drop redundant parens on single-identifier arrow functions: (e)=> -> e=>
+		if c == '(' && (!isIdent(prevSig) || prevTok == "async" || prevTok == "return") && prevSig != ')' && prevSig != ']' {
+			j := i + 1
+			if j < n && ((src[j] >= 'a' && src[j] <= 'z') || (src[j] >= 'A' && src[j] <= 'Z') || src[j] == '_' || src[j] == '$') {
+				j++
+				for j < n && isIdent(src[j]) {
+					j++
+				}
+				if j < n && src[j] == ')' {
+					k := j + 1
+					for k < n && (src[k] == ' ' || src[k] == '\t') {
+						k++
+					}
+					if k+1 < n && src[k] == '=' && src[k+1] == '>' {
+						ident := src[i+1 : j]
+						if isIdent(prevSig) {
+							out.WriteByte(' ')
+						}
+						out.WriteString(ident)
+						out.WriteString("=>")
+						prevSig = '>'
+						prevTok = "=>"
+						i = k + 2
+						continue
+					}
+				}
+			}
+		}
+
 		// Drop redundant semicolon immediately before '}' (never inside for(;;))
 		if c == ';' {
 			k := i + 1

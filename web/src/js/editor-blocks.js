@@ -389,6 +389,7 @@ export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit
   const byId = (id) => $(`[data-block-id="${CSS.escape(id)}"]`, blocksContainer);
   for (const id of snap.deleted_block_ids || []) { blockMap.delete(id); byId(id)?.remove(); }
   for (const b of snap.blocks || []) {
+    if (!b?.id) continue;
     const props = b.props || {};
     blockMap.set(b.id, { ...b, props });
     const ex = byId(b.id);
@@ -438,7 +439,7 @@ export async function loadMorePageBlocks(btn, pageId, blockMap, blocksContainer,
   try {
     const snap = await get(`/api/v1/pages/${encodeURIComponent(pageId)}/snapshot?limit=200&offset=${blockMap.size}`);
     for (const b of snap?.blocks || []) {
-      if (blockMap.has(b.id)) continue;
+      if (!b?.id || blockMap.has(b.id)) continue;
       blockMap.set(b.id, { ...b, props: b.props || {} });
       blocksContainer.appendChild(createBlockDOM(b.id, b.type, b.props || {}, b.depth || 0, canEdit));
     }

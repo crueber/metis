@@ -6,8 +6,10 @@ import { clearChildren, el, readBootstrap } from './dom.js';
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 const handlers = new Set(), statusHandlers = new Set(), topicSince = new Map(), activeTopics = new Set();
-let initialized = false, mode = 'idle', status = typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connecting';
+let initialized = false, mode = 'idle', status = navigator.onLine ? 'connecting' : 'offline';
 let ws = null, connId = '', epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false, wailsUnsub = null;
+
+const sendWS = (obj) => { if (mode === 'ws' && ws?.readyState === WebSocket.OPEN) try { ws.send(JSON.stringify(obj)); } catch {} };
 
 function notifyStatus(next) {
   status = next;
@@ -38,14 +40,11 @@ function matchesEntry(topics, f) {
     || ['hello', 'subscribed', 'acl.changed', 'error'].includes(f.type);
 }
 
-function sendSub() {
-  if (mode !== 'ws' || ws?.readyState !== WebSocket.OPEN || !activeTopics.size) return;
-  try { ws.send(JSON.stringify({ type: 'sub', topics: [...activeTopics], since: maxSince, ...(epoch ? { epoch } : {}) })); } catch {}
-}
+const sendSub = () => { if (activeTopics.size) sendWS({ type: 'sub', topics: [...activeTopics], since: maxSince, ...(epoch ? { epoch } : {}) }); };
 
 function scheduleReconnect() {
   if (mode !== 'ws' || reconnectTimer) return;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) { notifyStatus('offline'); return; }
+  if (!navigator.onLine) { notifyStatus('offline'); return; }
   const delay = BACKOFF_MS[Math.min(reconnectIdx++, BACKOFF_MS.length - 1)];
   notifyStatus('connecting');
   reconnectTimer = setTimeout(() => { reconnectTimer = null; connectWebSocket(); }, delay);
@@ -53,7 +52,7 @@ function scheduleReconnect() {
 
 async function connectWebSocket() {
   if (connecting || ws?.readyState === WebSocket.OPEN || typeof WebSocket === 'undefined') return;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) { notifyStatus('offline'); return; }
+  if (!navigator.onLine) { notifyStatus('offline'); return; }
   connecting = true;
   notifyStatus('connecting');
   try {
@@ -74,13 +73,13 @@ function ensureStarted() {
   initialized = true;
   const b = readBootstrap();
   if (!b.user_id && !b.workspace_id) return;
-  if (typeof window !== 'undefined' && typeof window.wails?.Events?.On === 'function') {
+  if (typeof window.wails?.Events?.On === 'function') {
     mode = 'wails';
     wailsUnsub = window.wails.Events.On('metis:realtime', (ev) => dispatchFrame(ev && typeof ev === 'object' && 'data' in ev ? ev.data : ev));
     notifyStatus('connected');
     return;
   }
-  if (b.is_standalone) { mode = 'wails'; notifyStatus(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connected'); return; }
+  if (b.is_standalone) { mode = 'wails'; notifyStatus(navigator.onLine ? 'connected' : 'offline'); return; }
   mode = 'ws';
   window.addEventListener('online', () => { clearTimeout(reconnectTimer); reconnectTimer = null; reconnectIdx = 0; connectWebSocket(); });
   window.addEventListener('offline', () => { clearTimeout(reconnectTimer); reconnectTimer = null; try { ws?.close(); } catch {} ws = null; notifyStatus('offline'); });
@@ -97,6 +96,8 @@ export function subscribeRealtime(topics, fn, opts = {}) {
   if (list.length) sendSub();
   return () => { handlers.delete(entry); if (!handlers.size && typeof wailsUnsub === 'function') { wailsUnsub(); wailsUnsub = null; } };
 }
+
+export const sendPresence = (topic, blockId = '') => { if (topic) sendWS({ type: 'presence', topic, ...(blockId ? { block_id: blockId } : {}) }); };
 
 export const onRealtimeStatus = (fn) => { statusHandlers.add(fn); return () => statusHandlers.delete(fn); };
 export const isRealtimeConnected = () => status === 'connected';

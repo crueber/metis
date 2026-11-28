@@ -3,10 +3,11 @@
 
 import { del, errMsg, get, patch, post, withRetry } from '../js/api.js';
 import { $, $$, clearChildren, el, focusElement, getFocusable, on, readBootstrap, selectAllText, setTabActive } from '../js/dom.js';
-import { subscribeRealtime } from '../js/realtime.js';
+import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
 const bootstrap = readBootstrap(), htmlEl = document.documentElement, fail = (err, m = 'Request failed') => showToast(errMsg(err, m));
+const pageHref = (slug, id) => `/w/${encodeURIComponent(slug)}/p/${encodeURIComponent(id)}`;
 let lastMobileTrigger = null;
 
 function bindMenuToggle(trigger, menu, focusFirst = false) {
@@ -99,7 +100,7 @@ function initNewPage() {
     try {
       const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled' });
       const pageId = res?.page?.id || res?.id;
-      if (pageId && bootstrap.workspace_slug) { location.assign(`/w/${encodeURIComponent(bootstrap.workspace_slug)}/p/${encodeURIComponent(pageId)}`); return; }
+      if (pageId && bootstrap.workspace_slug) { location.assign(pageHref(bootstrap.workspace_slug, pageId)); return; }
       showToast('Created new page');
     } catch (err) { fail(err); }
     finally { if (btn) btn.disabled = false; }
@@ -187,7 +188,7 @@ function initSettingsEnhancements() {
     const id = sel.dataset.membershipId, prev = sel.dataset.currentRole || sel.value, next = sel.value;
     if (!id || next === prev) return;
     sel.disabled = true;
-    try { await patch(`/api/v1/memberships/${encodeURIComponent(id)}`, { role: next }); sel.dataset.currentRole = next; showToast('Member role updated'); }
+    try { await patch(`/api/v1/memberships/${encodeURIComponent(id)}`, { role: next }); sel.dataset.currentRole = next; showToast('Role updated'); }
     catch (err) { sel.value = prev; fail(err); }
     finally { sel.disabled = false; }
   });
@@ -198,14 +199,12 @@ function initSettingsEnhancements() {
     try {
       const res = await post(`/api/v1/workspaces/${encodeURIComponent(wsId)}/export`, {});
       const dl = res?.export?.download_url || res?.download_url;
-      if (!dl) throw new Error('Missing export download URL');
+      if (!dl) throw new Error('Missing export URL');
       if (bootstrap.is_standalone || location.protocol === 'wails:') {
         const u = new URL(dl, location.href);
         await post('/_desktop/open-file', { path: u.pathname + u.search, filename: `metis-export-${bootstrap.workspace_slug || 'workspace'}.zip` });
         showToast('Export ready');
-      } else {
-        location.assign(dl);
-      }
+      } else location.assign(dl);
     } catch (err) { fail(err); }
     finally { btn.disabled = false; }
   });
@@ -215,12 +214,10 @@ function initShareModal() {
   const modal = $('#share-modal'), openBtn = $('#open-share');
   if (!modal || !openBtn) return;
   let lastTrigger = null;
-  const pageId = modal.dataset.pageId || bootstrap.page_id;
-  const pageApi = pageId ? `/api/v1/pages/${encodeURIComponent(pageId)}` : '';
+  const pageId = modal.dataset.pageId || bootstrap.page_id, pageApi = pageId ? `/api/v1/pages/${encodeURIComponent(pageId)}` : '';
   const closeModal = () => { if (modal.open) modal.close(); if (lastTrigger) { focusElement(lastTrigger); lastTrigger = null; } };
   openBtn.addEventListener('click', () => { lastTrigger = openBtn; modal.showModal(); });
-  $('#close-share', modal)?.addEventListener('click', closeModal);
-  $('#done-share', modal)?.addEventListener('click', closeModal);
+  for (const id of ['#close-share', '#done-share']) $(id, modal)?.addEventListener('click', closeModal);
   modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
   on(modal, 'click', '.modal-tab[data-share-tab]', (_e, tab) => {
     setTabActive($$('.modal-tab', modal), tab);
@@ -236,7 +233,7 @@ function initShareModal() {
       const res = await post(`${pageApi}/invite`, { email, role });
       $('#share-access-list', modal)?.appendChild(el('div', { className: 'access-row' },
         el('div', { className: 'access-person' },
-          el('span', { className: 'avatar-pill av-h', 'aria-hidden': 'true', textContent: email.slice(0, 1).toUpperCase() }),
+          el('span', { className: 'avatar-pill av-h', 'aria-hidden': 'true', textContent: email[0].toUpperCase() }),
           el('div', null, el('div', { className: 'access-name', textContent: res?.grant ? email : `${email} (Invited)` }), el('div', { className: 'access-sub', textContent: 'Invited just now' }))
         ),
         el('span', { className: 'badge-neutral', textContent: role })
@@ -252,7 +249,7 @@ function initShareModal() {
     try {
       await patch(`${pageApi}/share/grants/${encodeURIComponent(gid)}`, { role: next === '__remove__' ? null : next });
       if (next === '__remove__') { sel.closest('.access-row')?.remove(); showToast('Removed access'); }
-      else { sel.dataset.currentRole = next; showToast('Updated access level'); }
+      else { sel.dataset.currentRole = next; showToast('Updated access'); }
     } catch (err) { sel.value = prev; fail(err); }
     finally { sel.disabled = false; }
   });
@@ -260,7 +257,7 @@ function initShareModal() {
   generalSel?.addEventListener('change', async () => {
     const prev = generalSel.dataset.currentRole || '', next = generalSel.value;
     if (!pageApi) return;
-    try { await patch(`${pageApi}/share`, { general_role: next || null }); generalSel.dataset.currentRole = next; showToast('Updated general access'); }
+    try { await patch(`${pageApi}/share`, { general_role: next || null }); generalSel.dataset.currentRole = next; showToast('Updated access'); }
     catch (err) { generalSel.value = prev; fail(err); }
   });
   const pubToggle = $('#pub-toggle', modal), indexToggle = $('#index-toggle', modal), pubBox = $('#pub-url-box', modal), pubField = $('#pub-url-field', modal), copyPubBtn = $('#copy-pub-url', modal);
@@ -288,13 +285,13 @@ function initShareModal() {
         el('span', { className: 'pub-url-field', textContent: res.link.url }),
         el('button', { className: 'btn btn-danger btn-xs', type: 'button', textContent: 'Revoke', dataset: { revokeLink: lid } })
       ));
-      showToast('Share link created');
+      showToast('Link created');
     } catch (err) { fail(err); }
   });
   on(modal, 'click', '[data-revoke-link]', async (_e, btn) => {
     const lid = btn.dataset.revokeLink;
     if (!lid) return;
-    try { await del(`/api/v1/share-links/${encodeURIComponent(lid)}`); btn.closest('.access-row')?.remove(); showToast('Share link revoked'); }
+    try { await del(`/api/v1/share-links/${encodeURIComponent(lid)}`); btn.closest('.access-row')?.remove(); showToast('Link revoked'); }
     catch (err) { fail(err); }
   });
 
@@ -317,8 +314,9 @@ function initRealtimeChrome() {
   const stack = $('#topbar-presence-stack'), avPalette = ['av-l', 'av-e', 'av-h', 'av-m'];
   let badgeTimer = null;
 
+  const pageTopic = bootstrap.page_id ? `page:${bootstrap.page_id}` : '';
   subscribeRealtime(topics, (f) => {
-    if (f.type === 'presence' && stack && Array.isArray(f.users)) {
+    if (f.type === 'presence' && stack && Array.isArray(f.users) && (!pageTopic || f.topic === pageTopic)) {
       clearChildren(stack);
       const peers = f.users.filter((u) => u?.id && u.id !== bootstrap.user_id);
       peers.slice(0, 4).forEach((u, i) => { const n = (u.name || 'Member').trim(); stack.appendChild(el('span', { className: `avatar-dot ${avPalette.includes(u.color) ? u.color : avPalette[i % 4]}`, title: n, textContent: (n[0] || 'M').toUpperCase() })); });
@@ -335,11 +333,14 @@ function initRealtimeChrome() {
           }
         } catch {}
       }, 200);
+    } else if (f.type === 'subscribed' && pageTopic && !document.hidden) {
+      sendPresence(pageTopic);
     } else if (f.type === 'acl.changed') {
       document.dispatchEvent(new CustomEvent('metis:acl-changed', { detail: f }));
       if (f.revoked) showToast('Permissions changed — reload');
     }
   }, { since: Number(bootstrap.page_version || 0) });
+  if (pageTopic) setInterval(() => { if (!document.hidden) sendPresence(pageTopic); }, 4000);
 }
 
 function initDesktopDownloads() {
@@ -372,7 +373,7 @@ function initPageMenu() {
       try {
         const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pid, title: 'Untitled' });
         const nid = res?.page?.id || res?.id;
-        if (nid && slug) location.assign(`/w/${encodeURIComponent(slug)}/p/${encodeURIComponent(nid)}`);
+        if (nid && slug) location.assign(pageHref(slug, nid));
       } catch (err) { fail(err); }
     } else if (act === 'delete' && pid && window.confirm('Move this page to trash?')) {
       try { await del(`/api/v1/pages/${encodeURIComponent(pid)}`); location.assign(`/w/${encodeURIComponent(slug || '')}/home`); }

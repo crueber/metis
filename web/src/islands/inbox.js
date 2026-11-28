@@ -1,31 +1,24 @@
 // D5 Inbox Two-Pane Island (<= 4 KiB gzip, zero innerHTML).
 import { errMsg, get, patch, post } from '../js/api.js';
 import { $, $$, clearChildren, el, readBootstrap, setTabActive } from '../js/dom.js';
-import { isRealtimeConnected, subscribeRealtime } from '../js/realtime.js';
+import { subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
 function initInbox() {
   const root = $('[data-island="inbox"]'), badge = $('#sidebar-inbox-badge'), bootstrap = readBootstrap(), fail = (e) => showToast(errMsg(e, 'Request failed'));
+  if (!root) return;
   const updateBadge = (c) => {
     const n = Math.max(0, Number(c) || 0);
     if (badge) { badge.textContent = String(n); badge.classList.toggle('hidden', n === 0); }
     const t = $('#inbox-tab-unread-count');
     if (t) t.textContent = String(n);
   };
-  if (badge) {
-    setInterval(async () => {
-      if (document.visibilityState !== 'visible' || isRealtimeConnected()) return;
-      try { const r = await get('/api/v1/notifications?limit=1&filter=all'); if (typeof r?.unread === 'number') updateBadge(r.unread); } catch {}
-    }, 2000);
-  }
+  const fetchNotifs = (q) => get(`/api/v1/notifications?${q}`);
   if (bootstrap.user_id) {
     subscribeRealtime([`inbox:${bootstrap.user_id}`], async (f) => {
-      if (f.type !== 'inv' || f.topic !== `inbox:${bootstrap.user_id}`) return;
-      if (root && !root.dataset.selectedId) { await reloadFilter(activeFilter); return; }
-      try { const r = await get('/api/v1/notifications?limit=1&filter=all'); if (typeof r?.unread === 'number') updateBadge(r.unread); } catch {}
+      if (f.type === 'inv' && f.topic === `inbox:${bootstrap.user_id}` && !root.dataset.selectedId) await reloadFilter(activeFilter);
     });
   }
-  if (!root) return;
 
   const listEl = $('#inbox-list', root), previewEl = $('#inbox-preview', root), wsSlug = root.dataset.wsSlug || '';
   let activeFilter = root.dataset.filter || 'all', selectedId = root.dataset.selectedId || '';
@@ -83,7 +76,7 @@ function initInbox() {
     clearPreview();
     history.replaceState(null, '', `/w/${encodeURIComponent(wsSlug)}/inbox?filter=${encodeURIComponent(filter)}`);
     try {
-      const res = await get(`/api/v1/notifications?filter=${encodeURIComponent(filter)}&limit=50`);
+      const res = await fetchNotifs(`filter=${encodeURIComponent(filter)}&limit=50`);
       if (typeof res?.unread === 'number') updateBadge(res.unread);
       clearChildren(listEl);
       const items = res?.items || [];
@@ -133,7 +126,7 @@ function initInbox() {
     if (loadMore?.dataset.nextCursor) {
       loadMore.disabled = true; loadMore.textContent = 'Loading…';
       try {
-        const res = await get(`/api/v1/notifications?filter=${encodeURIComponent(activeFilter)}&cursor=${encodeURIComponent(loadMore.dataset.nextCursor)}&limit=50`);
+        const res = await fetchNotifs(`filter=${encodeURIComponent(activeFilter)}&cursor=${encodeURIComponent(loadMore.dataset.nextCursor)}&limit=50`);
         const wrap = loadMore.closest('.inbox-load-more-wrap');
         for (const it of res?.items || []) { itemCache.set(it.id, it); listEl.insertBefore(buildNotifRow(it), wrap); }
         if (res?.next_cursor) { loadMore.dataset.nextCursor = res.next_cursor; loadMore.disabled = false; loadMore.textContent = 'Load more'; }
@@ -151,7 +144,7 @@ function initInbox() {
       row.classList.add('selected');
       history.replaceState(null, '', `/w/${encodeURIComponent(wsSlug)}/inbox?item=${encodeURIComponent(id)}&filter=${encodeURIComponent(activeFilter)}`);
       try {
-        const res = await get(`/api/v1/notifications?item=${encodeURIComponent(id)}&filter=${encodeURIComponent(activeFilter)}`);
+        const res = await fetchNotifs(`item=${encodeURIComponent(id)}&filter=${encodeURIComponent(activeFilter)}`);
         const found = (res?.items || []).find((x) => x.id === id) || itemCache.get(id);
         if (found) { itemCache.set(id, found); renderPreview(found); }
       } catch { if (itemCache.has(id)) renderPreview(itemCache.get(id)); }
