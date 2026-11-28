@@ -51,10 +51,14 @@ function initEditor() {
   const showReloadBanner = (msg = 'Updated elsewhere') => showStatusBanner(msg, 'Reload', () => location.reload());
   const cloneProps = (p) => JSON.parse(JSON.stringify(p || {}));
 
+  const SYNC_LABELS = { synced: 'Saved', saving: 'Saving…', offline: 'Offline', conflict: 'Conflict', error: 'Not saved' };
   function setVersionPill(state) {
     if (!versionPill) return;
-    versionPill.textContent = `v${pageVersion} · ${state}`;
+    versionPill.textContent = SYNC_LABELS[state] || state;
     versionPill.className = `meta-pill sync-${state}`;
+    versionPill.dataset.pageVersion = String(pageVersion);
+    versionPill.dataset.syncState = state;
+    if (blocksContainer) blocksContainer.dataset.pageVersion = String(pageVersion);
   }
 
   function applyEditableControls(editable) {
@@ -150,22 +154,44 @@ function initEditor() {
 
   function queueOp(op) {
     if (!isEditableNow()) { if (!navigator.onLine) setOfflineReadOnly(); return; }
-    const nextOp = { op_id: uuidv7(), ...op };
-    if (nextOp.block_id && nextOp.op !== 'insert' && nextOp.op !== 'delete') {
-      const mod = blockMap.get(nextOp.block_id);
-      if (mod) { nextOp.block_version = mod.version || 1; mod.version = nextOp.block_version + 1; }
-      if ((nextOp.op === 'update_text' || nextOp.op === 'split' || nextOp.op === 'merge') && (leasedBlockId === nextOp.block_id || leasedBlockId === nextOp.into_id) && leasedLeaseId) nextOp.lease_id = leasedLeaseId;
+    const nextOp = { op_id: uuidv7(), ...op }, id = nextOp.block_id;
+    const isCodePatch = (o) => o.op === 'update_props' && o.patch && 'code' in o.patch && Object.keys(o.patch).length === 1;
+    let coalesced = false;
+    if (id && (nextOp.op === 'update_text' || isCodePatch(nextOp))) {
+      for (let i = pendingOps.length - 1; i >= 0; i--) {
+        const o = pendingOps[i];
+        if (o.block_id !== id && o.client_block_id !== id && o.into_id !== id) continue;
+        if (o.op === 'insert' && o.client_block_id === id) {
+          o.props = nextOp.op === 'update_text' ? { ...(o.props || {}), text: nextOp.text } : { ...(o.props || {}), ...nextOp.patch };
+          coalesced = true;
+        } else if (nextOp.op === 'update_text' && o.op === 'update_text' && o.block_id === id) {
+          o.text = nextOp.text;
+          coalesced = true;
+        } else if (isCodePatch(nextOp) && isCodePatch(o) && o.block_id === id) {
+          o.patch = { ...o.patch, ...nextOp.patch };
+          coalesced = true;
+        }
+        break;
+      }
     }
-    if (nextOp.op === 'merge' && nextOp.into_id) {
-      const intoMod = blockMap.get(nextOp.into_id);
-      if (intoMod) intoMod.version = (intoMod.version || 1) + 1;
+    if (!coalesced) {
+      if (id && nextOp.op !== 'insert' && nextOp.op !== 'delete') {
+        const mod = blockMap.get(id);
+        if (mod) { nextOp.block_version = mod.version || 1; mod.version = nextOp.block_version + 1; }
+        if ((nextOp.op === 'update_text' || nextOp.op === 'split' || nextOp.op === 'merge') && (leasedBlockId === id || leasedBlockId === nextOp.into_id) && leasedLeaseId) nextOp.lease_id = leasedLeaseId;
+      }
+      if (nextOp.op === 'merge' && nextOp.into_id) {
+        const intoMod = blockMap.get(nextOp.into_id);
+        if (intoMod) intoMod.version = (intoMod.version || 1) + 1;
+      }
+      pendingOps.push(nextOp);
     }
-    pendingOps.push(nextOp);
+    saveTransientRetry();
     setVersionPill('saving');
     if (pendingOps.length >= 100) { flushOps(); return; }
     clearTimeout(flushTimer);
-    flushTimer = setTimeout(flushOps, 800);
-    if (!ceilingTimer) ceilingTimer = setTimeout(flushOps, 2500);
+    flushTimer = setTimeout(flushOps, 1500);
+    if (!ceilingTimer) ceilingTimer = setTimeout(flushOps, 10000);
   }
 
   async function flushOps(skipBlockId = null) {
@@ -251,7 +277,7 @@ function initEditor() {
       } finally {
         flushing = false;
         flushPromise = null;
-        if (pendingOps.length && navigator.onLine && !conflictBatch.length && !skipBlockId && (!offlineSince || Date.now() - offlineSince < 300000)) flushTimer = setTimeout(flushOps, 800);
+        if (pendingOps.length && navigator.onLine && !conflictBatch.length && !skipBlockId && (!offlineSince || Date.now() - offlineSince < 300000)) flushTimer = setTimeout(flushOps, 1500);
         else if (!pendingOps.length && !skipBlockId) {
           const bid = document.activeElement?.closest?.('.block-editable')?.closest?.('[data-block-id]')?.dataset?.blockId;
           if (bid && bid !== leasedBlockId && blockMap.has(bid)) acquireLease(bid);
@@ -286,7 +312,7 @@ function initEditor() {
         clearInterval(leaseHeartbeat);
         leaseHeartbeat = setInterval(() => { if (leasedBlockId) post(`${pageUrl}/leases`, { block_id: leasedBlockId, field: 'text', conn_id: connId }).catch(() => {}); }, 5000);
         resetLeaseIdle();
-        if (pendingOps.length && !flushing && !flushTimer) flushTimer = setTimeout(flushOps, 800);
+        if (pendingOps.length && !flushing && !flushTimer) flushTimer = setTimeout(flushOps, 1500);
         return Boolean(res);
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
@@ -770,7 +796,7 @@ function initEditor() {
 
     const key = e.key.toLowerCase();
     if (mod && e.shiftKey && key === 'm') { e.preventDefault(); emit('metis:open-comments'); return; }
-    if (mod && key === 'z' && ed) { e.preventDefault(); runUndo(e.shiftKey); return; }
+    if (mod && key === 'z' && (ed || (blocksContainer.contains(e.target) && !hit(e, 'input, textarea, select')))) { e.preventDefault(); runUndo(e.shiftKey); return; }
     if (mod && !e.shiftKey && (key === 'b' || key === 'i' || key === 'e')) { e.preventDefault(); applyToolbarFormat(key === 'e' ? 'code' : key); return; }
     if (mod && !e.shiftKey && key === 'k') {
       if (ed && !window.getSelection()?.isCollapsed) { e.preventDefault(); e.stopPropagation(); applyToolbarFormat('link'); }
@@ -1115,7 +1141,13 @@ function initEditor() {
   document.addEventListener('metis:title-saving', (e) => {
     if (e.detail?.pageId === pageId && e.detail?.promise) titleSavePromise = e.detail.promise.finally(() => { if (titleSavePromise === e.detail.promise) titleSavePromise = null; });
   });
-  document.addEventListener('metis:page-version', (e) => { if (e.detail?.pageId === pageId && typeof e.detail?.version === 'number') pageVersion = Math.max(pageVersion, e.detail.version); });
+  document.addEventListener('metis:page-version', (e) => {
+    if (e.detail?.pageId === pageId && typeof e.detail?.version === 'number') {
+      pageVersion = Math.max(pageVersion, e.detail.version);
+      if (versionPill) versionPill.dataset.pageVersion = String(pageVersion);
+      if (blocksContainer) blocksContainer.dataset.pageVersion = String(pageVersion);
+    }
+  });
   document.addEventListener('metis:db-view-change', (e) => {
     const { blockId, viewId } = e.detail || {};
     if (!blockId || !viewId) return;

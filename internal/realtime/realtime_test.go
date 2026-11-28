@@ -301,7 +301,13 @@ func TestSubTimeoutReplayResyncACLRevocationAndLocalSink(t *testing.T) {
 	allowedPage = false
 	authMu.Unlock()
 	hub.PublishACLChanged(ctx, "ws1", "p1", 2)
-	af := readFrame(t, ctx, c1)
+	var af Frame
+	for i := 0; i < 4; i++ {
+		af = readFrame(t, ctx, c1)
+		if af.Type != FramePresence {
+			break
+		}
+	}
 	if af.Type != FrameACLChanged || !af.Revoked || af.ACLEpoch != 2 {
 		t.Fatalf("expected revoked acl.changed frame, got %+v", af)
 	}
@@ -310,7 +316,13 @@ func TestSubTimeoutReplayResyncACLRevocationAndLocalSink(t *testing.T) {
 	advance(100 * time.Millisecond)
 	subOther, _ := json.Marshal(subPayload{Type: FrameSub, Topics: []string{"tree:ws1"}})
 	_ = c1.Write(ctx, websocket.MessageText, subOther)
-	nextAck := readFrame(t, ctx, c1)
+	var nextAck Frame
+	for i := 0; i < 4; i++ {
+		nextAck = readFrame(t, ctx, c1)
+		if nextAck.Type != FramePresence {
+			break
+		}
+	}
 	if nextAck.Type != FrameSubscribed {
 		t.Fatalf("expected subscribed without leaked page:p1 inv, got %+v", nextAck)
 	}

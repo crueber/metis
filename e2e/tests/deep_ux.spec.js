@@ -55,9 +55,9 @@ const MOD_Z = process.platform === 'darwin' ? 'Meta+z' : 'Control+z';
 const MOD_ENTER = process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter';
 const MOD_SHIFT_M = process.platform === 'darwin' ? 'Meta+Shift+m' : 'Control+Shift+m';
 
-function parsePageVersion(text) {
-  const m = String(text || '').match(/v(\d+)/);
-  return m ? Number(m[1]) : 0;
+async function readPageVersion(page) {
+  const attr = await page.locator('#page-version-pill').getAttribute('data-page-version');
+  return Number(attr || 0);
 }
 
 async function signupAndLogin(page, server, email = 'dogfood@example.com', name = 'Dogfood User') {
@@ -132,7 +132,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
       await test.step('1. Debounced Enter batching: 4 rapid lines/Enters coalesce into <=2 version bumps & persist in order', async () => {
         await createFreshPage(page, wsSlug, 'Batching Test');
 
-        const startVer = parsePageVersion(await page.locator('#page-version-pill').textContent());
+        const startVer = await readPageVersion(page);
 
         // Start from H1 -> Enter moves into first block
         const h1 = page.locator('#page-title-h1');
@@ -140,7 +140,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.press('End');
         await page.keyboard.press('Enter');
 
-        // Type 4 rapid lines separated by Enter (well within 800ms debounce)
+        // Type 4 rapid lines separated by Enter (well within 1500ms debounce)
         await page.keyboard.type('Line One');
         await page.keyboard.press('Enter');
         await page.keyboard.type('Line Two');
@@ -149,8 +149,8 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.press('Enter');
         await page.keyboard.type('Line Four');
 
-        await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
-        const endVer = parsePageVersion(await page.locator('#page-version-pill').textContent());
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
+        const endVer = await readPageVersion(page);
         const delta = endVer - startVer;
         expect(
           delta,
@@ -241,7 +241,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.press('End');
         await page.keyboard.press('Enter');
         await page.keyboard.type('# Markdown H1');
-        await expect(page.locator('#page-blocks .block[data-block-type="heading"] h1.doc-h1').first()).toContainText('Markdown H1');
+        await expect(page.locator('#page-blocks .block[data-block-type="heading"] h2.doc-h1').first()).toContainText('Markdown H1');
 
         await page.keyboard.press('Enter');
         await page.keyboard.type('## Markdown Heading');
@@ -303,11 +303,11 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.press('Escape');
         await expect(page.locator('#right-drawer')).toHaveClass(/hidden/);
 
-        await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
         await page.reload({ waitUntil: 'networkidle' });
         const persistedTexts = await page.locator('#page-blocks .block[data-block-type="paragraph"] .block-editable').allTextContents();
         expect(persistedTexts.map((t) => t.trim()).filter(Boolean)).toEqual(['Alpha', 'BetaGamma', 'After divider without mouse @Dogfood User']);
-        await expect(page.locator('#page-blocks .block[data-block-type="heading"] h1.doc-h1').first()).toContainText('Markdown H1');
+        await expect(page.locator('#page-blocks .block[data-block-type="heading"] h2.doc-h1').first()).toContainText('Markdown H1');
         await expect(page.locator('#page-blocks .block[data-block-type="heading"] h2.doc-h2').first()).toContainText('Markdown Heading');
         await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(2);
         await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-checkbox').nth(1)).toBeChecked();
@@ -399,7 +399,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
 
         // Replace with clean starting blocks for the rich document test: add 2 paragraphs first
         // Let's create a fresh clean page for exact index verification of Table & DB
-        await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
         await monitor.assertClean('DeepUX-3-SlashFilter');
       });
 
@@ -486,7 +486,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.type('Below table via Escape');
         await expect(page.locator('#page-blocks .block[data-block-type="paragraph"]').last()).toContainText('Below table via Escape');
 
-        await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
 
         // HARD RELOAD -> Table MUST stay at index 2 and keep all cells/rows/cols!
         await page.reload({ waitUntil: 'networkidle' });
@@ -616,7 +616,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         expect(dlResp.status()).toBe(200);
         expect(await dlResp.text()).toContain('Metis offline-first architecture notes.');
 
-        await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
 
         // Reload and verify Image + alt + caption + File card all persisted
         await page.reload({ waitUntil: 'networkidle' });
@@ -660,11 +660,13 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         ]);
 
         // Add 2 rows inline — clicking + New row auto-selects "Untitled" so typing immediately replaces it!
-        for (const title of ['SQLite WAL Engine', 'Wails Asset Bridge']) {
+        for (const [idx, title] of ['SQLite WAL Engine', 'Wails Asset Bridge'].entries()) {
           await Promise.all([
             page.waitForResponse((r) => r.url().includes('/rows') && r.request().method() === 'POST'),
             dbSection.locator('[data-db-add-row]').first().click(),
           ]);
+          const rowTitle = dbSection.locator('tbody tr').nth(idx).locator('.db-cell-editable').first();
+          await expect(rowTitle).toBeFocused({ timeout: 5000 });
           await page.keyboard.type(title);
           await Promise.all([
             page.waitForResponse((r) => r.url().includes('/values') && r.request().method() === 'PATCH'),
@@ -676,7 +678,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await expect(dbSection.locator('thead')).toContainText('Name');
         await expect(dbSection.locator('thead')).toContainText('Category');
         await expect(dbSection.locator('thead')).toContainText('Notes');
-        const catSel = dbSection.locator('[data-row-prop-select]').first();
+        const catSel = dbSection.locator('[data-row-sel]').first();
         await Promise.all([
           page.waitForResponse((r) => r.url().includes('/values') && r.request().method() === 'PATCH'),
           catSel.selectOption({ label: 'General' }),
@@ -735,7 +737,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await expect(dbSection.locator('.db-list-row')).toHaveCount(2);
 
         // Wait for page ops (including database block insert + view_id update) to reach synced
-        await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
 
         // Record block order before navigating away
         const orderBeforeNav = await page.evaluate(() =>
@@ -813,7 +815,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.press(MOD_Z);
         await expect(page.locator('#page-blocks')).toContainText('After pasted image');
 
-        await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10_000 });
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
         await page.reload({ waitUntil: 'networkidle' });
         await expect(page.locator('#page-blocks .block[data-block-type="image"]')).toHaveCount(2);
         await expect(page.locator('#page-blocks')).toContainText('After pasted image');

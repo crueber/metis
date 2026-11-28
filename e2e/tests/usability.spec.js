@@ -241,7 +241,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         await copyBtn.click();
 
         // Wait for version pill to reach 'synced'
-        await expect(page.locator('#page-version-pill')).toContainText('synced', { timeout: 10000 });
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10000 });
 
         await captureScreenshot(page, '02-editor-light.png', 'Page Editor (Light)');
         await runAxeAudit(page, 'Page Editor');
@@ -560,7 +560,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
           await bobPage.keyboard.type('Ping @');
           await expect(bobPage.locator('#mention-popover')).toBeVisible();
           await bobPage.locator('#mention-popover [data-mention-id]').filter({ hasText: 'Alice' }).first().click();
-          await expect(bobPage.locator('#page-version-pill')).toContainText('synced', { timeout: 10000 });
+          await expect(bobPage.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10000 });
           await bobMonitor.assertClean('J9-bob');
         } finally {
           await bobContext.close();

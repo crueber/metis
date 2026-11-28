@@ -191,7 +191,7 @@ function initDatabaseIsland(section) {
       const board = el('div', { className: 'db-board' }), cardProps = props.filter((p) => p.type !== 'title' && p.id !== gp.id);
       colKeys.forEach((key, ci) => {
         const items = rows.filter((r) => { const v = cellValFor(r, gp); return key === '' ? (!v || !labels.includes(v)) : v === key; });
-        const cnt = !searchFilter && model.board_counts && key in model.board_counts ? model.board_counts[key] : items.length;
+        const cnt = !searchFilter && model.board_counts && (model.total_rows || 0) > (model.rows || []).length && key in model.board_counts ? model.board_counts[key] : items.length;
         const colEl = el('div', { className: 'board-col', dataset: { boardStatus: key } }, el('div', { className: 'board-col-header' }, renderPill(key), el('span', { className: 'board-count', textContent: String(cnt) })));
         if (!items.length) colEl.appendChild(el('div', { className: 'board-empty', textContent: 'No items' }));
         else for (const r of items) {
@@ -315,9 +315,15 @@ function initDatabaseIsland(section) {
       c.raw_value = c.display_text = v || '';
       if (gp.type === 'status') { row.status = v; row.status_class = statusClassFor(v); }
     };
+    const bumpCounts = (from, to) => {
+      if (!model.board_counts) return;
+      if (from in model.board_counts) model.board_counts[from] = Math.max(0, model.board_counts[from] - 1);
+      if (to in model.board_counts) model.board_counts[to] = (model.board_counts[to] || 0) + 1;
+    };
     setLocal(nextVal);
+    bumpCounts(prevVal, nextVal);
     renderView();
-    patchProp(rowId, gp.id, nextVal || null, () => { setLocal(prevVal); renderView(); });
+    patchProp(rowId, gp.id, nextVal || null, () => { setLocal(prevVal); bumpCounts(nextVal, prevVal); renderView(); });
   }
 
   const exitDatabaseBlock = (dir) => { const b = section.closest?.('[data-block-id]'); if (b) emit('metis:db-exit', { blockId: b.dataset.blockId, dir }); };

@@ -82,7 +82,7 @@ test.describe('S1 Audit Verification Suite', () => {
       const firstEditable = page1.locator('#page-blocks .block-editable').first();
       await expect(firstEditable).toBeVisible();
       await firstEditable.type('Seeded paragraph for S1 audit');
-      await expect(page1.locator('#page-version-pill')).toContainText('synced', { timeout: 6000 });
+      await expect(page1.locator('#page-version-pill')).toHaveText('Saved', { timeout: 6000 });
       await page1.locator('#page-title-h1').focus();
       await page1.keyboard.press('Tab');
       const focusedOutline = await page1.evaluate(() => {
@@ -153,7 +153,7 @@ test.describe('S1 Audit Verification Suite', () => {
       await page2.locator('#slash-opt-paragraph').click();
       const bobNewBlock = page2.locator('#page-blocks .block-editable').last();
       await bobNewBlock.type('Live synced from Bob');
-      await expect(page2.locator('#page-version-pill')).toContainText('synced', { timeout: 6000 });
+      await expect(page2.locator('#page-version-pill')).toHaveText('Saved', { timeout: 6000 });
 
       await expect(page1.locator('#page-blocks')).toContainText('Live synced from Bob', { timeout: 6000 });
       expect(await page1.locator('#b-undefined, [data-block-id="undefined"]').count()).toBe(0);

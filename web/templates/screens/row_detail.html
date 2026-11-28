@@ -27,7 +27,7 @@
           <span aria-hidden="true">·</span>
           <a class="text-link" href="{{.CollectionHref}}">{{.CollectionName}}</a>
           {{end}}
-          <span class="meta-pill" id="page-version-pill" aria-live="polite">v{{.Page.Version}} · {{if .Page.SyncState}}{{.Page.SyncState}}{{else}}synced{{end}}</span>
+          <span class="meta-pill sync-{{if .Page.SyncState}}{{.Page.SyncState}}{{else}}synced{{end}}" id="page-version-pill" data-page-version="{{.Page.Version}}" data-sync-state="{{if .Page.SyncState}}{{.Page.SyncState}}{{else}}synced{{end}}" aria-live="polite">{{if eq .Page.SyncState "offline"}}Offline{{else if eq .Page.SyncState "saving"}}Saving…{{else if eq .Page.SyncState "conflict"}}Conflict{{else if eq .Page.SyncState "error"}}Not saved{{else}}Saved{{end}}</span>
         </div>
       </div>
 

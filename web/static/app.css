@@ -3678,7 +3678,8 @@ dialog#share-modal {
   color: var(--ink-primary);
 }
 
-.meta-pill.sync-conflict {
+.meta-pill.sync-conflict,
+.meta-pill.sync-error {
   background-color: var(--accent-tint);
   border-color: var(--accent-border);
   color: var(--accent-ink);

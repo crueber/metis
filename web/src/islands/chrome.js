@@ -159,7 +159,12 @@ function initInlineTitleRename() {
       document.title = `${saved} — Metis`;
       if (res?.page?.version) {
         const pill = $('#page-version-pill');
-        if (pill) pill.textContent = `v${res.page.version} · synced`;
+        if (pill) {
+          pill.textContent = 'Saved';
+          pill.className = 'meta-pill sync-synced';
+          pill.dataset.pageVersion = String(res.page.version);
+          pill.dataset.syncState = 'synced';
+        }
         emit('metis:page-version', { pageId, version: res.page.version });
       }
       showToast('Renamed page');

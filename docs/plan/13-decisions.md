@@ -241,6 +241,15 @@ A standalone `data/` directory is directly compatible with server mode. `github.
 **Consequences:** Local `make check` matches CI identically across both forges; anyone can run a sharing server via `docker compose up` or native server packages; release artifacts are reproducible from tags.
 **Refs:** 10 §3, 11 D0/D6, 12 §2.1.
 
+### ADR-027 — Decouple internal sync sequence from user-facing sync status and grouped edit sessions
+
+**Status:** Accepted
+**Context:** Exposing the raw `page.version` commit sequence in the page header (`v14 · synced`) coupled autosave/realtime durability with user-perceived version numbers, causing short typing bursts to visibly jump several versions.
+**Options:** Long client debounce (risks data loss and slow realtime); mutating `block_revision` in place (breaks append-only invariant); decouple internal sync sequence from calm sync status while coalescing in-flight text ops and grouping `block_revision` rows into logical edit sessions at read time.
+**Decision:** Keep `page.version` strictly as the internal sync/ETag/concurrency sequence (retained on `data-page-version` for diagnostics and clients), render calm sync state (`Saved`, `Saving…`, `Offline`, `Conflict`, `Not saved`) in `#page-version-pill`, coalesce consecutive in-flight text/code ops per block in `editor.js` with a 1.5 s idle / 10 s ceiling flush and immediate `sessionStorage` backup, and collapse consecutive `block_revision` rows by the same actor within a 5-minute window into logical edit sessions (`page.GroupRevisionSessions` / `Service.ListRevisionSessions`).
+**Consequences:** Zero data-loss regression, intact append-only `block_revision` invariant (ADR-016), drastically fewer per-keystroke ops/revisions, and a calm writing UI.
+**Refs:** 05 §2.2, 06 §8, ADR-016.
+
 ## 2. Supersessions and conflict resolutions
 
 | # | Conflict | Resolution | Reference |

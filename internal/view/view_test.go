@@ -206,7 +206,7 @@ func TestNewRendererD1Screens(t *testing.T) {
 					CanShare:      true,
 				},
 			},
-			wantText:  []string{`data-editable-title="true"`, "Architecture Spec", "v14 · synced", `id="open-share"`, `id="toggle-drawer"`, `id="right-drawer"`, "Read-only mode: editing requires JavaScript."},
+			wantText:  []string{`data-editable-title="true"`, "Architecture Spec", `data-page-version="14"`, `data-sync-state="synced"`, ">Saved<", `id="open-share"`, `id="toggle-drawer"`, `id="right-drawer"`, "Read-only mode: editing requires JavaScript."},
 			avoidText: []string{`contenteditable="plaintext-only"`},
 		},
 		{

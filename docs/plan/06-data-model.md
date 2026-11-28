@@ -503,7 +503,7 @@ Rules: props ≤ 64 KB, the serialized block ≤ 100 KB, and props nesting ≤ 8
 
 ## 8. Revisions, op log, and idempotency
 
-- `page.version` is a commit sequence. It increments once per accepted batch, never per block, and is the ETag / `base_version` clients see ("v14 · synced" in the page header).
+- `page.version` is an internal commit sequence. It increments once per accepted batch, never per block, and backs ETags, `base_version`, and incremental snapshots. The page header displays calm sync state (`Saved`, `Saving…`, `Offline`, `Conflict`) rather than raw commit counts, while consecutive `block_revision` rows by the same actor within 5 minutes collapse into a single logical edit session (ADR-027).
 - `block.version` increments for each block touched by an accepted op. Text ops require the client's `block_version` to match; structural ops require the page version.
 - `block_revision` is append-only. Every touched block gets one row with `before` and `after` JSON, the batch id, the op id, and the actor. `unique(block_id, block_version)` makes double-apply impossible. `before` enables undo and diff; `after` enables reconstruction without replaying the whole log.
 - Reconstruction at page version `v`: for each block take the newest revision with `page_version <= v`; if none, the block did not exist at `v`. Blocks are never hard-deleted before retention expires, so `delete` rows remain readable.

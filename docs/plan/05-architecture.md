@@ -90,7 +90,7 @@ A request for `GET /w/acme-metis/p/8f1c...` (wireframe screen `01-page-editor.pn
 An edit batch from the editor island (wireframe: paragraph editing, todo checkbox, slash menu):
 
 1. Focus on a text region calls `POST /api/v1/pages/{id}/leases` for `(block_id, field="text")`. The hub grants a 15-second lease and renders "Maya is editing" on other clients.
-2. The island queues ops and flushes on 250 ms idle, 100 ops, blur, or `visibilitychange`. Each flush sends one `POST /api/v1/pages/{id}/ops` with `Idempotency-Key` and `base_version`.
+2. The island coalesces consecutive text/code edits on the same block (including folding initial typing into an unflushed `insert`), backs up pending ops to `sessionStorage`, and flushes on 1.5 s idle, 10 s active typing ceiling, 100 queued ops, lease release, `visibilitychange`, or `pagehide`. Each flush sends one `POST /api/v1/pages/{id}/ops` with `Idempotency-Key` and `base_version`.
 3. Middleware checks session, CSRF (`X-CSRF-Token` must match the session-bound value), origin, content type, body limit (256 KB), and the edit rate limit.
 4. `acl` requires `editor` on the page. The handler validates the envelope: known op kinds, UUID syntax, unique `op_id`s, props size, and no cross-page block ids.
 5. `store` opens a write transaction (`BEGIN IMMEDIATE` on SQLite; `SERIALIZABLE` on Postgres), looks up the idempotency key, and returns the stored response on replay.
