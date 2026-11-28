@@ -11,6 +11,7 @@ function initCommentsDrawer() {
 
   const setDrawerOpen = (open) => {
     drawer.classList.toggle('hidden', !open);
+    document.body.classList.toggle('drawer-open', open);
     if (toggleBtn) { toggleBtn.classList.toggle('active', open); toggleBtn.setAttribute('aria-expanded', String(open)); }
   };
   toggleBtn?.addEventListener('click', () => setDrawerOpen(drawer.classList.contains('hidden')));

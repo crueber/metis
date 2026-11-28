@@ -2,7 +2,7 @@
 
 import { get, getCSRFToken } from './api.js';
 import { $, $$, btn, clearChildren, el, emit, enc, focusElement, hit, setCE } from './dom.js';
-import { focusElementAtEnd, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, spansLength } from './spans.js';
+import { focusElementAtEnd, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, spansLength, splitSpansAt } from './spans.js';
 
 function svgIcon(paths, size = 14) {
   const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg');
@@ -110,8 +110,9 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
   if (type === 'divider') {
     content.appendChild(el('hr', { className: 'doc-divider', role: 'separator' }));
   } else if (type === 'todo') {
-    const cb = el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-label': 'Toggle to-do', checked: Boolean(props.checked), disabled: !canEdit });
-    const span = el('span', { className: 'todo-text block-editable', ...edAttrs(canEdit, 'To-do item') });
+    const tid = `todo-txt-${id}`;
+    const cb = el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-labelledby': tid, checked: Boolean(props.checked), disabled: !canEdit });
+    const span = el('span', { id: tid, className: 'todo-text block-editable', ...edAttrs(canEdit, 'To-do item') });
     renderSpansToElement(span, props.text || []);
     content.appendChild(el('ul', { className: 'todo-list', role: 'list' }, el('li', { className: `todo-item${props.checked ? ' done' : ''}` }, cb, span)));
   } else if (type === 'callout') {
@@ -121,12 +122,13 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     content.appendChild(el('aside', { className: `doc-callout tone-${props.tone || 'neutral'}`, role: 'note' }, icon, body));
   } else if (type === 'code') {
     const codeEl = el('code', { className: 'block-editable', ...edAttrs(canEdit, 'Code block', 'code'), textContent: props.code || '' });
+    const langNode = canEdit ? el('button', { className: 'code-lang', type: 'button', 'aria-label': 'Change code language', textContent: props.language || 'text' }) : el('span', { className: 'code-lang', textContent: props.language || 'text' });
     content.appendChild(el('div', { className: 'code-block' },
-      el('div', { className: 'code-header' }, el('span', { className: 'code-lang', textContent: props.language || 'text' }), btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })),
+      el('div', { className: 'code-header' }, langNode, btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })),
       el('pre', { className: 'code-pre' }, codeEl)));
   } else if (type === 'heading') {
     const lvl = props.level === 1 ? 1 : props.level === 3 ? 3 : 2;
-    const h = el(`h${lvl}`, { className: `doc-h${lvl} block-editable`, ...edAttrs(canEdit, `Heading ${lvl}`) });
+    const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, contenteditable: canEdit ? 'plaintext-only' : 'false', spellcheck: 'false', 'aria-label': `Heading ${lvl}`, dataset: { field: 'text' } });
     renderSpansToElement(h, props.text || []);
     content.appendChild(h);
   } else if (type === 'image') {
@@ -286,9 +288,27 @@ export function updateFloatingToolbar(toolbar, root, canEdit) {
   const r = sel.getRangeAt(0), a = r.commonAncestorContainer, ed = (a.nodeType === 1 ? a : a.parentElement)?.closest('.block-editable');
   const rect = ed && root.contains(ed) && ed.dataset.field !== 'code' ? r.getBoundingClientRect() : null;
   if (!rect || (!rect.width && !rect.height)) { toolbar.hidden = true; return; }
+  const { anchor, focus } = getCaretOffset(ed), s = Math.min(anchor, focus), e = Math.max(anchor, focus);
+  const [, rest] = splitSpansAt(readSpansFromDOM(ed), s), [mid] = splitSpansAt(rest, e - s);
+  for (const b of $$('[data-fmt]', toolbar)) {
+    const f = b.dataset.fmt;
+    const on = mid.length > 0 && (f === 'code' || f === 'link' ? mid.every((x) => x.t === f) : mid.every((x) => (x.m || []).includes(f)));
+    b.setAttribute('aria-pressed', String(on));
+  }
   toolbar.hidden = false;
   toolbar.style.top = `${Math.max(8, rect.top - 34)}px`;
   toolbar.style.left = `${Math.max(8, Math.min(window.innerWidth - 220, rect.left))}px`;
+}
+
+export function showDraftBanner(banner, msg, ops, actionLabel, onAction) {
+  if (!banner) return;
+  clearChildren(banner);
+  const txt = (ops || []).map((o) => (o.text || []).map((s) => s?.v || '').join('') || o.patch?.code || '').filter(Boolean).join('\n');
+  banner.append(el('span', { textContent: msg }),
+    el('span', { className: 'settings-inline-row' },
+      txt ? btn('btn-xs', 'Copy draft', { onClick: () => navigator.clipboard?.writeText(txt).catch(() => {}) }) : null,
+      actionLabel && onAction ? btn('btn-xs', actionLabel, { onClick: onAction }) : null));
+  banner.classList.remove('hidden');
 }
 
 const mentionCache = new Map();

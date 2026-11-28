@@ -192,10 +192,8 @@ func (s *Server) handleSettingsAppearancePost(w http.ResponseWriter, r *http.Req
 	patch := map[string]any{}
 	theme := strings.TrimSpace(r.FormValue("theme"))
 	switch theme {
-	case "light", "dark":
+	case "light", "dark", "system":
 		patch["theme"] = theme
-	case "system":
-		patch["theme"] = nil
 	case "":
 	default:
 		s.renderSettingsAccount(w, r, wctx, http.StatusUnprocessableEntity, "appearance", "", "Invalid theme selection.")

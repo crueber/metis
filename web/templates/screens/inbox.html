@@ -1,6 +1,6 @@
 {{define "title"}}Inbox — {{.Shell.Workspace.Name}} — Metis{{end}}
 {{define "content"}}
-<div class="inbox-shell" data-island="inbox" data-ws-slug="{{.Shell.Workspace.Slug}}" data-filter="{{.Filter}}" data-selected-id="{{if .Selected}}{{.Selected.ID}}{{end}}">
+<div class="inbox-shell{{if .ExplicitSelection}} has-selection{{end}}" data-island="inbox" data-ws-slug="{{.Shell.Workspace.Slug}}" data-filter="{{.Filter}}" data-selected-id="{{if .Selected}}{{.Selected.ID}}{{end}}">
   <div class="inbox-list-pane">
     <div class="inbox-pane-header">
       <div class="inbox-title-row">
@@ -12,9 +12,9 @@
         </form>
       </div>
       <div class="inbox-filter-tabs" role="tablist" aria-label="Inbox filters">
-        <a class="inbox-tab{{if or (eq .Filter "all") (eq .Filter "")}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/inbox?filter=all" data-inbox-filter="all" role="tab" aria-selected="{{if or (eq .Filter "all") (eq .Filter "")}}true{{else}}false{{end}}">All</a>
-        <a class="inbox-tab{{if eq .Filter "unread"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/inbox?filter=unread" data-inbox-filter="unread" role="tab" aria-selected="{{if eq .Filter "unread"}}true{{else}}false{{end}}">Unread (<span id="inbox-tab-unread-count">{{.UnreadCount}}</span>)</a>
-        <a class="inbox-tab{{if eq .Filter "mentions"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/inbox?filter=mentions" data-inbox-filter="mentions" role="tab" aria-selected="{{if eq .Filter "mentions"}}true{{else}}false{{end}}">Mentions</a>
+        <a class="inbox-tab{{if or (eq .Filter "all") (eq .Filter "")}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/inbox?filter=all" data-inbox-filter="all" role="tab" aria-controls="inbox-list" aria-selected="{{if or (eq .Filter "all") (eq .Filter "")}}true{{else}}false{{end}}" tabindex="{{if or (eq .Filter "all") (eq .Filter "")}}0{{else}}-1{{end}}">All</a>
+        <a class="inbox-tab{{if eq .Filter "unread"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/inbox?filter=unread" data-inbox-filter="unread" role="tab" aria-controls="inbox-list" aria-selected="{{if eq .Filter "unread"}}true{{else}}false{{end}}" tabindex="{{if eq .Filter "unread"}}0{{else}}-1{{end}}">Unread (<span id="inbox-tab-unread-count">{{.UnreadCount}}</span>)</a>
+        <a class="inbox-tab{{if eq .Filter "mentions"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/inbox?filter=mentions" data-inbox-filter="mentions" role="tab" aria-controls="inbox-list" aria-selected="{{if eq .Filter "mentions"}}true{{else}}false{{end}}" tabindex="{{if eq .Filter "mentions"}}0{{else}}-1{{end}}">Mentions</a>
       </div>
     </div>
 
@@ -22,13 +22,14 @@
     <div class="form-error" role="alert">{{.Error}}</div>
     {{end}}
 
-    <div class="inbox-items" id="inbox-list">
+    <div class="inbox-items" id="inbox-list" role="tabpanel">
       {{range .Items}}
       <div class="notif-item{{if not .Unread}} is-read{{end}}{{if .IsSelected}} selected{{end}}" data-notif-id="{{.ID}}">
         <a class="notif-row-link" href="/w/{{$.Shell.Workspace.Slug}}/inbox?item={{.ID}}&filter={{$.Filter}}">
           <div class="notif-top">
             <div class="notif-actor-row">
               <span class="unread-dot" aria-hidden="true"></span>
+              {{if .Unread}}<span class="sr-only">Unread: </span>{{end}}
               <span class="notif-headline">{{.Headline}}</span>
             </div>
             <span class="notif-time">{{.TimeLabel}}</span>
@@ -66,6 +67,7 @@
     {{if .Selected}}
     <div class="preview-toolbar">
       <div class="breadcrumbs">
+        <button class="btn btn-ghost btn-xs inbox-back-btn" id="inbox-back-btn" type="button">← Back</button>
         <span>{{.Selected.Breadcrumb}}</span>
       </div>
       <div class="settings-inline-row">

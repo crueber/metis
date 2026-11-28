@@ -24,9 +24,15 @@ function initQuickFind() {
 
   const syncFocus = () => {
     const items = $$('.qf-result', resultsEl);
-    if (!items.length) return;
+    input.setAttribute('aria-expanded', String(dialog.open && items.length > 0));
+    if (!items.length) { input.removeAttribute('aria-activedescendant'); return; }
     focusedIdx = ((focusedIdx % items.length) + items.length) % items.length;
-    items.forEach((it, i) => { it.classList.toggle('focused', i === focusedIdx); it.setAttribute('aria-selected', String(i === focusedIdx)); });
+    items.forEach((it, i) => {
+      if (!it.id) it.id = `qf-opt-${i}`;
+      it.classList.toggle('focused', i === focusedIdx);
+      it.setAttribute('aria-selected', String(i === focusedIdx));
+    });
+    input.setAttribute('aria-activedescendant', items[focusedIdx].id);
     items[focusedIdx]?.scrollIntoView({ block: 'nearest' });
   };
   const restoreRecent = () => {
@@ -35,7 +41,12 @@ function initQuickFind() {
     if (latencyEl) latencyEl.textContent = 'SQLite FTS5 · —';
     focusedIdx = 0; syncFocus();
   };
-  const closeDialog = () => { if (dialog.open) dialog.close(); if (lastTrigger) { focusElement(lastTrigger); lastTrigger = null; } };
+  const closeDialog = () => {
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    if (dialog.open) dialog.close();
+    if (lastTrigger) { focusElement(lastTrigger); lastTrigger = null; }
+  };
   const openDialog = () => {
     if (dialog.open) { dialog.close(); return; }
     lastTrigger = document.activeElement;
@@ -47,13 +58,13 @@ function initQuickFind() {
     clearChildren(resultsEl);
     resultsEl.appendChild(el('div', { className: 'qf-group-label', textContent: `Results (${hits.length})` }));
     if (!hits.length) resultsEl.appendChild(el('div', { className: 'qf-empty', textContent: 'No matching blocks found.' }));
-    else for (const h of hits) {
+    else hits.forEach((h, idx) => {
       const snip = h.snippet ? el('div', { className: 'qf-result-snippet' }) : null;
       if (snip) appendMarkedText(snip, h.snippet);
-      resultsEl.appendChild(el('a', { className: 'qf-result', href: h.href || `/w/${enc(wsSlug)}/p/${enc(h.page_id)}`, role: 'option' },
+      resultsEl.appendChild(el('a', { className: 'qf-result', id: `qf-opt-${idx}`, href: h.href || `/w/${enc(wsSlug)}/p/${enc(h.page_id)}`, role: 'option' },
         el('div', { className: 'qf-result-main' }, el('div', { className: 'qf-result-title', textContent: h.title || 'Untitled' }), el('div', { className: 'qf-result-path', textContent: h.path || '' }), snip),
         el('span', { className: 'kbd', textContent: '↵' })));
-    }
+    });
     if (latencyEl) latencyEl.textContent = `SQLite FTS5 · ${ms}ms`;
     focusedIdx = 0; syncFocus();
   }

@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -37,7 +38,7 @@ func main() {
 		if err != nil {
 			return err
 		}
-		out := minifyJS(string(raw))
+		out := shortenPrivateIdents(minifyJS(string(raw)))
 		dst := filepath.Join(dstRoot, rel)
 		if *checkOnly {
 			cur, rerr := os.ReadFile(dst)
@@ -422,6 +423,428 @@ func minifyJS(src string) string {
 		prevSig = c
 		prevTok = string(c)
 		i++
+	}
+	return out.String()
+}
+
+type jsTokKind uint8
+
+const (
+	tokOther jsTokKind = iota
+	tokIdent
+	tokPunct
+	tokString
+	tokRegex
+	tokSpace
+)
+
+type jsTok struct {
+	kind jsTokKind
+	val  string
+}
+
+func lexJS(src string) []jsTok {
+	var toks []jsTok
+	n := len(src)
+	i := 0
+	var prevSig byte
+	prevWord := ""
+
+	for i < n {
+		c := src[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			j := i + 1
+			for j < n && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r' || src[j] == '\n') {
+				j++
+			}
+			toks = append(toks, jsTok{kind: tokSpace, val: src[i:j]})
+			if strings.ContainsRune(src[i:j], '\n') {
+				prevSig = '\n'
+				prevWord = ""
+			}
+			i = j
+			continue
+		}
+		if c == '\'' || c == '"' {
+			q := c
+			j := i + 1
+			for j < n {
+				if src[j] == '\\' {
+					j += 2
+					continue
+				}
+				if src[j] == q {
+					j++
+					break
+				}
+				j++
+			}
+			if j > n {
+				j = n
+			}
+			toks = append(toks, jsTok{kind: tokString, val: src[i:j]})
+			prevSig = q
+			prevWord = ""
+			i = j
+			continue
+		}
+		if c == '`' {
+			// Split template into literal segments + tokenized ${...} expressions so idents inside ${...} stay consistent.
+			start := i
+			j := i + 1
+			for j < n {
+				if src[j] == '\\' {
+					j += 2
+					continue
+				}
+				if src[j] == '`' {
+					j++
+					toks = append(toks, jsTok{kind: tokString, val: src[start:j]})
+					prevSig = '`'
+					prevWord = ""
+					i = j
+					break
+				}
+				if src[j] == '$' && j+1 < n && src[j+1] == '{' {
+					toks = append(toks, jsTok{kind: tokString, val: src[start : j+2]})
+					k := j + 2
+					depth := 1
+					for k < n && depth > 0 {
+						if src[k] == '\\' && k+1 < n {
+							k += 2
+							continue
+						}
+						if src[k] == '\'' || src[k] == '"' {
+							q := src[k]
+							k++
+							for k < n {
+								if src[k] == '\\' {
+									k += 2
+									continue
+								}
+								if src[k] == q {
+									break
+								}
+								k++
+							}
+						} else if src[k] == '{' {
+							depth++
+						} else if src[k] == '}' {
+							depth--
+							if depth == 0 {
+								break
+							}
+						}
+						k++
+					}
+					toks = append(toks, lexJS(src[j+2:k])...)
+					if k < n && src[k] == '}' {
+						start = k
+						j = k + 1
+						continue
+					}
+					i = k
+					break
+				}
+				j++
+			}
+			if j >= n && i != j {
+				toks = append(toks, jsTok{kind: tokString, val: src[start:n]})
+				i = n
+			}
+			continue
+		}
+		if c == '/' && (isRegexPrevPunct(prevSig) || isRegexPrevKeyword(prevWord)) {
+			j := i + 1
+			inClass := false
+			for j < n {
+				if src[j] == '\\' {
+					j += 2
+					continue
+				}
+				if src[j] == '[' {
+					inClass = true
+				} else if src[j] == ']' {
+					inClass = false
+				} else if src[j] == '/' && !inClass {
+					j++
+					break
+				}
+				j++
+			}
+			for j < n && ((src[j] >= 'a' && src[j] <= 'z') || (src[j] >= 'A' && src[j] <= 'Z')) {
+				j++
+			}
+			if j > n {
+				j = n
+			}
+			toks = append(toks, jsTok{kind: tokRegex, val: src[i:j]})
+			prevSig = '/'
+			prevWord = ""
+			i = j
+			continue
+		}
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' {
+			j := i + 1
+			for j < n && isIdent(src[j]) {
+				j++
+			}
+			w := src[i:j]
+			toks = append(toks, jsTok{kind: tokIdent, val: w})
+			prevSig = w[len(w)-1]
+			prevWord = w
+			i = j
+			continue
+		}
+		if c >= '0' && c <= '9' {
+			j := i + 1
+			for j < n && (isIdent(src[j]) || src[j] == '.') {
+				j++
+			}
+			toks = append(toks, jsTok{kind: tokOther, val: src[i:j]})
+			prevSig = src[j-1]
+			prevWord = ""
+			i = j
+			continue
+		}
+		// Two-char punct for => and ?.
+		if c == '=' && i+1 < n && src[i+1] == '>' {
+			toks = append(toks, jsTok{kind: tokPunct, val: "=>"})
+			prevSig = '>'
+			prevWord = "=>"
+			i += 2
+			continue
+		}
+		if c == '?' && i+1 < n && src[i+1] == '.' {
+			toks = append(toks, jsTok{kind: tokPunct, val: "?."})
+			prevSig = '.'
+			prevWord = "?."
+			i += 2
+			continue
+		}
+		toks = append(toks, jsTok{kind: tokPunct, val: string(c)})
+		prevSig = c
+		prevWord = string(c)
+		i++
+	}
+	return toks
+}
+
+var jsReserved = map[string]bool{
+	"async": true, "await": true, "break": true, "case": true, "catch": true, "class": true,
+	"const": true, "continue": true, "debugger": true, "default": true, "delete": true, "do": true,
+	"else": true, "export": true, "extends": true, "false": true, "finally": true, "for": true,
+	"from": true, "function": true, "if": true, "import": true, "in": true, "instanceof": true,
+	"let": true, "new": true, "null": true, "of": true, "return": true, "static": true, "super": true,
+	"switch": true, "this": true, "throw": true, "true": true, "try": true, "typeof": true,
+	"undefined": true, "var": true, "void": true, "while": true, "with": true, "yield": true,
+	"window": true, "document": true, "navigator": true, "location": true, "history": true,
+	"console": true, "fetch": true, "Headers": true, "FormData": true, "URL": true, "URLSearchParams": true,
+	"WebSocket": true, "DOMParser": true, "CustomEvent": true, "Event": true, "Element": true, "Node": true,
+	"AbortController": true, "Object": true, "Array": true, "String": true, "Number": true, "Boolean": true,
+	"Map": true, "Set": true, "Promise": true, "Error": true, "JSON": true, "Math": true, "Date": true,
+	"Intl": true, "CSS": true, "BigInt": true, "Uint8Array": true, "crypto": true, "performance": true,
+	"localStorage": true, "sessionStorage": true, "setTimeout": true, "clearTimeout": true,
+	"setInterval": true, "clearInterval": true, "encodeURIComponent": true, "decodeURIComponent": true,
+	"confirm": true, "alert": true, "prompt": true, "getSelection": true, "matchMedia": true,
+}
+
+func shortenPrivateIdents(src string) string {
+	toks := lexJS(src)
+	// Build non-space index for clean lookbehind/lookahead.
+	var sig []int
+	for idx, t := range toks {
+		if t.kind != tokSpace {
+			sig = append(sig, idx)
+		}
+	}
+
+	allIdents := make(map[string]bool)
+	declared := make(map[string]bool)
+	unsafe := make(map[string]bool)
+	counts := make(map[string]int)
+
+	var braceIsBlock []bool
+	inImportExport := false
+	inDecl := false
+	declParen := 0
+	declBracket := 0
+	declBrace := 0
+
+	for si, idx := range sig {
+		t := toks[idx]
+		prev := ""
+		prevKind := tokOther
+		if si > 0 {
+			prev = toks[sig[si-1]].val
+			prevKind = toks[sig[si-1]].kind
+		}
+		next := ""
+		if si+1 < len(sig) {
+			next = toks[sig[si+1]].val
+		}
+
+		// Track import/export clauses so imported/exported names are never renamed.
+		if t.kind == tokIdent && (t.val == "import" || t.val == "export") && len(braceIsBlock) == 0 && prev != "." && prev != "?." {
+			inImportExport = true
+		}
+		if t.kind == tokIdent && t.val == "import" && next == "(" {
+			inImportExport = false
+		}
+
+		if t.kind == tokPunct && t.val == "{" {
+			isBlk := si == 0 || prev == ")" || prev == "=>" || prev == ";" || prev == "{" || prev == "}" ||
+				(prevKind == tokIdent && (prev == "else" || prev == "try" || prev == "catch" || prev == "finally" || prev == "do"))
+			// Also check if newline separated previous statement from block
+			if !isBlk && prev == "" {
+				isBlk = true
+			}
+			braceIsBlock = append(braceIsBlock, isBlk)
+			if inDecl {
+				declBrace++
+			}
+			continue
+		}
+		if t.kind == tokPunct && t.val == "}" {
+			if len(braceIsBlock) > 0 {
+				braceIsBlock = braceIsBlock[:len(braceIsBlock)-1]
+			}
+			if inDecl && declBrace > 0 {
+				declBrace--
+			}
+			if inImportExport && len(braceIsBlock) == 0 && next != "from" {
+				inImportExport = false
+			}
+			continue
+		}
+		if inDecl {
+			if t.kind == tokPunct {
+				switch t.val {
+				case "(":
+					declParen++
+				case ")":
+					if declParen > 0 {
+						declParen--
+					} else {
+						inDecl = false
+					}
+				case "[":
+					declBracket++
+				case "]":
+					if declBracket > 0 {
+						declBracket--
+					}
+				case ";":
+					if declParen == 0 && declBracket == 0 && declBrace == 0 {
+						inDecl = false
+					}
+				}
+			}
+		}
+		if inImportExport && len(braceIsBlock) == 0 && t.kind == tokPunct && t.val == ";" {
+			inImportExport = false
+		}
+
+		if t.kind != tokIdent {
+			continue
+		}
+		name := t.val
+		allIdents[name] = true
+		counts[name]++
+
+		if jsReserved[name] || len(name) < 5 {
+			unsafe[name] = true
+		}
+		if inImportExport {
+			unsafe[name] = true
+			// After `export function foo` or `export const foo`, end import/export flag once ident is marked unsafe
+			if prev == "function" || prev == "const" || prev == "let" || prev == "var" || prev == "class" {
+				inImportExport = false
+			}
+		}
+		if prev == "." || prev == "?." || next == ":" {
+			unsafe[name] = true
+		}
+		// Inside a non-block { ... } (object literal, destructuring, class body):
+		// protect shorthand properties, destructuring bindings, and class method names.
+		if len(braceIsBlock) > 0 && !braceIsBlock[len(braceIsBlock)-1] {
+			if prev == "{" || prev == "," || next == "," || next == "}" || next == "=" || next == "(" {
+				unsafe[name] = true
+			}
+		}
+
+		// Record file-private declarations (`function foo`, `const/let/var foo = ...`).
+		if !inImportExport {
+			if prev == "function" && (len(braceIsBlock) == 0 || braceIsBlock[len(braceIsBlock)-1]) {
+				declared[name] = true
+			} else if (name == "const" || name == "let" || name == "var") && (len(braceIsBlock) == 0 || braceIsBlock[len(braceIsBlock)-1]) {
+				inDecl = true
+				declParen, declBracket, declBrace = 0, 0, 0
+			} else if inDecl && declParen == 0 && declBracket == 0 && declBrace == 0 && (prev == "const" || prev == "let" || prev == "var" || prev == ",") && (next == "=" || next == "," || next == ";" || next == "of" || next == "in") {
+				declared[name] = true
+			}
+		}
+	}
+
+	// Collect safe rename candidates sorted by byte savings descending.
+	type cand struct {
+		name  string
+		score int
+	}
+	var cands []cand
+	for name := range declared {
+		if unsafe[name] {
+			continue
+		}
+		c := counts[name]
+		if c >= 2 && (len(name)-2)*c >= 4 {
+			cands = append(cands, cand{name: name, score: (len(name) - 2) * c})
+		}
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].score != cands[j].score {
+			return cands[i].score > cands[j].score
+		}
+		return cands[i].name < cands[j].name
+	})
+
+	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	nextShort := 0
+	genShort := func() string {
+		for {
+			var s string
+			n := nextShort
+			nextShort++
+			if n < len(alphabet) {
+				s = "$" + string(alphabet[n])
+			} else if n < 2*len(alphabet) {
+				s = "_" + string(alphabet[n-len(alphabet)])
+			} else {
+				m := n - 2*len(alphabet)
+				s = "$" + string(alphabet[m/len(alphabet)]) + string(alphabet[m%len(alphabet)])
+			}
+			if !allIdents[s] && !jsReserved[s] {
+				allIdents[s] = true
+				return s
+			}
+		}
+	}
+
+	renames := make(map[string]string, len(cands))
+	for _, c := range cands {
+		renames[c.name] = genShort()
+	}
+
+	var out bytes.Buffer
+	out.Grow(len(src))
+	for _, t := range toks {
+		if t.kind == tokIdent {
+			if r, ok := renames[t.val]; ok {
+				out.WriteString(r)
+				continue
+			}
+		}
+		out.WriteString(t.val)
 	}
 	return out.String()
 }

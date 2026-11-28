@@ -42,6 +42,7 @@ export function setTabActive(tabs, active) {
     const a = t === active;
     t.classList.toggle('active', a);
     t.setAttribute('aria-selected', String(a));
+    t.tabIndex = a ? 0 : -1;
   }
 }
 

@@ -121,6 +121,19 @@ func (s *Service) ListInbox(ctx context.Context, workspaceID, userID, filter, cu
 	}, nil
 }
 
+// GetNotification fetches a single notification by ID for deep-link preview resolution.
+func (s *Service) GetNotification(ctx context.Context, workspaceID, userID, notificationID string) (InboxItem, error) {
+	n, err := s.store.GetNotificationByID(ctx, workspaceID, userID, notificationID)
+	if err != nil {
+		return InboxItem{}, err
+	}
+	payload := make(map[string]any)
+	if n.Payload != "" {
+		_ = json.Unmarshal([]byte(n.Payload), &payload)
+	}
+	return InboxItem{Notification: n, Payload: payload}, nil
+}
+
 // UnreadCount returns the live unread notification count for userID in workspaceID.
 func (s *Service) UnreadCount(ctx context.Context, workspaceID, userID string) (int, error) {
 	res, err := s.store.ListNotifications(ctx, workspaceID, userID, "unread", nil, "", 1)

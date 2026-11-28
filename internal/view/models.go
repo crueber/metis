@@ -569,15 +569,16 @@ type InboxItemView struct {
 
 // InboxData is the ViewModel for screens/inbox.html (S5).
 type InboxData struct {
-	Shell       ShellData
-	Filter      string // "all" | "unread" | "mentions"
-	UnreadCount int
-	Items       []InboxItemView
-	Selected    *InboxItemView
-	HasMore     bool
-	NextCursor  string
-	Notice      string
-	Error       string
+	Shell             ShellData
+	Filter            string // "all" | "unread" | "mentions"
+	UnreadCount       int
+	Items             []InboxItemView
+	Selected          *InboxItemView
+	ExplicitSelection bool
+	HasMore           bool
+	NextCursor        string
+	Notice            string
+	Error             string
 }
 
 // AccessDeniedData is the ViewModel for screens/access_denied.html (FR-088).

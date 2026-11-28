@@ -161,7 +161,7 @@ func TestRenderSpansHTML(t *testing.T) {
 		`<b><i><s><u>&lt;script&gt;alert(1)&lt;/script&gt;</u></s></i></b>` +
 			`plain` +
 			`<code>a &lt; b &amp; c</code>` +
-			`<span data-mention data-user-id="0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1c44">@Maya &#34;Admin&#34;</span>` +
+			`<span data-mention data-user-id="0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1c44" contenteditable="false">@Maya &#34;Admin&#34;</span>` +
 			`@Invalid` +
 			`<a href="https://example.com?a=1&amp;b=2" rel="noopener noreferrer nofollow ugc"><b>Click &amp; Go</b></a>` +
 			`Unsafe`,

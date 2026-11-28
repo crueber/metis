@@ -917,6 +917,15 @@ func (s *Store) ListNotifications(ctx context.Context, workspaceID, userID, filt
 	}, nil
 }
 
+func (s *Store) GetNotificationByID(ctx context.Context, workspaceID, userID, notificationID string) (Notification, error) {
+	n, err := scanNotification(s.reader.QueryRowContext(ctx, selectNotificationCols+`
+		WHERE workspace_id = ? AND user_id = ? AND id = ?;`, workspaceID, userID, notificationID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Notification{}, ErrNotFound
+	}
+	return n, err
+}
+
 func (s *Store) SetNotificationRead(ctx context.Context, workspaceID, userID, notificationID string, read bool, now time.Time) (Notification, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()

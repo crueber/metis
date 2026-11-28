@@ -26,8 +26,17 @@ function initInbox() {
 
   const clearPreview = () => {
     selectedId = root.dataset.selectedId = '';
+    root.classList.remove('has-selection');
     $$('.notif-item.selected', listEl).forEach((n) => n.classList.remove('selected'));
     if (previewEl) { clearChildren(previewEl); previewEl.appendChild(el('div', { className: 'empty-card', textContent: 'Select a notification' })); }
+  };
+
+  const syncRowUnread = (row, isRead) => {
+    if (!row) return;
+    row.classList.toggle('is-read', isRead);
+    const sr = $('.sr-only', row);
+    if (isRead) sr?.remove();
+    else if (!sr) $('.notif-actor-row', row)?.insertBefore(el('span', { className: 'sr-only', textContent: 'Unread: ' }), $('.notif-headline', row));
   };
 
   function renderPreview(it) {
@@ -36,7 +45,7 @@ function initInbox() {
     if (!it) { clearPreview(); return; }
     previewEl.append(
       el('div', { className: 'preview-toolbar' },
-        el('div', { className: 'breadcrumbs' }, el('span', { textContent: it.breadcrumb || '' })),
+        el('div', { className: 'breadcrumbs' }, btn('btn-ghost btn-xs inbox-back-btn', '← Back', { id: 'inbox-back-btn' }), el('span', { textContent: it.breadcrumb || '' })),
         el('div', { className: 'settings-inline-row' },
           btn('btn-xs', it.unread ? 'Mark as read' : 'Mark unread', { id: 'preview-toggle-read', dataset: { notifId: it.id, unread: String(Boolean(it.unread)) } }),
           it.page_href ? el('a', { className: 'btn btn-accent btn-xs', href: it.page_href, textContent: 'Open page ↗' }) : null)),
@@ -58,7 +67,7 @@ function initInbox() {
     const row = el('div', { className: `notif-item${n.unread ? '' : ' is-read'}${n.id === selectedId ? ' selected' : ''}`, dataset: { notifId: n.id } },
       el('a', { className: 'notif-row-link', href: `/w/${enc(wsSlug)}/inbox?item=${enc(n.id)}&filter=${enc(activeFilter)}` },
         el('div', { className: 'notif-top' },
-          el('div', { className: 'notif-actor-row' }, el('span', { className: 'unread-dot', 'aria-hidden': 'true' }), el('span', { className: 'notif-headline', textContent: n.headline || '' })),
+          el('div', { className: 'notif-actor-row' }, el('span', { className: 'unread-dot', 'aria-hidden': 'true' }), n.unread ? el('span', { className: 'sr-only', textContent: 'Unread: ' }) : null, el('span', { className: 'notif-headline', textContent: n.headline || '' })),
           el('span', { className: 'notif-time', textContent: n.time_label || '' })),
         n.snippet ? el('div', { className: 'notif-sub', textContent: n.snippet }) : null));
     if (n.type === 'access_request') {
@@ -88,6 +97,7 @@ function initInbox() {
   }
 
   root.addEventListener('click', async (e) => {
+    if (hit(e, '#inbox-back-btn')) { clearPreview(); history.replaceState(null, '', `/w/${enc(wsSlug)}/inbox?filter=${enc(activeFilter)}`); return; }
     const tab = hit(e, '.inbox-tab[data-inbox-filter]');
     if (tab) { e.preventDefault(); await reloadFilter(tab.dataset.inboxFilter || 'all'); return; }
     const reqBtn = hit(e, '[data-req-action]');
@@ -115,7 +125,7 @@ function initInbox() {
       try {
         const res = await patch(`/api/v1/notifications/${enc(id)}`, { read: nextRead });
         const row = $(`.notif-item[data-notif-id="${CSS.escape(id)}"]`, listEl);
-        row?.classList.toggle('is-read', nextRead);
+        syncRowUnread(row, nextRead);
         readBtn.dataset.unread = String(!nextRead);
         readBtn.textContent = nextRead ? 'Mark unread' : 'Mark as read';
         updateBadge(typeof res?.unread === 'number' ? res.unread : Number(badge?.textContent || 0) + (nextRead ? -1 : 1));
@@ -141,12 +151,13 @@ function initInbox() {
       const row = rowLink.closest('.notif-item'), id = row?.dataset.notifId;
       if (!id) return;
       selectedId = root.dataset.selectedId = id;
+      root.classList.add('has-selection');
       $$('.notif-item.selected', listEl).forEach((n) => n.classList.remove('selected'));
       row.classList.add('selected');
       history.replaceState(null, '', `/w/${enc(wsSlug)}/inbox?item=${enc(id)}&filter=${enc(activeFilter)}`);
       try {
         const res = await fetchNotifs(`item=${enc(id)}&filter=${enc(activeFilter)}`);
-        const found = (res?.items || []).find((x) => x.id === id) || itemCache.get(id);
+        const found = res?.selected || (res?.items || []).find((x) => x.id === id) || itemCache.get(id);
         if (found) { itemCache.set(id, found); renderPreview(found); }
       } catch { if (itemCache.has(id)) renderPreview(itemCache.get(id)); }
     }
@@ -156,7 +167,7 @@ function initInbox() {
     e.preventDefault();
     try {
       const res = await post('/api/v1/notifications/read-all', { filter: activeFilter });
-      $$('.notif-item', listEl).forEach((n) => n.classList.add('is-read'));
+      $$('.notif-item', listEl).forEach((n) => syncRowUnread(n, true));
       const tog = $('#preview-toggle-read', previewEl);
       if (tog) { tog.dataset.unread = 'false'; tog.textContent = 'Mark unread'; }
       updateBadge(typeof res?.unread === 'number' ? res.unread : 0);

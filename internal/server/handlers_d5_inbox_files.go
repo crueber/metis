@@ -175,10 +175,16 @@ func (s *Server) handleWorkspaceInbox(w http.ResponseWriter, r *http.Request) {
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	members, _ := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
 
+	explicitSelection := selectedID != ""
 	if selectedID == "" && len(pageRes.Items) > 0 {
 		selectedID = pageRes.Items[0].Notification.ID
 	}
 	items, selected := s.buildInboxItemViews(ctx, wctx, pageRes.Items, selectedID, teamspaces, members, true)
+	if selected == nil && explicitSelection {
+		if extra, nerr := s.notifySvc.GetNotification(ctx, wctx.ws.ID, wctx.principal.UserID, selectedID); nerr == nil {
+			_, selected = s.buildInboxItemViews(ctx, wctx, []notify.InboxItem{extra}, selectedID, teamspaces, members, true)
+		}
+	}
 
 	crumbs := []view.Breadcrumb{
 		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
@@ -189,13 +195,14 @@ func (s *Server) handleWorkspaceInbox(w http.ResponseWriter, r *http.Request) {
 	shell.InboxUnreadCount = pageRes.UnreadCount
 
 	s.renderHTML(w, http.StatusOK, "inbox", view.InboxData{
-		Shell:       shell,
-		Filter:      filter,
-		UnreadCount: pageRes.UnreadCount,
-		Items:       items,
-		Selected:    selected,
-		HasMore:     pageRes.HasMore,
-		NextCursor:  pageRes.NextCursor,
+		Shell:             shell,
+		Filter:            filter,
+		UnreadCount:       pageRes.UnreadCount,
+		Items:             items,
+		Selected:          selected,
+		ExplicitSelection: explicitSelection && selected != nil,
+		HasMore:           pageRes.HasMore,
+		NextCursor:        pageRes.NextCursor,
 	})
 }
 
@@ -238,6 +245,11 @@ func (s *Server) handleAPINotificationsList(w http.ResponseWriter, r *http.Reque
 	wctx := workspaceContext{ws: ws, mem: mem, principal: p}
 	selectedID := strings.TrimSpace(q.Get("item"))
 	items, selected := s.buildInboxItemViews(r.Context(), wctx, pageRes.Items, selectedID, teamspaces, members, selectedID != "")
+	if selected == nil && selectedID != "" {
+		if extra, nerr := s.notifySvc.GetNotification(r.Context(), ws.ID, p.UserID, selectedID); nerr == nil {
+			_, selected = s.buildInboxItemViews(r.Context(), wctx, []notify.InboxItem{extra}, selectedID, teamspaces, members, true)
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items":       items,

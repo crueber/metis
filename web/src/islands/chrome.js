@@ -36,11 +36,13 @@ function applyTheme(pref) {
 }
 
 function initTheme() {
-  const initialPref = bootstrap.theme || htmlEl.dataset.theme || 'light';
+  const initialPref = bootstrap.theme || htmlEl.dataset.theme || 'system';
+  bootstrap.theme = initialPref;
   applyTheme(initialPref);
-  if (initialPref === 'system' && window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => applyTheme('system'));
+  window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => { if (bootstrap.theme === 'system') applyTheme('system'); });
   $('#toggle-theme')?.addEventListener('click', async () => {
-    const prev = htmlEl.dataset.theme === 'dark' ? 'dark' : 'light', next = prev === 'dark' ? 'light' : 'dark';
+    const prev = bootstrap.theme || (htmlEl.dataset.theme === 'dark' ? 'dark' : 'light');
+    const next = htmlEl.dataset.theme === 'dark' ? 'light' : 'dark';
     applyTheme(next);
     bootstrap.theme = next;
     try { await patch('/api/v1/me/preferences', { theme: next }); }
@@ -381,9 +383,21 @@ function initPageMenu() {
   });
 }
 
+function initTablistKeys() {
+  on(document, 'keydown', '[role="tablist"] [role="tab"]', (e, tab) => {
+    const keys = { ArrowRight: 1, ArrowLeft: -1, Home: -99, End: 99 };
+    if (!(e.key in keys)) return;
+    const list = tab.closest('[role="tablist"]'), tabs = list ? $$('[role="tab"]:not([disabled])', list) : [], idx = tabs.indexOf(tab);
+    if (idx < 0 || tabs.length < 2) return;
+    e.preventDefault();
+    const d = keys[e.key], next = tabs[d === -99 ? 0 : d === 99 ? tabs.length - 1 : (idx + d + tabs.length) % tabs.length];
+    if (next) { focusElement(next); next.click(); }
+  });
+}
+
 function boot() {
   htmlEl.classList.add('js');
-  initTheme(); initDensity(); initSidebarCollapse(); initWorkspaceSwitcher(); initNewPage(); initFavoriteToggle(); initInlineTitleRename(); initMobileDrawer(); initSettingsEnhancements(); initShareModal(); initRealtimeChrome(); initDesktopDownloads(); initPageMenu();
+  initTheme(); initDensity(); initSidebarCollapse(); initWorkspaceSwitcher(); initNewPage(); initFavoriteToggle(); initInlineTitleRename(); initMobileDrawer(); initSettingsEnhancements(); initShareModal(); initRealtimeChrome(); initDesktopDownloads(); initPageMenu(); initTablistKeys();
 }
 
 boot();

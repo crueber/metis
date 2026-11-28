@@ -3,7 +3,7 @@
 
 import { ApiError, del, errMsg, get, getCSRFToken, post, uuidv7 } from '../js/api.js';
 import { $, $$, clearChildren, el, emit, enc, focusElement, hit, readBootstrap, setCE } from '../js/dom.js';
-import { bindLinkPageSearch, createBlockDOM, DEFAULT_BLOCK_PROPS, filterMentionPopover, filterSlashItems, handleBlockMenuKeydown, handleCodeTab, handleTableCellKeydown, loadMorePageBlocks, matchMarkdownPrefix, mountInlineDatabase, mutateTableStructure, openBlockMenu, openLinkPopover, positionPopover, readTablePropsFromDOM, reconcileSnapshotBlocks, renderRemoteLeaseDOM, stepBlockFocus, stepPopoverKeydown, updateFloatingToolbar, uploadEditorFile } from '../js/editor-blocks.js';
+import { bindLinkPageSearch, createBlockDOM, DEFAULT_BLOCK_PROPS, filterMentionPopover, filterSlashItems, handleBlockMenuKeydown, handleCodeTab, handleTableCellKeydown, loadMorePageBlocks, matchMarkdownPrefix, mountInlineDatabase, mutateTableStructure, openBlockMenu, openLinkPopover, positionPopover, readTablePropsFromDOM, reconcileSnapshotBlocks, renderRemoteLeaseDOM, showDraftBanner, stepBlockFocus, stepPopoverKeydown, updateFloatingToolbar, uploadEditorFile } from '../js/editor-blocks.js';
 import { loadRetryOps, onRealtimeStatus, renderConflictCard, savePageDraft, saveRetryOps, subscribeRealtime } from '../js/realtime.js';
 import { applyFormatToCurrentSelection, applyLinkToRange, applyPasteToEditable, getCaretOffset, isCaretAtEdge, parseMarkdownBlocks, readSpansFromDOM, renderSpansToElement, setCaretOffset, snapGraphemeOffset, spansLength, splitSpansAt } from '../js/spans.js';
 import { showToast } from '../js/toast.js';
@@ -32,7 +32,7 @@ function initEditor() {
   const mentionPopover = $('#mention-popover', root), blockMenu = $('#block-menu', root);
 
   const pendingOps = [], undoStack = [], redoStack = [];
-  let conflictBatch = [], revokedReadOnly = false, lastUndoTs = 0, lastUndoBlockId = null;
+  let conflictBatch = [], revokedReadOnly = false, lastUndoTs = 0, lastUndoBlockId = null, offlineSince = 0;
   let flushTimer = null, ceilingTimer = null, flushing = false, flushPromise = null, toolbarTimer = null;
   let slashTargetBlockId = null, slashStartOffset = 0, slashActiveIdx = 0;
   let pendingMedia = null, pendingLink = null, mentionTargetBlockId = null, mentionStartOffset = 0, mentionActiveIdx = 0, menuTargetBlockId = null;
@@ -68,10 +68,12 @@ function initEditor() {
   const renderRemoteLease = (blockId, holder, leased) => renderRemoteLeaseDOM(blockElById(blockId), holder, leased, isEditableNow());
 
   function setOfflineReadOnly() {
+    if (!offlineSince) offlineSince = Date.now();
     applyEditableControls(false);
     setVersionPill('offline');
-    showStatusBanner('Offline. Read-only until the connection returns.');
     saveTransientRetry();
+    savePageDraft(pageId, pendingOps);
+    showDraftBanner(statusBanner, 'Offline. Read-only until the connection returns.', pendingOps);
   }
 
   function showStatusBanner(msg, actionLabel, onAction) {
@@ -217,6 +219,7 @@ function initEditor() {
           const bEl = blockElById(ap.block_id);
           if (bEl && typeof ap.block_version === 'number') bEl.dataset.blockVersion = String(ap.block_version);
         }
+        offlineSince = 0;
         hideStatusBanner();
         hideConflictCard();
         setVersionPill(pendingOps.length ? 'saving' : 'synced');
@@ -224,16 +227,31 @@ function initEditor() {
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           const code = err.body?.type || '';
-          if (code.includes('lease')) { showToast('Block locked by another editor — reloading'); applySnapshot(await get(snapUrl(0)).catch(() => null), true); }
-          else { setVersionPill('conflict'); showConflictCard(batch); }
+          if (code.includes('lease')) {
+            savePageDraft(pageId, batch);
+            showDraftBanner(statusBanner, 'Block locked by another editor — draft saved.', batch, 'Reload', () => location.reload());
+            applySnapshot(await get(snapUrl(0)).catch(() => null), true);
+          } else { setVersionPill('conflict'); showConflictCard(batch); }
         } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          revokedReadOnly = true; applyEditableControls(false); showReloadBanner('Session or permissions changed.');
-        } else if (err instanceof ApiError && err.status === 422) { setVersionPill('synced'); showToast(err.message || 'Invalid edit rejected'); }
-        else { pendingOps.unshift(...batch.slice(0, 100 - pendingOps.length)); saveTransientRetry(); setVersionPill('offline'); showToast('Connection interrupted — retrying'); }
+          revokedReadOnly = true; applyEditableControls(false); savePageDraft(pageId, batch);
+          showDraftBanner(statusBanner, 'Session or permissions changed — draft saved.', batch, 'Reload', () => location.reload());
+        } else if (err instanceof ApiError && err.status === 422) {
+          savePageDraft(pageId, batch); setVersionPill('error');
+          const msg = err.message || 'Invalid edit rejected';
+          showDraftBanner(statusBanner, `${msg} — reverted to saved version.`, batch, 'Reload', () => location.reload());
+          announce(msg);
+          applySnapshot(await get(snapUrl(0)).catch(() => null), false);
+        } else {
+          if (!offlineSince) offlineSince = Date.now();
+          pendingOps.unshift(...batch.slice(0, 100 - pendingOps.length)); saveTransientRetry(); savePageDraft(pageId, pendingOps);
+          setVersionPill('offline');
+          if (Date.now() - offlineSince >= 300000) showDraftBanner(statusBanner, 'Offline > 5 min — draft saved locally.', pendingOps, 'Retry', () => { offlineSince = 0; flushOps(); });
+          else showStatusBanner('Reconnecting…');
+        }
       } finally {
         flushing = false;
         flushPromise = null;
-        if (pendingOps.length && navigator.onLine && !conflictBatch.length && !skipBlockId) flushTimer = setTimeout(flushOps, 800);
+        if (pendingOps.length && navigator.onLine && !conflictBatch.length && !skipBlockId && (!offlineSince || Date.now() - offlineSince < 300000)) flushTimer = setTimeout(flushOps, 800);
         else if (!pendingOps.length && !skipBlockId) {
           const bid = document.activeElement?.closest?.('.block-editable')?.closest?.('[data-block-id]')?.dataset?.blockId;
           if (bid && bid !== leasedBlockId && blockMap.has(bid)) acquireLease(bid);
@@ -517,15 +535,35 @@ function initEditor() {
     return stepBlockFocus(blocksContainer, blockEl, dir, canEdit && !editableEl(blockEl) ? (lastEl) => ensureEditableBelow(lastEl, true) : null);
   }
 
-  function outdentBlock(blockEl, ed) {
+  const blockLoc = (bEl) => ({ parentId: bEl.parentElement?.closest?.('[data-block-id]')?.dataset?.blockId || null, afterId: bEl.previousElementSibling?.dataset?.blockId || null });
+
+  function indentBlock(blockEl, ed, recordUndo = true) {
+    const depth = Number(blockEl.dataset.depth || 0);
+    if (depth >= 4) { showToast('Maximum nesting depth is 5 levels'); return false; }
+    const prev = blockEl.previousElementSibling;
+    if (!prev?.dataset.blockId) return false;
+    let childWrap = $('.block-children', prev);
+    if (!childWrap) { childWrap = el('div', { className: 'block-children' }); $('.block-body', prev)?.appendChild(childWrap); }
+    childWrap.appendChild(blockEl);
+    blockEl.dataset.depth = String(depth + 1);
+    const id = blockEl.dataset.blockId, mod = blockMap.get(id);
+    if (mod) mod.depth = depth + 1;
+    if (recordUndo) pushUndo({ kind: 'indent', blockId: id, delta: 1 });
+    queueOp({ op: 'indent', block_id: id });
+    if (ed) focusElement(ed);
+    return true;
+  }
+
+  function outdentBlock(blockEl, ed, recordUndo = true) {
     const depth = Number(blockEl.dataset.depth || 0);
     const parentBlock = depth > 0 ? blockEl.parentElement?.closest('[data-block-id]') : null;
     if (!parentBlock?.parentElement) return false;
     parentBlock.parentElement.insertBefore(blockEl, parentBlock.nextSibling);
     blockEl.dataset.depth = String(depth - 1);
-    const mod = blockMap.get(blockEl.dataset.blockId);
+    const id = blockEl.dataset.blockId, mod = blockMap.get(id);
     if (mod) mod.depth = depth - 1;
-    queueOp({ op: 'outdent', block_id: blockEl.dataset.blockId });
+    if (recordUndo) pushUndo({ kind: 'indent', blockId: id, delta: -1 });
+    queueOp({ op: 'outdent', block_id: id });
     if (ed) focusElement(ed);
     return true;
   }
@@ -732,7 +770,7 @@ function initEditor() {
 
     const key = e.key.toLowerCase();
     if (mod && e.shiftKey && key === 'm') { e.preventDefault(); emit('metis:open-comments'); return; }
-    if (mod && key === 'z') { e.preventDefault(); runUndo(e.shiftKey); return; }
+    if (mod && key === 'z' && ed) { e.preventDefault(); runUndo(e.shiftKey); return; }
     if (mod && !e.shiftKey && (key === 'b' || key === 'i' || key === 'e')) { e.preventDefault(); applyToolbarFormat(key === 'e' ? 'code' : key); return; }
     if (mod && !e.shiftKey && key === 'k') {
       if (ed && !window.getSelection()?.isCollapsed) { e.preventDefault(); e.stopPropagation(); applyToolbarFormat('link'); }
@@ -790,22 +828,8 @@ function initEditor() {
         if (handleCodeTab(e, ed)) syncBlockTextModel(blockEl, true);
         return;
       }
-      const depth = Number(blockEl.dataset.depth || 0);
-      if (!e.shiftKey) {
-        if (depth >= 4) { showToast('Maximum nesting depth is 5 levels'); return; }
-        const prev = blockEl.previousElementSibling;
-        if (!prev?.dataset.blockId) return;
-        let childWrap = $('.block-children', prev);
-        if (!childWrap) { childWrap = el('div', { className: 'block-children' }); $('.block-body', prev)?.appendChild(childWrap); }
-        childWrap.appendChild(blockEl);
-        blockEl.dataset.depth = String(depth + 1);
-        const mod = blockMap.get(id);
-        if (mod) mod.depth = depth + 1;
-        queueOp({ op: 'indent', block_id: id });
-        focusElement(ed);
-      } else {
-        outdentBlock(blockEl, ed);
-      }
+      if (!e.shiftKey) indentBlock(blockEl, ed);
+      else outdentBlock(blockEl, ed);
       return;
     }
 
@@ -837,6 +861,7 @@ function initEditor() {
       const dom = createLocalBlockDOM(newId, nextType, nextProps, depth);
       blockEl.parentElement.insertBefore(dom, blockEl.nextSibling);
       blockMap.set(newId, { id: newId, type: nextType, depth, version: 1, props: nextProps });
+      pushUndo({ kind: 'split', blockId: id, intoId: newId, before: spans, left, nextType, nextProps, depth, offset: snapped });
       queueOp({ op: 'split', block_id: id, offset: snapped, into_id: newId });
       const nextEd = editableEl(dom);
       if (nextEd) { focusElement(nextEd); setCaretOffset(nextEd, 0); }
@@ -995,18 +1020,41 @@ function initEditor() {
     dragBlockId = null;
     if (!target || !dragged || target === dragged || dragged.contains(target)) return;
     e.preventDefault();
-    const r = target.getBoundingClientRect();
+    const before = blockLoc(dragged), r = target.getBoundingClientRect();
     target.parentElement.insertBefore(dragged, e.clientY < r.top + r.height / 2 ? target : target.nextSibling);
-    const parentId = dragged.parentElement?.closest?.('[data-block-id]')?.dataset?.blockId || null;
-    queueOp({ op: 'move', block_id: dragged.dataset.blockId, parent_id: parentId, after_id: dragged.previousElementSibling?.dataset?.blockId || null });
+    const after = blockLoc(dragged);
+    pushUndo({ kind: 'move', blockId: dragged.dataset.blockId, before, after });
+    queueOp({ op: 'move', block_id: dragged.dataset.blockId, parent_id: after.parentId, after_id: after.afterId });
   });
   function moveBlockSibling(blockEl, dir) {
     const parent = blockEl.parentElement, target = dir < 0 ? blockEl.previousElementSibling : blockEl.nextElementSibling;
     if (!parent || !target?.dataset.blockId) return;
+    const before = blockLoc(blockEl);
     parent.insertBefore(dir < 0 ? blockEl : target, dir < 0 ? target : blockEl);
-    const parentId = parent.closest?.('[data-block-id]')?.dataset?.blockId || null;
-    queueOp({ op: 'move', block_id: blockEl.dataset.blockId, parent_id: parentId, after_id: blockEl.previousElementSibling?.dataset?.blockId || null });
+    const after = blockLoc(blockEl);
+    pushUndo({ kind: 'move', blockId: blockEl.dataset.blockId, before, after });
+    queueOp({ op: 'move', block_id: blockEl.dataset.blockId, parent_id: after.parentId, after_id: after.afterId });
     focusElement(editableEl(blockEl));
+  }
+
+  function placeBlockAt(bEl, loc) {
+    let container = blocksContainer;
+    if (loc.parentId) {
+      const pEl = blockElById(loc.parentId);
+      if (pEl) {
+        container = $('.block-children', pEl) || el('div', { className: 'block-children' });
+        if (!container.parentElement) $('.block-body', pEl)?.appendChild(container);
+      }
+    }
+    const afterEl = loc.afterId && blockElById(loc.afterId);
+    if (afterEl?.parentElement === container) container.insertBefore(bEl, afterEl.nextSibling);
+    else container.prepend(bEl);
+    const depth = loc.parentId ? Number(blockElById(loc.parentId)?.dataset.depth || 0) + 1 : 0;
+    bEl.dataset.depth = String(depth);
+    const mod = blockMap.get(bEl.dataset.blockId);
+    if (mod) mod.depth = depth;
+    queueOp({ op: 'move', block_id: bEl.dataset.blockId, parent_id: loc.parentId, after_id: loc.afterId });
+    focusElement(editableEl(bEl));
   }
 
   function runUndo(isRedo) {
@@ -1024,6 +1072,24 @@ function initEditor() {
       queueOp({ op: 'update_props', block_id: item.blockId, patch: target });
     } else if (item.kind === 'convert' && bEl && target) {
       convertBlock(bEl, target.type, target.props, false);
+    } else if (item.kind === 'indent' && bEl) {
+      (isRedo ? item.delta : -item.delta) > 0 ? indentBlock(bEl, ed, false) : outdentBlock(bEl, ed, false);
+    } else if (item.kind === 'move' && bEl && target) {
+      placeBlockAt(bEl, target);
+    } else if (item.kind === 'split' && bEl && ed && mod) {
+      if (!isRedo) {
+        blockElById(item.intoId)?.remove(); blockMap.delete(item.intoId);
+        renderSpansToElement(ed, item.before); mod.props = { ...mod.props, text: item.before };
+        queueOp({ op: 'merge', block_id: item.intoId, into_id: item.blockId });
+        focusElement(ed); setCaretOffset(ed, item.offset);
+      } else {
+        renderSpansToElement(ed, item.left); mod.props = { ...mod.props, text: item.left };
+        const dom = createLocalBlockDOM(item.intoId, item.nextType, item.nextProps, item.depth);
+        bEl.parentElement.insertBefore(dom, bEl.nextSibling);
+        blockMap.set(item.intoId, { id: item.intoId, type: item.nextType, depth: item.depth, version: 1, props: item.nextProps });
+        queueOp({ op: 'split', block_id: item.blockId, offset: item.offset, into_id: item.intoId });
+        focusElement(editableEl(dom));
+      }
     } else if (item.kind === 'insert' || item.kind === 'delete') {
       if (item.kind === 'delete' ? isRedo : !isRedo) { bEl?.remove(); blockMap.delete(item.blockId); queueOp({ op: 'delete', block_id: item.blockId }); }
       else {
@@ -1066,7 +1132,7 @@ function initEditor() {
     if (leasedBlockId) fetch(`${pageUrl}/leases/${enc(leasedBlockId)}?field=text&conn_id=${enc(connId)}`, { method: 'DELETE', headers: hdr, credentials: 'same-origin', keepalive: true }).catch(() => {});
   });
   window.addEventListener('offline', setOfflineReadOnly);
-  window.addEventListener('online', () => { hideStatusBanner(); applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); flushOps(); });
+  window.addEventListener('online', () => { offlineSince = 0; hideStatusBanner(); applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); flushOps(); });
   document.addEventListener('metis:acl-changed', (e) => {
     const f = e.detail;
     if (f?.revoked || f?.page_id === pageId) { revokedReadOnly = Boolean(f?.revoked); applyEditableControls(isEditableNow()); showReloadBanner('Permissions updated.'); }

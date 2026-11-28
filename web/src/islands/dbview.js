@@ -470,14 +470,29 @@ function initDatabaseIsland(section) {
 function initRowPropertiesIsland(sec) {
   if (!sec || sec.dataset.canEdit !== 'true' || !sec.dataset.rowPageId) return;
   const rowPageId = sec.dataset.rowPageId;
+  const snapVal = (c) => (c.type === 'checkbox' ? c.checked : c.value);
+  for (const c of $$('input,select', sec)) c.dataset.prevVal = String(snapVal(c));
   async function commitWrap(wrap, ctrl) {
     const { propId, propType } = wrap.dataset, ver = Number(wrap.dataset.propVersion || 0);
+    const prev = ctrl.dataset.prevVal ?? '', cur = String(snapVal(ctrl));
+    if (cur === prev) return;
     const val = propType === 'checkbox' ? ctrl.checked : propType === 'number' ? (ctrl.value === '' ? null : Number(ctrl.value)) : (ctrl.value || null);
     try {
       const res = await patch(`/api/v1/rows/${enc(rowPageId)}/values`, { values: [{ property_id: propId, value: val, expected_version: ver || undefined }] });
       wrap.dataset.propVersion = String(res?.row?.values?.[propId]?.version ?? ver + 1);
+      ctrl.dataset.prevVal = cur;
+      $('.row-conflict-banner', sec)?.remove();
       showToast('Saved property');
-    } catch (err) { fail(err); }
+    } catch (err) {
+      if (propType === 'checkbox') ctrl.checked = prev === 'true';
+      else ctrl.value = prev;
+      if (err?.status === 409) {
+        let b = $('.row-conflict-banner', sec);
+        if (!b) { b = el('div', { className: 'editor-status-banner row-conflict-banner', role: 'alert' }); sec.prepend(b); }
+        clearChildren(b);
+        b.append(el('span', { textContent: 'Property changed elsewhere — reload to see latest values.' }), btn('btn-xs', 'Reload', { onClick: () => location.reload() }));
+      } else fail(err);
+    }
   }
   sec.addEventListener('change', (e) => { const w = e.target.closest?.('[data-prop-id]'); if (w && (e.target.tagName === 'SELECT' || e.target.type === 'checkbox' || e.target.type === 'date')) commitWrap(w, e.target); });
   sec.addEventListener('focusout', (e) => { const w = e.target.closest?.('[data-prop-id]'); if (w && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'date') commitWrap(w, e.target); });

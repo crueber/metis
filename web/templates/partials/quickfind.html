@@ -2,7 +2,7 @@
 <dialog class="modal" id="quickfind-modal" aria-label="Quick Find" data-ws-slug="{{.Workspace.Slug}}">
   <div class="qf-input-row">
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
-    <input class="qf-input" id="qf-input" type="search" placeholder="Search pages, blocks, or people..." autocomplete="off" aria-label="Search workspace">
+    <input class="qf-input" id="qf-input" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="qf-results" placeholder="Search pages, blocks, or people..." autocomplete="off" aria-label="Search workspace">
     <span class="kbd">Esc</span>
   </div>
 
@@ -16,11 +16,11 @@
   <div class="qf-body" id="qf-results" role="listbox" aria-label="Search results">
     {{if .RecentPages}}
     <div class="qf-group-label">Recent</div>
-    {{range .RecentPages}}
-    <a class="qf-result" href="{{.Href}}" role="option">
+    {{range $i, $p := .RecentPages}}
+    <a class="qf-result" id="qf-opt-{{$i}}" href="{{$p.Href}}" role="option">
       <div class="qf-result-main">
-        <div class="qf-result-title">{{.Title}}</div>
-        <div class="qf-result-path">{{.ContainerName}} · {{.MetaLabel}}</div>
+        <div class="qf-result-title">{{$p.Title}}</div>
+        <div class="qf-result-path">{{$p.ContainerName}} · {{$p.MetaLabel}}</div>
       </div>
       <span class="kbd">↵</span>
     </a>

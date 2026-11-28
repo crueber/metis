@@ -181,7 +181,7 @@ func (s *Store) PatchUserPreferences(ctx context.Context, userID string, patch m
 			switch k {
 			case "theme":
 				str, ok := v.(string)
-				if !ok || (str != "light" && str != "dark") {
+				if !ok || (str != "light" && str != "dark" && str != "system") {
 					return fmt.Errorf("invalid theme %v", v)
 				}
 			case "density":
@@ -239,7 +239,7 @@ func (s *Store) UpdateUserProfile(ctx context.Context, userID, displayName, time
 
 func decodePreferences(raw string) UserPreferences {
 	prefs := UserPreferences{
-		Theme:             "light",
+		Theme:             "system",
 		Density:           "compact",
 		CollapsedSections: make(map[string]bool),
 		Extra:             make(map[string]any),

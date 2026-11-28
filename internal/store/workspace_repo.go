@@ -843,21 +843,7 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 				bundle.DisplayName = rec.DisplayName
 				bundle.EmailVerified = rec.EmailVerified == 1
 				bundle.ACLSnapshot.UserDisabled = rec.Disabled == 1
-				if strings.TrimSpace(rec.Prefs) != "" {
-					var p UserPreferences
-					if json.Unmarshal([]byte(rec.Prefs), &p) == nil {
-						if p.Theme == "" {
-							p.Theme = "light"
-						}
-						if p.Density == "" {
-							p.Density = "compact"
-						}
-						if p.CollapsedSections == nil {
-							p.CollapsedSections = map[string]bool{}
-						}
-						bundle.Prefs = p
-					}
-				}
+				bundle.Prefs = decodePreferences(rec.Prefs)
 			}
 		case "ts":
 			var rec struct {

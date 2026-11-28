@@ -8,8 +8,8 @@
       </button>
     </div>
     <div class="modal-tabs" role="tablist" aria-label="Share modes">
-      <button class="modal-tab active" data-share-tab="share" role="tab" aria-selected="true" type="button">Share</button>
-      <button class="modal-tab" data-share-tab="publish" role="tab" aria-selected="false" type="button">Publish</button>
+      <button class="modal-tab active" data-share-tab="share" role="tab" aria-controls="share-tab-share" aria-selected="true" tabindex="0" type="button">Share</button>
+      <button class="modal-tab" data-share-tab="publish" role="tab" aria-controls="share-tab-publish" aria-selected="false" tabindex="-1" type="button">Publish</button>
     </div>
   </div>
 
@@ -19,7 +19,7 @@
   </div>
   {{end}}
 
-  <div class="modal-content" id="share-tab-share">
+  <div class="modal-content" id="share-tab-share" role="tabpanel">
     {{if and .CanShare (not .IsStandalone)}}
     <form class="invite-row" id="share-invite-form" method="POST" action="/api/v1/pages/{{.PageID}}/invite">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -107,7 +107,7 @@
     </div>
   </div>
 
-  <div class="modal-content hidden" id="share-tab-publish">
+  <div class="modal-content hidden" id="share-tab-publish" role="tabpanel">
     <div class="toggle-row">
       <div>
         <div class="access-name">Publish read-only page</div>

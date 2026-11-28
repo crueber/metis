@@ -1100,9 +1100,7 @@ func (s *Server) handleAPIPreferencesPatch(w http.ResponseWriter, r *http.Reques
 				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid theme.", false, []FieldError{{Field: "theme", Code: "invalid"}})
 				return
 			}
-			if str == "system" {
-				patch["theme"] = nil
-			} else if str == "light" || str == "dark" {
+			if str == "light" || str == "dark" || str == "system" {
 				patch["theme"] = str
 			} else {
 				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid theme.", false, []FieldError{{Field: "theme", Code: "invalid"}})

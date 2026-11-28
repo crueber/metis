@@ -329,7 +329,7 @@ func RenderSpansHTML(spans []Span) template.HTML {
 			}
 			sb.WriteString(`<span data-mention data-user-id="`)
 			sb.WriteString(html.EscapeString(strings.ToLower(s.ID)))
-			sb.WriteString(`">`)
+			sb.WriteString(`" contenteditable="false">`)
 			sb.WriteString(html.EscapeString(s.V))
 			sb.WriteString(`</span>`)
 
