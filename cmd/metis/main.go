@@ -72,7 +72,7 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 	case "backup":
 		return runBackup(rest, stdout, stderr, getenv)
 	case "restore":
-		return runRestore(rest, stdout, stderr)
+		return runRestore(rest, stdout, stderr, getenv)
 	case "user":
 		return runUser(rest, stdout, stderr, getenv)
 	case "doctor":
@@ -204,12 +204,9 @@ func runMigrate(args []string, stdout, stderr io.Writer, getenv func(string) str
 }
 
 func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	dest := fs.String("dest", "", "destination backup directory")
-
-	// Extract --dest before passing remaining args to config.Load
+	// Extract --dest and --encrypt before passing remaining args to config.Load
 	var destVal string
+	var encryptFlag bool
 	var cfgArgs []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -218,15 +215,13 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		} else if a == "--dest" && i+1 < len(args) {
 			destVal = args[i+1]
 			i++
+		} else if a == "--encrypt" || a == "--encrypt=true" {
+			encryptFlag = true
+		} else if a == "--encrypt=false" {
+			encryptFlag = false
 		} else {
 			cfgArgs = append(cfgArgs, a)
 		}
-	}
-	if err := fs.Parse(nil); err != nil {
-		return 2
-	}
-	if *dest != "" {
-		destVal = *dest
 	}
 
 	cfg, err := loadServerConfig(cfgArgs, getenv, config.ModeStandalone)
@@ -253,28 +248,83 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		return 1
 	}
 
+	if encryptFlag || cfg.BackupEncryptionKey != "" || cfg.BackupAgeRecipient != "" {
+		backupKey := cfg.BackupEncryptionKey
+		if backupKey == "" {
+			backupKey = cfg.SecretKey
+		}
+		if backupKey == "" && cfg.BackupAgeRecipient == "" {
+			fmt.Fprintln(stderr, "backup encryption requires METIS_BACKUP_ENCRYPTION_KEY, --backup-encryption-key, METIS_SECRET_KEY, or METIS_BACKUP_AGE_RECIPIENT")
+			return 2
+		}
+		snapPath := filepath.Join(destVal, manifest.DBFile)
+		encPath, cipherName, encSum, err := store.EncryptBackupFile(ctx, snapPath, backupKey, cfg.BackupAgeRecipient)
+		if err != nil {
+			fmt.Fprintf(stderr, "backup encrypt error: %v\n", err)
+			return 1
+		}
+		manifest.Encrypted = true
+		manifest.Cipher = cipherName
+		manifest.EncryptedFile = filepath.Base(encPath)
+		manifest.EncryptedSHA256 = encSum
+		if err := store.WriteBackupManifestFiles(destVal, store.SnapshotManifestPath(snapPath), manifest); err != nil {
+			fmt.Fprintf(stderr, "backup manifest update error: %v\n", err)
+			return 1
+		}
+	}
+
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(manifest)
 	return 0
 }
 
-func runRestore(args []string, stdout, stderr io.Writer) int {
+func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	dbFile := fs.String("db", "", "path to backup database file")
+	dbFile := fs.String("db", "", "path to backup database file (.db, .db.enc, or .db.age)")
 	blobsDir := fs.String("blobs", "", "optional path to backup blobs directory")
 	targetDir := fs.String("target", "", "target data directory")
+	decrypt := fs.Bool("decrypt", false, "decrypt an encrypted (.db.enc or .db.age) backup before restoring")
+	keyVal := fs.String("key", "", "decryption key for XChaCha20-Poly1305 (.db.enc) backups (or use --key-file / METIS_BACKUP_ENCRYPTION_KEY)")
+	keyFile := fs.String("key-file", "", "path to file containing decryption key for .db.enc backups")
+	ageIdentity := fs.String("age-identity", "", "path to age identity file for .db.age backups")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if *dbFile == "" || *targetDir == "" {
-		fmt.Fprintln(stderr, "usage: metis restore --db <file> [--blobs <dir>] --target <dir>")
+		fmt.Fprintln(stderr, "usage: metis restore --db <file> [--blobs <dir>] --target <dir> [--decrypt] [--key <key>|--key-file <path>] [--age-identity <path>]")
 		return 2
 	}
 
-	if err := store.Restore(*dbFile, *blobsDir, *targetDir); err != nil {
+	key := strings.TrimSpace(*keyVal)
+	if key == "" && strings.TrimSpace(*keyFile) != "" {
+		b, err := os.ReadFile(strings.TrimSpace(*keyFile))
+		if err != nil {
+			fmt.Fprintf(stderr, "read key-file error: %v\n", err)
+			return 1
+		}
+		key = strings.TrimSpace(string(b))
+	}
+	if key == "" && getenv != nil {
+		if envKey := strings.TrimSpace(getenv("METIS_BACKUP_ENCRYPTION_KEY")); envKey != "" {
+			key = envKey
+		} else if envSecret := strings.TrimSpace(getenv("METIS_SECRET_KEY")); envSecret != "" {
+			key = envSecret
+		}
+	}
+	needsDecrypt := *decrypt || strings.HasSuffix(*dbFile, ".enc") || strings.HasSuffix(*dbFile, ".age")
+	if needsDecrypt && strings.HasSuffix(*dbFile, ".age") && strings.TrimSpace(*ageIdentity) == "" {
+		fmt.Fprintln(stderr, "restore error: --age-identity is required to decrypt .age backups")
+		return 2
+	}
+	if needsDecrypt && !strings.HasSuffix(*dbFile, ".age") && key == "" {
+		fmt.Fprintln(stderr, "restore error: decryption key required (--key, --key-file, or METIS_BACKUP_ENCRYPTION_KEY)")
+		return 2
+	}
+
+	if err := store.RestoreWithKey(*dbFile, *blobsDir, *targetDir, key, strings.TrimSpace(*ageIdentity)); err != nil {
 		fmt.Fprintf(stderr, "restore error: %v\n", err)
 		return 1
 	}

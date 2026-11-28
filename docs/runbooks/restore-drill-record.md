@@ -1,21 +1,36 @@
 # Restore Drill Verification Record
 
-Signed disaster-recovery drill executed per [docs/runbooks/restore-drill.md](restore-drill.md) against commit `5cbe576`.
+Signed encrypted disaster-recovery drill executed per [docs/runbooks/restore-drill.md](restore-drill.md) against commit `e2b24f0` (with `METIS_BACKUP_ENCRYPTION_KEY`, `metis backup --encrypt`, and `metis restore --decrypt --key-file`).
 
 ## Drill Metadata
 
 | Field | Value |
 | :--- | :--- |
-| **Date (UTC)** | `2026-11-28T14:04:01Z` |
-| **Commit** | `5cbe576` (`main`) |
-| **Operator / Executor** | Metis Release Engineering (automated drill via `cmd/metis`) |
-| **Snapshot File** | `metis-20261128T140401Z.db` (`573,440` bytes) |
-| **Per-Snapshot Manifest** | `metis-20261128T140401Z.manifest.json` |
-| **Snapshot SHA-256** | `61fa86bfd6dad4e03ec3afde71e40f7492fbdc180b33f9f078a57a5093434526` |
-| **Manifest SHA-256** | `2e35dc0be6aeecb77b1a8b86f995734aa8b25ba0e1943ef4a143ea240e2e854f` |
-| **Sample Blob SHA-256 (`ab/drill.bin`)** | `d8c485605ea8742ae6f04dee5409529cd7539b24e1f007bde4e74c878d91be62` (`24` bytes) |
-| **Elapsed Restore + Verify Time** | `< 1s` (`0s` wall clock; target `RTO <= 60m`) |
-| **Automated Off-Host & Retention Tests** | `TestBackupRetention48_14_8_12`, `TestBackupRestoreOlderSnapshotAfterNewerBackup`, `TestBackupEncryptedOffhostShipAndRestoreDrill` — **PASS** |
+| **Date (UTC)** | `2026-11-28T19:02:14Z` |
+| **Commit** | `e2b24f0` (`main`) |
+| **Operator / Executor** | Metis Release Engineering (automated CLI drill via `dist/metis`) |
+| **Plaintext Snapshot File** | `metis-20261128T190214Z.db` (`585,728` bytes) |
+| **Encrypted Snapshot File** | `metis-20261128T190214Z.db.enc` (`xchacha20poly1305`) |
+| **Per-Snapshot Manifest** | `metis-20261128T190214Z.manifest.json` |
+| **Plaintext Snapshot SHA-256** | `da59116b779baeb5ebf5a50cec9ad8cf73a1dc71e8d18891b96f82249bf772f2` |
+| **Encrypted Snapshot SHA-256** | `154d9b442394cf1e0edfe5f5c4255b69c6b4417e49dd25696e99370314d86eba` |
+| **Manifest SHA-256** | `0508c203a8048f9a18a2a4b295745d3e72aa2a26fa2fdb6cda3c73fada2c6df7` |
+| **Sample Blob SHA-256 (`ab/drill.bin`)** | `28cb30760312fcfa5e17df201d5fb9129f4b6f8bbde43f6964f7b76e28c870bc` (`25` bytes) |
+| **Elapsed Restore + Decrypt + Verify Time** | `< 1s` (`0s` wall clock; target `RTO <= 60m`) |
+| **Automated Backup & CLI Tests** | `TestBackupRetention48_14_8_12`, `TestBackupRestoreOlderSnapshotAfterNewerBackup`, `TestBackupEncryptedOffhostShipAndRestoreDrill`, `TestCLIEncryptedBackupAndRestoreDecryptFlags` — **PASS** |
+
+## Commands Executed
+
+```sh
+METIS_BACKUP_ENCRYPTION_KEY="<ephemeral-drill-key>" ./dist/metis backup \
+  --data-dir "$TMP/src" --dest "$TMP/backups" --encrypt
+./dist/metis restore \
+  --db "$TMP/backups/metis-20261128T190214Z.db.enc" \
+  --decrypt --key-file "$TMP/backup.key" \
+  --blobs "$TMP/src/blobs" --target "$TMP/restored"
+./dist/metis doctor --verify \
+  --data-dir "$TMP/restored" --db-url "$TMP/restored/metis.db"
+```
 
 ## Verification Output (`metis doctor --verify`)
 
@@ -43,5 +58,5 @@ Signed disaster-recovery drill executed per [docs/runbooks/restore-drill.md](res
 
 ## Sign-Off
 
-- **Outcome**: **PASS** (`integrity_ok`, `checksums_ok`, `schema_ok`, `fts5_ok`, `audit_chain_ok` all `true`; blob manifest verified; elapsed `< 1s`).
-- **Signed-off-by**: `metis-drill-bot <ops@metis.local>` (`2026-11-28T14:04:01Z`)
+- **Outcome**: **PASS** (`integrity_ok`, `checksums_ok`, `schema_ok`, `fts5_ok`, `audit_chain_ok` all `true`; encrypted snapshot decrypted via `metis restore --decrypt --key-file`, both encrypted and plaintext SHA-256 verified, blob manifest verified; elapsed `< 1s`).
+- **Signed-off-by**: `metis-drill-bot <ops@metis.local>` (`2026-11-28T19:02:14Z`)

@@ -95,6 +95,11 @@ func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, err
 	return manifest, nil
 }
 
+// WriteBackupManifestFiles persists both the per-snapshot manifest and latest manifest.json.
+func WriteBackupManifestFiles(destDir, snapManifestPath string, manifest BackupManifest) error {
+	return writeBackupManifestFiles(destDir, snapManifestPath, manifest)
+}
+
 func writeBackupManifestFiles(destDir, snapManifestPath string, manifest BackupManifest) error {
 	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {

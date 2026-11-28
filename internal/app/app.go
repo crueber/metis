@@ -141,11 +141,15 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		blobSvc = blob.NewService(st, bs, time.Now)
 	}
 
+	backupKey := cfg.BackupEncryptionKey
+	if backupKey == "" {
+		backupKey = cfg.SecretKey
+	}
 	runner := jobs.NewRunner(st, m, jobs.Options{
 		Workers:            jobs.DefaultWorkers,
 		BackupDir:          filepath.Join(cfg.DataDir, "backups"),
 		BackupTarget:       cfg.BackupTarget,
-		BackupKey:          cfg.SecretKey,
+		BackupKey:          backupKey,
 		BackupAgeRecipient: cfg.BackupAgeRecipient,
 		ExportDir:          filepath.Join(cfg.DataDir, "exports"),
 		SessionIdleTTL:     cfg.SessionIdle,

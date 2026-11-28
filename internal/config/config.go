@@ -44,6 +44,7 @@ type Config struct {
 	Mailer              string        `json:"mailer"` // smtp, console, noop
 	ClamAVAddr          string        `json:"clamav_addr"`
 	BackupTarget        string        `json:"backup_target"`
+	BackupEncryptionKey string        `json:"-"`
 	BackupAgeRecipient  string        `json:"backup_age_recipient"`
 	Dev                 bool          `json:"dev"`
 }
@@ -96,6 +97,7 @@ var validEnvKeys = map[string]bool{
 	"METIS_MAILER":                true,
 	"METIS_CLAMAV_ADDR":           true,
 	"METIS_BACKUP_TARGET":         true,
+	"METIS_BACKUP_ENCRYPTION_KEY": true,
 	"METIS_BACKUP_AGE_RECIPIENT":  true,
 	"METIS_DEV":                   true,
 }
@@ -254,6 +256,7 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 	resolveString("mailer", &cfg.Mailer, "METIS_MAILER")
 	resolveString("clamav-addr", &cfg.ClamAVAddr, "METIS_CLAMAV_ADDR")
 	resolveString("backup-target", &cfg.BackupTarget, "METIS_BACKUP_TARGET")
+	resolveString("backup-encryption-key", &cfg.BackupEncryptionKey, "METIS_BACKUP_ENCRYPTION_KEY")
 	resolveString("backup-age-recipient", &cfg.BackupAgeRecipient, "METIS_BACKUP_AGE_RECIPIENT")
 	if err := resolveBool("dev", &cfg.Dev, "METIS_DEV"); err != nil {
 		return cfg, err
@@ -385,6 +388,11 @@ func (c Config) Redacted() map[string]string {
 		dbKeyMask = "[REDACTED]"
 	}
 
+	backupEncKeyMask := ""
+	if c.BackupEncryptionKey != "" {
+		backupEncKeyMask = "[REDACTED]"
+	}
+
 	return map[string]string{
 		"mode":                  string(c.Mode),
 		"base_url":              c.BaseURL,
@@ -407,6 +415,8 @@ func (c Config) Redacted() map[string]string {
 		"mailer":                c.Mailer,
 		"clamav_addr":           c.ClamAVAddr,
 		"backup_target":         c.BackupTarget,
+		"backup_encryption_key": backupEncKeyMask,
+		"backup_age_recipient":  c.BackupAgeRecipient,
 		"dev":                   fmt.Sprintf("%t", c.Dev),
 	}
 }

@@ -6,17 +6,34 @@ Quarterly disaster-recovery verification procedure for Metis (`RPO <= 15m`, `RTO
 
 ```sh
 metis backup --data-dir /srv/metis/data --dest /tmp/metis-drill/backups
+# Or with built-in XChaCha20-Poly1305 encryption (uses METIS_BACKUP_ENCRYPTION_KEY or METIS_SECRET_KEY):
+METIS_BACKUP_ENCRYPTION_KEY="<key>" metis backup --data-dir /srv/metis/data --dest /tmp/metis-drill/backups --encrypt
 ls -la /tmp/metis-drill/backups
 ```
 
-Verify both the snapshot (`metis-<timestamp>.db`) and its paired per-snapshot manifest (`metis-<timestamp>.manifest.json`, plus the latest `manifest.json` pointer) are present. If encryption was enabled (`METIS_BACKUP_AGE_RECIPIENT` producing `.db.age` or `METIS_BACKUP_ENCRYPTION_KEY` producing `.db.enc`), decrypt the archive to a private (`0700`) staging directory before step 2 (or pass the encrypted snapshot directly to `store.DecryptBackupFile` / `age -d`).
+Verify both the snapshot (`metis-<timestamp>.db`, or `.db.enc` / `.db.age` when encrypted) and its paired per-snapshot manifest (`metis-<timestamp>.manifest.json`, plus the latest `manifest.json` pointer) are present.
 
 ## 2. Restore Into Clean Target Directory
 
 ```sh
 mkdir -m 0700 -p /tmp/metis-drill/restored
+# Plaintext snapshot:
 metis restore \
   --db /tmp/metis-drill/backups/metis-<timestamp>.db \
+  --blobs /srv/metis/data/blobs \
+  --target /tmp/metis-drill/restored
+
+# Encrypted (.db.enc) snapshot via key file (or METIS_BACKUP_ENCRYPTION_KEY env):
+metis restore \
+  --db /tmp/metis-drill/backups/metis-<timestamp>.db.enc \
+  --decrypt --key-file /run/secrets/metis-backup.key \
+  --blobs /srv/metis/data/blobs \
+  --target /tmp/metis-drill/restored
+
+# Age-encrypted (.db.age) snapshot:
+metis restore \
+  --db /tmp/metis-drill/backups/metis-<timestamp>.db.age \
+  --decrypt --age-identity /run/secrets/metis-age.key \
   --blobs /srv/metis/data/blobs \
   --target /tmp/metis-drill/restored
 ```
