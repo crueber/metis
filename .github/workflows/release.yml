@@ -82,13 +82,7 @@ jobs:
         run: |
           host_os="$(go env GOOS)"
           host_arch="$(go env GOARCH)"
-          ext=""
-          if [ "$host_os" = "windows" ]; then ext=".exe"; fi
-          mkdir -p "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}"
-          make build-desktop
-          cp "dist/metis-desktop${ext}" "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}/metis-desktop${ext}" 2>/dev/null || cp "dist/metis-desktop" "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}/metis-desktop${ext}"
-          cp LICENSE NOTICE README.md "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}/"
-          tar -czf "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.tar.gz" -C dist "metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}"
+          VERSION="${GITHUB_REF_NAME}" bash scripts/package-desktop.sh
           gh release upload "$GITHUB_REF_NAME" "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.tar.gz" --clobber
 
   publish:

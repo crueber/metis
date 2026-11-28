@@ -96,10 +96,20 @@ build-server: ## Build static sharing server binary (CGO_ENABLED=0)
 	mkdir -p dist
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/metis ./cmd/metis
 
-build-desktop: ## Build Wails v3 standalone desktop binary
+build-desktop: ## Build Wails v3 standalone desktop binary (and Metis.app on macOS)
 	@echo "==> Building desktop binary (dist/metis-desktop)"
 	mkdir -p dist
 	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/metis-desktop ./cmd/metis-desktop
+	@if [ "$$($(GO) env GOOS)" = "darwin" ]; then \
+		echo "==> Assembling macOS app bundle (dist/Metis.app)"; \
+		rm -rf dist/Metis.app; \
+		mkdir -p dist/Metis.app/Contents/MacOS dist/Metis.app/Contents/Resources; \
+		cp dist/metis-desktop dist/Metis.app/Contents/MacOS/metis-desktop; \
+		chmod 0755 dist/Metis.app/Contents/MacOS/metis-desktop; \
+		cp build/darwin/icon.icns dist/Metis.app/Contents/Resources/icon.icns; \
+		sed "s/__VERSION__/$(patsubst v%,%,$(VERSION))/g" build/darwin/Info.plist > dist/Metis.app/Contents/Info.plist; \
+		touch dist/Metis.app; \
+	fi
 
 docker-build: ## Build Metis container image
 	@echo "==> Building Docker image"

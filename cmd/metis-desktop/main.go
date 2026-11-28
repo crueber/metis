@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"git.packden.us/crueber/metis/internal/app"
 	"git.packden.us/crueber/metis/internal/config"
@@ -522,6 +523,11 @@ func main() {
 		return nil
 	}
 	wailsApp = application.New(newWailsOptions(standaloneApp, openFile, openURL, printPage))
+	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		if len(appIcon) > 0 {
+			wailsApp.SetIcon(appIcon)
+		}
+	})
 	unsubRealtime := standaloneApp.RegisterLocalRealtimeSink(func(ev string, payload any) {
 		wailsApp.Event.Emit(ev, payload)
 	})

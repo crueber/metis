@@ -66,35 +66,7 @@ for target in "${TARGETS[@]}"; do
 done
 
 if [ -d "cmd/metis-desktop" ] && [ "${SKIP_DESKTOP:-0}" != "1" ]; then
-  host_os="$(go env GOOS)"
-  host_arch="$(go env GOARCH)"
-  ext=""
-  if [ "$host_os" = "windows" ]; then
-    ext=".exe"
-  fi
-  desktop_dir="dist/metis-desktop-${VERSION}-${host_os}-${host_arch}"
-  mkdir -p "${desktop_dir}"
-  echo "  -> building metis-desktop (${host_os}/${host_arch})"
-  go build -trimpath -ldflags="$LDFLAGS" -o "${desktop_dir}/metis-desktop${ext}" ./cmd/metis-desktop
-  if [ "$host_os" = "darwin" ]; then
-    app_bundle="${desktop_dir}/Metis.app"
-    mkdir -p "${app_bundle}/Contents/MacOS" "${app_bundle}/Contents/Resources"
-    cp "${desktop_dir}/metis-desktop" "${app_bundle}/Contents/MacOS/metis-desktop"
-    chmod 0755 "${app_bundle}/Contents/MacOS/metis-desktop"
-    cp build/darwin/icon.icns "${app_bundle}/Contents/Resources/icon.icns"
-    sed "s/__VERSION__/${CLEAN_VERSION}/g" build/darwin/Info.plist > "${app_bundle}/Contents/Info.plist"
-  elif [ "$host_os" = "linux" ]; then
-    mkdir -p "${desktop_dir}/share/applications" "${desktop_dir}/share/icons/hicolor/scalable/apps"
-    cp build/linux/metis-desktop.desktop "${desktop_dir}/share/applications/metis-desktop.desktop"
-    cp build/linux/icons/scalable/metis.svg "${desktop_dir}/share/icons/hicolor/scalable/apps/metis.svg"
-    for sz in 16 32 48 128 256 512; do
-      mkdir -p "${desktop_dir}/share/icons/hicolor/${sz}x${sz}/apps"
-      cp "build/linux/icons/${sz}x${sz}/metis.png" "${desktop_dir}/share/icons/hicolor/${sz}x${sz}/apps/metis.png"
-    done
-  fi
-  cp LICENSE NOTICE README.md "${desktop_dir}/"
-  tar -czf "dist/metis-desktop-${VERSION}-${host_os}-${host_arch}.tar.gz" -C dist "metis-desktop-${VERSION}-${host_os}-${host_arch}"
-  rm -rf "${desktop_dir}"
+  VERSION="$VERSION" COMMIT="$COMMIT" bash scripts/package-desktop.sh
 fi
 
 if command -v nfpm >/dev/null 2>&1; then
