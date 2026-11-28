@@ -51,12 +51,12 @@ type Page struct {
 }
 
 type CreatePageInput struct {
-	WorkspaceID   string
-	TeamspaceID   *string
-	ParentPageID  *string
-	CollectionID  *string
-	OwnerMemberID *string
-	Kind          string
+	WorkspaceID        string
+	TeamspaceID        *string
+	ParentPageID       *string
+	CollectionID       *string
+	OwnerMemberID      *string
+	Kind               string
 	Title              string
 	Icon               *string
 	AfterPageID        *string

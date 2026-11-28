@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+- **Security & Supply-Chain Hardening (F1–F4, U4, CLI)**:
+  - Blocked duplicating restricted pages without `share` capability and atomically cloned page restriction/ACL grants (`copyPageACLTx`); preserved ancestor restriction/ACL grants when restoring a page whose parent is trashed + bumped `acl_epoch` and broadcast `acl.changed`.
+  - Enforced bounded `1..2160` hour expiry on `/api/v1/pages/{id}/share/links` (default 7d) and removed the "Never expires" option from the Share modal.
+  - Allowed Chromium's `Origin: null` (emitted under `Referrer-Policy: no-referrer`) on same-origin `/s/{token}` comment POSTs while preserving strict `Sec-Fetch-Site`/cross-origin/HMAC CSRF checks, and added stateless HMAC `unlock_token` for password-protected commentable share links.
+  - Enforced HTTPS for non-loopback `metis` CLI remote connections, revoked server sessions via `POST /logout` on `metis auth logout`, and documented local OS trust boundaries in `metis --skill`.
+  - Replaced mutable CI Trivy install script (`| sudo sh`) with checksum-verified pinned binary (`v0.76.2`) and vendored offline Semgrep rules in `.semgrep/rules.yml` across both `.github/workflows/ci.yml` and `.forgejo/workflows/ci.yml`.
+- **Editor, Database & UI Polish (`U7`)**:
+  - Added Callout icon picker popover, interactive Image drag resize handle (`160..720px`), empty-page batch-delete focus recovery (`#slash-trigger`) with `Mod+Z` restore, Notes and Reading list database templates in the sidebar `+ ▾` split menu, custom `<dialog>` confirm/prompt modals, preserved block text during "Turn into" conversions, and fixed `#block-menu` viewport clamping/flip-above plus `.page-canvas` scroll attachment.
+  - Isolated `e2e/tests/usability.spec.js` into independent J1–J8, J9 (recipient-scoped verification + Inbox WCAG 2.2 AA), and J10 (Settings + responsive <=1024px WCAG 2.2 AA) tests.
 
 ## [0.1.0] - 2026-11-28
 - **Audit Hardening & Multi-User Readiness**:
