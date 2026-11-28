@@ -580,7 +580,7 @@ func (s *Server) recordAudit(ctx context.Context, r *http.Request, actorID, acto
 	if s.deps.Audit == nil {
 		return
 	}
-	_, _ = s.deps.Audit.Record(ctx, nil, audit.EventInput{
+	if _, err := s.deps.Audit.Record(ctx, nil, audit.EventInput{
 		WorkspaceID: wsID,
 		ActorID:     actorID,
 		ActorKind:   actorKind,
@@ -592,7 +592,9 @@ func (s *Server) recordAudit(ctx context.Context, r *http.Request, actorID, acto
 		Metadata:    meta,
 		IP:          s.clientIP(r),
 		UserAgent:   r.UserAgent(),
-	})
+	}); err != nil {
+		s.logger.Warn("audit record write failed", "action", action, "error", err)
+	}
 }
 
 func sanitizeNext(raw string) string {

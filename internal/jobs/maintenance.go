@@ -37,6 +37,8 @@ var defaultMaintenanceSchedule = []maintenanceCadence{
 	{kind: KindPruneRevisions, interval: 24 * time.Hour},
 	{kind: KindPruneJobs, interval: 24 * time.Hour},
 	{kind: KindPruneNotifications, interval: 24 * time.Hour},
+	{kind: KindPruneTokens, interval: 24 * time.Hour},
+	{kind: KindAuditDigest, interval: 24 * time.Hour},
 	{kind: KindGCBlobs, interval: 24 * time.Hour},
 }
 
@@ -135,6 +137,27 @@ func (p *Pool) handlePruneNotifications(ctx context.Context, job store.Job) erro
 	cutoff := p.clock().UTC().Add(-NotificationRetention)
 	_, err := p.store.PruneOldNotifications(ctx, cutoff)
 	return err
+}
+
+func (p *Pool) handlePruneTokens(ctx context.Context, job store.Job) error {
+	_, err := p.store.PruneExpiredTokens(ctx, p.clock().UTC())
+	return err
+}
+
+func (p *Pool) handleAuditDigest(ctx context.Context, job store.Job) error {
+	ok, err := p.store.VerifyAuditChain(ctx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("audit hash chain integrity check failed")
+	}
+	count, head, err := p.store.AuditChainHead(ctx)
+	if err != nil {
+		return err
+	}
+	slog.Info("daily audit digest verified", "events", count, "head_hash", head)
+	return nil
 }
 
 func (p *Pool) handleGCBlobs(ctx context.Context, job store.Job) error {

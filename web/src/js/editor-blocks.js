@@ -177,7 +177,7 @@ export function readTablePropsFromDOM(blockEl, prevProps = {}) {
     for (const cell of $$('th, td', tr)) rowCells.push(readSpansFromDOM(cell));
     if (rowCells.length > 0) rows.push(rowCells);
   }
-  return { header: prevProps?.header !== false, rows };
+  return { header: prevProps?.header !== false, rows, ...(Array.isArray(prevProps?.row_versions) ? { row_versions: prevProps.row_versions } : {}) };
 }
 
 export function mutateTableStructure(blockEl, mod, kind, canEdit) {

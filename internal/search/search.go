@@ -108,9 +108,10 @@ func (s *Service) Search(ctx context.Context, q Query, canView func(pageID strin
 		if !allowed {
 			continue
 		}
-		if !strings.Contains(h.Snippet, "<mark>") && q.Q != "" {
+		if q.Q != "" {
 			if h.Snippet != "" {
-				h.Snippet = HighlightQueryTerms(h.Snippet, q.Q)
+				plain := strings.ReplaceAll(strings.ReplaceAll(h.Snippet, "<mark>", ""), "</mark>", "")
+				h.Snippet = HighlightQueryTerms(plain, q.Q)
 			} else {
 				h.Snippet = HighlightQueryTerms(h.Title, q.Q)
 			}

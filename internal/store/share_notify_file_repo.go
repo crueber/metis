@@ -410,6 +410,39 @@ func (s *Store) ListPageShareLinks(ctx context.Context, workspaceID, pageID stri
 	return links, rows.Err()
 }
 
+func (s *Store) ReactivatePublishedShareLink(ctx context.Context, workspaceID, pageID string, allowIndex bool, now time.Time) (ShareLink, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	idxInt := 0
+	if allowIndex {
+		idxInt = 1
+	}
+	var out ShareLink
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		sl, err := scanShareLink(tx.QueryRowContext(ctx, selectShareLinkCols+`
+			WHERE workspace_id = ? AND page_id = ? AND kind = 'publish' AND revoked_at IS NOT NULL
+			ORDER BY created_at DESC LIMIT 1;`, workspaceID, pageID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE share_link SET revoked_at = NULL, allow_index = ? WHERE id = ?;`, idxInt, sl.ID); err != nil {
+			return err
+		}
+		if _, _, err := s.BumpACLEpochTx(ctx, tx, workspaceID, pageID, now); err != nil {
+			return err
+		}
+		sl.RevokedAt = nil
+		sl.AllowIndex = allowIndex
+		out = sl
+		return nil
+	})
+	return out, err
+}
+
 func (s *Store) RevokeShareLink(ctx context.Context, workspaceID, linkID string, now time.Time) error {
 	if now.IsZero() {
 		now = time.Now().UTC()

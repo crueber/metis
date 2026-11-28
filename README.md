@@ -5,12 +5,12 @@ A local-first, offline-first personal knowledge management and workspace product
 - **Standalone desktop app (`cmd/metis-desktop`, Go + Wails v3)**: runs completely in-process with **zero listening TCP ports** (`AssetOptions.Handler` over `wails://` + Wails native event bus), zero external backend, and zero SMTP dependency.
 - **Self-hosted sharing server (`cmd/metis`, `CGO_ENABLED=0`)**: runs the exact same handlers, SQLite WAL + FTS5 store, 5-layer ACL engine, durable job runner, and SSR+islands UI anywhere as a static binary, `.deb`/`.rpm` systemd service, or Docker Compose stack (`compose.yaml`).
 
-**Status:** v1 implementation complete across phases D0–D6.
+**Status:** v1 pre-release — core D0–D6 features and audit remediations implemented; see [CHANGELOG.md](CHANGELOG.md) and `docs/audit/` for gate tracking.
 
 ## Quickstart
 
 ### Run locally
-- **Standalone desktop (zero TCP ports):** `make dev`
+- **Standalone desktop (zero TCP ports):** `make dev` (or `make dev-desktop`)
 - **Sharing server (dev mode + console mailer):** `make dev-server`
 - **Docker Compose sharing server:**
   ```sh
@@ -20,10 +20,12 @@ A local-first, offline-first personal knowledge management and workspace product
   Optional profiles: `docker compose --profile tls up -d` (Caddy TLS proxy) and `docker compose --profile dev-mail up -d` (Mailpit SMTP capture).
 
 ### Verify & build
-- **Full quality & baseline gate:** `make check` (`fmt-check`, `lint`, `test`, `repo-check`)
-- **Race tests & benchmarks:** `make test-slow` and `make bench`
+- **Full quality & baseline gate:** `make check` (`fmt-check`, `assets-check`, `lint`, `test`, `repo-check`)
+- **Coverage gate & race tests:** `make cover-check` and `make test-slow`
+- **Portable Playwright E2E smoke (12 journeys):** `make e2e`
+- **Fuzz targets & benchmarks:** `make fuzz` and `make bench`
 - **Build binaries (`dist/metis`, `dist/metis-desktop`):** `make build`
-- **Build release bundles & `dist/SHA256SUMS`:** `make release`
+- **Build release bundles, `.deb`/`.rpm`, SBOM & `dist/SHA256SUMS`:** `make release`
 - **List all Makefile targets:** `make help`
 
 ## Clean room

@@ -578,6 +578,9 @@ func (s *Store) UpdateMembershipRole(ctx context.Context, workspaceID, membershi
 		if _, err := tx.ExecContext(ctx, `UPDATE workspace SET acl_epoch = acl_epoch + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE app_user SET session_version = session_version + 1 WHERE id = ?;`, cur.UserID); err != nil {
+			return err
+		}
 
 		cur.Role = newRole
 		cur.UpdatedAt = nowUTC

@@ -309,11 +309,13 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			dur := time.Since(start)
 			routeLabel := routeOrFallback(labelHolder.label, r.URL.Path)
 			s.metrics.IncCounterWithLabels("metis_http_requests_total", metrics.Labels{
+				"method": r.Method,
 				"route":  routeLabel,
 				"status": strconv.Itoa(rec.status),
 			})
 			s.metrics.ObserveHistogramWithLabels("metis_http_request_duration_seconds", metrics.Labels{
-				"route": routeLabel,
+				"method": r.Method,
+				"route":  routeLabel,
 			}, dur.Seconds())
 
 			var userID, wsID string
@@ -329,9 +331,17 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 				level = slog.LevelError
 			}
 
+			traceID := reqID
+			if s.isTrustedProxyPeer(r) {
+				if tid := strings.TrimSpace(r.Header.Get("X-Trace-Id")); len(tid) >= 8 && len(tid) <= 64 {
+					traceID = tid
+				}
+			}
+
 			// Never log raw query strings, cookies, tokens, passwords, or request bodies.
 			s.logger.Log(r.Context(), level, "http request",
 				"request_id", reqID,
+				"trace_id", traceID,
 				"route", routeLabel,
 				"method", r.Method,
 				"status", rec.status,
@@ -366,7 +376,7 @@ func routeOrFallback(matched, rawPath string) string {
 	if strings.HasPrefix(rawPath, "/static/") {
 		return "/static/*"
 	}
-	return rawPath
+	return "not_found"
 }
 
 // readLimitedForm parses an HTML form body capped at maxFormBodyBytes.

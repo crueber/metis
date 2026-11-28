@@ -3783,7 +3783,7 @@ dialog#share-modal {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-popover);
   padding: 4px;
   z-index: 40;
 }
@@ -3813,7 +3813,7 @@ dialog#share-modal {
   align-items: center;
   padding: 8px 10px;
   margin-bottom: 8px;
-  background: var(--bg-subtle);
+  background: var(--bg-sidebar);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
 }
@@ -3866,7 +3866,7 @@ dialog#share-modal {
 .db-meta-pill {
   font-size: 0.72rem;
   color: var(--ink-secondary);
-  background: var(--bg-subtle);
+  background: var(--bg-sidebar);
   padding: 2px 6px;
   border-radius: var(--r-sm);
   white-space: nowrap;
@@ -3878,7 +3878,7 @@ dialog#share-modal {
   .topbar,
   .right-drawer,
   .toast,
-  .add-block-row,
+  .add-block-wrap,
   .block-handle,
   .table-actions,
   .slash-popover,
@@ -3886,7 +3886,8 @@ dialog#share-modal {
   .format-toolbar,
   .link-popover,
   .block-menu,
-  .page-banner {
+  .editor-status-banner,
+  .conflict-card {
     display: none !important;
   }
 

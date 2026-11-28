@@ -43,11 +43,15 @@ type AuditEvent struct {
 	CreatedAt   time.Time
 }
 
+// SystemAuditWorkspaceID is the canonical scope used for instance-level authentication and security events
+// that occur outside a specific workspace (e.g., login failures, signups, password resets).
+const SystemAuditWorkspaceID = "system"
+
 // AppendAuditEvent inserts an append-only, hash-chained audit_event row.
 // If tx is nil, it executes inside its own WithTx write transaction.
 func (s *Store) AppendAuditEvent(ctx context.Context, tx *sql.Tx, in AuditEventInput) (AuditEvent, error) {
 	if in.WorkspaceID == "" {
-		return AuditEvent{}, errors.New("audit_event requires non-empty workspace_id")
+		in.WorkspaceID = SystemAuditWorkspaceID
 	}
 	if in.Metadata == "" {
 		in.Metadata = "{}"
@@ -209,6 +213,49 @@ func (s *Store) ListAuditEvents(ctx context.Context, workspaceID string, limit, 
 		events = append(events, evt)
 	}
 	return events, rows.Err()
+}
+
+// AuditChainHead returns the total audit event count and latest hash head for daily digest verification.
+func (s *Store) AuditChainHead(ctx context.Context) (int64, string, error) {
+	var count int64
+	if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_event;`).Scan(&count); err != nil {
+		return 0, "", err
+	}
+	var head sql.NullString
+	err := s.reader.QueryRowContext(ctx, `SELECT hash FROM audit_event ORDER BY rowid DESC LIMIT 1;`).Scan(&head)
+	if errors.Is(err, sql.ErrNoRows) {
+		return count, "", nil
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	return count, head.String, nil
+}
+
+// PruneExpiredTokens removes expired email verification tokens, password reset tokens, and expired invites.
+func (s *Store) PruneExpiredTokens(ctx context.Context, now time.Time) (int64, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+	var total int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`DELETE FROM email_verification_token WHERE expires_at <= ? OR used_at IS NOT NULL;`,
+			`DELETE FROM password_reset_token WHERE expires_at <= ? OR used_at IS NOT NULL;`,
+			`DELETE FROM workspace_invite WHERE expires_at <= ? AND accepted_at IS NULL;`,
+		} {
+			res, err := tx.ExecContext(ctx, q, nowStr)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				total += n
+			}
+		}
+		return nil
+	})
+	return total, err
 }
 
 func computeAuditHash(prevHash, id, createdAtStr, workspaceID, actorID, actorKind, action, targetType, targetID, outcome, requestID, metadata, ip, userAgent string) string {

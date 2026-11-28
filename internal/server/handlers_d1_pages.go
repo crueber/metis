@@ -535,12 +535,6 @@ func buildPageBreadcrumbs(ws store.Workspace, containerName string, target store
 }
 
 func (s *Server) handleLegacyPageRedirect(w http.ResponseWriter, r *http.Request) {
-	p, ok := auth.PrincipalFromContext(r.Context())
-	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
-		s.denyUnauthorized(w, r)
-		return
-	}
-
 	slug := strings.TrimSpace(r.PathValue("slug"))
 	if slug == "" {
 		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
@@ -554,6 +548,21 @@ func (s *Server) handleLegacyPageRedirect(w http.ResponseWriter, r *http.Request
 	}
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve page link.", true)
+		return
+	}
+
+	p, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
+		// Unauthenticated callers can still resolve published pages via legacy /p/{slug} (BE-33).
+		if links, lerr := s.deps.Store.ListPageShareLinks(r.Context(), res.Page.WorkspaceID, res.Page.ID); lerr == nil {
+			for _, l := range links {
+				if l.Kind == "publish" && l.RevokedAt == nil && (l.ExpiresAt == nil || l.ExpiresAt.After(s.nowFn().UTC())) {
+					http.Redirect(w, r, "/pub/"+l.Slug, http.StatusMovedPermanently)
+					return
+				}
+			}
+		}
+		s.denyUnauthorized(w, r)
 		return
 	}
 

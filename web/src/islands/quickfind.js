@@ -84,7 +84,7 @@ function initQuickFind() {
     const t0 = performance.now();
     try {
       const res = await get(`/api/v1/search?${params}`, { signal: ctrl.signal });
-      renderResults(res?.results || [], Math.max(1, Math.round(performance.now() - t0)));
+      renderResults(res?.results || [], typeof res?.took_ms === 'number' ? res.took_ms : Math.max(1, Math.round(performance.now() - t0)));
     } catch (err) { if (err?.name !== 'AbortError' && latencyEl) latencyEl.textContent = 'SQLite FTS5 · —'; }
   }
 

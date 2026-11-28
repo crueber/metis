@@ -99,8 +99,28 @@ func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, cap
 		return false
 	}
 
-	// Route handlers enforce workspace membership, page ACL, and workspace admin checks
-	// against the resolved workspace/page resource.
+	// Enforce workspace-scoped membership/admin capability in middleware when {ws} is present
+	// so new workspace routes cannot bypass baseline membership checks (ARCH-01).
+	if wsSlug := strings.TrimSpace(r.PathValue("ws")); wsSlug != "" && (cap == CapMember || cap == CapWorkspaceAdmin) {
+		ws, err := s.deps.Store.GetWorkspaceBySlug(r.Context(), wsSlug)
+		if err != nil {
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
+			return false
+		}
+		mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), ws.ID, p.UserID)
+		if err != nil {
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
+			return false
+		}
+		if cap == CapWorkspaceAdmin && !isWorkspaceAdmin(mem.Role) && strings.TrimSpace(r.PathValue("teamspaceID")) == "" {
+			s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(cap)})
+			if wantsJSON(r) {
+				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace admin access required.", false, nil)
+				return false
+			}
+		}
+	}
+
 	return true
 }
 
@@ -167,7 +187,7 @@ func (s *Server) registerRoutes() error {
 		{"POST /w/{ws}/p/{pageID}/values", CapPageEdit, s.handleWorkspaceRowValuesPost},
 		{"GET /w/{ws}/d/{collectionSlug}", CapPageView, s.handleCollectionSlugRedirect},
 		{"GET /w/{ws}/search", CapMember, s.handleWorkspaceSearch},
-		{"GET /p/{slug}", CapSession, s.handleLegacyPageRedirect},
+		{"GET /p/{slug}", CapPublic, s.handleLegacyPageRedirect},
 
 		{"GET /w/{ws}/settings", CapMember, s.handleSettingsRedirect},
 		{"GET /w/{ws}/settings/account", CapMember, s.handleSettingsAccountGet},

@@ -8,7 +8,7 @@ import { chromium } from '@playwright/test';
 import { SCREENSHOT_DIR, startMetisServer } from './tests/helpers.mjs';
 
 const execFileAsync = promisify(execFile);
-const OBSCURA_BIN = '/Users/crueber/.local/bin/obscura';
+const OBSCURA_BIN = process.env.OBSCURA_BIN || path.join(os.homedir(), '.local', 'bin', 'obscura');
 
 async function getFreePort() {
   return new Promise((resolve, reject) => {

@@ -498,6 +498,10 @@ func (s *Server) handleWorkspacePageDrawerFragment(w http.ResponseWriter, r *htt
 		pageByID[sp.ID] = sp
 	}
 	drawer := s.buildPageDrawerData(r.Context(), wctx, pg, activeTab, teamspaces, pageByID)
+	if wantsJSON(r) {
+		writeJSON(w, http.StatusOK, drawer)
+		return
+	}
 	if err := s.deps.View.RenderFragment(w, http.StatusOK, fragmentName, &drawer); err != nil {
 		s.logger.Error("drawer fragment render error", "request_id", RequestIDFromContext(r.Context()), "error", err)
 	}
@@ -1135,6 +1139,13 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 	if typeFilter == "person" {
 		s.servePersonSearch(w, r, ws.ID, queryText, limit)
 		return
+	}
+	switch typeFilter {
+	case "page":
+		titleOnly = true
+		typeFilter = ""
+	case "block":
+		typeFilter = "doc"
 	}
 
 	// Pre-populate sidebar pages once to build full paths and eliminate N+1 page lookups during ACL evaluation.

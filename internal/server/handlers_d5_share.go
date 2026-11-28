@@ -462,23 +462,28 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 		if *body.Published {
 			isPublished = true
 			if activePub == nil {
-				pubSlug = updatedPg.Slug
-				createdPub, cerr := s.deps.Store.CreateShareLink(r.Context(), store.CreateShareLinkInput{
-					WorkspaceID: ws.ID,
-					PageID:      &pg.ID,
-					Kind:        "publish",
-					Slug:        pubSlug,
-					Role:        "view",
-					AllowIndex:  allowIdx,
-					CreatedBy:   p.UserID,
-					Now:         now,
-				})
-				if cerr != nil {
-					writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to publish page.", true, nil)
-					return
+				if reused, rerr := s.deps.Store.ReactivatePublishedShareLink(r.Context(), ws.ID, pg.ID, allowIdx, now); rerr == nil {
+					pubSlug = reused.Slug
+					allowIdx = reused.AllowIndex
+				} else {
+					pubSlug = updatedPg.Slug
+					createdPub, cerr := s.deps.Store.CreateShareLink(r.Context(), store.CreateShareLinkInput{
+						WorkspaceID: ws.ID,
+						PageID:      &pg.ID,
+						Kind:        "publish",
+						Slug:        pubSlug,
+						Role:        "view",
+						AllowIndex:  allowIdx,
+						CreatedBy:   p.UserID,
+						Now:         now,
+					})
+					if cerr != nil {
+						writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to publish page.", true, nil)
+						return
+					}
+					pubSlug = createdPub.Slug
+					allowIdx = createdPub.AllowIndex
 				}
-				pubSlug = createdPub.Slug
-				allowIdx = createdPub.AllowIndex
 			} else {
 				pubSlug = activePub.Slug
 				if body.AllowIndex == nil {
@@ -688,7 +693,7 @@ func (s *Server) handleAPIPageShareGrantPatch(w http.ResponseWriter, r *http.Req
 	}
 
 	now := s.nowFn().UTC()
-	if body.Role == nil || strings.TrimSpace(*body.Role) == "" {
+	if body.Role == nil || strings.TrimSpace(*body.Role) == "" || strings.EqualFold(strings.TrimSpace(*body.Role), "none") {
 		if err := s.deps.Store.DeletePageACL(r.Context(), ws.ID, pg.ID, grantID, now); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Grant not found.", false, nil)

@@ -21,8 +21,8 @@ Metis ships as a zero-port Wails v3 desktop application (`cmd/metis-desktop`) an
 
 ## Backup, Restore & Migrations
 
-- **Backups**: Every 15 minutes (`RPO <= 15m`), Metis creates an atomic `VACUUM INTO` snapshot in `data/backups/`, computes SHA-256 checksums, writes a blob manifest, and prunes retention tiers (48 quarter-hour, 14 daily, 8 weekly, 12 monthly). Ship encrypted snapshots (`age` + restic/S3) off-host.
-- **Restore**: Run `metis restore --db <snapshot> --blobs <dir> --target <dir>` followed by `metis doctor --verify` (target `RTO <= 60m`).
+- **Backups**: Every 15 minutes (`RPO <= 15m`), Metis creates an atomic `VACUUM INTO` snapshot (`metis-<timestamp>.db`) in `data/backups/`, computes SHA-256 checksums, writes a per-snapshot blob manifest (`manifest-metis-<timestamp>.db.json`), and prunes tiered retention (`48` quarter-hour, `14` daily, `8` weekly, `12` monthly). When `METIS_BACKUP_TARGET` is configured (local directory, `s3://`, `restic:`, or `rclone:` target), snapshots and manifests are shipped off-host, with optional `age` encryption (`METIS_BACKUP_AGE_RECIPIENT`).
+- **Restore**: Run `metis restore --db <snapshot> --blobs <dir> --target <dir>` followed by `metis doctor --verify` (target `RTO <= 60m`). See [Restore Drill Runbook](runbooks/restore-drill.md) for the step-by-step verification checklist.
 - **Migrations**: Forward-only numbered SQL files embedded in the binary with SHA-256 checksum verification and automatic pre-migration `VACUUM INTO` backups.
 
 ## Upgrade & Rollback
@@ -33,5 +33,6 @@ Metis ships as a zero-port Wails v3 desktop application (`cmd/metis-desktop`) an
 ## Monitoring
 
 - **Health**: `/healthz` (liveness) and `/readyz` (DB + migrations + FTS5 readiness).
-- **Metrics**: Prometheus text exposition at `http://127.0.0.1:9090/metrics` (`metis_http_requests_total`, `metis_http_request_duration_seconds`, `metis_sqlite_busy_total`, `metis_backup_last_success_timestamp_seconds`, `metis_wal_size_bytes`, etc.).
-- **Logs**: Structured `slog` JSON to stdout with IP truncation and secret redaction.
+- **Metrics**: Prometheus text exposition at `http://127.0.0.1:9090/metrics` (`metis_http_requests_total{method,route,status}`, `metis_http_request_duration_seconds{method,route}`, `metis_sqlite_busy_total`, `metis_backup_last_success_timestamp_seconds`, `metis_wal_size_bytes`, etc.). Unmatched routes collapse to `route="not_found"` to bound label cardinality.
+- **Logs**: Structured `slog` JSON to stdout with `request_id`, `trace_id`, IP truncation, and secret/URL token redaction.
+- **Proxy Trust**: Set `METIS_TRUST_PROXY=1` and configure `METIS_TRUST_PROXY_CIDRS` when behind Caddy/nginx so forwarded client IPs and trace/request IDs are accepted only from trusted proxy peers.

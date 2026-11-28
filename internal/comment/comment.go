@@ -316,7 +316,7 @@ func (s *Service) EditComment(ctx context.Context, in EditCommentInput) (Comment
 	if cur.DeletedAt != nil {
 		return CommentView{}, ErrNotFound
 	}
-	if cur.AuthorID != in.ActorID {
+	if cur.AuthorID != in.ActorID && !in.IsAdmin {
 		return CommentView{}, ErrForbidden
 	}
 

@@ -76,6 +76,11 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 	if in.Kind == "" {
 		in.Kind = "doc"
 	}
+	switch in.Kind {
+	case "doc", "collection", "row":
+	default:
+		return Page{}, fmt.Errorf("%w: invalid page kind %q", ErrInvalidMove, in.Kind)
+	}
 	title := strings.TrimSpace(in.Title)
 	if title == "" {
 		title = "Untitled"
