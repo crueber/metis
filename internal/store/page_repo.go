@@ -102,6 +102,11 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 			if depth > MaxPageDepth {
 				return ErrMaxDepth
 			}
+			if teamspaceID != nil && *teamspaceID != "" {
+				if parent.TeamspaceID == nil || *parent.TeamspaceID != *teamspaceID {
+					return fmt.Errorf("%w: teamspace_id conflicts with parent page container", ErrInvalidMove)
+				}
+			}
 			if teamspaceID == nil {
 				teamspaceID = parent.TeamspaceID
 			}
@@ -457,6 +462,11 @@ func (s *Store) MovePage(ctx context.Context, workspaceID, pageID string, newPar
 				return err
 			}
 			newDepth = parent.Depth + 1
+			if targetTeamspace != nil && *targetTeamspace != "" {
+				if parent.TeamspaceID == nil || *parent.TeamspaceID != *targetTeamspace {
+					return fmt.Errorf("%w: teamspace_id conflicts with target parent container", ErrInvalidMove)
+				}
+			}
 			if targetTeamspace == nil {
 				targetTeamspace = parent.TeamspaceID
 			}
@@ -467,6 +477,11 @@ func (s *Store) MovePage(ctx context.Context, workspaceID, pageID string, newPar
 			}
 		} else if targetTeamspace != nil && *targetTeamspace != "" {
 			targetOwner = nil
+		} else if targetOwner == nil {
+			var memberID string
+			if err := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND user_id = ? AND teamspace_id IS NULL;`, workspaceID, updatedBy).Scan(&memberID); err == nil {
+				targetOwner = &memberID
+			}
 		}
 
 		// Compute subtree relative depth to ensure no descendant exceeds MaxPageDepth (9)
@@ -533,6 +548,25 @@ func (s *Store) MovePage(ctx context.Context, workspaceID, pageID string, newPar
 			return err
 		}
 
+		// Cascade container & owner updates to collection rows hosted on moved page or its descendants.
+		if _, err := tx.ExecContext(ctx, `
+			WITH RECURSIVE moved_hosts(id, lvl) AS (
+				SELECT id, 0 FROM page WHERE workspace_id = ? AND id = ?
+				UNION ALL
+				SELECT p.id, m.lvl + 1 FROM page p JOIN moved_hosts m ON p.parent_page_id = m.id AND p.workspace_id = ?
+				WHERE p.deleted_at IS NULL AND m.lvl < 10
+			)
+			UPDATE page
+			SET teamspace_id = ?,
+				owner_member_id = ?,
+				acl_epoch = acl_epoch + 1,
+				updated_at = ?
+			WHERE workspace_id = ? AND kind = 'row' AND deleted_at IS NULL
+			  AND collection_id IN (SELECT id FROM collection WHERE workspace_id = ? AND page_id IN (SELECT id FROM moved_hosts));`,
+			workspaceID, pageID, workspaceID, nullStringPtr(cur.TeamspaceID), nullStringPtr(cur.OwnerMemberID), nowStr, workspaceID, workspaceID); err != nil {
+			return err
+		}
+
 		if _, err := tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, acl_epoch = acl_epoch + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID); err != nil {
 			return err
 		}
@@ -543,8 +577,8 @@ func (s *Store) MovePage(ctx context.Context, workspaceID, pageID string, newPar
 	return moved, err
 }
 
-// DeletePageSoft soft-deletes a page and its live subtree, removes them from FTS,
-// and bumps workspace tree_version and acl_epoch.
+// DeletePageSoft soft-deletes a page, its live subtree, and any collection rows hosted on them,
+// removes them from FTS, and bumps workspace tree_version and acl_epoch.
 func (s *Store) DeletePageSoft(ctx context.Context, workspaceID, pageID, updatedBy string, now time.Time) error {
 	nowStr := formatTime(now)
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -555,37 +589,36 @@ func (s *Store) DeletePageSoft(ctx context.Context, workspaceID, pageID, updated
 			return err
 		}
 
-		if _, err := tx.ExecContext(ctx, `
+		// Collect subtree page IDs plus all row pages belonging to collections hosted on those pages.
+		const targetCTE = `
 			WITH RECURSIVE sub(id, lvl) AS (
 				SELECT id, 0 FROM page WHERE workspace_id = ? AND id = ?
 				UNION ALL
 				SELECT p.id, s.lvl + 1 FROM page p JOIN sub s ON p.parent_page_id = s.id AND p.workspace_id = ?
 				WHERE p.deleted_at IS NULL AND s.lvl < 10
-			)
-			DELETE FROM page_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM sub);`,
-			workspaceID, pageID, workspaceID, workspaceID); err != nil {
+			),
+			affected(id) AS (
+				SELECT id FROM sub
+				UNION
+				SELECT r.id FROM page r
+				JOIN collection c ON c.id = r.collection_id AND c.workspace_id = r.workspace_id
+				WHERE r.workspace_id = ? AND r.kind = 'row' AND r.deleted_at IS NULL
+				  AND c.page_id IN (SELECT id FROM sub)
+			)`
+
+		if _, err := tx.ExecContext(ctx, targetCTE+`
+			DELETE FROM page_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM affected);`,
+			workspaceID, pageID, workspaceID, workspaceID, workspaceID); err != nil {
 			return err
 		}
 
-		if _, err := tx.ExecContext(ctx, `
-			WITH RECURSIVE sub(id, lvl) AS (
-				SELECT id, 0 FROM page WHERE workspace_id = ? AND id = ?
-				UNION ALL
-				SELECT p.id, s.lvl + 1 FROM page p JOIN sub s ON p.parent_page_id = s.id AND p.workspace_id = ?
-				WHERE p.deleted_at IS NULL AND s.lvl < 10
-			)
-			DELETE FROM block_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM sub);`,
-			workspaceID, pageID, workspaceID, workspaceID); err != nil {
+		if _, err := tx.ExecContext(ctx, targetCTE+`
+			DELETE FROM block_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM affected);`,
+			workspaceID, pageID, workspaceID, workspaceID, workspaceID); err != nil {
 			return err
 		}
 
-		if _, err := tx.ExecContext(ctx, `
-			WITH RECURSIVE sub(id, lvl) AS (
-				SELECT id, 0 FROM page WHERE workspace_id = ? AND id = ?
-				UNION ALL
-				SELECT p.id, s.lvl + 1 FROM page p JOIN sub s ON p.parent_page_id = s.id AND p.workspace_id = ?
-				WHERE p.deleted_at IS NULL AND s.lvl < 10
-			)
+		if _, err := tx.ExecContext(ctx, targetCTE+`
 			UPDATE page
 			SET deleted_at = ?,
 				archived_at = COALESCE(archived_at, ?),
@@ -593,8 +626,22 @@ func (s *Store) DeletePageSoft(ctx context.Context, workspaceID, pageID, updated
 				updated_at = ?,
 				version = version + 1,
 				acl_epoch = acl_epoch + 1
-			WHERE workspace_id = ? AND id IN (SELECT id FROM sub);`,
-			workspaceID, pageID, workspaceID, nowStr, nowStr, updatedBy, nowStr, workspaceID); err != nil {
+			WHERE workspace_id = ? AND id IN (SELECT id FROM affected);`,
+			workspaceID, pageID, workspaceID, workspaceID, nowStr, nowStr, updatedBy, nowStr, workspaceID); err != nil {
+			return err
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			WITH RECURSIVE sub(id, lvl) AS (
+				SELECT id, 0 FROM page WHERE workspace_id = ? AND id = ?
+				UNION ALL
+				SELECT p.id, s.lvl + 1 FROM page p JOIN sub s ON p.parent_page_id = s.id AND p.workspace_id = ?
+				WHERE s.lvl < 10
+			)
+			UPDATE collection
+			SET deleted_at = COALESCE(deleted_at, ?), updated_at = ?
+			WHERE workspace_id = ? AND page_id IN (SELECT id FROM sub);`,
+			workspaceID, pageID, workspaceID, nowStr, nowStr, workspaceID); err != nil {
 			return err
 		}
 
@@ -618,6 +665,12 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 			restored = cur
 			return nil
 		}
+
+		origDeletedAt := ""
+		if cur.DeletedAt != nil {
+			origDeletedAt = formatTime(*cur.DeletedAt)
+		}
+		origDepth := cur.Depth
 
 		// Check parent liveness if parent_page_id is set
 		if cur.ParentPageID != nil && *cur.ParentPageID != "" {
@@ -645,6 +698,7 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 
 		nowUTC := now.UTC()
 		nowStr := formatTime(nowUTC)
+		depthDelta := cur.Depth - origDepth
 		cur.Slug = slug
 		cur.OrderKey = orderKey
 		cur.DeletedAt = nil
@@ -662,11 +716,125 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 			return err
 		}
 
-		if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id = ? AND workspace_id = ?;`, cur.ID, workspaceID); err != nil {
-			return err
+		// Restore soft-deleted descendants and collections/rows cascaded at the same deletion timestamp.
+		restoredIDs := []string{cur.ID}
+		if origDeletedAt != "" {
+			descRows, derr := tx.QueryContext(ctx, `
+				WITH RECURSIVE sub(id, lvl) AS (
+					SELECT id, 1 FROM page WHERE workspace_id = ? AND parent_page_id = ? AND deleted_at = ?
+					UNION ALL
+					SELECT p.id, s.lvl + 1 FROM page p JOIN sub s ON p.parent_page_id = s.id AND p.workspace_id = ?
+					WHERE p.deleted_at = ? AND s.lvl < 10
+				)
+				SELECT id FROM sub;`, workspaceID, cur.ID, origDeletedAt, workspaceID, origDeletedAt)
+			if derr != nil {
+				return derr
+			}
+			for descRows.Next() {
+				var did string
+				if err := descRows.Scan(&did); err != nil {
+					_ = descRows.Close()
+					return err
+				}
+				restoredIDs = append(restoredIDs, did)
+			}
+			_ = descRows.Close()
+
+			if len(restoredIDs) > 1 {
+				for _, did := range restoredIDs[1:] {
+					if _, err := tx.ExecContext(ctx, `UPDATE page
+						SET depth = MAX(0, depth + ?), deleted_at = NULL, archived_at = NULL,
+							version = version + 1, acl_epoch = acl_epoch + 1, updated_by = ?, updated_at = ?
+						WHERE workspace_id = ? AND id = ?;`,
+						depthDelta, updatedBy, nowStr, workspaceID, did); err != nil {
+						return err
+					}
+				}
+			}
+
+			// Restore collections hosted on any restored page and their cascaded row pages.
+			for _, hid := range restoredIDs {
+				if _, err := tx.ExecContext(ctx, `UPDATE collection SET deleted_at = NULL, updated_at = ? WHERE workspace_id = ? AND page_id = ? AND deleted_at = ?;`,
+					nowStr, workspaceID, hid, origDeletedAt); err != nil {
+					return err
+				}
+				rRows, rerr := tx.QueryContext(ctx, `SELECT r.id FROM page r
+					JOIN collection c ON c.id = r.collection_id AND c.workspace_id = r.workspace_id
+					WHERE r.workspace_id = ? AND c.page_id = ? AND r.kind = 'row' AND r.deleted_at = ?;`,
+					workspaceID, hid, origDeletedAt)
+				if rerr != nil {
+					return rerr
+				}
+				var rowIDs []string
+				for rRows.Next() {
+					var rid string
+					if err := rRows.Scan(&rid); err != nil {
+						_ = rRows.Close()
+						return err
+					}
+					rowIDs = append(rowIDs, rid)
+				}
+				_ = rRows.Close()
+				for _, rid := range rowIDs {
+					if _, err := tx.ExecContext(ctx, `UPDATE page
+						SET deleted_at = NULL, archived_at = NULL,
+							version = version + 1, acl_epoch = acl_epoch + 1, updated_by = ?, updated_at = ?
+						WHERE workspace_id = ? AND id = ?;`,
+						updatedBy, nowStr, workspaceID, rid); err != nil {
+						return err
+					}
+					restoredIDs = append(restoredIDs, rid)
+				}
+			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`, cur.ID, workspaceID, cur.Title); err != nil {
-			return err
+
+		// Rebuild page_fts and block_fts for every restored page from live block plain_text.
+		for _, pid := range restoredIDs {
+			var pTitle string
+			if err := tx.QueryRowContext(ctx, `SELECT title FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, pid).Scan(&pTitle); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id = ? AND workspace_id = ?;`, pid, workspaceID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE page_id = ? AND workspace_id = ?;`, pid, workspaceID); err != nil {
+				return err
+			}
+			bRows, berr := tx.QueryContext(ctx, `SELECT id, plain_text FROM block WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL ORDER BY order_key ASC;`, workspaceID, pid)
+			if berr != nil {
+				return berr
+			}
+			type blkTxt struct {
+				id  string
+				txt string
+			}
+			var blks []blkTxt
+			var bodyParts []string
+			for bRows.Next() {
+				var bt blkTxt
+				if err := bRows.Scan(&bt.id, &bt.txt); err != nil {
+					_ = bRows.Close()
+					return err
+				}
+				blks = append(blks, bt)
+				if strings.TrimSpace(bt.txt) != "" {
+					bodyParts = append(bodyParts, bt.txt)
+				}
+			}
+			_ = bRows.Close()
+			if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, ?);`,
+				pid, workspaceID, pTitle, strings.Join(bodyParts, "\n")); err != nil {
+				return err
+			}
+			for _, bt := range blks {
+				if strings.TrimSpace(bt.txt) == "" {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, text) VALUES (?, ?, ?, ?);`,
+					bt.id, pid, workspaceID, bt.txt); err != nil {
+					return err
+				}
+			}
 		}
 
 		_, err = tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, acl_epoch = acl_epoch + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID)

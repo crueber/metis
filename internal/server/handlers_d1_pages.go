@@ -625,6 +625,21 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Not a workspace member.", false)
 		return
 	}
+	if body.ParentPageID != nil && *body.ParentPageID != "" && body.TeamspaceID != nil && *body.TeamspaceID != "" {
+		parentPg, perr := s.deps.Store.GetPageByID(r.Context(), targetWS.ID, *body.ParentPageID)
+		if errors.Is(perr, store.ErrNotFound) || (perr == nil && parentPg.DeletedAt != nil) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Parent page not found.", false, nil)
+			return
+		}
+		if perr != nil {
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load parent page.", true)
+			return
+		}
+		if parentPg.TeamspaceID == nil || *parentPg.TeamspaceID != *body.TeamspaceID {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "teamspace_id conflicts with parent_page_id container.", false, []FieldError{{Field: "teamspace_id", Code: "conflict"}})
+			return
+		}
+	}
 	if !s.canCreatePageInContainer(r.Context(), w, r, targetWS, mem, body.TeamspaceID, body.ParentPageID) {
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to create pages here.", false)
 		return
@@ -670,6 +685,8 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, store.ErrMaxDepth):
 			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "parent_page_id", Code: "max_depth"}})
+		case errors.Is(err, store.ErrInvalidMove):
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "teamspace_id", Code: "conflict"}})
 		case errors.Is(err, store.ErrNotFound):
 			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Parent page or container not found.", false, nil)
 		default:
@@ -719,6 +736,7 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		ParentPageID *string `json:"parent_page_id"`
 		HasParent    bool
 		TeamspaceID  *string `json:"teamspace_id"`
+		HasTeamspace bool
 		AfterPageID  *string `json:"after_page_id"`
 	}
 	if len(raw) > 0 {
@@ -729,6 +747,7 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		var rawMap map[string]json.RawMessage
 		if json.Unmarshal(raw, &rawMap) == nil {
 			_, body.HasParent = rawMap["parent_page_id"]
+			_, body.HasTeamspace = rawMap["teamspace_id"]
 		}
 	}
 
@@ -761,8 +780,58 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if body.HasParent || body.TeamspaceID != nil || body.AfterPageID != nil {
-		page, err = s.deps.Store.MovePage(r.Context(), ws.ID, page.ID, body.ParentPageID, body.TeamspaceID, body.AfterPageID, p.UserID, now)
+	if body.HasParent || body.HasTeamspace || body.AfterPageID != nil {
+		targetParent := page.ParentPageID
+		if body.HasParent {
+			targetParent = body.ParentPageID
+		}
+		targetTS := page.TeamspaceID
+		if body.HasTeamspace {
+			targetTS = body.TeamspaceID
+		} else if body.HasParent {
+			targetTS = nil
+		}
+
+		parentChanging := body.HasParent && ptrString(targetParent) != ptrString(page.ParentPageID)
+		tsChanging := body.HasTeamspace && ptrString(targetTS) != ptrString(page.TeamspaceID)
+		if parentChanging || tsChanging {
+			if !s.canSharePageACL(r.Context(), w, r, ws, mem, page) {
+				s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "missing_share_cap"})
+				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Changing a page's parent or teamspace requires share permission.", false, nil)
+				return
+			}
+			if targetParent != nil && *targetParent != "" {
+				parentPg, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, *targetParent)
+				if errors.Is(perr, store.ErrNotFound) || (perr == nil && parentPg.DeletedAt != nil) {
+					writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target parent page not found.", false, nil)
+					return
+				}
+				if perr != nil {
+					writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load target parent page.", true, nil)
+					return
+				}
+				if body.HasTeamspace && targetTS != nil && *targetTS != "" && (parentPg.TeamspaceID == nil || *parentPg.TeamspaceID != *targetTS) {
+					writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "teamspace_id conflicts with target parent_page_id container.", false, []FieldError{{Field: "teamspace_id", Code: "conflict"}})
+					return
+				}
+				if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, parentPg.TeamspaceID, targetParent) {
+					s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "target_parent_denied", "target_parent_id": *targetParent})
+					writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to move this page under the target parent.", false, nil)
+					return
+				}
+				targetTS = parentPg.TeamspaceID
+			} else {
+				if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, targetTS, nil) {
+					s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "target_container_denied"})
+					writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to move this page into the target container.", false, nil)
+					return
+				}
+			}
+		}
+
+		fromParent := ptrString(page.ParentPageID)
+		fromTS := ptrString(page.TeamspaceID)
+		page, err = s.deps.Store.MovePage(r.Context(), ws.ID, page.ID, targetParent, targetTS, body.AfterPageID, p.UserID, now)
 		if err != nil {
 			switch {
 			case errors.Is(err, store.ErrMaxDepth):
@@ -775,6 +844,15 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to move page.", true, nil)
 			}
 			return
+		}
+		if parentChanging || tsChanging {
+			s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "allow", ws.ID, map[string]any{
+				"from_parent_id":    fromParent,
+				"to_parent_id":      ptrString(page.ParentPageID),
+				"from_teamspace_id": fromTS,
+				"to_teamspace_id":   ptrString(page.TeamspaceID),
+			})
+			s.publishPageACLChanged(r.Context(), ws.ID, page.ID)
 		}
 	}
 
@@ -845,7 +923,10 @@ func (s *Server) handleAPIPageRestore(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
 		return
 	}
-	if page.OwnerMemberID != nil && *page.OwnerMemberID != mem.ID && !isWorkspaceAdmin(mem.Role) {
+	checkPg := page
+	checkPg.DeletedAt = nil
+	checkPg.ArchivedAt = nil
+	if !s.evaluatePageACL(r.Context(), w, r, ws, mem, checkPg, acl.CapDelete).Allowed {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to restore this page.", false, nil)
 		return
 	}

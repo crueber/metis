@@ -40,7 +40,18 @@ func roleFromCaps(caps acl.CapabilitySet) acl.Role {
 }
 
 func (s *Server) pageEffectiveDecision(ctx context.Context, w http.ResponseWriter, r *http.Request, ws store.Workspace, mem store.Membership, pg store.Page) acl.Decision {
-	key := acl.EpochKey(mem.UserID, pg.ID, ws.ACLEpoch, pg.ACLEpoch)
+	pageEpoch := pg.ACLEpoch
+	if pg.CollectionID != nil && *pg.CollectionID != "" && s.dbViewSvc != nil {
+		if coll, err := s.dbViewSvc.GetCollection(ctx, ws.ID, *pg.CollectionID); err == nil {
+			if hp, perr := s.deps.Store.GetPageByID(ctx, ws.ID, coll.PageID); perr == nil {
+				pageEpoch = pageEpoch*1000003 ^ hp.ACLEpoch
+				if hp.DeletedAt != nil {
+					pageEpoch ^= 0x555555
+				}
+			}
+		}
+	}
+	key := acl.EpochKey(mem.UserID, pg.ID, ws.ACLEpoch, pageEpoch)
 	if s.aclCache != nil {
 		if cached, ok := s.aclCache.Get(key); ok {
 			s.auditAdminOverrideIfNeeded(ctx, r, ws, mem, pg, cached)
@@ -109,6 +120,9 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 			}
 			if hp, perr := s.deps.Store.GetPageByID(ctx, ws.ID, coll.PageID); perr == nil {
 				hostPage = &hp
+				if hp.DeletedAt != nil {
+					in.PageTrashed = true
+				}
 			}
 		}
 	}
@@ -147,19 +161,23 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 		}
 	}
 
-	// Layer 4: Own private page
-	if pg.OwnerMemberID != nil && *pg.OwnerMemberID != "" && *pg.OwnerMemberID == mem.ID {
+	// Layer 4: Own private page (inherit host page owner for private collection rows)
+	if (pg.OwnerMemberID != nil && *pg.OwnerMemberID != "" && *pg.OwnerMemberID == mem.ID) ||
+		(hostPage != nil && hostPage.OwnerMemberID != nil && *hostPage.OwnerMemberID != "" && *hostPage.OwnerMemberID == mem.ID) {
 		in.IsOwnPrivatePage = true
 	}
 
-	// Layer 5: General role on page
+	// Layer 5: General role on page (inherit host general role for rows if unset on row)
 	if pg.GeneralRole != nil && *pg.GeneralRole != "" {
 		in.HasGeneralRole = true
 		in.GeneralRole = acl.Role(*pg.GeneralRole)
+	} else if hostPage != nil && hostPage.GeneralRole != nil && *hostPage.GeneralRole != "" {
+		in.HasGeneralRole = true
+		in.GeneralRole = acl.Role(*hostPage.GeneralRole)
 	}
 
-	// R9: Page or ancestor restriction
-	in.PageRestricted, in.HasRestrictedGrant, in.RestrictedGrantRole = s.resolvePageRestriction(ctx, ws, mem, pg)
+	// R9: Page, collection host, or ancestor restriction
+	in.PageRestricted, in.HasRestrictedGrant, in.RestrictedGrantRole = s.resolvePageRestriction(ctx, ws, mem, pg, hostPage)
 
 	// Note: If pg.GeneralRole is set on a teamspace page without an explicit teamspace membership
 	// and general_role grants higher than teamspace default_role, respect page general_role if user
@@ -169,24 +187,33 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 	return in
 }
 
-func (s *Server) resolvePageRestriction(ctx context.Context, ws store.Workspace, mem store.Membership, pg store.Page) (restricted bool, hasGrant bool, grantRole acl.Role) {
-	cur := pg
-	visited := map[string]bool{pg.ID: true}
+func (s *Server) resolvePageRestriction(ctx context.Context, ws store.Workspace, mem store.Membership, pg store.Page, hostPage *store.Page) (restricted bool, hasGrant bool, grantRole acl.Role) {
+	visited := make(map[string]bool)
 	var restrictedChain []store.Page
 
-	for i := 0; i < 12; i++ {
-		if cur.Restricted {
-			restrictedChain = append(restrictedChain, cur)
+	walkChain := func(start store.Page) {
+		cur := start
+		for i := 0; i < 12; i++ {
+			if visited[cur.ID] {
+				break
+			}
+			visited[cur.ID] = true
+			if cur.Restricted {
+				restrictedChain = append(restrictedChain, cur)
+			}
+			if cur.ParentPageID == nil || *cur.ParentPageID == "" {
+				break
+			}
+			parent, err := s.deps.Store.GetPageByID(ctx, ws.ID, *cur.ParentPageID)
+			if err != nil {
+				break
+			}
+			cur = parent
 		}
-		if cur.ParentPageID == nil || *cur.ParentPageID == "" || visited[*cur.ParentPageID] {
-			break
-		}
-		parent, err := s.deps.Store.GetPageByID(ctx, ws.ID, *cur.ParentPageID)
-		if err != nil {
-			break
-		}
-		visited[parent.ID] = true
-		cur = parent
+	}
+	walkChain(pg)
+	if hostPage != nil {
+		walkChain(*hostPage)
 	}
 
 	if len(restrictedChain) == 0 {

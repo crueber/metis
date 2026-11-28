@@ -27,56 +27,56 @@ var validPropertyTypes = map[string]bool{
 }
 
 type Collection struct {
-	ID            string
-	WorkspaceID   string
-	PageID        string
-	Name          string
-	SchemaVersion int
-	RowIDPrefix   string
-	RowSeq        int
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	DeletedAt     *time.Time
+	ID            string     `json:"id"`
+	WorkspaceID   string     `json:"workspace_id"`
+	PageID        string     `json:"page_id"`
+	Name          string     `json:"name"`
+	SchemaVersion int        `json:"schema_version"`
+	RowIDPrefix   string     `json:"row_id_prefix"`
+	RowSeq        int        `json:"row_seq"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
 }
 
 type Property struct {
-	ID           string
-	WorkspaceID  string
-	CollectionID string
-	Name         string
-	Type         string
-	Config       string
-	Position     string
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
-	DeletedAt    *time.Time
+	ID           string     `json:"id"`
+	WorkspaceID  string     `json:"workspace_id"`
+	CollectionID string     `json:"collection_id"`
+	Name         string     `json:"name"`
+	Type         string     `json:"type"`
+	Config       string     `json:"config"`
+	Position     string     `json:"position"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+	DeletedAt    *time.Time `json:"deleted_at,omitempty"`
 }
 
 type View struct {
-	ID                 string
-	WorkspaceID        string
-	CollectionID       string
-	Name               string
-	Slug               string
-	Kind               string // table, board, list
-	Position           string
-	CreatedBy          string
-	Filters            string
-	Sorts              string
-	GroupByPropertyID  *string
-	VisiblePropertyIDs string
-	CoverPropertyID    *string
-	RowHeight          string
-	ConfigVersion      int
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
-	DeletedAt          *time.Time
+	ID                 string     `json:"id"`
+	WorkspaceID        string     `json:"workspace_id"`
+	CollectionID       string     `json:"collection_id"`
+	Name               string     `json:"name"`
+	Slug               string     `json:"slug"`
+	Kind               string     `json:"kind"` // table, board, list
+	Position           string     `json:"position"`
+	CreatedBy          string     `json:"created_by"`
+	Filters            string     `json:"filters"`
+	Sorts              string     `json:"sorts"`
+	GroupByPropertyID  *string    `json:"group_by_property_id,omitempty"`
+	VisiblePropertyIDs string     `json:"visible_property_ids"`
+	CoverPropertyID    *string    `json:"cover_property_id,omitempty"`
+	RowHeight          string     `json:"row_height"`
+	ConfigVersion      int        `json:"config_version"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+	DeletedAt          *time.Time `json:"deleted_at,omitempty"`
 }
 
 type CollectionRow struct {
-	Page    Page
-	RowCode string
-	Values  map[string]RowCellValue // keyed by property_id
+	Page    Page                    `json:"page"`
+	RowCode string                  `json:"row_code"`
+	Values  map[string]RowCellValue `json:"values"` // keyed by property_id
 }
 
 type RowCellValue struct {
@@ -674,7 +674,7 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 		nowStr := formatTime(now)
 		var rowSeq int
 		var prefix, hostPageID string
-		var teamspaceID sql.NullString
+		var teamspaceID, ownerMemberID sql.NullString
 
 		err := tx.QueryRowContext(ctx, `
 			UPDATE collection
@@ -689,11 +689,15 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 			return err
 		}
 
-		_ = tx.QueryRowContext(ctx, `SELECT teamspace_id FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, hostPageID).Scan(&teamspaceID)
-		var tsPtr *string
+		_ = tx.QueryRowContext(ctx, `SELECT teamspace_id, owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, hostPageID).Scan(&teamspaceID, &ownerMemberID)
+		var tsPtr, ownerPtr *string
 		if teamspaceID.Valid {
 			v := teamspaceID.String
 			tsPtr = &v
+		}
+		if ownerMemberID.Valid {
+			v := ownerMemberID.String
+			ownerPtr = &v
 		}
 
 		var maxOrder string
@@ -709,28 +713,29 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 		}
 
 		rowPage := Page{
-			ID:           ids.New(),
-			WorkspaceID:  workspaceID,
-			TeamspaceID:  tsPtr,
-			CollectionID: &collectionID,
-			Kind:         "row",
-			Title:        title,
-			Slug:         slug,
-			Depth:        0,
-			RowNumber:    &rowSeq,
-			OrderKey:     orderKey,
-			Version:      1,
-			ACLEpoch:     1,
-			CreatedBy:    actorID,
-			UpdatedBy:    actorID,
-			CreatedAt:    now.UTC(),
-			UpdatedAt:    now.UTC(),
+			ID:            ids.New(),
+			WorkspaceID:   workspaceID,
+			TeamspaceID:   tsPtr,
+			CollectionID:  &collectionID,
+			OwnerMemberID: ownerPtr,
+			Kind:          "row",
+			Title:         title,
+			Slug:          slug,
+			Depth:         0,
+			RowNumber:     &rowSeq,
+			OrderKey:      orderKey,
+			Version:       1,
+			ACLEpoch:      1,
+			CreatedBy:     actorID,
+			UpdatedBy:     actorID,
+			CreatedAt:     now.UTC(),
+			UpdatedAt:     now.UTC(),
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
-				id, workspace_id, teamspace_id, collection_id, kind, title, slug, depth,
+				id, workspace_id, teamspace_id, collection_id, owner_member_id, kind, title, slug, depth,
 				restricted, row_number, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at
-			) VALUES (?, ?, ?, ?, 'row', ?, ?, 0, 0, ?, ?, 1, 1, ?, ?, ?, ?);`,
-			rowPage.ID, rowPage.WorkspaceID, nullStringPtr(rowPage.TeamspaceID), collectionID,
+			) VALUES (?, ?, ?, ?, ?, 'row', ?, ?, 0, 0, ?, ?, 1, 1, ?, ?, ?, ?);`,
+			rowPage.ID, rowPage.WorkspaceID, nullStringPtr(rowPage.TeamspaceID), collectionID, nullStringPtr(rowPage.OwnerMemberID),
 			rowPage.Title, rowPage.Slug, rowSeq, rowPage.OrderKey,
 			rowPage.CreatedBy, rowPage.UpdatedBy, nowStr, nowStr); err != nil {
 			return err

@@ -97,7 +97,7 @@ func ExpandRole(role Role) CapabilitySet {
 	case RoleTeamspaceAdmin:
 		return CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapDelete | CapAdminister)
 	case RoleTeamspaceEditor:
-		return CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapDelete)
+		return CapabilitySet(CapView | CapComment | CapEditContent | CapCreate)
 	case RoleTeamspaceComment:
 		return CapabilitySet(CapView | CapComment)
 	case RoleTeamspaceViewer:
@@ -105,7 +105,7 @@ func ExpandRole(role Role) CapabilitySet {
 	case RolePageFull:
 		return AllCapabilities
 	case RolePageEdit:
-		return CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapDelete)
+		return CapabilitySet(CapView | CapComment | CapEditContent | CapCreate)
 	case RolePageComment, RoleShareLinkComment, RoleGuestComment:
 		return CapabilitySet(CapView | CapComment)
 	case RolePageView, RoleShareLinkView, RoleGuestView:

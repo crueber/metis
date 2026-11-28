@@ -190,12 +190,39 @@ func (s *Server) handleAPIPageOps(w http.ResponseWriter, r *http.Request) {
 		req.ConnID = req.ClientID
 	}
 	for _, op := range req.Ops {
-		if strings.ToLower(strings.TrimSpace(op.Kind)) == "set_row_value" {
+		kind := strings.ToLower(strings.TrimSpace(op.Kind))
+		if kind == "" {
+			kind = strings.ToLower(strings.TrimSpace(op.OpAlias))
+		}
+		if kind == "set_row_value" {
 			if op.RowPageID != "" && op.RowPageID != pg.ID {
 				rowPg, rerr := s.deps.Store.GetPageByID(r.Context(), ws.ID, op.RowPageID)
 				if rerr != nil || rowPg.DeletedAt != nil || !s.canEditPageACL(r.Context(), w, r, ws, mem, rowPg) {
 					writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit that row.", false, nil)
 					return
+				}
+			}
+		}
+		// BE-03 / SEC-02: embedding or pointing a database block at a collection requires CapView on the collection host page.
+		if kind == "insert" || kind == "insert_block" || kind == "update_props" || kind == "convert" {
+			for _, rawProps := range []json.RawMessage{op.Props, op.Patch} {
+				if len(rawProps) == 0 {
+					continue
+				}
+				var dbRef struct {
+					CollectionID string `json:"collection_id"`
+				}
+				if json.Unmarshal(rawProps, &dbRef) == nil && strings.TrimSpace(dbRef.CollectionID) != "" {
+					coll, cerr := s.dbViewSvc.GetCollection(r.Context(), ws.ID, strings.TrimSpace(dbRef.CollectionID))
+					if cerr != nil {
+						writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to that collection.", false, nil)
+						return
+					}
+					hostPg, herr := s.deps.Store.GetPageByID(r.Context(), ws.ID, coll.PageID)
+					if herr != nil || hostPg.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPg) {
+						writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to that collection.", false, nil)
+						return
+					}
 				}
 			}
 		}

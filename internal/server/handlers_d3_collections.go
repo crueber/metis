@@ -38,6 +38,9 @@ func (s *Server) resolveAccessibleCollection(ctx context.Context, userID, collec
 		if err != nil {
 			return store.Workspace{}, store.Membership{}, store.Collection{}, store.Page{}, err
 		}
+		if hostPage.DeletedAt != nil {
+			return store.Workspace{}, store.Membership{}, store.Collection{}, store.Page{}, dbview.ErrNotFound
+		}
 		return ws, mem, coll, hostPage, nil
 	}
 	return store.Workspace{}, store.Membership{}, store.Collection{}, store.Page{}, dbview.ErrNotFound
@@ -374,19 +377,29 @@ func (s *Server) attachEmbeddedDatabases(ctx context.Context, wctx workspaceCont
 	hrefPath := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, pageID)
 	for i := range nodes {
 		if nodes[i].Type == "database" && nodes[i].CollectionID != "" {
+			coll, cerr := s.dbViewSvc.GetCollection(ctx, wctx.ws.ID, nodes[i].CollectionID)
+			if cerr != nil {
+				continue
+			}
+			hostPg, herr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, coll.PageID)
+			if herr != nil || hostPg.DeletedAt != nil || !s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, hostPg) {
+				continue
+			}
+			dbCanEdit := canEdit && s.canEditPageACL(ctx, nil, nil, wctx.ws, wctx.mem, hostPg) && hostPg.ArchivedAt == nil
 			vParam := qView
 			if vParam == "" {
 				vParam = nodes[i].ViewID
 			}
-			dbData, err := s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, vParam, qFilter, qSort, qDir, canEdit)
+			dbData, err := s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, vParam, qFilter, qSort, qDir, dbCanEdit)
 			if err != nil && vParam != "" && vParam != nodes[i].ViewID {
-				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, nodes[i].ViewID, qFilter, qSort, qDir, canEdit)
+				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, nodes[i].ViewID, qFilter, qSort, qDir, dbCanEdit)
 			}
 			if err != nil && (vParam != "" || nodes[i].ViewID != "") {
-				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, "", qFilter, qSort, qDir, canEdit)
+				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, "", qFilter, qSort, qDir, dbCanEdit)
 			}
 			if err == nil {
 				nodes[i].Database = &dbData
+				nodes[i].CanEdit = dbCanEdit
 				attached = true
 			}
 		}

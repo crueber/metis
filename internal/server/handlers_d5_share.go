@@ -559,6 +559,11 @@ func (s *Server) handleAPIPageInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyInvite, ws.ID); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
+		return
+	}
+
 	now := s.nowFn().UTC()
 	if existingUser, uerr := s.deps.Store.GetUserByEmail(r.Context(), email); uerr == nil && existingUser.DeactivatedAt == nil {
 		if _, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), ws.ID, existingUser.ID); merr == nil {
@@ -572,6 +577,14 @@ func (s *Server) handleAPIPageInvite(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusCreated, map[string]any{"grant": grant})
 			return
 		}
+	}
+
+	// Creating a workspace membership invite grants workspace-wide access (open teamspaces, directory).
+	// Require workspace administer capability; page-full non-admin members can only grant existing members or share links.
+	if !isWorkspaceAdmin(mem.Role) {
+		s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_invite_create", "page", pg.ID, "deny", ws.ID, map[string]any{"reason": "requires_workspace_admin", "role": role})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only workspace owners or admins can invite people outside the workspace.", false, nil)
+		return
 	}
 
 	rawTok, tokHash, err := auth.GenerateOpaqueToken()

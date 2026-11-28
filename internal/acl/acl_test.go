@@ -135,6 +135,19 @@ func TestWorkedExamplesAndRules(t *testing.T) {
 	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, IsOpenTeamspace: true, PageRestricted: true, HasRestrictedGrant: true, RestrictedGrantRole: RolePageView}, CapComment); d.Allowed {
 		t.Fatalf("expected restricted ancestor view grant to strip comment, got %+v", d)
 	}
+	// SEC-01 / BE-06: Page Edit and Teamspace Editor must NOT include CapDelete.
+	if ExpandRole(RolePageEdit).Has(CapDelete) || ExpandRole(RoleTeamspaceEditor).Has(CapDelete) {
+		t.Fatalf("RolePageEdit and RoleTeamspaceEditor must not include CapDelete")
+	}
+	if !ExpandRole(RolePageFull).Has(CapDelete) || !ExpandRole(RoleTeamspaceAdmin).Has(CapDelete) {
+		t.Fatalf("RolePageFull and RoleTeamspaceAdmin must include CapDelete")
+	}
+	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, HasPageGrant: true, PageGrantRole: RolePageEdit}, CapDelete); d.Allowed {
+		t.Fatalf("page edit grantee must be denied CapDelete")
+	}
+	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, HasTeamspaceRole: true, TeamspaceRole: RoleTeamspaceEditor}, CapDelete); d.Allowed {
+		t.Fatalf("teamspace editor must be denied CapDelete")
+	}
 }
 
 func TestCanGrantAndOwnershipTransfer(t *testing.T) {
