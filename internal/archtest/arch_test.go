@@ -182,3 +182,39 @@ func TestBoundaryEnforcementDetectsViolations(t *testing.T) {
 		t.Fatalf("expected 3 violations (store, domain, wails), got %d: %v", len(violations), violations)
 	}
 }
+
+func TestNoRawSQLOutsideStore(t *testing.T) {
+	root, _ := findModuleRoot(t)
+	forbidden := []string{"QueryContext(", "QueryRowContext(", "ExecContext("}
+	var violations []string
+	err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		relSlash := filepath.ToSlash(rel)
+		if strings.HasPrefix(relSlash, "internal/store/") {
+			return nil
+		}
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return rerr
+		}
+		text := string(raw)
+		for _, tok := range forbidden {
+			if strings.Contains(text, tok) {
+				violations = append(violations, relSlash+": executes raw SQL via "+tok)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk internal/: %v", err)
+	}
+	for _, v := range violations {
+		t.Error(v)
+	}
+}

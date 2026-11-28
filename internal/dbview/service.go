@@ -182,13 +182,20 @@ func (s *Service) ListProperties(ctx context.Context, wsID, collectionID string)
 }
 
 func (s *Service) CreateProperty(ctx context.Context, wsID, collectionID, name, propType, configJSON string) (store.Property, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return store.Property{}, fmt.Errorf("%w: property name is required", ErrInvalidPropertyConfig)
+	}
+	if len([]rune(trimmed)) > 120 {
+		return store.Property{}, fmt.Errorf("%w: property name exceeds 120 characters", ErrInvalidPropertyConfig)
+	}
 	if !IsValidPropertyType(propType) {
 		return store.Property{}, fmt.Errorf("%w: %q", ErrInvalidPropertyType, propType)
 	}
 	if _, err := ParsePropertyConfig(configJSON); err != nil {
 		return store.Property{}, err
 	}
-	p, err := s.store.CreateProperty(ctx, wsID, collectionID, name, propType, configJSON)
+	p, err := s.store.CreateProperty(ctx, wsID, collectionID, trimmed, propType, configJSON)
 	return p, mapStoreErr(err)
 }
 
@@ -219,12 +226,11 @@ func (s *Service) UpdateProperty(ctx context.Context, in UpdatePropertyInput) (P
 
 	var curProp store.Property
 	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT id, workspace_id, collection_id, name, type, config, position FROM property WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
-			in.WorkspaceID, in.PropertyID).Scan(
-			&curProp.ID, &curProp.WorkspaceID, &curProp.CollectionID, &curProp.Name, &curProp.Type, &curProp.Config, &curProp.Position,
-		)
+		var txErr error
+		curProp, txErr = s.store.GetPropertyTx(ctx, tx, in.WorkspaceID, in.PropertyID)
+		return txErr
 	})
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		return PropertyUpdateResult{}, ErrNotFound
 	}
 	if err != nil {
@@ -248,15 +254,8 @@ func (s *Service) UpdateProperty(ctx context.Context, in UpdatePropertyInput) (P
 	}
 
 	if in.NewType != "" && in.NewType != curProp.Type {
-		nowStr := s.nowUTC().Format("2006-01-02T15:04:05.000Z")
 		if err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
-			if _, txErr := tx.ExecContext(ctx, `UPDATE property SET type = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
-				in.NewType, nowStr, in.WorkspaceID, in.PropertyID); txErr != nil {
-				return txErr
-			}
-			_, txErr := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
-				nowStr, in.WorkspaceID, updated.CollectionID)
-			return txErr
+			return s.store.UpdatePropertyTypeTx(ctx, tx, in.WorkspaceID, updated.CollectionID, in.PropertyID, in.NewType, s.nowUTC())
 		}); err != nil {
 			return PropertyUpdateResult{}, err
 		}
@@ -1066,40 +1065,8 @@ func (s *Service) ProjectRow(ctx context.Context, wsID, rowPageID string) (Proje
 		return ProjectedRow{}, store.Collection{}, nil, mapStoreErr(err)
 	}
 
-	cellsMap := make(map[string]store.RowCellValue)
-	rows, err := s.store.Reader().QueryContext(ctx, `
-		SELECT property_id, value, sort_text, sort_num, sort_ts, version, updated_at
-		FROM row_values WHERE workspace_id = ? AND row_page_id = ?;`, wsID, rowPageID)
+	cellsMap, err := s.store.ListRowCellValues(ctx, wsID, rowPageID)
 	if err != nil {
-		return ProjectedRow{}, store.Collection{}, nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var cv store.RowCellValue
-		var st, sts sql.NullString
-		var sn sql.NullFloat64
-		var updStr string
-		if err := rows.Scan(&cv.PropertyID, &cv.Value, &st, &sn, &sts, &cv.Version, &updStr); err != nil {
-			return ProjectedRow{}, store.Collection{}, nil, err
-		}
-		if st.Valid {
-			v := st.String
-			cv.SortText = &v
-		}
-		if sn.Valid {
-			v := sn.Float64
-			cv.SortNum = &v
-		}
-		if sts.Valid {
-			v := sts.String
-			cv.SortTS = &v
-		}
-		if t, perr := time.Parse("2006-01-02T15:04:05.000Z", updStr); perr == nil {
-			cv.UpdatedAt = t
-		}
-		cellsMap[cv.PropertyID] = cv
-	}
-	if err := rows.Err(); err != nil {
 		return ProjectedRow{}, store.Collection{}, nil, err
 	}
 

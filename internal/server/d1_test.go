@@ -15,7 +15,7 @@ import (
 	"git.packden.us/crueber/metis/internal/store"
 )
 
-func loginTestUser(t *testing.T, env *testEnv, email, displayName, password string) (store.User, []*http.Cookie, string) {
+func loginTestUser(t testing.TB, env *testEnv, email, displayName, password string) (store.User, []*http.Cookie, string) {
 	t.Helper()
 	ctx := context.Background()
 	hash, err := auth.HashPassword(ctx, password)

@@ -220,19 +220,13 @@ func (s *Service) GetSnapshot(ctx context.Context, wsID, pageID string, sinceVer
 		leases = []Lease{}
 	}
 
-	var openComments int
-	if err := s.store.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM thread WHERE workspace_id = ? AND page_id = ? AND status = 'open' AND deleted_at IS NULL;`,
-		wsID, pageID,
-	).Scan(&openComments); err != nil {
+	openComments, err := s.store.CountOpenThreadsByPage(ctx, wsID, pageID)
+	if err != nil {
 		return Snapshot{}, err
 	}
 
-	var totalLive int
-	if err := s.store.Reader().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM block WHERE page_id = ? AND deleted_at IS NULL;`,
-		pageID,
-	).Scan(&totalLive); err != nil {
+	totalLive, err := s.store.CountLiveBlocksByPage(ctx, pageID)
+	if err != nil {
 		return Snapshot{}, err
 	}
 

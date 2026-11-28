@@ -733,6 +733,10 @@ func (s *Server) handleAPICollectionCreate(w http.ResponseWriter, r *http.Reques
 	if name == "" {
 		name = strings.TrimSpace(body.Title)
 	}
+	if len([]rune(name)) > 255 {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Collection name must be 255 characters or fewer.", false, []FieldError{{Field: "name", Code: "max_length"}})
+		return
+	}
 	coll, page, err := s.dbViewSvc.CreateCollection(r.Context(), store.CreateCollectionInput{
 		WorkspaceID:  ws.ID,
 		TeamspaceID:  body.TeamspaceID,
@@ -963,6 +967,10 @@ func (s *Server) handleAPICollectionRowCreate(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	if len([]rune(strings.TrimSpace(body.Title))) > 255 {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Row title must be 255 characters or fewer.", false, []FieldError{{Field: "title", Code: "max_length"}})
+		return
+	}
 	if body.Values == nil {
 		body.Values = map[string]json.RawMessage{}
 	}

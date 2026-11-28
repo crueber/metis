@@ -134,6 +134,28 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 			Href:  fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, fp.ID),
 		})
 	}
+	if u, uerr := s.deps.Store.GetUserByID(ctx, wctx.principal.UserID); uerr == nil && strings.TrimSpace(u.Preferences) != "" {
+		var uPrefs struct {
+			FavoriteTeamspaces []string `json:"favorite_teamspaces"`
+		}
+		if json.Unmarshal([]byte(u.Preferences), &uPrefs) == nil && len(uPrefs.FavoriteTeamspaces) > 0 {
+			favTS := make(map[string]bool, len(uPrefs.FavoriteTeamspaces))
+			for _, id := range uPrefs.FavoriteTeamspaces {
+				favTS[id] = true
+			}
+			for _, ts := range teamspaces {
+				if favTS[ts.ID] {
+					favRows = append(favRows, view.FavoriteRowItem{
+						ID:    ts.ID,
+						Title: ts.Name,
+						Kind:  "teamspace",
+						Color: ts.Color,
+						Href:  fmt.Sprintf("/w/%s/settings/teamspaces/%s", wctx.ws.Slug, ts.ID),
+					})
+				}
+			}
+		}
+	}
 
 	crumbs := []view.Breadcrumb{
 		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
@@ -865,6 +887,10 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len([]rune(strings.TrimSpace(body.Title))) > 255 {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Title must be 255 characters or fewer.", false, []FieldError{{Field: "title", Code: "max_length"}})
+		return
+	}
 	if body.Kind == "collection" {
 		coll, page, cerr := s.dbViewSvc.CreateCollection(r.Context(), store.CreateCollectionInput{
 			WorkspaceID:  targetWS.ID,
@@ -980,6 +1006,17 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
 		return
 	}
+	if page.DeletedAt != nil {
+		checkPg := page
+		checkPg.DeletedAt = nil
+		checkPg.ArchivedAt = nil
+		if !s.canEditPageACL(r.Context(), w, r, ws, mem, checkPg) {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this page.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, page) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this page.", false, nil)
 		return
@@ -987,6 +1024,10 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 
 	now := s.nowFn().UTC()
 	if body.Title != nil {
+		if len([]rune(strings.TrimSpace(*body.Title))) > 255 {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Title must be 255 characters or fewer.", false, []FieldError{{Field: "title", Code: "max_length"}})
+			return
+		}
 		page, err = s.deps.Store.RenamePage(r.Context(), ws.ID, page.ID, *body.Title, p.UserID, now)
 		if err != nil {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to rename page.", true, nil)
@@ -1106,6 +1147,17 @@ func (s *Server) handleAPIPageDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if page.DeletedAt != nil {
+		checkPg := page
+		checkPg.DeletedAt = nil
+		checkPg.ArchivedAt = nil
+		if !s.canDeletePageACL(r.Context(), w, r, ws, mem, checkPg) {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to delete this page.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was already moved to trash.", false, nil)
 		return
 	}
 	if !s.canDeletePageACL(r.Context(), w, r, ws, mem, page) {
@@ -1311,6 +1363,21 @@ func (s *Server) handleAPIPreferencesPatch(w http.ResponseWriter, r *http.Reques
 			patch["density"] = str
 		case "sidebar_collapsed", "collapsed_sections":
 			patch["collapsed_sections"] = v
+		case "favorite_teamspaces":
+			rawList, ok := v.([]any)
+			if !ok {
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid favorite_teamspaces.", false, []FieldError{{Field: "favorite_teamspaces", Code: "invalid"}})
+				return
+			}
+			clean := make([]string, 0, len(rawList))
+			seen := make(map[string]bool, len(rawList))
+			for _, it := range rawList {
+				if idStr, ok := it.(string); ok && strings.TrimSpace(idStr) != "" && !seen[strings.TrimSpace(idStr)] {
+					seen[strings.TrimSpace(idStr)] = true
+					clean = append(clean, strings.TrimSpace(idStr))
+				}
+			}
+			patch["favorite_teamspaces"] = clean
 		}
 	}
 

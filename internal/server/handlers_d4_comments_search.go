@@ -603,6 +603,16 @@ func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	if body.BlockID != nil && strings.TrimSpace(*body.BlockID) != "" {
+		bid := strings.TrimSpace(*body.BlockID)
+		blk, berr := s.deps.Store.GetBlockByIDWorkspace(r.Context(), ws.ID, bid)
+		if berr != nil || blk.PageID != pg.ID {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_anchor", "Validation Failed", "Anchor block does not exist on this page.", false, []FieldError{{Field: "block_id", Code: "not_found"}})
+			return
+		}
+		body.BlockID = &bid
+	}
+
 	th, err := s.commentSvc.CreateThread(r.Context(), comment.CreateThreadInput{
 		WorkspaceID: ws.ID,
 		PageID:      pg.ID,

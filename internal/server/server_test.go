@@ -60,7 +60,7 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-func newTestEnv(t *testing.T, dev bool, standalone bool) *testEnv {
+func newTestEnv(t testing.TB, dev bool, standalone bool) *testEnv {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()

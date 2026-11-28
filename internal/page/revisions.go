@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"time"
 
@@ -263,12 +262,11 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 	if s.Now != nil {
 		now = s.Now().UTC()
 	}
-	nowStr := now.Format(time.RFC3339Nano)
 	batchID := ids.New()
 	var newPageVersion int64
 
 	err = s.store.WithTx(ctx, func(tx *sql.Tx) error {
-		curBlocks, err := listAllPageBlocksTx(ctx, tx, pageID)
+		curBlocks, err := s.store.ListAllPageBlocksTx(ctx, tx, pageID)
 		if err != nil {
 			return err
 		}
@@ -296,10 +294,7 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 			next.UpdatedAt = now
 			next.DeletedAt = &now
 
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE block SET deleted_at = ?, version = ?, updated_by = ?, updated_at = ? WHERE page_id = ? AND id = ?;`,
-				nowStr, next.Version, actorID, nowStr, pageID, cur.ID,
-			); err != nil {
+			if err := s.store.SoftDeleteBlockVersionedTx(ctx, tx, pageID, cur.ID, next.Version, actorID, now); err != nil {
 				return err
 			}
 			if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
@@ -339,10 +334,7 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 			}
 			toUpdate = append(toUpdate, tb)
 			if exists && cur.DeletedAt == nil {
-				if _, err := tx.ExecContext(ctx,
-					`UPDATE block SET order_key = ? WHERE page_id = ? AND id = ?;`,
-					fmt.Sprintf("~r~%s", cur.ID), pageID, cur.ID,
-				); err != nil {
+				if err := s.store.SetBlockScratchOrderKeyTx(ctx, tx, pageID, cur.ID); err != nil {
 					return err
 				}
 			}
@@ -360,18 +352,7 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 				next.UpdatedAt = now
 				next.DeletedAt = nil
 
-				var parentVal any
-				if next.ParentBlockID != nil && *next.ParentBlockID != "" {
-					parentVal = *next.ParentBlockID
-				}
-				if _, err := tx.ExecContext(ctx,
-					`UPDATE block
-					 SET parent_block_id = ?, depth = ?, order_key = ?, type = ?, props = ?, plain_text = ?,
-					     version = ?, updated_by = ?, updated_at = ?, deleted_at = NULL
-					 WHERE page_id = ? AND id = ?;`,
-					parentVal, next.Depth, next.OrderKey, next.Type, next.Props, next.PlainText,
-					next.Version, actorID, nowStr, pageID, next.ID,
-				); err != nil {
+				if err := s.store.RestoreBlockStateTx(ctx, tx, next, actorID, now); err != nil {
 					return err
 				}
 				if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
@@ -438,48 +419,4 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 		return 0, err
 	}
 	return newPageVersion, nil
-}
-
-func listAllPageBlocksTx(ctx context.Context, tx *sql.Tx, pageID string) ([]store.Block, error) {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT id, workspace_id, page_id, parent_block_id, depth, order_key,
-		       type, props, plain_text, version, created_by, updated_by, created_at, updated_at, deleted_at
-		FROM block
-		WHERE page_id = ?
-		ORDER BY depth ASC, order_key ASC, id ASC;`, pageID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var blocks []store.Block
-	for rows.Next() {
-		var b store.Block
-		var parentID, deletedStr sql.NullString
-		var createdStr, updatedStr string
-		if err := rows.Scan(
-			&b.ID, &b.WorkspaceID, &b.PageID, &parentID, &b.Depth, &b.OrderKey,
-			&b.Type, &b.Props, &b.PlainText, &b.Version, &b.CreatedBy, &b.UpdatedBy,
-			&createdStr, &updatedStr, &deletedStr,
-		); err != nil {
-			return nil, err
-		}
-		if parentID.Valid {
-			v := parentID.String
-			b.ParentBlockID = &v
-		}
-		if t, err := time.Parse(time.RFC3339Nano, createdStr); err == nil {
-			b.CreatedAt = t
-		}
-		if t, err := time.Parse(time.RFC3339Nano, updatedStr); err == nil {
-			b.UpdatedAt = t
-		}
-		if deletedStr.Valid && deletedStr.String != "" {
-			if t, err := time.Parse(time.RFC3339Nano, deletedStr.String); err == nil {
-				b.DeletedAt = &t
-			}
-		}
-		blocks = append(blocks, b)
-	}
-	return blocks, rows.Err()
 }

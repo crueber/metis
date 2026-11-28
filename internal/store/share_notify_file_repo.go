@@ -13,17 +13,17 @@ import (
 )
 
 type PageACL struct {
-	ID              string
-	WorkspaceID     string
-	PageID          string
-	UserID          string
-	Role            string
-	CreatedBy       *string
-	UserEmail       string
-	UserDisplayName string
-	UserAvatarColor string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID              string    `json:"id"`
+	WorkspaceID     string    `json:"workspace_id"`
+	PageID          string    `json:"page_id"`
+	UserID          string    `json:"user_id"`
+	Role            string    `json:"role"`
+	CreatedBy       *string   `json:"created_by,omitempty"`
+	UserEmail       string    `json:"email"`
+	UserDisplayName string    `json:"display_name"`
+	UserAvatarColor string    `json:"avatar_color"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type ShareLink struct {
@@ -61,20 +61,20 @@ type CreateShareLinkInput struct {
 }
 
 type WorkspaceInvite struct {
-	ID            string
-	WorkspaceID   string
-	Email         string
-	WorkspaceRole string
-	TeamspaceID   *string
-	TeamspaceRole *string
-	PageID        *string
-	PageRole      *string
-	TokenHash     string
-	InvitedBy     string
-	ExpiresAt     time.Time
-	AcceptedAt    *time.Time
-	RevokedAt     *time.Time
-	CreatedAt     time.Time
+	ID            string     `json:"id"`
+	WorkspaceID   string     `json:"workspace_id"`
+	Email         string     `json:"email"`
+	WorkspaceRole string     `json:"workspace_role"`
+	TeamspaceID   *string    `json:"teamspace_id,omitempty"`
+	TeamspaceRole *string    `json:"teamspace_role,omitempty"`
+	PageID        *string    `json:"page_id,omitempty"`
+	PageRole      *string    `json:"page_role,omitempty"`
+	TokenHash     string     `json:"-"`
+	InvitedBy     string     `json:"invited_by"`
+	ExpiresAt     time.Time  `json:"expires_at"`
+	AcceptedAt    *time.Time `json:"accepted_at,omitempty"`
+	RevokedAt     *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
 }
 
 type CreateWorkspaceInviteInput struct {

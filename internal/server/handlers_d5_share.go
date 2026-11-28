@@ -55,9 +55,6 @@ func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx 
 func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceContext, pg store.Page, canShare bool, teamspaces []store.Teamspace, grantsRaw []store.PageACL, linksRaw []store.ShareLink) view.ShareModalData {
 	grants := make([]view.ShareGrantRow, 0, len(grantsRaw))
 	for _, g := range grantsRaw {
-		if g.Role == "none" {
-			continue
-		}
 		name := g.UserDisplayName
 		if name == "" {
 			name = g.UserEmail
@@ -577,8 +574,8 @@ func (s *Server) handleAPIPageInvite(w http.ResponseWriter, r *http.Request) {
 	if role == "" {
 		role = "edit"
 	}
-	if !isValidPageACLRole(role) || role == "none" {
-		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Role must be full, edit, comment, or view.", false, []FieldError{{Field: "role", Code: "invalid"}})
+	if !isValidPageACLRole(role) {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Role must be full, edit, comment, view, or none.", false, []FieldError{{Field: "role", Code: "invalid"}})
 		return
 	}
 
@@ -693,7 +690,7 @@ func (s *Server) handleAPIPageShareGrantPatch(w http.ResponseWriter, r *http.Req
 	}
 
 	now := s.nowFn().UTC()
-	if body.Role == nil || strings.TrimSpace(*body.Role) == "" || strings.EqualFold(strings.TrimSpace(*body.Role), "none") {
+	if body.Role == nil || strings.TrimSpace(*body.Role) == "" {
 		if err := s.deps.Store.DeletePageACL(r.Context(), ws.ID, pg.ID, grantID, now); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Grant not found.", false, nil)

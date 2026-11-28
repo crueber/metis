@@ -501,33 +501,33 @@ type PageData struct {
 
 // ShareGrantRow represents a direct user grant row in the Share dialog.
 type ShareGrantRow struct {
-	GrantID     string
-	UserID      string
-	DisplayName string
-	Email       string
-	Initials    string
-	AvatarColor string
-	Role        string // "full" | "edit" | "comment" | "view"
-	IsSelf      bool
+	GrantID     string `json:"grant_id"`
+	UserID      string `json:"user_id"`
+	DisplayName string `json:"display_name"`
+	Email       string `json:"email"`
+	Initials    string `json:"initials"`
+	AvatarColor string `json:"avatar_color"`
+	Role        string `json:"role"` // "full" | "edit" | "comment" | "view" | "none"
+	IsSelf      bool   `json:"is_self"`
 }
 
 // ShareInheritedRow represents a read-only teamspace inherited access row in the Share dialog.
 type ShareInheritedRow struct {
-	TeamspaceID   string
-	TeamspaceName string
-	Initials      string
-	Role          string
-	SettingsHref  string
+	TeamspaceID   string `json:"teamspace_id"`
+	TeamspaceName string `json:"teamspace_name"`
+	Initials      string `json:"initials"`
+	Role          string `json:"role"`
+	SettingsHref  string `json:"settings_href"`
 }
 
 // ShareLinkItem represents a secret share link (/s/{token}) or publish entry.
 type ShareLinkItem struct {
-	ID        string
-	Kind      string // "page" | "publish"
-	Role      string
-	URL       string
-	ExpiresAt string
-	HasPass   bool
+	ID        string `json:"id"`
+	Kind      string `json:"kind"` // "page" | "publish"
+	Role      string `json:"role"`
+	URL       string `json:"url"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	HasPass   bool   `json:"has_password"`
 }
 
 // ShareModalData holds state for partials/share_modal.html (S7).

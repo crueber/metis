@@ -3,9 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"io"
 	"time"
 )
+
+// ErrExportTooLarge is returned when a streamed workspace export exceeds its row or byte budget.
+var ErrExportTooLarge = errors.New("workspace export exceeds maximum size or row budget")
 
 type ExportWorkspace struct {
 	ID          string    `json:"id"`
@@ -407,6 +412,370 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 	}
 
 	return out, nil
+}
+
+// StreamWorkspaceExportJSON streams workspace.json directly to w row-by-row under a strict maxRows
+// budget (aborting early on either row limit or downstream io.Writer byte-limit errors) without
+// materializing blocks, row_values, or threads in memory.
+func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID string, w io.Writer, maxRows int) ([]ExportPage, []ExportFileRef, error) {
+	if maxRows <= 0 {
+		maxRows = 250_000
+	}
+	ws, err := s.GetWorkspaceByID(ctx, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	rowCount := 0
+	countRow := func() error {
+		rowCount++
+		if rowCount > maxRows {
+			return ErrExportTooLarge
+		}
+		return nil
+	}
+	writeRaw := func(s string) error {
+		_, err := io.WriteString(w, s)
+		return err
+	}
+	writeVal := func(v any) error {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(b)
+		return err
+	}
+
+	if err := writeRaw(`{"exported_at":`); err != nil {
+		return nil, nil, err
+	}
+	if err := writeVal(time.Now().UTC()); err != nil {
+		return nil, nil, err
+	}
+	if err := writeRaw(`,"workspace":`); err != nil {
+		return nil, nil, err
+	}
+	if err := writeVal(ExportWorkspace{
+		ID: ws.ID, Slug: ws.Slug, Name: ws.Name, Plan: ws.Plan,
+		TreeVersion: ws.TreeVersion, Settings: ws.Settings, CreatedAt: ws.CreatedAt, UpdatedAt: ws.UpdatedAt,
+	}); err != nil {
+		return nil, nil, err
+	}
+
+	teamspaces, err := s.ListTeamspaces(ctx, workspaceID, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := writeRaw(`,"teamspaces":`); err != nil {
+		return nil, nil, err
+	}
+	if err := writeVal(teamspaces); err != nil {
+		return nil, nil, err
+	}
+
+	wmList, err := s.ListWorkspaceMembers(ctx, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	members := make([]ExportMember, 0, len(wmList))
+	for _, wm := range wmList {
+		members = append(members, ExportMember{
+			MembershipID: wm.MembershipID, UserID: wm.UserID, Email: wm.Email,
+			DisplayName: wm.DisplayName, AvatarColor: wm.AvatarColor, Role: wm.Role, CreatedAt: wm.CreatedAt,
+		})
+	}
+	if err := writeRaw(`,"members":`); err != nil {
+		return nil, nil, err
+	}
+	if err := writeVal(members); err != nil {
+		return nil, nil, err
+	}
+
+	// Stream pages
+	if err := writeRaw(`,"pages":[`); err != nil {
+		return nil, nil, err
+	}
+	var pages []ExportPage
+	pRows, err := s.reader.QueryContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY depth ASC, order_key ASC, id ASC;`, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	first := true
+	for pRows.Next() {
+		if err := countRow(); err != nil {
+			_ = pRows.Close()
+			return nil, nil, err
+		}
+		p, err := scanPage(pRows)
+		if err != nil {
+			_ = pRows.Close()
+			return nil, nil, err
+		}
+		ep := ExportPage{
+			ID: p.ID, TeamspaceID: p.TeamspaceID, ParentPageID: p.ParentPageID, CollectionID: p.CollectionID,
+			OwnerMemberID: p.OwnerMemberID, Kind: p.Kind, Title: p.Title, Icon: p.Icon, Slug: p.Slug,
+			Depth: p.Depth, RowNumber: p.RowNumber, OrderKey: p.OrderKey, Version: p.Version,
+			CreatedBy: p.CreatedBy, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, ArchivedAt: p.ArchivedAt,
+		}
+		pages = append(pages, ep)
+		if !first {
+			if err := writeRaw(","); err != nil {
+				_ = pRows.Close()
+				return nil, nil, err
+			}
+		}
+		first = false
+		if err := writeVal(ep); err != nil {
+			_ = pRows.Close()
+			return nil, nil, err
+		}
+	}
+	if err := pRows.Close(); err != nil {
+		return nil, nil, err
+	}
+	if err := pRows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	// Stream blocks directly without buffering in RAM
+	if err := writeRaw(`],"blocks":[`); err != nil {
+		return nil, nil, err
+	}
+	bRows, err := s.reader.QueryContext(ctx, `
+		SELECT `+blockSelectColsWithAlias("b")+`
+		FROM block b
+		JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
+		WHERE b.workspace_id = ? AND b.deleted_at IS NULL AND p.deleted_at IS NULL
+		ORDER BY b.page_id ASC, b.depth ASC, b.order_key ASC, b.id ASC;`, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	first = true
+	for bRows.Next() {
+		if err := countRow(); err != nil {
+			_ = bRows.Close()
+			return nil, nil, err
+		}
+		b, err := scanBlock(bRows)
+		if err != nil {
+			_ = bRows.Close()
+			return nil, nil, err
+		}
+		if !first {
+			if err := writeRaw(","); err != nil {
+				_ = bRows.Close()
+				return nil, nil, err
+			}
+		}
+		first = false
+		if err := writeVal(ExportBlock{
+			ID: b.ID, PageID: b.PageID, ParentBlockID: b.ParentBlockID, Depth: b.Depth,
+			OrderKey: b.OrderKey, Type: b.Type, Props: b.Props, PlainText: b.PlainText,
+			Version: b.Version, CreatedBy: b.CreatedBy, CreatedAt: b.CreatedAt, UpdatedAt: b.UpdatedAt,
+		}); err != nil {
+			_ = bRows.Close()
+			return nil, nil, err
+		}
+	}
+	if err := bRows.Close(); err != nil {
+		return nil, nil, err
+	}
+	if err := bRows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	// Collections, properties, views
+	var colls []Collection
+	cRows, err := s.reader.QueryContext(ctx, `SELECT id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at, deleted_at
+		FROM collection WHERE workspace_id = ? AND deleted_at IS NULL ORDER BY created_at ASC;`, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for cRows.Next() {
+		c, err := scanCollection(cRows)
+		if err != nil {
+			_ = cRows.Close()
+			return nil, nil, err
+		}
+		colls = append(colls, c)
+	}
+	_ = cRows.Close()
+	var props []Property
+	var views []View
+	for _, c := range colls {
+		cp, err := s.ListProperties(ctx, workspaceID, c.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		props = append(props, cp...)
+		cv, err := s.ListViews(ctx, workspaceID, c.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		views = append(views, cv...)
+	}
+	if err := writeRaw(`],"collections":`); err != nil {
+		return nil, nil, err
+	}
+	if err := writeVal(colls); err != nil {
+		return nil, nil, err
+	}
+	if err := writeRaw(`,"properties":`); err != nil {
+		return nil, nil, err
+	}
+	if err := writeVal(props); err != nil {
+		return nil, nil, err
+	}
+	if err := writeRaw(`,"views":`); err != nil {
+		return nil, nil, err
+	}
+	if err := writeVal(views); err != nil {
+		return nil, nil, err
+	}
+
+	// Stream row_values
+	if err := writeRaw(`,"row_values":[`); err != nil {
+		return nil, nil, err
+	}
+	rvRows, err := s.reader.QueryContext(ctx, `
+		SELECT rv.row_page_id, rv.property_id, rv.value, rv.version, rv.updated_at
+		FROM row_values rv
+		JOIN page p ON p.id = rv.row_page_id AND p.workspace_id = rv.workspace_id
+		WHERE rv.workspace_id = ? AND p.deleted_at IS NULL
+		ORDER BY rv.row_page_id ASC, rv.property_id ASC;`, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	first = true
+	for rvRows.Next() {
+		if err := countRow(); err != nil {
+			_ = rvRows.Close()
+			return nil, nil, err
+		}
+		var rv ExportRowValue
+		var updatedStr string
+		if err := rvRows.Scan(&rv.RowPageID, &rv.PropertyID, &rv.Value, &rv.Version, &updatedStr); err != nil {
+			_ = rvRows.Close()
+			return nil, nil, err
+		}
+		if t, err := parseTime(updatedStr); err == nil {
+			rv.UpdatedAt = t
+		}
+		if !first {
+			if err := writeRaw(","); err != nil {
+				_ = rvRows.Close()
+				return nil, nil, err
+			}
+		}
+		first = false
+		if err := writeVal(rv); err != nil {
+			_ = rvRows.Close()
+			return nil, nil, err
+		}
+	}
+	_ = rvRows.Close()
+
+	// Stream threads with their comments
+	if err := writeRaw(`],"threads":[`); err != nil {
+		return nil, nil, err
+	}
+	thRows, err := s.reader.QueryContext(ctx, `
+		SELECT t.id, t.workspace_id, t.page_id, t.block_id, t.anchor, t.status, t.resolved_by, t.resolved_at, t.created_by, t.created_at, t.updated_at, t.deleted_at
+		FROM thread t
+		JOIN page p ON p.id = t.page_id AND p.workspace_id = t.workspace_id
+		WHERE t.workspace_id = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+		ORDER BY t.created_at ASC, t.id ASC;`, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	first = true
+	for thRows.Next() {
+		if err := countRow(); err != nil {
+			_ = thRows.Close()
+			return nil, nil, err
+		}
+		th, err := scanThread(thRows)
+		if err != nil {
+			_ = thRows.Close()
+			return nil, nil, err
+		}
+		cms, _ := s.ListThreadComments(ctx, workspaceID, th.ID)
+		exComments := make([]ExportComment, 0, len(cms))
+		for _, cm := range cms {
+			if err := countRow(); err != nil {
+				_ = thRows.Close()
+				return nil, nil, err
+			}
+			exComments = append(exComments, ExportComment{
+				ID: cm.ID, ThreadID: cm.ThreadID, PageID: cm.PageID,
+				AuthorID: cm.AuthorID, AuthorName: cm.AuthorName, Body: cm.Body,
+				BodyText: cm.BodyText, CreatedAt: cm.CreatedAt, EditedAt: cm.EditedAt,
+			})
+		}
+		if !first {
+			if err := writeRaw(","); err != nil {
+				_ = thRows.Close()
+				return nil, nil, err
+			}
+		}
+		first = false
+		if err := writeVal(ExportThread{
+			ID: th.ID, PageID: th.PageID, BlockID: th.BlockID, Anchor: th.Anchor,
+			Status: th.Status, ResolvedBy: th.ResolvedBy, ResolvedAt: th.ResolvedAt,
+			CreatedBy: th.CreatedBy, CreatedAt: th.CreatedAt, Comments: exComments,
+		}); err != nil {
+			_ = thRows.Close()
+			return nil, nil, err
+		}
+	}
+	_ = thRows.Close()
+
+	// Stream files
+	if err := writeRaw(`],"files":[`); err != nil {
+		return nil, nil, err
+	}
+	var files []ExportFileRef
+	fRows, err := s.reader.QueryContext(ctx, selectFileCols+` WHERE workspace_id = ? AND deleted_at IS NULL AND status = 'ready' ORDER BY created_at ASC;`, workspaceID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, err
+	}
+	first = true
+	if fRows != nil {
+		for fRows.Next() {
+			if err := countRow(); err != nil {
+				_ = fRows.Close()
+				return nil, nil, err
+			}
+			f, err := scanFileRecord(fRows)
+			if err != nil {
+				_ = fRows.Close()
+				return nil, nil, err
+			}
+			ef := ExportFileRef{
+				ID: f.ID, PageID: f.PageID, BlockID: f.BlockID, UploaderID: f.UploaderID,
+				Name: f.Name, MIME: f.MIME, SizeBytes: f.SizeBytes, SHA256: f.SHA256,
+				StorageKey: f.StorageKey, Width: f.Width, Height: f.Height, CreatedAt: f.CreatedAt,
+			}
+			files = append(files, ef)
+			if !first {
+				if err := writeRaw(","); err != nil {
+					_ = fRows.Close()
+					return nil, nil, err
+				}
+			}
+			first = false
+			if err := writeVal(ef); err != nil {
+				_ = fRows.Close()
+				return nil, nil, err
+			}
+		}
+		_ = fRows.Close()
+	}
+
+	if err := writeRaw(`]}`); err != nil {
+		return nil, nil, err
+	}
+	return pages, files, nil
 }
 
 func blockSelectColsWithAlias(alias string) string {

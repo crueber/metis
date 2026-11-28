@@ -28,6 +28,26 @@ type workspaceContext struct {
 	unreadCount   *int
 }
 
+type preloadedWSBundleKey struct{}
+
+func withPreloadedWorkspaceBundle(ctx context.Context, slug string, bundle store.WorkspaceBundle) context.Context {
+	return context.WithValue(ctx, preloadedWSBundleKey{}, struct {
+		slug   string
+		bundle store.WorkspaceBundle
+	}{slug: slug, bundle: bundle})
+}
+
+func preloadedWorkspaceBundle(ctx context.Context, slug string) (store.WorkspaceBundle, bool) {
+	v, ok := ctx.Value(preloadedWSBundleKey{}).(struct {
+		slug   string
+		bundle store.WorkspaceBundle
+	})
+	if !ok || v.slug != slug {
+		return store.WorkspaceBundle{}, false
+	}
+	return v.bundle, true
+}
+
 func (s *Server) resolveWorkspace(w http.ResponseWriter, r *http.Request) (workspaceContext, bool) {
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
@@ -41,14 +61,18 @@ func (s *Server) resolveWorkspace(w http.ResponseWriter, r *http.Request) (works
 		return workspaceContext{}, false
 	}
 
-	bundle, err := s.deps.Store.ResolveWorkspaceBundle(r.Context(), p.UserID, wsSlug)
-	if errors.Is(err, store.ErrNotFound) {
-		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
-		return workspaceContext{}, false
-	}
-	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace.", true)
-		return workspaceContext{}, false
+	bundle, cached := preloadedWorkspaceBundle(r.Context(), wsSlug)
+	if !cached {
+		var err error
+		bundle, err = s.deps.Store.ResolveWorkspaceBundle(r.Context(), p.UserID, wsSlug)
+		if errors.Is(err, store.ErrNotFound) {
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
+			return workspaceContext{}, false
+		}
+		if err != nil {
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace.", true)
+			return workspaceContext{}, false
+		}
 	}
 
 	if p.IsStandalone && bundle.DisplayName != "" {

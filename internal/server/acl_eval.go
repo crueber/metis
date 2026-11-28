@@ -41,6 +41,9 @@ func roleFromCaps(caps acl.CapabilitySet) acl.Role {
 
 func (s *Server) pageEffectiveDecision(ctx context.Context, w http.ResponseWriter, r *http.Request, ws store.Workspace, mem store.Membership, pg store.Page) acl.Decision {
 	pageEpoch := pg.ACLEpoch
+	if pg.DeletedAt != nil {
+		pageEpoch ^= 0x777777
+	}
 	if pg.CollectionID != nil && *pg.CollectionID != "" && s.dbViewSvc != nil {
 		if coll, err := s.dbViewSvc.GetCollection(ctx, ws.ID, *pg.CollectionID); err == nil {
 			if hp, perr := s.deps.Store.GetPageByID(ctx, ws.ID, coll.PageID); perr == nil {

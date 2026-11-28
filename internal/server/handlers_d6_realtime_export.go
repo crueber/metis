@@ -97,25 +97,19 @@ func (s *Server) realtimeTopicVersion(ctx context.Context, topic string) int64 {
 		if pageID == "" {
 			return 0
 		}
-		var ver int64
-		_ = s.deps.Store.Reader().QueryRowContext(ctx, `SELECT version FROM page WHERE id = ? AND deleted_at IS NULL;`, pageID).Scan(&ver)
-		return ver
+		return s.deps.Store.GetPageVersion(ctx, pageID)
 	case strings.HasPrefix(topic, "tree:"):
 		wsID := strings.TrimPrefix(topic, "tree:")
 		if wsID == "" {
 			return 0
 		}
-		var ver int64
-		_ = s.deps.Store.Reader().QueryRowContext(ctx, `SELECT tree_version FROM workspace WHERE id = ? AND deleted_at IS NULL;`, wsID).Scan(&ver)
-		return ver
+		return s.deps.Store.GetWorkspaceTreeVersion(ctx, wsID)
 	case strings.HasPrefix(topic, "inbox:"):
 		uid := strings.TrimPrefix(topic, "inbox:")
 		if uid == "" {
 			return 0
 		}
-		var cnt int64
-		_ = s.deps.Store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE user_id = ? AND read_at IS NULL;`, uid).Scan(&cnt)
-		return cnt
+		return s.deps.Store.CountUnreadNotificationsForUser(ctx, uid)
 	default:
 		return 0
 	}
@@ -125,17 +119,7 @@ func (s *Server) validateRealtimeSession(ctx context.Context, sessionID, userID 
 	if sessionID == "" || userID == "" {
 		return false
 	}
-	nowStr := s.nowFn().UTC().Format("2006-01-02T15:04:05.000Z")
-	var valid int
-	err := s.deps.Store.Reader().QueryRowContext(ctx, `
-		SELECT 1
-		FROM session s
-		JOIN app_user u ON u.id = s.user_id
-		WHERE s.id = ? AND s.user_id = ? AND s.revoked_at IS NULL
-			AND s.expires_at > ? AND u.deactivated_at IS NULL
-			AND s.session_version = u.session_version
-		LIMIT 1;`, sessionID, userID, nowStr).Scan(&valid)
-	return err == nil && valid == 1
+	return s.deps.Store.IsSessionActive(ctx, sessionID, userID, s.nowFn().UTC())
 }
 
 func (s *Server) publishPageACLChanged(ctx context.Context, wsID, pageID string) {
@@ -332,7 +316,7 @@ func (s *Server) CleanupExpiredExports(now time.Time) {
 	}
 }
 
-func (s *Server) writeExportZipToDisk(exportID string, snap store.WorkspaceExport) (string, int64, error) {
+func (s *Server) writeExportZipToDisk(ctx context.Context, exportID, workspaceID string) (string, int64, error) {
 	dir := s.exportDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", 0, err
@@ -353,23 +337,19 @@ func (s *Server) writeExportZipToDisk(exportID string, snap store.WorkspaceExpor
 	lw := &limitedExportWriter{w: f, limit: s.exportSizeCap()}
 	zw := zip.NewWriter(lw)
 
-	snapBytes, err := json.MarshalIndent(snap, "", "  ")
-	if err != nil {
-		return "", 0, err
-	}
 	wJSON, err := zw.Create("workspace.json")
 	if err != nil {
 		return "", 0, err
 	}
-	if _, err := wJSON.Write(snapBytes); err != nil {
+	pages, files, err := s.deps.Store.StreamWorkspaceExportJSON(ctx, workspaceID, wJSON, 250_000)
+	if err != nil {
+		if errors.Is(err, store.ErrExportTooLarge) {
+			return "", 0, errExportTooLarge
+		}
 		return "", 0, err
 	}
 
-	blocksByPage := make(map[string][]store.ExportBlock)
-	for _, b := range snap.Blocks {
-		blocksByPage[b.PageID] = append(blocksByPage[b.PageID], b)
-	}
-	for _, pg := range snap.Pages {
+	for _, pg := range pages {
 		slug := strings.TrimSpace(pg.Slug)
 		if slug == "" {
 			slug = pg.ID
@@ -385,7 +365,8 @@ func (s *Server) writeExportZipToDisk(exportID string, snap store.WorkspaceExpor
 		md.WriteString("# ")
 		md.WriteString(fallbackTitle(pg.Title))
 		md.WriteString("\n\n")
-		for _, b := range blocksByPage[pg.ID] {
+		pgBlocks, _ := s.deps.Store.ListLiveBlocksByPage(ctx, pg.ID)
+		for _, b := range pgBlocks {
 			if strings.TrimSpace(b.PlainText) == "" {
 				continue
 			}
@@ -399,9 +380,6 @@ func (s *Server) writeExportZipToDisk(exportID string, snap store.WorkspaceExpor
 
 	if s.blobSvc != nil && s.blobSvc.Store() != nil {
 		seen := make(map[string]bool)
-		// Deterministic ordering
-		files := make([]store.ExportFileRef, len(snap.Files))
-		copy(files, snap.Files)
 		sort.Slice(files, func(i, j int) bool { return files[i].SHA256 < files[j].SHA256 })
 		for _, fl := range files {
 			if fl.SHA256 == "" || seen[fl.SHA256] {
@@ -467,14 +445,8 @@ func (s *Server) handleAPIWorkspaceExportCreate(w http.ResponseWriter, r *http.R
 	now := s.nowFn().UTC()
 	s.CleanupExpiredExports(now)
 
-	snap, err := s.deps.Store.ExportWorkspaceSnapshot(r.Context(), ws.ID)
-	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to export workspace snapshot.", true, nil)
-		return
-	}
-
 	exportID := ids.New()
-	filePath, sizeBytes, err := s.writeExportZipToDisk(exportID, snap)
+	filePath, sizeBytes, err := s.writeExportZipToDisk(r.Context(), exportID, ws.ID)
 	if errors.Is(err, errExportTooLarge) {
 		writeProblem(w, r, http.StatusRequestEntityTooLarge, "export_too_large", "Payload Too Large", "Workspace export exceeds the maximum archive size limit.", false, nil)
 		return

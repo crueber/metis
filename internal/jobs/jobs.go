@@ -35,6 +35,7 @@ const (
 	KindPruneNotifications = "prune_notifications"
 	KindPruneTokens        = "prune_tokens"
 	KindAuditDigest        = "audit_digest"
+	KindAuditRetention     = "audit_retention"
 	KindGCBlobs            = "gc_blobs"
 	KindReindexSearch      = "reindex_search"
 	KindExportWorkspace    = "export_workspace"
@@ -166,6 +167,7 @@ func NewPool(st *store.Store, m mailer.Mailer, opts Options) *Pool {
 	p.Register(KindPruneNotifications, p.handlePruneNotifications)
 	p.Register(KindPruneTokens, p.handlePruneTokens)
 	p.Register(KindAuditDigest, p.handleAuditDigest)
+	p.Register(KindAuditRetention, p.handleAuditRetention)
 	p.Register(KindGCBlobs, p.handleGCBlobs)
 	p.Register(KindReindexSearch, p.handleReindexSearch)
 	p.Register(KindExportWorkspace, p.handleExportWorkspace)

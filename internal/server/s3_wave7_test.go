@@ -108,7 +108,7 @@ func TestWave7BackendPolishAndAuditLifecycle(t *testing.T) {
 		t.Fatalf("republish slug=%q (want %q), allow_index=%v (want true)", pubResp2.Publish.Slug, origSlug, pubResp2.Publish.AllowIndex)
 	}
 
-	// BE-34: Setting page grant role="none" cleanly removes the grant (200, never 500).
+	// BE-34: Setting page grant role="none" explicitly denies the user (200, never 500) and role="" removes the grant.
 	grant, err := env.store.UpsertPageACL(ctx, ws.ID, pg.ID, member.ID, "edit", owner.ID, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("UpsertPageACL: %v", err)
@@ -118,6 +118,20 @@ func TestWave7BackendPolishAndAuditLifecycle(t *testing.T) {
 	})
 	if noneRec.Code != http.StatusOK {
 		t.Fatalf("PATCH grant role=none: got %d body=%s", noneRec.Code, noneRec.Body.String())
+	}
+	// Verify explicit deny blocks member even on an open teamspace page.
+	deniedRec := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/threads", memberCookies, memberCSRF, map[string]any{
+		"body": []map[string]any{{"t": "text", "v": "Should be denied"}},
+	})
+	if deniedRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 while explicit deny role=none is set, got %d body=%s", deniedRec.Code, deniedRec.Body.String())
+	}
+	// Clearing the grant restores teamspace access.
+	clearRec := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/pages/"+pg.ID+"/share/grants/"+grant.ID, ownerCookies, ownerCSRF, map[string]any{
+		"role": "",
+	})
+	if clearRec.Code != http.StatusOK {
+		t.Fatalf("PATCH grant role='': got %d body=%s", clearRec.Code, clearRec.Body.String())
 	}
 
 	// BE-36: Workspace admin can edit another member's comment (matching CanEdit affordance).

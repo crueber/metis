@@ -23,6 +23,7 @@ type AuditEventInput struct {
 	Metadata    string
 	IP          string
 	UserAgent   string
+	CreatedAt   time.Time
 }
 
 type AuditEvent struct {
@@ -65,7 +66,10 @@ func (s *Store) AppendAuditEvent(ctx context.Context, tx *sql.Tx, in AuditEventI
 
 	var evt AuditEvent
 	appendFn := func(t *sql.Tx) error {
-		now := time.Now().UTC()
+		now := in.CreatedAt.UTC()
+		if in.CreatedAt.IsZero() {
+			now = time.Now().UTC()
+		}
 		createdAtStr := formatTime(now)
 		id := ids.New()
 
@@ -256,6 +260,131 @@ func (s *Store) PruneExpiredTokens(ctx context.Context, now time.Time) (int64, e
 		return nil
 	})
 	return total, err
+}
+
+// AuditRetentionResult summarizes pseudonymized and pruned audit_event rows.
+type AuditRetentionResult struct {
+	Pseudonymized int64
+	Pruned        int64
+}
+
+// PruneAndPseudonymizeAuditEvents redacts PII (actor_id, ip, user_agent) on audit events older than
+// pseudonymizeBefore and deletes events older than pruneBefore, then re-seals the remaining hash chain
+// inside a single atomic transaction while keeping the append-only triggers enforced outside maintenance.
+func (s *Store) PruneAndPseudonymizeAuditEvents(ctx context.Context, pseudonymizeBefore, pruneBefore time.Time) (AuditRetentionResult, error) {
+	var res AuditRetentionResult
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		// Check quickly whether any rows qualify before touching append-only triggers.
+		var toPrune, toPseudo int64
+		if !pruneBefore.IsZero() {
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_event WHERE created_at < ?;`, formatTime(pruneBefore.UTC())).Scan(&toPrune); err != nil {
+				return err
+			}
+		}
+		if !pseudonymizeBefore.IsZero() {
+			if err := tx.QueryRowContext(ctx, `
+				SELECT COUNT(*) FROM audit_event
+				WHERE created_at < ? AND (ip IS NOT NULL OR user_agent IS NOT NULL OR (actor_id IS NOT NULL AND actor_id NOT LIKE 'anon:%'));`,
+				formatTime(pseudonymizeBefore.UTC())).Scan(&toPseudo); err != nil {
+				return err
+			}
+		}
+		if toPrune == 0 && toPseudo == 0 {
+			return nil
+		}
+
+		// Transactionally suspend append-only triggers for authorized retention maintenance;
+		// SQLite rolls back DDL on error, and triggers are unconditionally restored before commit.
+		if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS audit_event_no_update;`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TRIGGER IF EXISTS audit_event_no_delete;`); err != nil {
+			return err
+		}
+		// Clear prev_hash links before pruning/re-sealing so self-referencing FK never blocks deletion.
+		if _, err := tx.ExecContext(ctx, `UPDATE audit_event SET prev_hash = NULL;`); err != nil {
+			return err
+		}
+
+		if !pruneBefore.IsZero() {
+			delRes, err := tx.ExecContext(ctx, `DELETE FROM audit_event WHERE created_at < ?;`, formatTime(pruneBefore.UTC()))
+			if err != nil {
+				return err
+			}
+			if n, _ := delRes.RowsAffected(); n > 0 {
+				res.Pruned = n
+			}
+		}
+		if !pseudonymizeBefore.IsZero() {
+			updRes, err := tx.ExecContext(ctx, `
+				UPDATE audit_event
+				SET actor_id = NULL,
+					ip = NULL,
+					user_agent = NULL,
+					metadata = CASE WHEN json_valid(metadata) THEN json_set(metadata, '$.pseudonymized', 1) ELSE '{"pseudonymized":1}' END
+				WHERE created_at < ? AND (actor_id IS NOT NULL OR ip IS NOT NULL OR user_agent IS NOT NULL);`,
+				formatTime(pseudonymizeBefore.UTC()))
+			if err != nil {
+				return err
+			}
+			if n, _ := updRes.RowsAffected(); n > 0 {
+				res.Pseudonymized = n
+			}
+		}
+
+		// Re-seal the SHA-256 hash chain over remaining rows in insertion order so VerifyAuditChain passes.
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id, workspace_id, actor_id, actor_kind, action, target_type, target_id, outcome, request_id, metadata, ip, user_agent, created_at
+			FROM audit_event ORDER BY rowid ASC;`)
+		if err != nil {
+			return err
+		}
+		type chainRow struct {
+			id, wsID, actorID, actorKind, action, targetType, targetID, outcome, reqID, metadata, ip, ua, createdAt string
+		}
+		var all []chainRow
+		for rows.Next() {
+			var r chainRow
+			var aID, tID, reqID, ip, ua sql.NullString
+			if err := rows.Scan(&r.id, &r.wsID, &aID, &r.actorKind, &r.action, &r.targetType, &tID, &r.outcome, &reqID, &r.metadata, &ip, &ua, &r.createdAt); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			r.actorID, r.targetID, r.reqID, r.ip, r.ua = aID.String, tID.String, reqID.String, ip.String, ua.String
+			all = append(all, r)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		prev := ""
+		for i, r := range all {
+			h := computeAuditHash(prev, r.id, r.createdAt, r.wsID, r.actorID, r.actorKind, r.action, r.targetType, r.targetID, r.outcome, r.reqID, r.metadata, r.ip, r.ua)
+			var prevArg any
+			if i > 0 {
+				prevArg = prev
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE audit_event SET prev_hash = ?, hash = ? WHERE id = ?;`, prevArg, h, r.id); err != nil {
+				return err
+			}
+			prev = h
+		}
+
+		// Unconditionally restore append-only triggers before commit.
+		if _, err := tx.ExecContext(ctx, `
+			CREATE TRIGGER audit_event_no_update BEFORE UPDATE ON audit_event BEGIN
+				SELECT RAISE(ABORT, 'audit_event is append-only');
+			END;`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			CREATE TRIGGER audit_event_no_delete BEFORE DELETE ON audit_event BEGIN
+				SELECT RAISE(ABORT, 'audit_event is append-only');
+			END;`); err != nil {
+			return err
+		}
+		return nil
+	})
+	return res, err
 }
 
 func computeAuditHash(prevHash, id, createdAtStr, workspaceID, actorID, actorKind, action, targetType, targetID, outcome, requestID, metadata, ip, userAgent string) string {

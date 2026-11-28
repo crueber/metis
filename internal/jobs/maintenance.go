@@ -18,10 +18,12 @@ import (
 )
 
 const (
-	TrashRetention        = 30 * 24 * time.Hour
-	RevisionRetention     = 90 * 24 * time.Hour
-	JobRetention          = 7 * 24 * time.Hour
-	NotificationRetention = 90 * 24 * time.Hour
+	TrashRetention             = 30 * 24 * time.Hour
+	RevisionRetention          = 90 * 24 * time.Hour
+	JobRetention               = 7 * 24 * time.Hour
+	NotificationRetention      = 90 * 24 * time.Hour
+	AuditPseudonymizeRetention = 90 * 24 * time.Hour
+	AuditPruneRetention        = 365 * 24 * time.Hour
 )
 
 type maintenanceCadence struct {
@@ -39,6 +41,7 @@ var defaultMaintenanceSchedule = []maintenanceCadence{
 	{kind: KindPruneNotifications, interval: 24 * time.Hour},
 	{kind: KindPruneTokens, interval: 24 * time.Hour},
 	{kind: KindAuditDigest, interval: 24 * time.Hour},
+	{kind: KindAuditRetention, interval: 24 * time.Hour},
 	{kind: KindGCBlobs, interval: 24 * time.Hour},
 }
 
@@ -74,9 +77,7 @@ func (p *Pool) EnqueueDueMaintenance(ctx context.Context, now time.Time) ([]stri
 		}
 
 		// Avoid flooding the queue if an instance of this maintenance kind is already pending/running.
-		var activeCount int
-		err := p.store.Reader().QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM job WHERE kind = ? AND status IN ('pending', 'running');`, item.kind).Scan(&activeCount)
+		activeCount, err := p.store.CountActiveJobsByKind(ctx, item.kind)
 		if err != nil {
 			return enqueued, err
 		}
@@ -160,6 +161,16 @@ func (p *Pool) handleAuditDigest(ctx context.Context, job store.Job) error {
 	return nil
 }
 
+func (p *Pool) handleAuditRetention(ctx context.Context, job store.Job) error {
+	now := p.clock().UTC()
+	res, err := p.store.PruneAndPseudonymizeAuditEvents(ctx, now.Add(-AuditPseudonymizeRetention), now.Add(-AuditPruneRetention))
+	if err != nil {
+		return err
+	}
+	slog.Info("audit retention completed", "pseudonymized", res.Pseudonymized, "pruned", res.Pruned)
+	return nil
+}
+
 func (p *Pool) handleGCBlobs(ctx context.Context, job store.Job) error {
 	if p.blobs == nil {
 		return errors.New("blob service is not configured")
@@ -187,23 +198,8 @@ func (p *Pool) handleReindexSearch(ctx context.Context, job store.Job) error {
 		return p.store.ReindexWorkspaceSearch(ctx, wsID)
 	}
 
-	rows, err := p.store.Reader().QueryContext(ctx, `SELECT id FROM workspace WHERE deleted_at IS NULL;`)
+	wsIDs, err := p.store.ListActiveWorkspaceIDs(ctx)
 	if err != nil {
-		return err
-	}
-	var wsIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		wsIDs = append(wsIDs, id)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, id := range wsIDs {
@@ -244,18 +240,13 @@ func (p *Pool) handleExportWorkspace(ctx context.Context, job store.Job) error {
 	return err
 }
 
-// BuildWorkspaceExportZip exports a workspace snapshot to a ZIP archive containing
+// BuildWorkspaceExportZip streams a workspace export directly to a ZIP archive containing
 // workspace.json, Markdown pages (pages/*.md), and deduplicated content-addressed blobs (blobs/<sha256>),
 // strictly excluding password hashes, sessions, share-link secrets, and audit internals.
 func BuildWorkspaceExportZip(ctx context.Context, st *store.Store, blobSvc *blob.Service, workspaceID, destPath string) (string, error) {
 	if st == nil {
 		return "", errors.New("store is required")
 	}
-	exp, err := st.ExportWorkspaceSnapshot(ctx, workspaceID)
-	if err != nil {
-		return "", err
-	}
-
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o700); err != nil {
 		return "", fmt.Errorf("create export dir: %w", err)
 	}
@@ -275,31 +266,18 @@ func BuildWorkspaceExportZip(ctx context.Context, st *store.Store, blobSvc *blob
 
 	zw := zip.NewWriter(f)
 
-	// 1. workspace.json
-	jsonBytes, err := json.MarshalIndent(exp, "", "  ")
-	if err != nil {
-		return "", err
-	}
+	// 1. Stream workspace.json directly under row cap without materializing blocks/rows in RAM.
 	jw, err := zw.Create("workspace.json")
 	if err != nil {
 		return "", err
 	}
-	if _, err := jw.Write(jsonBytes); err != nil {
+	pages, files, err := st.StreamWorkspaceExportJSON(ctx, workspaceID, jw, 250_000)
+	if err != nil {
 		return "", err
 	}
 
-	// Group blocks and threads by page ID for Markdown export
-	blocksByPage := make(map[string][]store.ExportBlock)
-	for _, b := range exp.Blocks {
-		blocksByPage[b.PageID] = append(blocksByPage[b.PageID], b)
-	}
-	threadsByPage := make(map[string][]store.ExportThread)
-	for _, th := range exp.Threads {
-		threadsByPage[th.PageID] = append(threadsByPage[th.PageID], th)
-	}
-
-	// 2. Per-page Markdown files
-	for _, p := range exp.Pages {
+	// 2. Per-page Markdown files streamed one page at a time.
+	for _, p := range pages {
 		shortID := p.ID
 		if len(shortID) > 8 {
 			shortID = shortID[:8]
@@ -309,7 +287,21 @@ func BuildWorkspaceExportZip(ctx context.Context, st *store.Store, blobSvc *blob
 		if err != nil {
 			return "", err
 		}
-		if _, err := io.WriteString(mw, renderPageMarkdown(p, blocksByPage[p.ID], threadsByPage[p.ID])); err != nil {
+		rawBlocks, _ := st.ListLiveBlocksByPage(ctx, p.ID)
+		exBlocks := make([]store.ExportBlock, 0, len(rawBlocks))
+		for _, b := range rawBlocks {
+			exBlocks = append(exBlocks, store.ExportBlock{Depth: b.Depth, Type: b.Type, PlainText: b.PlainText})
+		}
+		thRes, _ := st.ListThreadsByPage(ctx, workspaceID, p.ID, nil, "", 500)
+		exThreads := make([]store.ExportThread, 0, len(thRes.Threads))
+		for _, th := range thRes.Threads {
+			ec := make([]store.ExportComment, 0, len(th.Comments))
+			for _, cm := range th.Comments {
+				ec = append(ec, store.ExportComment{AuthorName: cm.AuthorName, BodyText: cm.BodyText})
+			}
+			exThreads = append(exThreads, store.ExportThread{Comments: ec})
+		}
+		if _, err := io.WriteString(mw, renderPageMarkdown(p, exBlocks, exThreads)); err != nil {
 			return "", err
 		}
 	}
@@ -317,7 +309,7 @@ func BuildWorkspaceExportZip(ctx context.Context, st *store.Store, blobSvc *blob
 	// 3. Deduplicated referenced blobs
 	if blobSvc != nil && blobSvc.Store() != nil {
 		seenSHA := make(map[string]bool)
-		for _, ref := range exp.Files {
+		for _, ref := range files {
 			if ref.SHA256 == "" || seenSHA[ref.SHA256] {
 				continue
 			}

@@ -1,14 +1,17 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/pprof"
 	"net/url"
 	"strings"
 
+	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/internal/view"
 )
 
@@ -61,10 +64,11 @@ func (s *Server) handle(pattern string, cap routeCapability, h http.Handler) err
 		setRouteLabel(r.Context(), pattern)
 		view.WriteSecurityHeaders(w, isPublic, s.deps.Config.Dev)
 
-		if !s.authorizeCapability(w, r, cap) {
+		nextReq, allowed := s.authorizeCapability(w, r, pattern, cap)
+		if !allowed {
 			return
 		}
-		h.ServeHTTP(w, r)
+		h.ServeHTTP(w, nextReq)
 	})
 
 	s.mux.Handle(pattern, wrapped)
@@ -79,49 +83,129 @@ func (s *Server) handleFunc(pattern string, cap routeCapability, fn http.Handler
 	return s.handle(pattern, cap, fn)
 }
 
-func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, cap routeCapability) bool {
+func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, pattern string, cap routeCapability) (*http.Request, bool) {
 	if cap == CapPublic {
-		return true
+		return r, true
 	}
 
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if cap == CapShareLink {
 		// Secret /s/{token} routes authenticate via the URL share token in the handler.
 		if (ok && (p.Kind == auth.PrincipalShareLink || p.Kind == auth.PrincipalUser)) || strings.TrimSpace(r.PathValue("token")) != "" {
-			return true
+			return r, true
 		}
 		s.denyUnauthorized(w, r)
-		return false
+		return r, false
 	}
 
 	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
 		s.denyUnauthorized(w, r)
-		return false
+		return r, false
 	}
 
 	// Enforce workspace-scoped membership/admin capability in middleware when {ws} is present
-	// so new workspace routes cannot bypass baseline membership checks (ARCH-01).
-	if wsSlug := strings.TrimSpace(r.PathValue("ws")); wsSlug != "" && (cap == CapMember || cap == CapWorkspaceAdmin) {
-		ws, err := s.deps.Store.GetWorkspaceBySlug(r.Context(), wsSlug)
-		if err != nil {
+	// so new workspace routes cannot bypass baseline membership/admin checks (ARCH-01).
+	// Reuse the single ResolveWorkspaceBundle query via request context so handlers do zero duplicate queries.
+	var resolvedWS store.Workspace
+	var resolvedMem store.Membership
+	hasResolvedWS := false
+	if wsSlug := strings.TrimSpace(r.PathValue("ws")); wsSlug != "" &&
+		(cap == CapMember || cap == CapWorkspaceAdmin || cap == CapPageView || cap == CapPageComment || cap == CapPageEdit || cap == CapPageFull) {
+		bundle, err := s.deps.Store.ResolveWorkspaceBundle(r.Context(), p.UserID, wsSlug)
+		if errors.Is(err, store.ErrNotFound) {
 			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
-			return false
+			return r, false
 		}
-		mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), ws.ID, p.UserID)
 		if err != nil {
-			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
-			return false
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace.", true)
+			return r, false
 		}
-		if cap == CapWorkspaceAdmin && !isWorkspaceAdmin(mem.Role) && strings.TrimSpace(r.PathValue("teamspaceID")) == "" {
+		r = r.WithContext(withPreloadedWorkspaceBundle(r.Context(), wsSlug, bundle))
+		resolvedWS = bundle.Workspace
+		resolvedMem = bundle.Membership
+		hasResolvedWS = true
+		if cap == CapWorkspaceAdmin && !isWorkspaceAdmin(resolvedMem.Role) && strings.TrimSpace(r.PathValue("teamspaceID")) == "" {
 			s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(cap)})
 			if wantsJSON(r) {
 				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace admin access required.", false, nil)
-				return false
+				return r, false
 			}
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You don't have access to workspace settings.", false)
+			return r, false
 		}
 	}
 
-	return true
+	// Enforce workspace-scoped admin capability for {workspaceID} API routes.
+	if wsID := strings.TrimSpace(r.PathValue("workspaceID")); wsID != "" && cap == CapWorkspaceAdmin {
+		mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), wsID, p.UserID)
+		if err != nil || !isWorkspaceAdmin(mem.Role) {
+			s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(cap)})
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace admin access required.", false)
+			return r, false
+		}
+	}
+
+	// Enforce page-scoped capabilities in middleware when {pageID} is present (ARCH-01).
+	// GET /w/{ws}/p/{pageID} still delegates after workspace-membership verification so
+	// handleWorkspacePage can render the interactive access_denied.html (403) template.
+	if pageID := strings.TrimSpace(r.PathValue("pageID")); pageID != "" &&
+		(cap == CapPageView || cap == CapPageComment || cap == CapPageEdit || cap == CapPageFull) &&
+		pattern != "GET /w/{ws}/p/{pageID}" {
+		// Validate CSRF before touching page existence on mutating requests so forged requests fail 403 first.
+		if r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodDelete || r.Method == http.MethodPut {
+			if !s.requireCSRF(w, r) {
+				return r, false
+			}
+		}
+		var (
+			ws  store.Workspace
+			mem store.Membership
+			pg  store.Page
+			err error
+		)
+		if hasResolvedWS {
+			ws, mem = resolvedWS, resolvedMem
+			pg, err = s.deps.Store.GetPageByID(r.Context(), ws.ID, pageID)
+		} else {
+			ws, mem, pg, err = s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+			return r, false
+		}
+		if err != nil {
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to authorize page access.", true)
+			return r, false
+		}
+		evalPg := pg
+		if pg.DeletedAt != nil && (pattern == "POST /api/v1/pages/{pageID}/restore" ||
+			pattern == "POST /w/{ws}/trash/{pageID}/restore" ||
+			pattern == "PATCH /api/v1/pages/{pageID}" ||
+			pattern == "DELETE /api/v1/pages/{pageID}") {
+			evalPg.DeletedAt = nil
+			evalPg.ArchivedAt = nil
+		}
+		var reqAction acl.Capability
+		switch {
+		case pattern == "DELETE /api/v1/pages/{pageID}":
+			reqAction = acl.CapDelete
+		case cap == CapPageFull:
+			reqAction = acl.CapShare
+		case cap == CapPageEdit:
+			reqAction = acl.CapEditContent
+		case cap == CapPageComment:
+			reqAction = acl.CapComment
+		default:
+			reqAction = acl.CapView
+		}
+		if !s.evaluatePageACL(r.Context(), w, r, ws, mem, evalPg, reqAction).Allowed {
+			s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(cap)})
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to perform this action on this page.", false)
+			return r, false
+		}
+	}
+
+	return r, true
 }
 
 func (s *Server) denyUnauthorized(w http.ResponseWriter, r *http.Request) {

@@ -229,20 +229,14 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 		}
 
 		// 2. Load page & verify not trashed.
-		var pageVersion int64
-		var pageTitle string
-		var deletedAt sql.NullString
-		err := tx.QueryRowContext(ctx,
-			`SELECT version, title, deleted_at FROM page WHERE workspace_id = ? AND id = ?;`,
-			req.WorkspaceID, req.PageID,
-		).Scan(&pageVersion, &pageTitle, &deletedAt)
-		if errors.Is(err, sql.ErrNoRows) {
+		pageVersion, pageTitle, _, pageDeleted, err := s.store.GetPageHeaderTx(ctx, tx, req.WorkspaceID, req.PageID)
+		if errors.Is(err, store.ErrNotFound) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if deletedAt.Valid {
+		if pageDeleted {
 			return ErrPageDeleted
 		}
 
@@ -2193,27 +2187,17 @@ func (s *Service) applySetRowValueTx(
 	op Op,
 	now time.Time,
 ) (AppliedOp, []pendingMention, []string, *RejectedOp, error) {
-	// Verify target row belongs to req.WorkspaceID and is scoped to req.PageID (either the row page itself,
-	// a row of req.PageID's collection, or a row of a collection embedded on req.PageID).
-	var rowKind string
-	var rowCollID sql.NullString
-	err := tx.QueryRowContext(ctx,
-		`SELECT kind, collection_id FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
-		req.WorkspaceID, op.RowPageID,
-	).Scan(&rowKind, &rowCollID)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (rowKind != "row" || !rowCollID.Valid || rowCollID.String == "")) {
+	// Verify target row belongs to req.WorkspaceID and is scoped to req.PageID.
+	rowCollID, err := s.store.GetRowPageCollectionTx(ctx, tx, req.WorkspaceID, op.RowPageID)
+	if errors.Is(err, store.ErrNotFound) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.RowPageID, "not_found", "row page not found", nil), ErrNotFound
 	}
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
 
-	var prop store.Property
-	err = tx.QueryRowContext(ctx,
-		`SELECT id, workspace_id, collection_id, name, type, config, position FROM property WHERE workspace_id = ? AND collection_id = ? AND id = ? AND deleted_at IS NULL;`,
-		req.WorkspaceID, rowCollID.String, op.PropertyID,
-	).Scan(&prop.ID, &prop.WorkspaceID, &prop.CollectionID, &prop.Name, &prop.Type, &prop.Config, &prop.Position)
-	if errors.Is(err, sql.ErrNoRows) {
+	prop, err := s.store.GetCollectionPropertyTx(ctx, tx, req.WorkspaceID, rowCollID, op.PropertyID)
+	if errors.Is(err, store.ErrNotFound) {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.PropertyID, "not_found", "property not found on row collection", nil), ErrNotFound
 	}
 	if err != nil {
@@ -2225,57 +2209,19 @@ func (s *Service) applySetRowValueTx(
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.RowPageID, "validation_failed", verr.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, verr)
 	}
 
-	var curVer int64
-	err = tx.QueryRowContext(ctx,
-		`SELECT version FROM row_values WHERE workspace_id = ? AND row_page_id = ? AND property_id = ?;`,
-		req.WorkspaceID, op.RowPageID, op.PropertyID,
-	).Scan(&curVer)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return AppliedOp{}, nil, nil, nil, err
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		curVer = 0
-	}
-	if op.ValueVersion > 0 && curVer != op.ValueVersion {
-		return AppliedOp{}, nil, nil, reject(op.OpID, op.RowPageID, "props_conflict", "row_value version mismatch", nil), ErrPropsConflict
-	}
-
-	var sortText, sortNum, sortTS any
-	if sortProj.SortText != nil {
-		sortText = *sortProj.SortText
-	}
-	if sortProj.SortNum != nil {
-		sortNum = *sortProj.SortNum
-	}
-	if sortProj.SortTS != nil {
-		sortTS = *sortProj.SortTS
-	}
-
-	nextVer := curVer + 1
-	nowStr := now.Format("2006-01-02T15:04:05.000Z")
-	_, err = tx.ExecContext(ctx, `
-		INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(row_page_id, property_id) DO UPDATE SET
-			value = excluded.value,
-			sort_text = excluded.sort_text,
-			sort_num = excluded.sort_num,
-			sort_ts = excluded.sort_ts,
-			version = excluded.version,
-			updated_at = excluded.updated_at;`,
-		req.WorkspaceID, op.RowPageID, op.PropertyID, normVal, sortText, sortNum, sortTS, nextVer, nowStr,
-	)
-	if err != nil {
-		return AppliedOp{}, nil, nil, nil, err
-	}
+	syncTitle := ""
 	if prop.Type == "title" {
 		var titleStr string
 		if json.Unmarshal([]byte(normVal), &titleStr) == nil && strings.TrimSpace(titleStr) != "" {
-			_, _ = tx.ExecContext(ctx, `UPDATE page SET title = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
-				strings.TrimSpace(titleStr), req.ActorID, nowStr, req.WorkspaceID, op.RowPageID)
-			_, _ = tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`,
-				strings.TrimSpace(titleStr), op.RowPageID, req.WorkspaceID)
+			syncTitle = strings.TrimSpace(titleStr)
 		}
+	}
+	nextVer, err := s.store.UpsertRowCellValueTx(ctx, tx, req.WorkspaceID, op.RowPageID, op.PropertyID, normVal, sortProj.SortText, sortProj.SortNum, sortProj.SortTS, op.ValueVersion, syncTitle, req.ActorID, now)
+	if errors.Is(err, store.ErrConflict) {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.RowPageID, "props_conflict", "row_value version mismatch", nil), ErrPropsConflict
+	}
+	if err != nil {
+		return AppliedOp{}, nil, nil, nil, err
 	}
 
 	return AppliedOp{
@@ -2306,68 +2252,15 @@ func (s *Service) syncBlockIndexesTx(ctx context.Context, tx *sql.Tx, b store.Bl
 }
 
 func (s *Service) wouldCreateCycleTx(ctx context.Context, tx *sql.Tx, pageID, movingBlockID, targetParentID string) (bool, error) {
-	var hit int
-	err := tx.QueryRowContext(ctx, `
-		WITH RECURSIVE anc(id, parent_block_id, lvl) AS (
-			SELECT id, parent_block_id, 0 FROM block WHERE page_id = ? AND id = ? AND deleted_at IS NULL
-			UNION ALL
-			SELECT b.id, b.parent_block_id, a.lvl + 1
-			FROM block b
-			JOIN anc a ON b.id = a.parent_block_id AND b.page_id = ?
-			WHERE b.deleted_at IS NULL AND a.lvl < 5
-		)
-		SELECT 1 FROM anc WHERE id = ? LIMIT 1;`,
-		pageID, targetParentID, pageID, movingBlockID,
-	).Scan(&hit)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return hit == 1, nil
+	return s.store.BlockWouldCreateCycleTx(ctx, tx, pageID, movingBlockID, targetParentID)
 }
 
 func (s *Service) maxSubtreeRelativeDepthTx(ctx context.Context, tx *sql.Tx, pageID, rootID string, rootDepth int) (int, error) {
-	var maxDepth int
-	err := tx.QueryRowContext(ctx, `
-		WITH RECURSIVE sub(id, depth, lvl) AS (
-			SELECT id, depth, 0 FROM block WHERE page_id = ? AND id = ? AND deleted_at IS NULL
-			UNION ALL
-			SELECT b.id, b.depth, s.lvl + 1
-			FROM block b
-			JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
-			WHERE b.deleted_at IS NULL AND s.lvl < 5
-		)
-		SELECT COALESCE(MAX(depth), ?) FROM sub;`,
-		pageID, rootID, pageID, rootDepth,
-	).Scan(&maxDepth)
-	if err != nil {
-		return 0, err
-	}
-	if maxDepth < rootDepth {
-		return 0, nil
-	}
-	return maxDepth - rootDepth, nil
+	return s.store.BlockMaxSubtreeRelativeDepthTx(ctx, tx, pageID, rootID, rootDepth)
 }
 
 func (s *Service) shiftDescendantsDepthTx(ctx context.Context, tx *sql.Tx, pageID, rootID string, delta int, actorID string, now time.Time) error {
-	nowStr := now.Format("2006-01-02T15:04:05.000Z")
-	_, err := tx.ExecContext(ctx, `
-		WITH RECURSIVE desc_ids(id, lvl) AS (
-			SELECT id, 0 FROM block WHERE page_id = ? AND parent_block_id = ? AND deleted_at IS NULL
-			UNION ALL
-			SELECT b.id, d.lvl + 1
-			FROM block b
-			JOIN desc_ids d ON b.parent_block_id = d.id AND b.page_id = ?
-			WHERE b.deleted_at IS NULL AND d.lvl < 5
-		)
-		UPDATE block
-		SET depth = depth + ?, updated_by = ?, updated_at = ?
-		WHERE page_id = ? AND id IN (SELECT id FROM desc_ids);`,
-		pageID, rootID, pageID, delta, actorID, nowStr, pageID,
-	)
-	return err
+	return s.store.ShiftBlockDescendantsDepthTx(ctx, tx, pageID, rootID, delta, actorID, now)
 }
 
 func replaceBlockTextProps(blockType string, rawProps json.RawMessage, spans []block.Span) (json.RawMessage, error) {
@@ -2625,21 +2518,5 @@ func extractMediaFileID(blockType, propsJSON string) string {
 }
 
 func (s *Service) softDeleteUnreferencedFileTx(ctx context.Context, tx *sql.Tx, workspaceID, fileID string, now time.Time) {
-	if fileID == "" {
-		return
-	}
-	var liveRefs int
-	if err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM block b
-		JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
-		WHERE b.workspace_id = ?
-		  AND b.deleted_at IS NULL
-		  AND p.deleted_at IS NULL
-		  AND b.type IN ('image','file')
-		  AND json_extract(b.props, '$.file_id') = ?;`,
-		workspaceID, fileID).Scan(&liveRefs); err == nil && liveRefs == 0 {
-		_, _ = tx.ExecContext(ctx, `UPDATE file SET status = 'deleted', deleted_at = ? WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
-			now.UTC().Format("2006-01-02T15:04:05.000Z"), workspaceID, fileID)
-	}
+	s.store.SoftDeleteUnreferencedFileTx(ctx, tx, workspaceID, fileID, now)
 }
