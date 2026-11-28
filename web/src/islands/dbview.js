@@ -1,7 +1,7 @@
 // D3 General-Purpose Database & S10 Row Properties Island (<= 9 KiB gzip, zero innerHTML).
 
 import { ApiError, del, errMsg, get, patch, post } from '../js/api.js';
-import { $, $$, btn as mkBtn, clearChildren, el, emit, enc, focusElement, hit, selectAllText, setCE, setTabActive } from '../js/dom.js';
+import { $, $$, ask, btn as mkBtn, clearChildren, el, emit, enc, focusElement, hit, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { showToast } from '../js/toast.js';
 
 const FILTER_CYCLE = ['all', 'active', 'done'], PROP_TYPES = ['text', 'number', 'select', 'status', 'date', 'person', 'checkbox'];
@@ -18,7 +18,8 @@ function unwrap(raw) {
 }
 
 const dateOnly = (v) => (/^\d{4}-\d{2}-\d{2}/.test(v || '') ? v.slice(0, 10) : v || '');
-const renderPill = (s) => el('span', { className: `status-pill ${statusClassFor(s)}` }, el('span', { className: 'status-dot', 'aria-hidden': 'true' }), s || 'Uncategorized');
+const renderPill = (s) => el('span', `status-pill ${statusClassFor(s)}`, el('span', { className: 'status-dot', 'aria-hidden': 'true' }), s || 'Uncategorized');
+const mkOpt = (value, textContent, selected = false) => el('option', { value, selected, textContent });
 
 function initDatabaseIsland(section) {
   if (section.dataset.dbMounted === '1') return;
@@ -32,15 +33,15 @@ function initDatabaseIsland(section) {
   const hiddenCols = new Set();
   const syncHiddenFromList = (vis) => {
     hiddenCols.clear();
-    if (Array.isArray(vis) && vis.length) for (const p of (model.properties || [])) if (p.type !== 'title' && !vis.includes(p.id)) hiddenCols.add(p.id);
+    if (vis?.length) for (const p of (model.properties || [])) if (p.type !== 'title' && !vis.includes(p.id)) hiddenCols.add(p.id);
   };
   syncHiddenFromList(model.visible_property_ids);
 
   const container = $('[data-db-container]', section), filterBtn = $('[data-db-filter]', section), sortBtn = $('[data-db-sort]', section);
   const tools = $('.db-tools', section), titleEl = $('.db-title-group .doc-h2', section), tabsWrap = $('.view-tabs', section);
-  const getProps = () => model.properties || [];
+  const getProps = () => model.properties || [], getRows = () => model.rows || [], memberOf = (id) => (model.members || []).find((m) => m.id === id);
   const visProps = () => getProps().filter((p) => p.type === 'title' || !hiddenCols.has(p.id));
-  const rowById = (id) => (model.rows || []).find((r) => r.page_id === id);
+  const rowById = (id) => getRows().find((r) => r.page_id === id);
   const cellOf = (r, pid) => r?.cells?.find((c) => c.property_id === pid);
   const peekBtnFor = (r, cls = 'btn-ghost btn-xs', lbl = r.title) => mkBtn(cls, '◧', { title: 'Peek row', 'aria-label': `Peek ${lbl}`, dataset: { dbPeek: r.page_id } });
   const getStatusProp = () => getProps().find((p) => p.type === 'status');
@@ -81,10 +82,10 @@ function initDatabaseIsland(section) {
   if (canEdit && tools) {
     tools.insertBefore(mkBtn('btn-ghost btn-xs', '+ Property', { dataset: { dbToggleProp: '' } }), $('[data-db-add-row]', tools));
     schemaBar = el('form', 'db-schema-bar hidden',
-      el('input', { className: 'input-compact', name: 'name', type: 'text', placeholder: 'Property name…', required: true, 'aria-label': 'Property name' }),
-      el('select', { className: 'select-compact', name: 'type', 'aria-label': 'Property type' }, PROP_TYPES.map((t) => el('option', { value: t, textContent: t }))),
-      el('input', { className: 'input-compact', name: 'options', type: 'text', placeholder: 'Options (comma-separated)', 'aria-label': 'Property options' }),
-      el('button', { className: 'btn btn-primary btn-xs', name: 'submitBtn', type: 'submit', textContent: 'Add' }),
+      el('input', { className: 'input-compact', name: 'name', placeholder: 'Property name…', required: true, 'aria-label': 'Property name' }),
+      el('select', { className: 'select-compact', name: 'type', 'aria-label': 'Property type' }, PROP_TYPES.map((t) => mkOpt(t, t))),
+      el('input', { className: 'input-compact', name: 'options', placeholder: 'Options (comma-separated)', 'aria-label': 'Property options' }),
+      mkBtn('btn-primary btn-xs', 'Add', { name: 'submitBtn', type: 'submit' }),
       mkBtn('btn-ghost btn-xs', 'Cancel', { onClick: () => { editingPropId = ''; schemaBar.classList.add('hidden'); } })
     );
     schemaBar.addEventListener('submit', async (e) => {
@@ -99,7 +100,7 @@ function initDatabaseIsland(section) {
           let res;
           try { res = await patch(`/api/v1/properties/${enc(editingPropId)}`, payload); }
           catch (err) {
-            if (err instanceof ApiError && err.status === 409 && window.confirm('Changing type may lose incompatible values. Continue?')) res = await patch(`/api/v1/properties/${enc(editingPropId)}`, { ...payload, confirm_lossy: true });
+            if (err instanceof ApiError && err.status === 409 && await ask('Changing type may lose incompatible values. Continue?')) res = await patch(`/api/v1/properties/${enc(editingPropId)}`, { ...payload, confirm_lossy: true });
             else throw err;
           }
           if (res?.property && cur) { cur.name = res.property.name; cur.type = res.property.type; if (cfg.options) cur.options = cfg.options; }
@@ -138,7 +139,7 @@ function initDatabaseIsland(section) {
     if (prop.type === 'status') return c?.display_text || row.status || '';
     if (prop.type === 'person') {
       const id = unwrap(c?.raw_value || '') || row.owner_id || '';
-      return (model.members || []).find((m) => m.id === id)?.name || c?.display_text || row.owner_name || '';
+      return memberOf(id)?.name || c?.display_text || row.owner_name || '';
     }
     if (prop.type === 'checkbox') return c?.checked || unwrap(c?.raw_value) === 'true' ? 'Yes' : '';
     return c?.display_text || unwrap(c?.raw_value || '');
@@ -148,17 +149,16 @@ function initDatabaseIsland(section) {
     const val = cellValFor(row, prop);
     if (!val) return null;
     if (prop.type === 'status' || prop.type === 'select') return renderPill(val);
-    if (prop.type === 'checkbox') return el('span', { className: 'db-meta-pill', textContent: `✓ ${prop.name}` });
+    if (prop.type === 'checkbox') return el('span', 'db-meta-pill', `✓ ${prop.name}`);
     if (prop.type === 'person') {
-      const id = unwrap(cellOf(row, prop.id)?.raw_value || '') || row.owner_id || '';
-      const mem = (model.members || []).find((m) => m.id === id);
+      const mem = memberOf(unwrap(cellOf(row, prop.id)?.raw_value || '') || row.owner_id || '');
       return el('span', { className: `owner-mini ${mem?.color || row.owner_color || 'av-l'}`, title: val, textContent: mem?.initials || val[0].toUpperCase() });
     }
     return el('span', 'db-meta-pill', prop.type === 'date' ? dateOnly(val) : val);
   }
 
   function filteredSortedRows() {
-    let list = (model.rows || []).slice();
+    let list = getRows().slice();
     const sp = getStatusProp();
     if (sp && activeFilter === 'active') list = list.filter((r) => cellValFor(r, sp) !== 'Done');
     else if (sp && activeFilter === 'done') list = list.filter((r) => cellValFor(r, sp) === 'Done');
@@ -180,11 +180,11 @@ function initDatabaseIsland(section) {
   function syncToolbar() {
     const props = getProps(), sp = getStatusProp(), groupables = getGroupables();
     if (filterBtn) { filterBtn.classList.toggle('hidden', !sp); filterBtn.textContent = `Filter: ${activeFilter === 'active' ? 'Active' : activeFilter === 'done' ? 'Done' : 'All'}`; }
-    if (filterColSel) { clearChildren(filterColSel); filterColSel.append(el('option', { value: '', selected: !filterCol, textContent: 'All fields' }), ...props.map((p) => el('option', { value: p.id, selected: filterCol === p.id, textContent: p.name }))); }
+    if (filterColSel) { clearChildren(filterColSel); filterColSel.append(mkOpt('', 'All fields', !filterCol), ...props.map((p) => mkOpt(p.id, p.name, filterCol === p.id))); }
     if (groupSel) {
       const show = activeKind === 'board' && groupables.length > 1;
       groupSel.classList.toggle('hidden', !show);
-      if (show) { const cur = getGroupProp()?.id || ''; clearChildren(groupSel); groupSel.append(...groupables.map((p) => el('option', { value: p.id, selected: cur === p.id, textContent: `Group: ${p.name}` }))); }
+      if (show) { const cur = getGroupProp()?.id || ''; clearChildren(groupSel); groupSel.append(...groupables.map((p) => mkOpt(p.id, `Group: ${p.name}`, cur === p.id))); }
     }
     if (sortBtn) { const p = props.find((x) => x.id === activeSort || x.name.toLowerCase() === activeSort); sortBtn.textContent = `Sort: ${p ? p.name : 'ID'} ${sortDir === 'desc' ? '↓' : '↑'}`; }
     if (delViewBtn && tabsWrap) delViewBtn.classList.toggle('hidden', $$('.view-tab', tabsWrap).length <= 1);
@@ -209,7 +209,7 @@ function initDatabaseIsland(section) {
 
   function mkCellNode(r, p, isPeek = false) {
     const cell = cellOf(r, p.id), raw = unwrap(cell?.raw_value || ''), lbl = isPeek ? p.name : `${p.name} for ${r.row_code}`, members = model.members || [];
-    const mkSel = (data, opts, cur) => el('select', { className: 'select-compact', 'aria-label': lbl, dataset: data }, opts.map(([v, txt]) => el('option', { value: v, selected: cur === v, textContent: txt })));
+    const mkSel = (data, opts, cur) => el('select', { className: 'select-compact', 'aria-label': lbl, dataset: data }, opts.map(([v, txt]) => mkOpt(v, txt, cur === v)));
     if (p.type === 'title') {
       return canEdit
         ? el('span', { className: 'db-cell-editable', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-label': `Edit ${r.row_code} ${p.name}`, textContent: r.title, dataset: { rowPageId: r.page_id, propId: p.id, initialValue: r.title } })
@@ -297,8 +297,9 @@ function initDatabaseIsland(section) {
       return;
     }
 
+    const emptyMsg = getRows().length ? 'No matching rows' : 'No rows yet.';
     if (activeKind === 'list') {
-      if (!rows.length) { container.append(el('div', 'empty-card', model.rows?.length ? 'No matching rows' : 'No rows yet.')); return; }
+      if (!rows.length) { container.append(el('div', 'empty-card', emptyMsg)); return; }
       const metaProps = props.filter((p) => p.type !== 'title');
       container.append(el('div', 'db-list', rows.map((r) => el('div', { className: 'db-list-row', dataset: { rowPageId: r.page_id } },
         el('div', 'db-list-left', el('span', 'task-id', r.row_code), el('a', { className: 'task-title-cell', href: r.href, textContent: r.title })),
@@ -308,13 +309,13 @@ function initDatabaseIsland(section) {
     }
 
     if (!rows.length) {
-      container.append(el('div', 'empty-card', el('span', null, model.rows?.length ? 'No matching rows' : 'No rows yet.'), !model.rows?.length && canEdit ? mkBtn('btn-primary btn-xs', '+ New row', { dataset: { dbAddRow: '' } }) : null));
+      container.append(el('div', 'empty-card', el('span', null, emptyMsg), !getRows().length && canEdit ? mkBtn('btn-primary btn-xs', '+ New row', { dataset: { dbAddRow: '' } }) : null));
       return;
     }
 
-    const tbody = el('tbody');
+    const tbody = el('tbody'), thBtn = (className, textContent, o) => el('button', { className, type: 'button', textContent, ...o });
     for (const r of rows) {
-      const cells = props.map((p) => el('td', p.type === 'title' ? { className: 'task-title-cell' } : null, mkCellNode(r, p)));
+      const cells = props.map((p) => el('td', p.type === 'title' ? 'task-title-cell' : null, mkCellNode(r, p)));
       const actCell = el('td', 'db-row-act',
         peekBtnFor(r, 'btn-ghost btn-xs', r.row_code),
         canEdit ? mkBtn('btn-ghost btn-xs', '×', { title: 'Delete row', 'aria-label': `Delete ${r.row_code}`, dataset: { dbDelRow: r.page_id } }) : null
@@ -325,11 +326,11 @@ function initDatabaseIsland(section) {
     container.append(el('div', { className: 'db-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Database table' },
       el('table', 'db-table',
         el('thead', null, el('tr', null,
-          el('th', null, el('button', { className: 'db-th-btn', type: 'button', textContent: 'ID', dataset: { dbSortCol: 'id' } })),
+          el('th', null, thBtn('db-th-btn', 'ID', { dataset: { dbSortCol: 'id' } })),
           ...props.map((p) => el('th', null, el('span', 'db-th-inner',
-            el('button', { className: 'db-th-btn', type: 'button', textContent: p.name, dataset: { dbSortCol: p.id } }),
-            canEdit ? el('button', { className: 'db-th-del', type: 'button', textContent: '✎', title: `Edit ${p.name}`, 'aria-label': `Edit property ${p.name}`, dataset: { dbEditProp: p.id } }) : null,
-            canEdit && p.type !== 'title' ? el('button', { className: 'db-th-del', type: 'button', textContent: '×', title: `Delete ${p.name}`, 'aria-label': `Delete property ${p.name}`, dataset: { dbDelProp: p.id, propName: p.name } }) : null
+            thBtn('db-th-btn', p.name, { dataset: { dbSortCol: p.id } }),
+            canEdit ? thBtn('db-th-del', '✎', { title: `Edit ${p.name}`, 'aria-label': `Edit property ${p.name}`, dataset: { dbEditProp: p.id } }) : null,
+            canEdit && p.type !== 'title' ? thBtn('db-th-del', '×', { title: `Delete ${p.name}`, 'aria-label': `Delete property ${p.name}`, dataset: { dbDelProp: p.id, propName: p.name } }) : null
           ))),
           el('th', 'db-row-act', canEdit ? mkBtn('btn-ghost btn-xs', '+', { title: 'Add property', 'aria-label': 'Add property column', dataset: { dbToggleProp: '' } }) : null)
         )),
@@ -395,15 +396,16 @@ function initDatabaseIsland(section) {
   section.addEventListener('click', async (e) => {
     const moveBtn = hit(e, '[data-board-move]');
     if (moveBtn && canEdit) {
-      moveBoardRow(moveBtn.dataset.boardMove, moveBtn.dataset.targetStatus);
-      focusElement($(`.board-card[data-row-page-id="${CSS.escape(moveBtn.dataset.boardMove)}"] [data-board-move], .board-card[data-row-page-id="${CSS.escape(moveBtn.dataset.boardMove)}"] a`, container));
+      const mid = moveBtn.dataset.boardMove, sel = `.board-card[data-row-page-id="${CSS.escape(mid)}"]`;
+      moveBoardRow(mid, moveBtn.dataset.targetStatus);
+      focusElement($(`${sel} [data-board-move], ${sel} a`, container));
       return;
     }
     if (hit(e, '[data-db-toggle-prop]') && schemaBar) { !schemaBar.classList.contains('hidden') && !editingPropId ? schemaBar.classList.add('hidden') : openSchemaBar(null); return; }
     const editProp = hit(e, '[data-db-edit-prop]');
     if (editProp && canEdit) { const p = getProps().find((x) => x.id === editProp.dataset.dbEditProp); if (p) openSchemaBar(p); return; }
     const delProp = hit(e, '[data-db-del-prop]');
-    if (delProp && canEdit && confirm(`Delete "${delProp.dataset.propName}"?`)) {
+    if (delProp && canEdit && await ask(`Delete "${delProp.dataset.propName}"?`)) {
       const pid = delProp.dataset.dbDelProp;
       return patch(`/api/v1/properties/${enc(pid)}`, { delete: true }).then(() => { model.properties = getProps().filter((p) => p.id !== pid); renderView(); showToast('Deleted property'); }).catch(fail);
     }
@@ -416,11 +418,11 @@ function initDatabaseIsland(section) {
     if (peekBtn) return openRowPeek(peekBtn.dataset.dbPeek);
     if (hit(e, '[data-db-cols]') && colsPop) { renderColsMenu(); return colsPop.classList.toggle('hidden'); }
     if (hit(e, '[data-db-rename-view]') && canEdit && model.active_view_id) {
-      const curTab = $(`.view-tab[data-db-view-id="${CSS.escape(model.active_view_id)}"]`, tabsWrap), next = (prompt('Rename view', curTab?.textContent || '') || '').trim();
+      const curTab = $(`.view-tab[data-db-view-id="${CSS.escape(model.active_view_id)}"]`, tabsWrap), next = ((await ask('Rename view', curTab?.textContent || '')) || '').trim();
       return next ? patch(`/api/v1/views/${enc(model.active_view_id)}`, { name: next }).then(() => { if (curTab) curTab.textContent = next; showToast('Renamed view'); }).catch(fail) : null;
     }
     if (hit(e, '[data-db-del-view]') && canEdit && model.active_view_id) {
-      if ($$('.view-tab', tabsWrap).length <= 1 || !confirm('Delete this view?')) return;
+      if ($$('.view-tab', tabsWrap).length <= 1 || !await ask('Delete this view?')) return;
       const vid = model.active_view_id, curTab = $(`.view-tab[data-db-view-id="${CSS.escape(vid)}"]`, tabsWrap);
       return del(`/api/v1/views/${enc(vid)}`).then(() => { curTab?.remove(); $$('.view-tab', tabsWrap)[0]?.click(); showToast('Deleted view'); }).catch(fail);
     }
@@ -527,15 +529,15 @@ function initDatabaseIsland(section) {
     sel.dataset.prevVal = sel.dataset.currentStatus = next;
     const apply = (v) => {
       if (!row) return;
-      if (pt === 'person') { const m = (model.members || []).find((x) => x.id === v); Object.assign(row, { owner_id: v, owner_name: m?.name || '', owner_initials: m?.initials || '', owner_color: m?.color || '' }); }
+      if (pt === 'person') { const m = memberOf(v); Object.assign(row, { owner_id: v, owner_name: m?.name || '', owner_initials: m?.initials || '', owner_color: m?.color || '' }); }
       else if (pt === 'status') Object.assign(row, { status: v, status_class: statusClassFor(v) });
     };
     apply(next);
     patchProp(rid, pid, pt === 'status' ? next : (next || null), () => { sel.value = sel.dataset.prevVal = sel.dataset.currentStatus = prev; apply(prev); }).then(() => { if (syncBack) renderView(); });
   }
 
-  section.addEventListener('focusout', (e) => handleEditFocusOut(e, false));
-  section.addEventListener('change', (e) => handleEditChange(e, false));
+  section.addEventListener('focusout', (e) => handleEditFocusOut(e));
+  section.addEventListener('change', (e) => handleEditChange(e));
 
   section.addEventListener('dragstart', (e) => { const c = hit(e, '.board-card[data-row-page-id]'); if (c && canEdit) { dragRowId = c.dataset.rowPageId; e.dataTransfer?.setData('text/plain', dragRowId); } });
   section.addEventListener('dragover', (e) => { const c = dragRowId && hit(e, '.board-col[data-board-status]'); if (c) { e.preventDefault(); clearDrag(); c.classList.add('is-drag-over'); } });
@@ -573,8 +575,8 @@ function initRowPropertiesIsland(sec) {
       } else fail(err);
     }
   }
-  sec.addEventListener('change', (e) => { const w = e.target.closest?.('[data-prop-id]'); if (w && (e.target.tagName === 'SELECT' || e.target.type === 'checkbox' || e.target.type === 'date')) commitWrap(w, e.target); });
-  sec.addEventListener('focusout', (e) => { const w = e.target.closest?.('[data-prop-id]'); if (w && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'date') commitWrap(w, e.target); });
+  sec.addEventListener('change', (e) => { const w = hit(e, '[data-prop-id]'); if (w && (e.target.tagName === 'SELECT' || e.target.type === 'checkbox' || e.target.type === 'date')) commitWrap(w, e.target); });
+  sec.addEventListener('focusout', (e) => { const w = hit(e, '[data-prop-id]'); if (w && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'date') commitWrap(w, e.target); });
   sec.addEventListener('submit', (e) => e.preventDefault());
 }
 

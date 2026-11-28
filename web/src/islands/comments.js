@@ -1,7 +1,7 @@
 // D4 Comments & Backlinks Drawer Island (<= 5 KiB gzip, zero innerHTML).
 
-import { errMsg, get, patch, post } from '../js/api.js';
-import { $, $$, btn, clearChildren, el, enc, focusElement, hit, setCE, setTabActive, skeletons } from '../js/dom.js';
+import { errMsg, get, patch, post, uuidv7 } from '../js/api.js';
+import { $, $$, ask, btn, clearChildren, el, enc, focusElement, hit, setCE, setTabActive, skeletons } from '../js/dom.js';
 import { showToast } from '../js/toast.js';
 
 function initCommentsDrawer() {
@@ -18,7 +18,8 @@ function initCommentsDrawer() {
   const selectTab = (name) => {
     const tab = $(`.drawer-tab[data-drawer-tab="${CSS.escape(name)}"]`, drawer);
     if (tab) setTabActive($$('.drawer-tab', drawer), tab);
-    for (const [id, show] of [['#drawer-panel-comments', name === 'comments'], ['#drawer-reply-footer', name === 'comments'], ['#drawer-panel-backlinks', name === 'backlinks'], ['#drawer-panel-history', name === 'history']]) $(id, drawer)?.classList.toggle('hidden', !show);
+    for (const t of ['comments', 'backlinks', 'history']) $(`#drawer-panel-${t}`, drawer)?.classList.toggle('hidden', name !== t);
+    $('#drawer-reply-footer', drawer)?.classList.toggle('hidden', name !== 'comments');
     if (name === 'history') loadHistory();
   };
   async function loadHistory() {
@@ -36,7 +37,7 @@ function initCommentsDrawer() {
         const edits = `${s.op_count} ${s.op_count === 1 ? 'edit' : 'edits'} · ${s.block_count} ${s.block_count === 1 ? 'block' : 'blocks'}`;
         wrap.append(el('article', { className: 'history-card', dataset: { historyVersion: String(s.end_page_version) } },
           el('div', 'history-head',
-            el('span', { className: 'history-ver', textContent: `v${s.version}` }),
+            el('span', 'history-ver', `v${s.version}`),
             s.is_current ? el('span', 'meta-pill sync-synced', 'Current') : null,
             el('span', 'comment-time', s.time_label || '')
           ),
@@ -56,7 +57,7 @@ function initCommentsDrawer() {
       panel.append(wrap);
     } catch (err) {
       clearChildren(panel);
-      panel.append(el('div', 'empty-card', el('span', { textContent: `${errMsg(err, 'Unable to load history')} ` }), btn('btn-xs', 'Retry', { onClick: loadHistory })));
+      panel.append(el('div', 'empty-card', el('span', null, `${errMsg(err, 'Unable to load history')} `), btn('btn-xs', 'Retry', { onClick: loadHistory })));
     }
   }
   toggleBtn?.addEventListener('click', () => setDrawerOpen(drawer.classList.contains('hidden')));
@@ -103,7 +104,7 @@ function initCommentsDrawer() {
         const box = el('div', 'history-preview');
         const blocks = snap?.blocks || [];
         if (!blocks.length) box.append(el('div', 'history-preview-line is-muted', '(Empty page)'));
-        else for (const b of blocks.slice(0, 30)) box.append(el('div', { className: 'history-preview-line', textContent: b.plain_text || `[${b.type}]` }));
+        else for (const b of blocks.slice(0, 30)) box.append(el('div', 'history-preview-line', b.plain_text || `[${b.type}]`));
         card.append(box);
         prevBtn.textContent = 'Hide preview';
       } catch (err) { fail(err); }
@@ -113,7 +114,7 @@ function initCommentsDrawer() {
     const resBtn = hit(e, '[data-history-restore]');
     if (resBtn) {
       const pageId = getPageId(), ver = resBtn.dataset.historyRestore;
-      if (!pageId || !ver || !confirm('Restore this version? A new revision will be saved.')) return;
+      if (!pageId || !ver || !await ask('Restore this version? A new revision will be saved.')) return;
       resBtn.disabled = true;
       try {
         await post(`/api/v1/pages/${enc(pageId)}/history/${enc(ver)}/restore`, {});
@@ -192,7 +193,7 @@ function initCommentsDrawer() {
     const text = (input?.value || '').trim();
     if (!pageId || !text) return;
     if (submit) submit.disabled = true;
-    const clientOpId = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const clientOpId = uuidv7();
     try {
       const openThread = pendingBlockId ? null : (targetThreadId ? $(`.thread-group[data-thread-id="${CSS.escape(targetThreadId)}"][data-thread-status="open"]`, drawer) : $('.thread-group[data-thread-status="open"]', drawer));
       if (openThread) {

@@ -134,6 +134,7 @@ export function renderSpansToElement(target, spans) {
 }
 
 export const spansLength = (spans) => (spans || []).reduce((n, s) => n + (s.t === 'mention' ? 1 : (s.v?.length || 0)), 0);
+export const spansPlainText = (spans) => (spans || []).map((s) => s?.v || '').join('');
 
 export function splitSpansAt(spans, offset) {
   const left = [], right = [];
@@ -152,9 +153,14 @@ export function splitSpansAt(spans, offset) {
   return [left, right];
 }
 
+export const sliceSpans = (spans, start, end) => {
+  const [before, rest] = splitSpansAt(spans, start), [mid, after] = splitSpansAt(rest, end - start);
+  return [before, mid, after];
+};
+
 export function applyMarkToRange(spans, start, end, mark) {
   if (end <= start) return spans;
-  const [before, rest] = splitSpansAt(spans, start), [mid, after] = splitSpansAt(rest, end - start);
+  const [before, mid, after] = sliceSpans(spans, start, end);
   const allHave = mid.length > 0 && mid.every((s) => (s.t === 'text' || s.t === 'link') && (s.m || []).includes(mark));
   return [...before, ...mid.map((s) => {
     if (s.t !== 'text' && s.t !== 'link') return s;
@@ -206,7 +212,7 @@ export function applyPasteToEditable(ed, dt) {
     ins = ALLOWED_SCHEMES.test(tr) && !/\s/.test(tr) ? [{ t: 'link', href: tr, v: tr }] : [{ t: 'text', v: clean }];
   } else if (html) ins = parseHTMLToSpans(html);
   else return false;
-  const cur = readSpansFromDOM(ed), [left] = splitSpansAt(cur, start), [, right] = splitSpansAt(cur, end);
+  const [left, , right] = sliceSpans(readSpansFromDOM(ed), start, end);
   renderSpansToElement(ed, [...left, ...ins, ...right]);
   setCaretOffset(ed, start + spansLength(ins));
   return true;
@@ -215,14 +221,14 @@ export function applyPasteToEditable(ed, dt) {
 export function applyLinkToRange(ed, start, end, href, onAfter) {
   const bEl = ed?.closest?.('[data-block-id]');
   if (!ed || !bEl || end <= start) return false;
-  const spans = readSpansFromDOM(ed), [before, rest] = splitSpansAt(spans, start), [mid, after] = splitSpansAt(rest, end - start);
+  const [before, mid, after] = sliceSpans(readSpansFromDOM(ed), start, end);
   if (href === null) {
     renderSpansToElement(ed, [...before, ...mid.map((s) => (s.t === 'link' ? (s.m?.length ? { t: 'text', v: s.v, m: s.m } : { t: 'text', v: s.v }) : s)), ...after]);
   } else {
     const tr = String(href || '').trim();
     if (!ALLOWED_SCHEMES.test(tr)) { showToast('Link must start with https://, mailto:, or /w/'); return false; }
     if (mid.some((s) => s.t === 'mention')) { showToast('Cannot apply link over a mention'); return false; }
-    renderSpansToElement(ed, [...before, { t: 'link', href: tr, v: mid.map((s) => s.v || '').join('') }, ...after]);
+    renderSpansToElement(ed, [...before, { t: 'link', href: tr, v: spansPlainText(mid) }, ...after]);
   }
   focusElement(ed); setCaretOffset(ed, start, end);
   onAfter?.(bEl);
@@ -237,18 +243,16 @@ export function applyFormatToCurrentSelection(fmt, onAfter, onRequestLink) {
   if (!ed || !bEl) return;
   const { anchor, focus } = getCaretOffset(ed), start = Math.min(anchor, focus), end = Math.max(anchor, focus);
   if (end <= start) return;
-  const spans = readSpansFromDOM(ed);
+  const spans = readSpansFromDOM(ed), [before, mid, after] = sliceSpans(spans, start, end);
   if (fmt === 'link') {
-    const [, rest] = splitSpansAt(spans, start), [mid] = splitSpansAt(rest, end - start);
     onRequestLink?.({ blockEl: bEl, ed, start, end, currentHref: mid.find((s) => s.t === 'link')?.href || '', rect: range.getBoundingClientRect() });
     return;
   }
   let nextSpans;
   if (fmt === 'code') {
-    const [before, rest] = splitSpansAt(spans, start), [mid, after] = splitSpansAt(rest, end - start);
     if (mid.some((s) => s.t === 'mention')) { showToast('Cannot apply code over a mention'); return; }
     const allCode = mid.length > 0 && mid.every((s) => s.t === 'code');
-    nextSpans = [...before, { t: allCode ? 'text' : 'code', v: mid.map((s) => s.v || '').join('') }, ...after];
+    nextSpans = [...before, { t: allCode ? 'text' : 'code', v: spansPlainText(mid) }, ...after];
   } else nextSpans = applyMarkToRange(spans, start, end, fmt);
   renderSpansToElement(ed, nextSpans);
   setCaretOffset(ed, start, end);

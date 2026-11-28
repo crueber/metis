@@ -3,16 +3,12 @@ import { get } from '../js/api.js';
 import { $, $$, btn, clearChildren, el, enc, focusElement, hit, readBootstrap, skeletons } from '../js/dom.js';
 
 function appendMarkedText(box, text) {
-  let rest = String(text || '');
-  while (rest) {
-    const o = rest.indexOf('<mark>');
-    if (o < 0) { box.append(rest); break; }
-    if (o > 0) box.append(rest.slice(0, o));
-    const after = rest.slice(o + 6), c = after.indexOf('</mark>');
-    if (c < 0) { box.append(after); break; }
-    box.append(el('mark', 'kw', after.slice(0, c)));
-    rest = after.slice(c + 7);
-  }
+  String(text || '').split('<mark>').forEach((part, i) => {
+    if (!i) { if (part) box.append(part); return; }
+    const c = part.indexOf('</mark>');
+    if (c < 0) box.append(part);
+    else box.append(el('mark', 'kw', part.slice(0, c)), part.slice(c + 7));
+  });
 }
 
 function initQuickFind() {
@@ -56,7 +52,7 @@ function initQuickFind() {
 
   function renderResults(hits, ms) {
     clearChildren(resultsEl);
-    resultsEl.append(el('div', { className: 'qf-group-label', textContent: `Results (${hits.length})` }));
+    resultsEl.append(el('div', 'qf-group-label', `Results (${hits.length})`));
     if (!hits.length) resultsEl.append(el('div', 'qf-empty', 'No matching blocks found.'));
     else hits.forEach((h, idx) => {
       const snip = h.snippet ? el('div', 'qf-result-snippet') : null;

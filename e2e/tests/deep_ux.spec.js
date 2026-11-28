@@ -314,6 +314,24 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await expect(page.locator('#page-blocks .block[data-block-type="divider"]')).toHaveCount(1);
         await expect(page.locator('#page-blocks a[href="https://example.com/metis"]').first()).toContainText('Alpha');
 
+        // Block menu "Turn into" MUST preserve live block text immediately (no blank Heading 1 / Callout / Code!)
+        const betaBlock = page.locator('#page-blocks .block').filter({ hasText: 'BetaGamma' }).first();
+        const betaId = await betaBlock.getAttribute('data-block-id');
+        for (const [act, sel] of [
+          ['turn-heading-1', 'h2.doc-h1'],
+          ['turn-heading', 'h2.doc-h2'],
+          ['turn-heading-3', 'h3.doc-h3'],
+          ['turn-todo', '.todo-text'],
+          ['turn-callout', '.callout-body'],
+          ['turn-code', 'code.block-editable'],
+          ['turn-paragraph', 'p.doc-paragraph'],
+        ]) {
+          await page.locator(`#b-${betaId} [data-block-menu-trigger]`).click({ force: true });
+          await page.locator(`#block-menu [data-baction="${act}"]`).click();
+          await expect(page.locator(`#b-${betaId} ${sel}`)).toContainText('BetaGamma');
+        }
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
+
         // Verify /subpage cleans up "/sub" on the parent page before navigating AND auto-focuses H1 on the new subpage
         const parentUrl = page.url();
         await page.locator('#page-blocks .block[data-block-type="paragraph"] .block-editable').last().click();
@@ -842,6 +860,40 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await captureScreenshot(page, '08-deep-ux-db-dark.png', 'Rich Doc Page scrolled to Embedded Database (Warm Dark)');
 
         await monitor.assertClean('DeepUX-6-7-EmbeddedDB-A11y');
+      });
+
+      // =========================================================================
+      // 8. Delete page uses styled in-app <dialog> modal (never native confirm())
+      // =========================================================================
+      await test.step('8. Delete page opens custom <dialog> modal, supports Cancel & Confirm, moves page to Trash', async () => {
+        const delTitle = 'Trash Modal Regression';
+        await createFreshPage(page, wsSlug, delTitle);
+        const delUrl = page.url();
+
+        // Open page menu -> Delete page -> Cancel keeps user on page
+        await page.click('#page-menu-btn');
+        await page.click('#page-menu [data-paction="delete"]');
+        const dlg = page.locator('dialog.modal.modal-sm[open]');
+        await expect(dlg).toBeVisible();
+        await expect(dlg.locator('.confirm-msg')).toHaveText('Move this page to trash?');
+        await captureScreenshot(page, '09-delete-page-modal-dark.png', 'Delete page custom dialog modal (Warm Dark)');
+        await dlg.getByRole('button', { name: 'Cancel' }).click();
+        await expect(dlg).toBeHidden();
+        expect(page.url()).toBe(delUrl);
+
+        // Open page menu -> Delete page -> Confirm redirects to Home & moves page to Trash
+        await page.click('#page-menu-btn');
+        await page.click('#page-menu [data-paction="delete"]');
+        await expect(dlg).toBeVisible();
+        await Promise.all([
+          page.waitForURL(new RegExp(`/w/${wsSlug}/home`)),
+          dlg.getByRole('button', { name: 'Confirm' }).click(),
+        ]);
+
+        await page.goto(`${server.baseURL}/w/${wsSlug}/trash`, { waitUntil: 'networkidle' });
+        await expect(page.locator('main')).toContainText(delTitle);
+
+        await monitor.assertClean('DeepUX-8-DeletePageModal');
       });
     } catch (err) {
       const errLines = server.getLogs().split('\n').filter((l) => /ERROR|500|409|ops|lease/i.test(l)).slice(-20).join('\n');

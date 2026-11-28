@@ -1,8 +1,8 @@
 // Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
 
-import { get, getCSRFToken } from './api.js';
+import { get, post } from './api.js';
 import { $, $$, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
-import { focusElementAtEnd, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, spansLength, splitSpansAt } from './spans.js';
+import { focusElementAtEnd, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, spansLength, spansPlainText } from './spans.js';
 
 function svgIcon(paths, size = 14) {
   const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg');
@@ -37,7 +37,7 @@ export function highlightCodeEl(codeEl) {
   while ((m = CODE_TOK_RE.exec(raw))) {
     if (m.index > last) frag.append(raw.slice(last, m.index));
     const t = m[0];
-    frag.append(el('span', { className: t[0] === '/' || t[0] === '#' ? 'tok-cmt' : t[0] === '"' || t[0] === "'" ? 'tok-str' : /\d/.test(t[0]) ? 'tok-num' : 'tok-kw', textContent: t }));
+    frag.append(el('span', t[0] === '/' || t[0] === '#' ? 'tok-cmt' : t[0] === '"' || t[0] === "'" ? 'tok-str' : /\d/.test(t[0]) ? 'tok-num' : 'tok-kw', t));
     last = m.index + t.length;
   }
   if (last < raw.length) frag.append(raw.slice(last));
@@ -53,12 +53,10 @@ export function formatByteSize(n) {
 
 export async function uploadEditorFile(file, pageId) {
   if (file.size > 26214400) throw new Error('File exceeds 25 MiB limit');
-  const fd = new FormData(), csrf = getCSRFToken();
+  const fd = new FormData();
   fd.append('file', file, file.name || (file.type?.startsWith('image/') ? `pasted-image.${file.type.split('/')[1] || 'png'}` : 'pasted-file.bin'));
   fd.append('page_id', pageId);
-  const resp = await fetch('/api/v1/files', { method: 'POST', headers: csrf ? { 'X-CSRF-Token': csrf } : {}, body: fd, credentials: 'same-origin' });
-  if (!resp.ok) { const e = await resp.json().catch(() => null); throw new Error(e?.detail || e?.title || 'Upload failed'); }
-  return resp.json();
+  return post('/api/v1/files', fd);
 }
 
 function buildTableCell(tag, rowIdx, colIdx, spans, canEdit, isHeader) {
@@ -137,7 +135,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     const cb = el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-labelledby': tid, checked: Boolean(props.checked), disabled: !canEdit });
     const span = el('span', { id: tid, className: 'todo-text block-editable', ...edAttrs(canEdit, 'To-do item') });
     renderSpansToElement(span, props.text || []);
-    content.append(el('ul', { className: 'todo-list', role: 'list' }, el('li', { className: `todo-item${props.checked ? ' done' : ''}` }, cb, span)));
+    content.append(el('ul', { className: 'todo-list', role: 'list' }, el('li', `todo-item${props.checked ? ' done' : ''}`, cb, span)));
   } else if (type === 'callout') {
     const ic = props.icon || 'info';
     const icon = el('span', { className: 'callout-icon', 'aria-hidden': 'true', title: canEdit ? 'Click to cycle callout icon' : null }, calloutIconSvg(ic));
@@ -148,7 +146,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     const langTxt = props.language || 'text';
     const codeEl = el('code', { className: 'block-editable', ...edAttrs(canEdit, 'Code block', 'code'), dataset: { field: 'code', lang: langTxt }, textContent: props.code || '' });
     const langNode = canEdit ? el('button', { className: 'code-lang', type: 'button', 'aria-label': `${langTxt}, change code language`, textContent: langTxt }) : el('span', 'code-lang', langTxt);
-    const capNode = canEdit ? el('input', { className: 'input-compact code-caption-inp', type: 'text', value: props.caption || '', placeholder: 'Caption…', 'aria-label': 'Code caption', dataset: { codeCaption: '' } }) : (props.caption ? el('span', 'code-caption', props.caption) : null);
+    const capNode = canEdit ? el('input', { className: 'input-compact code-caption-inp', value: props.caption || '', placeholder: 'Caption…', 'aria-label': 'Code caption', dataset: { codeCaption: '' } }) : (props.caption ? el('span', 'code-caption', props.caption) : null);
     content.append(el('div', 'code-block',
       el('div', 'code-header', el('span', 'code-header-left', langNode, capNode), btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })),
       el('pre', 'code-pre', codeEl)));
@@ -165,7 +163,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
       if (canEdit) {
         fig.append(el('figcaption', { className: 'doc-figcaption doc-figcaption-edit', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-label': 'Image caption', textContent: props.caption || '', dataset: { imageCaption: '', placeholder: 'Add caption...' } }));
         fig.append(el('div', 'doc-image-meta',
-          el('input', { className: 'input-compact doc-image-alt', type: 'text', value: props.alt || '', placeholder: 'Alt text...', 'aria-label': 'Image alt text', dataset: { imageAlt: '' } }),
+          el('input', { className: 'input-compact doc-image-alt', value: props.alt || '', placeholder: 'Alt text...', 'aria-label': 'Image alt text', dataset: { imageAlt: '' } }),
           el('span', { className: 'img-size-group', role: 'group', 'aria-label': 'Image width' },
             [['S', 240], ['M', 420], ['L', 580], ['Full', 720]].map(([l, w]) => btn('btn-ghost btn-xs', l, { dataset: { imageWidth: String(w) } })))));
       } else if (props.caption) {
@@ -322,7 +320,7 @@ export function updateFloatingToolbar(toolbar, root, canEdit) {
   const rect = ed && root.contains(ed) && ed.dataset.field !== 'code' ? r.getBoundingClientRect() : null;
   if (!rect || (!rect.width && !rect.height)) { toolbar.hidden = true; return; }
   const { anchor, focus } = getCaretOffset(ed), s = Math.min(anchor, focus), e = Math.max(anchor, focus);
-  const [, rest] = splitSpansAt(readSpansFromDOM(ed), s), [mid] = splitSpansAt(rest, e - s);
+  const [, mid] = sliceSpans(readSpansFromDOM(ed), s, e);
   for (const b of $$('[data-fmt]', toolbar)) {
     const f = b.dataset.fmt;
     const on = mid.length > 0 && (f === 'code' || f === 'link' ? mid.every((x) => x.t === f) : mid.every((x) => (x.m || []).includes(f)));
@@ -336,7 +334,7 @@ export function updateFloatingToolbar(toolbar, root, canEdit) {
 export function showDraftBanner(banner, msg, ops, actionLabel, onAction) {
   if (!banner) return;
   clearChildren(banner);
-  const txt = (ops || []).map((o) => (o.text || []).map((s) => s?.v || '').join('') || o.patch?.code || '').filter(Boolean).join('\n');
+  const txt = (ops || []).map((o) => spansPlainText(o.text) || o.patch?.code || '').filter(Boolean).join('\n');
   banner.append(el('span', null, msg),
     el('span', 'settings-inline-row',
       txt ? btn('btn-xs', 'Copy draft', { onClick: () => copyText(txt) }) : null,
@@ -504,7 +502,7 @@ export function renderRemoteLeaseDOM(bEl, holder, leased, editableNow) {
   setCE($('.block-editable', bEl), !leased && editableNow);
   if (leased && holder) {
     const body = $('.block-body', bEl) || bEl;
-    body.insertBefore(el('div', 'lease-pill', el('span', { className: 'lease-dot', 'aria-hidden': 'true' }), el('span', { textContent: `${holder.name || 'Someone'} is editing` })), body.firstChild);
+    body.insertBefore(el('div', 'lease-pill', el('span', { className: 'lease-dot', 'aria-hidden': 'true' }), el('span', null, `${holder.name || 'Someone'} is editing`)), body.firstChild);
   }
 }
 

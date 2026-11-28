@@ -15,8 +15,7 @@ export function el(tag, attrs = null, ...children) {
   else if (attrs) {
     for (const [k, v] of Object.entries(attrs)) {
       if (v == null || v === false) continue;
-      if (k === 'className') n.className = String(v);
-      else if (k === 'textContent') n.textContent = String(v);
+      if (k === 'className' || k === 'textContent') n[k] = String(v);
       else if (k === 'dataset' && typeof v === 'object') { for (const [dk, dv] of Object.entries(v)) if (dv != null) n.dataset[dk] = String(dv); }
       else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2).toLowerCase(), v);
       else n.setAttribute(k, v === true ? '' : String(v));
@@ -53,7 +52,17 @@ export async function copyText(t) {
   const s = String(t || '');
   if (!s) return false;
   try { await navigator.clipboard.writeText(s); return true; } catch {}
-  try { const a = el('textarea'); a.value = s; document.body.append(a); a.select(); const ok = document.execCommand('copy'); a.remove(); return ok; } catch { return false; }
+  try { const a = el('textarea', null, s); document.body.append(a); a.select(); const ok = document.execCommand('copy'); a.remove(); return ok; } catch { return false; }
 }
 
 export const skeletons = (n = 3) => el('div', { className: 'skeleton-stack', 'aria-busy': 'true' }, Array.from({ length: n }, () => el('div', 'skeleton-line')));
+
+export const ask = (msg, def) => new Promise((res) => {
+  const p = def !== undefined, done = (v) => { d.close(); d.remove(); res(v); }, no = () => done(p ? null : false);
+  const ok = btn('btn-accent', p ? 'Save' : 'Confirm', { onClick: () => done(p ? i.value : true) });
+  const i = p && el('input', { className: 'input-compact', value: def, onKeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } } });
+  const d = el('dialog', { className: 'modal modal-sm', 'aria-label': msg, onCancel: (e) => { e.preventDefault(); no(); } },
+    el('div', 'modal-content', el('p', 'confirm-msg', msg), i),
+    el('div', 'modal-footer modal-footer-end', btn('', 'Cancel', { onClick: no }), ok));
+  document.body.append(d); d.showModal(); focusElement(i || ok);
+});

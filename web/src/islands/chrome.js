@@ -2,7 +2,7 @@
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
 import { del, errMsg, get, patch, post, withRetry } from '../js/api.js';
-import { $, $$, btn, clearChildren, copyText, el, emit, enc, focusElement, getFocusable, hit, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
+import { $, $$, ask, btn, clearChildren, copyText, el, emit, enc, focusElement, getFocusable, hit, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
@@ -23,10 +23,8 @@ function bindMenuToggle(trigger, menu, focusFirst = false) {
   return setOpen;
 }
 
-const resolveTheme = (pref) => (pref === 'dark' || pref === 'light' ? pref : window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-
 function applyTheme(pref) {
-  const resolved = resolveTheme(pref), dark = resolved === 'dark';
+  const resolved = pref === 'dark' || pref === 'light' ? pref : window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', dark = resolved === 'dark';
   htmlEl.classList.add('theme-switching');
   htmlEl.dataset.theme = resolved;
   void htmlEl.offsetHeight;
@@ -153,7 +151,7 @@ function initWorkspaceSwitcher() {
   });
   const wsModal = $('#new-ws-modal'), wsForm = $('#new-ws-form');
   $('#btn-new-workspace', menu)?.addEventListener('click', () => { setOpen(false); wsModal?.showModal?.(); focusElement($('#new-ws-name', wsModal)); });
-  for (const id of ['#close-new-ws', '#cancel-new-ws']) $(id, wsModal)?.addEventListener('click', () => wsModal?.close?.());
+  if (wsModal) on(wsModal, 'click', '#close-new-ws,#cancel-new-ws', () => wsModal.close());
   wsForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const name = ($('#new-ws-name', wsForm)?.value || '').trim();
@@ -259,7 +257,7 @@ function initShareModal() {
   const pageId = modal.dataset.pageId || bootstrap.page_id, pageApi = pageId ? `/api/v1/pages/${enc(pageId)}` : '';
   const closeModal = () => { if (modal.open) modal.close(); if (lastTrigger) { focusElement(lastTrigger); lastTrigger = null; } };
   openBtn.addEventListener('click', () => { lastTrigger = openBtn; modal.showModal(); });
-  for (const id of ['#close-share', '#done-share']) $(id, modal)?.addEventListener('click', closeModal);
+  on(modal, 'click', '#close-share,#done-share', closeModal);
   modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
   on(modal, 'click', '.modal-tab[data-share-tab]', (_e, tab) => {
     setTabActive($$('.modal-tab', modal), tab);
@@ -276,7 +274,7 @@ function initShareModal() {
       $('#share-access-list', modal)?.append(el('div', 'access-row',
         el('div', 'access-person',
           el('span', { className: 'avatar-pill av-h', 'aria-hidden': 'true', textContent: email[0].toUpperCase() }),
-          el('div', null, el('div', { className: 'access-name', textContent: res?.grant ? email : `${email} (Invited)` }), el('div', 'access-sub', 'Invited just now'))
+          el('div', null, el('div', 'access-name', res?.grant ? email : `${email} (Invited)`), el('div', 'access-sub', 'Invited just now'))
         ),
         el('span', 'badge-neutral', role)
       ));
@@ -338,16 +336,16 @@ function initShareModal() {
     if (lid) del(`/api/v1/share-links/${enc(lid)}`).then(() => { btn.closest('.access-row')?.remove(); showToast('Link revoked'); }).catch(fail);
   });
 
-  const copyUrl = async (url, okMsg, labelEl) => {
+  const copyUrl = async (url, labelEl) => {
     if (!url) return;
     if (await copyText(url)) {
       if (labelEl) { labelEl.textContent = 'Copied!'; setTimeout(() => { labelEl.textContent = 'Copy link'; }, 1500); }
-      showToast(okMsg);
+      showToast('Link copied');
     } else showToast('Copy failed');
   };
   const copyCanonicalBtn = $('#copy-share-link', modal);
-  copyCanonicalBtn?.addEventListener('click', () => copyUrl(copyCanonicalBtn.dataset.canonicalUrl || location.href, 'Link copied', $('#copy-share-label', modal)));
-  copyPubBtn?.addEventListener('click', () => copyUrl(pubField?.textContent || '', 'Link copied'));
+  copyCanonicalBtn?.addEventListener('click', () => copyUrl(copyCanonicalBtn.dataset.canonicalUrl || location.href, $('#copy-share-label', modal)));
+  copyPubBtn?.addEventListener('click', () => copyUrl(pubField?.textContent || ''));
 }
 
 function initRealtimeChrome() {
@@ -405,11 +403,11 @@ function initPageMenu() {
       }
       if (act === 'duplicate' && pid) goPage(post(`/api/v1/pages/${enc(pid)}/duplicate`, {}));
       else if (act === 'subpage' && pid) goPage(post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pid, title: 'Untitled' }));
-      else if (act === 'delete' && pid && confirm('Move this page to trash?')) del(`/api/v1/pages/${enc(pid)}`).then(() => location.assign(`/w/${enc(slug || '')}/home`)).catch(fail);
+      else if (act === 'delete' && pid && await ask('Move this page to trash?')) del(`/api/v1/pages/${enc(pid)}`).then(() => location.assign(`/w/${enc(slug || '')}/home`)).catch(fail);
     });
   }
   const movePage = (pid, payload) => patch(`/api/v1/pages/${enc(pid)}`, payload).then(() => { moveModal?.close?.(); location.reload(); }).catch(fail);
-  for (const id of ['#close-move-page', '#cancel-move-page']) $(id, moveModal)?.addEventListener('click', () => moveModal?.close?.());
+  if (moveModal) on(moveModal, 'click', '#close-move-page,#cancel-move-page', () => moveModal.close());
   moveForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const pid = bootstrap.page_id, raw = $('#move-page-dest', moveForm)?.value || '';

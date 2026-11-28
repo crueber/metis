@@ -2072,7 +2072,15 @@ body.drawer-open .toast {
 
 .block-editable:empty::before {
   content: " ";
+  color: var(--ink-muted);
+  pointer-events: none;
 }
+
+.doc-h1.block-editable:empty::before { content: "Heading 1"; }
+.doc-h2.block-editable:empty::before { content: "Heading 2"; }
+.doc-h3.block-editable:empty::before { content: "Heading 3"; }
+.todo-text.block-editable:empty::before { content: "To-do"; }
+.callout-body.block-editable:empty::before { content: "Callout"; }
 
 .doc-h1 {
   margin: 22px 0 6px;
@@ -2411,7 +2419,7 @@ body.drawer-open .toast {
 .slash-popover {
   left: 0;
   top: calc(100% + 4px);
-  width: 236px;
+  width: 268px;
   max-height: 310px;
   overflow-y: auto;
 }
@@ -2539,14 +2547,15 @@ body.drawer-open .toast {
 .slash-item {
   width: 100%;
   min-height: var(--hit-min);
-  height: 27px;
-  padding: 0 7px;
+  padding: 4px 7px;
   border-radius: var(--r-sm);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-size: 0.75rem;
   color: var(--ink-primary);
+  text-align: left;
 }
 
 .slash-item:hover {
@@ -2563,6 +2572,14 @@ body.drawer-open .toast {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
+  text-align: left;
+}
+
+.confirm-msg {
+  margin: 0 0 10px;
+  font-size: var(--fs-body);
+  color: var(--ink-primary);
 }
 
 .slash-icon {
