@@ -4,7 +4,7 @@ const RETRY = new Set([408, 425, 429, 500, 502, 503, 504]);
 export class ApiError extends Error {
   constructor(o) {
     super(o.detail || o.title || `HTTP ${o.status}`);
-    Object.assign(this, { name: 'ApiError', code: 'error', title: 'Request failed', detail: '', errors: [], requestId: '', retryAfter: 0 }, o, { retryable: Boolean(o.retryable) });
+    Object.assign(this, { name: 'ApiError', detail: '', retryAfter: 0 }, o, { retryable: Boolean(o.retryable) });
   }
 }
 
@@ -26,18 +26,19 @@ export async function request(method, url, body, opts = {}) {
   const p = ((resp.headers.get('Content-Type') || '').toLowerCase().includes('json') ? await resp.json().catch(() => null) : null) || {};
   if (!resp.ok) {
     const ra = resp.headers.get('Retry-After'), n = Number(ra), retryAfter = !ra ? 0 : n > 0 ? n * 1000 : Math.max(0, (Date.parse(ra) || 0) - Date.now());
-    throw new ApiError({ status: resp.status, code: p.code || 'http_error', title: p.title || resp.statusText, detail: p.detail || '', retryable: p.retryable ?? RETRY.has(resp.status), errors: p.errors, requestId: p.request_id || resp.headers.get('X-Request-Id') || '', retryAfter, body: p });
+    throw new ApiError({ status: resp.status, title: p.title || resp.statusText, detail: p.detail || '', retryable: p.retryable ?? RETRY.has(resp.status), retryAfter, body: p });
   }
   return p;
 }
 
-export async function withRetry(fn, { maxAttempts = 3, baseDelayMs = 250, maxDelayMs = 8000 } = {}) {
+export async function withRetry(fn, o = {}) {
+  const max = o.maxAttempts || 3, base = o.baseDelayMs || 250, cap = o.maxDelayMs || 8000;
   let last;
-  for (let i = 0; i < maxAttempts; i++) {
+  for (let i = 0; i < max; i++) {
     try { return await fn(); } catch (err) {
       last = err;
-      if (i === maxAttempts - 1 || (err instanceof ApiError && !RETRY.has(err.status) && !err.retryable)) break;
-      const ms = err instanceof ApiError && err.retryAfter > 0 ? Math.min(maxDelayMs, err.retryAfter) : Math.floor(Math.random() * Math.min(maxDelayMs, baseDelayMs * (2 ** i)));
+      if (i === max - 1 || (err instanceof ApiError && !RETRY.has(err.status) && !err.retryable)) break;
+      const ms = err instanceof ApiError && err.retryAfter > 0 ? Math.min(cap, err.retryAfter) : (Math.random() * Math.min(cap, base * 2 ** i)) | 0;
       await new Promise((r) => setTimeout(r, ms));
     }
   }

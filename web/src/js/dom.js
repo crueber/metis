@@ -26,6 +26,7 @@ export function el(tag, attrs = null, ...children) {
 }
 
 export const clearChildren = (n) => { n?.replaceChildren(); };
+export const aria = (n, k, v) => n?.setAttribute(`aria-${k}`, v);
 export const setCE = (n, on) => n?.setAttribute('contenteditable', on ? 'plaintext-only' : 'false');
 export const focusElement = (t) => { t?.focus?.(); };
 export const emit = (t, d) => document.dispatchEvent(new CustomEvent(t, { detail: d }));
@@ -33,13 +34,13 @@ export const enc = encodeURIComponent;
 export const hit = (e, s) => e.target?.closest?.(s);
 export const btn = (c, t, o) => el('button', { className: c ? `btn ${c}` : 'btn', type: 'button', textContent: t, ...o });
 export const selectAllText = (t) => { focusElement(t); const s = window.getSelection(); if (s && t) { const r = document.createRange(); r.selectNodeContents(t); s.removeAllRanges(); s.addRange(r); } };
-export const getFocusable = (c) => (c ? $$('a[href],:is(button,input,select,textarea):not([disabled]),[tabindex]:not([tabindex="-1"])', c).filter((n) => !n.hasAttribute('hidden')) : []);
+export const getFocusable = (c) => (c ? $$('a[href],:is(button,input,select,textarea):not([disabled]),[tabindex]:not([tabindex="-1"])', c).filter((n) => !n.hidden) : []);
 
 export function setTabActive(tabs, active) {
   for (const t of tabs) {
     const a = t === active;
     t.classList.toggle('active', a);
-    t.setAttribute('aria-selected', String(a));
+    aria(t, 'selected', a);
     t.tabIndex = a ? 0 : -1;
   }
 }

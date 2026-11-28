@@ -1,7 +1,7 @@
 // D4 Comments & Backlinks Drawer Island (<= 5 KiB gzip, zero innerHTML).
 
 import { errMsg, get, patch, post, uuidv7 } from '../js/api.js';
-import { $, $$, ask, btn, clearChildren, el, enc, focusElement, hit, setCE, setTabActive, skeletons } from '../js/dom.js';
+import { $, $$, aria, ask, btn, clearChildren, el, enc, focusElement, hit, setCE, setTabActive, skeletons } from '../js/dom.js';
 import { showToast } from '../js/toast.js';
 
 function initCommentsDrawer() {
@@ -12,7 +12,7 @@ function initCommentsDrawer() {
   const setDrawerOpen = (open) => {
     drawer.classList.toggle('hidden', !open);
     document.body.classList.toggle('drawer-open', open);
-    if (toggleBtn) { toggleBtn.classList.toggle('active', open); toggleBtn.setAttribute('aria-expanded', String(open)); }
+    if (toggleBtn) { toggleBtn.classList.toggle('active', open); aria(toggleBtn, 'expanded', open); }
   };
   const getPageId = () => $('.drawer-shell', drawer)?.dataset.pageId;
   const selectTab = (name) => {

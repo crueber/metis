@@ -6,13 +6,12 @@ import { btn, clearChildren, el, enc, readBootstrap } from './dom.js';
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 const handlers = new Set(), statusHandlers = new Set(), activeTopics = new Set();
-let initialized = false, mode = 'idle', status = navigator.onLine ? 'connecting' : 'offline';
-let ws = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false, wailsUnsub = null;
+let initialized = false, mode = 'idle';
+let ws = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false;
 
 const sendWS = (obj) => { if (mode === 'ws' && ws?.readyState === WebSocket.OPEN) try { ws.send(JSON.stringify(obj)); } catch {} };
 
 function notifyStatus(next) {
-  status = next;
   for (const fn of statusHandlers) { try { fn(next, mode); } catch {} }
 }
 
@@ -37,9 +36,8 @@ const sendSub = () => { if (activeTopics.size) sendWS({ type: 'sub', topics: [..
 function scheduleReconnect() {
   if (mode !== 'ws' || reconnectTimer) return;
   if (!navigator.onLine) { notifyStatus('offline'); return; }
-  const delay = BACKOFF_MS[Math.min(reconnectIdx++, BACKOFF_MS.length - 1)];
   notifyStatus('connecting');
-  reconnectTimer = setTimeout(() => { reconnectTimer = null; connectWebSocket(); }, delay);
+  reconnectTimer = setTimeout(() => { reconnectTimer = null; connectWebSocket(); }, BACKOFF_MS[Math.min(reconnectIdx++, 4)]);
 }
 
 async function connectWebSocket() {
@@ -49,13 +47,12 @@ async function connectWebSocket() {
   notifyStatus('connecting');
   try {
     const ticket = (await post('/api/v1/ws-ticket', {}))?.ticket;
-    if (!ticket) throw new Error('missing ws ticket');
-    const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/v1/ws?ticket=${enc(ticket)}&since=${maxSince}`, 'metis.v1');
-    ws = sock;
-    sock.addEventListener('open', () => { reconnectIdx = 0; notifyStatus('connected'); });
-    sock.addEventListener('message', (ev) => { if (typeof ev.data === 'string') { try { dispatchFrame(JSON.parse(ev.data)); } catch {} } });
-    sock.addEventListener('close', () => { if (ws === sock) ws = null; scheduleReconnect(); });
-    sock.addEventListener('error', () => { try { sock.close(); } catch {} });
+    if (!ticket) throw 0;
+    const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/v1/ws?ticket=${enc(ticket)}&since=${maxSince}`, 'metis.v1');
+    sock.onopen = () => { reconnectIdx = 0; notifyStatus('connected'); };
+    sock.onmessage = (ev) => { if (typeof ev.data === 'string') try { dispatchFrame(JSON.parse(ev.data)); } catch {} };
+    sock.onclose = () => { if (ws === sock) ws = null; scheduleReconnect(); };
+    sock.onerror = () => { try { sock.close(); } catch {} };
   } catch { scheduleReconnect(); }
   finally { connecting = false; }
 }
@@ -67,7 +64,7 @@ function ensureStarted() {
   if (!b.user_id && !b.workspace_id) return;
   if (typeof window.wails?.Events?.On === 'function') {
     mode = 'wails';
-    wailsUnsub = window.wails.Events.On('metis:realtime', (ev) => dispatchFrame(ev && typeof ev === 'object' && 'data' in ev ? ev.data : ev));
+    window.wails.Events.On('metis:realtime', (ev) => dispatchFrame(ev?.data ?? ev));
     notifyStatus('connected');
     return;
   }
@@ -78,21 +75,19 @@ function ensureStarted() {
   connectWebSocket();
 }
 
-export function subscribeRealtime(topics, fn, opts = {}) {
+export function subscribeRealtime(topics, fn) {
   const list = (Array.isArray(topics) ? topics : [topics]).filter(Boolean);
   let added = false;
   for (const t of list) { if (!activeTopics.has(t)) { activeTopics.add(t); added = true; } }
-  const entry = { topics: list, fn };
-  handlers.add(entry);
+  handlers.add({ topics: list, fn });
   ensureStarted();
   if (added) sendSub();
-  return () => { handlers.delete(entry); if (!handlers.size && typeof wailsUnsub === 'function') { wailsUnsub(); wailsUnsub = null; } };
 }
 
 export const sendPresence = (topic, blockId = '') => { if (topic) sendWS({ type: 'presence', topic, ...(blockId ? { block_id: blockId } : {}) }); };
 
 const ss = sessionStorage, capOps = (o) => o.slice(0, 100);
-export const onRealtimeStatus = (fn) => { statusHandlers.add(fn); return () => statusHandlers.delete(fn); };
+export const onRealtimeStatus = (fn) => { statusHandlers.add(fn); };
 export const saveRetryOps = (id, ops, ttl = 300000) => { try { const k = `metis:retry:${id}`; ops?.length ? ss.setItem(k, JSON.stringify({ expires: Date.now() + ttl, ops: capOps(ops) })) : ss.removeItem(k); } catch {} };
 export const loadRetryOps = (id) => { try { const k = `metis:retry:${id}`, p = JSON.parse(ss.getItem(k) || 'null'); if (p?.expires > Date.now() && p.ops?.length) return capOps(p.ops); if (p) ss.removeItem(k); } catch {} return []; };
 export const savePageDraft = (id, ops) => { try { if (ops?.length) ss.setItem(`metis:draft:${id}`, JSON.stringify({ ts: Date.now(), ops: capOps(ops) })); } catch {} };

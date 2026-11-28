@@ -1,6 +1,6 @@
 // D4 Quick Find Modal Island (<= 5 KiB gzip, zero innerHTML).
 import { get } from '../js/api.js';
-import { $, $$, btn, clearChildren, el, enc, focusElement, hit, readBootstrap, skeletons } from '../js/dom.js';
+import { $, $$, aria, btn, clearChildren, el, enc, focusElement, hit, readBootstrap, skeletons } from '../js/dom.js';
 
 function appendMarkedText(box, text) {
   String(text || '').split('<mark>').forEach((part, i) => {
@@ -20,15 +20,15 @@ function initQuickFind() {
 
   const syncFocus = () => {
     const items = $$('.qf-result', resultsEl);
-    input.setAttribute('aria-expanded', String(dialog.open && items.length > 0));
+    aria(input, 'expanded', dialog.open && items.length > 0);
     if (!items.length) { input.removeAttribute('aria-activedescendant'); return; }
     focusedIdx = ((focusedIdx % items.length) + items.length) % items.length;
     items.forEach((it, i) => {
       if (!it.id) it.id = `qf-opt-${i}`;
       it.classList.toggle('focused', i === focusedIdx);
-      it.setAttribute('aria-selected', String(i === focusedIdx));
+      aria(it, 'selected', i === focusedIdx);
     });
-    input.setAttribute('aria-activedescendant', items[focusedIdx].id);
+    aria(input, 'activedescendant', items[focusedIdx].id);
     items[focusedIdx]?.scrollIntoView({ block: 'nearest' });
   };
   const restoreRecent = () => {
@@ -38,7 +38,7 @@ function initQuickFind() {
     focusedIdx = 0; syncFocus();
   };
   const closeDialog = () => {
-    input.setAttribute('aria-expanded', 'false');
+    aria(input, 'expanded', false);
     input.removeAttribute('aria-activedescendant');
     if (dialog.open) dialog.close();
     if (lastTrigger) { focusElement(lastTrigger); lastTrigger = null; }
@@ -98,7 +98,7 @@ function initQuickFind() {
   dialog.addEventListener('click', (e) => {
     if (e.target === dialog) { closeDialog(); return; }
     const chip = hit(e, '.filter-chip[data-chip]');
-    if (chip) { chip.setAttribute('aria-pressed', String(chip.classList.toggle('active'))); runSearch(); }
+    if (chip) { aria(chip, 'pressed', chip.classList.toggle('active')); runSearch(); }
   });
   dialog.addEventListener('keydown', (e) => {
     const items = $$('.qf-result', resultsEl);

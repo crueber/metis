@@ -1,17 +1,13 @@
 // Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
 
 import { get, post } from './api.js';
-import { $, $$, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
+import { $, $$, aria, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
 import { focusElementAtEnd, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, spansLength, spansPlainText } from './spans.js';
 
-function svgIcon(paths, size = 14) {
+function svgIcon(ds, size = 14) {
   const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg');
   for (const [k, v] of Object.entries({ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, v);
-  for (const [tag, attrs] of paths) {
-    const p = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) p.setAttribute(k, v);
-    s.append(p);
-  }
+  for (const d of ds) { const p = document.createElementNS(ns, 'path'); p.setAttribute('d', d); s.append(p); }
   return s;
 }
 
@@ -23,7 +19,7 @@ const CALLOUT_D = {
   check: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Zm-2.5 6 1.8 1.8 3.2-3.6',
 };
 export const CALLOUT_ICONS = Object.keys(CALLOUT_D);
-export const calloutIconSvg = (name) => svgIcon([['path', { d: CALLOUT_D[name] || CALLOUT_D.info }]], 14);
+export const calloutIconSvg = (name) => svgIcon([CALLOUT_D[name] || CALLOUT_D.info]);
 
 const CODE_TOK_RE = /(\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:func|return|const|let|var|if|else|for|import|export|type|struct|async|await|function|SELECT|FROM|WHERE|true|false|null|nil)\b|\b\d+\b)/g;
 
@@ -138,7 +134,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     content.append(el('ul', { className: 'todo-list', role: 'list' }, el('li', `todo-item${props.checked ? ' done' : ''}`, cb, span)));
   } else if (type === 'callout') {
     const ic = props.icon || 'info';
-    const icon = el('span', { className: 'callout-icon', 'aria-hidden': 'true', title: canEdit ? 'Click to cycle callout icon' : null }, calloutIconSvg(ic));
+    const icon = el('span', { className: 'callout-icon', 'aria-hidden': 'true', title: canEdit ? 'Callout icon' : null }, calloutIconSvg(ic));
     const body = el('div', { className: 'callout-body block-editable', ...edAttrs(canEdit, 'Callout') });
     renderSpansToElement(body, props.text || []);
     content.append(el('aside', { className: `doc-callout tone-${props.tone || 'neutral'}`, dataset: { calloutIcon: ic }, role: 'note' }, icon, body));
@@ -159,15 +155,17 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
   } else if (type === 'image') {
     const fig = el('figure', 'doc-figure');
     if (props.file_id) {
-      fig.append(el('img', { className: 'doc-image', src: `/f/${props.file_id}`, alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' }));
+      const img = el('img', { className: 'doc-image', src: `/f/${props.file_id}`, alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' });
       if (canEdit) {
-        fig.append(el('figcaption', { className: 'doc-figcaption doc-figcaption-edit', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-label': 'Image caption', textContent: props.caption || '', dataset: { imageCaption: '', placeholder: 'Add caption...' } }));
+        fig.append(el('span', 'doc-img-wrap', img, el('button', { className: 'img-resize-handle', type: 'button', 'aria-label': 'Resize image', dataset: { imgResize: '' } })));
+        fig.append(el('figcaption', { className: 'doc-figcaption doc-figcaption-edit', ...edAttrs(true, 'Image caption'), textContent: props.caption || '', dataset: { imageCaption: '', placeholder: 'Add caption...' } }));
         fig.append(el('div', 'doc-image-meta',
           el('input', { className: 'input-compact doc-image-alt', value: props.alt || '', placeholder: 'Alt text...', 'aria-label': 'Image alt text', dataset: { imageAlt: '' } }),
           el('span', { className: 'img-size-group', role: 'group', 'aria-label': 'Image width' },
             [['S', 240], ['M', 420], ['L', 580], ['Full', 720]].map(([l, w]) => btn('btn-ghost btn-xs', l, { dataset: { imageWidth: String(w) } })))));
-      } else if (props.caption) {
-        fig.append(el('figcaption', 'doc-figcaption', props.caption));
+      } else {
+        fig.append(img);
+        if (props.caption) fig.append(el('figcaption', 'doc-figcaption', props.caption));
       }
     } else {
       fig.append(el('div', 'doc-media-empty', 'No image attached'));
@@ -177,7 +175,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     const box = el('div', 'doc-file');
     if (props.file_id) {
       box.append(el('a', { className: 'doc-file-link', href: `/f/${props.file_id}`, download: props.name || 'file' },
-        svgIcon([['path', { d: 'M4 2.5h5.5L12.5 5.5v8h-8.5z' }], ['path', { d: 'M9.5 2.5v3h3' }]], 13),
+        svgIcon(['M4 2.5h5.5L12.5 5.5v8h-8.5z', 'M9.5 2.5v3h3'], 13),
         el('span', 'doc-file-name', props.name || 'Attachment'),
         el('span', 'doc-file-meta', formatByteSize(props.size_bytes))
       ));
@@ -263,9 +261,12 @@ export function handleTableCellKeydown(e, blockEl, blocksContainer, opts = {}) {
 
 export function positionPopover(pop, anchor, preferUp = false) {
   if (!pop || !anchor) return;
-  const pR = (pop.offsetParent || document.body).getBoundingClientRect(), aR = anchor.getBoundingClientRect(), h = Math.min(pop.offsetHeight || 280, 310), below = window.innerHeight - aR.bottom;
-  pop.style.top = `${(preferUp && aR.top > h + 12) || (below < h + 12 && aR.top > below) ? aR.top - pR.top - h - 4 : aR.bottom - pR.top + 4}px`;
-  pop.style.left = `${Math.max(0, aR.left - pR.left)}px`;
+  const pR = (pop.offsetParent || document.body).getBoundingClientRect(), aR = anchor.getBoundingClientRect();
+  const h = Math.min(pop.offsetHeight || 280, 320), below = window.innerHeight - aR.bottom;
+  const flip = (preferUp && aR.top > h + 12) || (below < h + 12 && aR.top > below);
+  const top = flip ? aR.top - pR.top - h - 4 : aR.bottom - pR.top + 4;
+  pop.style.top = `${Math.max(48 - pR.top, Math.min(window.innerHeight - h - 8 - pR.top, top))}px`;
+  pop.style.left = `${Math.max(0, Math.min(Math.max(0, pR.width - (pop.offsetWidth || 220)), aR.left - pR.left))}px`;
 }
 
 export function filterSlashItems(pop, query, targetBlockEl) {
@@ -275,7 +276,7 @@ export function filterSlashItems(pop, query, targetBlockEl) {
   for (const it of $$('.slash-item', pop)) {
     const label = (it.dataset.label || '').toLowerCase(), group = (it.dataset.group || '').toLowerCase(), aliases = (it.dataset.aliases || '').toLowerCase();
     const show = !q || `${label} ${group} ${aliases} ${(it.textContent || '').toLowerCase()}`.includes(q);
-    it.hidden = !show; it.classList.remove('active'); it.setAttribute('aria-selected', 'false');
+    it.hidden = !show; it.classList.remove('active'); aria(it, 'selected', false);
     if (!show) continue;
     const rank = !q ? 0 : label.startsWith(q) ? 0 : label.includes(q) ? 1 : aliases.split(/\s+/).some((t) => t.startsWith(q)) ? 2 : group.startsWith(q) ? 3 : 4;
     if (rank < bestRank) { bestRank = rank; bestIdx = visible.length; }
@@ -285,9 +286,9 @@ export function filterSlashItems(pop, query, targetBlockEl) {
   for (const h of $$('.slash-header[data-slash-group]', pop)) h.hidden = !groups.has(h.dataset.slashGroup);
   $('#slash-empty', pop)?.classList.toggle('hidden', visible.length > 0);
   const best = visible[bestIdx];
-  if (best) { best.classList.add('active'); best.setAttribute('aria-selected', 'true'); }
+  if (best) { best.classList.add('active'); aria(best, 'selected', true); }
   const ed = targetBlockEl ? $('.block-editable', targetBlockEl) : null;
-  if (ed) best ? ed.setAttribute('aria-activedescendant', best.id) : ed.removeAttribute('aria-activedescendant');
+  if (ed) best ? aria(ed, 'activedescendant', best.id) : ed.removeAttribute('aria-activedescendant');
   return bestIdx;
 }
 
@@ -324,7 +325,7 @@ export function updateFloatingToolbar(toolbar, root, canEdit) {
   for (const b of $$('[data-fmt]', toolbar)) {
     const f = b.dataset.fmt;
     const on = mid.length > 0 && (f === 'code' || f === 'link' ? mid.every((x) => x.t === f) : mid.every((x) => (x.m || []).includes(f)));
-    b.setAttribute('aria-pressed', String(on));
+    aria(b, 'pressed', on);
   }
   toolbar.hidden = false;
   toolbar.style.top = `${Math.max(8, rect.top - 34)}px`;
@@ -336,9 +337,9 @@ export function showDraftBanner(banner, msg, ops, actionLabel, onAction) {
   clearChildren(banner);
   const txt = (ops || []).map((o) => spansPlainText(o.text) || o.patch?.code || '').filter(Boolean).join('\n');
   banner.append(el('span', null, msg),
-    el('span', 'settings-inline-row',
+    txt || (actionLabel && onAction) ? el('span', 'settings-inline-row',
       txt ? btn('btn-xs', 'Copy draft', { onClick: () => copyText(txt) }) : null,
-      actionLabel && onAction ? btn('btn-xs', actionLabel, { onClick: onAction }) : null));
+      actionLabel && onAction ? btn('btn-xs', actionLabel, { onClick: onAction }) : null) : null);
   banner.classList.remove('hidden');
 }
 
@@ -352,9 +353,9 @@ export function stepPopoverKeydown(e, popover, activeIdx, onIdx, onSelect, onClo
     if (items.length) {
       const next = (activeIdx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       onIdx(next);
-      items.forEach((it, i) => { it.classList.toggle('active', i === next); it.setAttribute('aria-selected', String(i === next)); });
+      items.forEach((it, i) => { it.classList.toggle('active', i === next); aria(it, 'selected', i === next); });
       items[next].scrollIntoView({ block: 'nearest' });
-      if (ed && items[next].id) ed.setAttribute('aria-activedescendant', items[next].id);
+      if (ed && items[next].id) aria(ed, 'activedescendant', items[next].id);
     }
     return true;
   }
@@ -395,12 +396,10 @@ export function openLinkPopover(pop, info) {
   if (inp) { inp.value = info.currentHref || 'https://'; focusElement(inp); inp.select(); }
 }
 
-export function openBlockMenu(menu, trigger, root) {
-  if (!menu || !trigger || !root) return;
-  const r = trigger.getBoundingClientRect(), rr = root.getBoundingClientRect();
+export function openBlockMenu(menu, trigger) {
+  if (!menu || !trigger) return;
   menu.hidden = false;
-  menu.style.top = `${r.bottom - rr.top + 4}px`;
-  menu.style.left = `${Math.max(8, r.left - rr.left)}px`;
+  positionPopover(menu, trigger);
   focusElement($('[role="menuitem"]', menu));
 }
 

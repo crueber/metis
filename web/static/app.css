@@ -218,6 +218,7 @@ html:not(.js) .add-block-wrap,
 html:not(.js) .block-gutter,
 html:not(.js) .table-actions,
 html:not(.js) .doc-image-meta,
+html:not(.js) .img-resize-handle,
 html:not(.js) .db-tools,
 html:not(.js) [data-db-add-row] {
   display: none;
@@ -1518,6 +1519,7 @@ code {
 }
 
 .page-canvas {
+  position: relative;
   max-width: 720px;
   margin: 0 auto;
 }
@@ -2408,6 +2410,8 @@ body.drawer-open .toast {
 .block-menu {
   position: absolute;
   width: 220px;
+  max-height: min(320px, calc(100vh - 96px));
+  overflow-y: auto;
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
@@ -4446,6 +4450,34 @@ dialog.modal-picker .form-field {
 .tok-num { color: var(--syn-type); }
 .tok-cmt { color: var(--syn-muted); font-style: italic; }
 .img-size-group { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+.doc-img-wrap { position: relative; display: inline-block; max-width: 100%; }
+.img-resize-handle {
+  position: absolute;
+  top: 50%;
+  right: -5px;
+  transform: translateY(-50%);
+  width: 8px;
+  height: 36px;
+  min-width: 24px;
+  min-height: 36px;
+  padding: 0 8px;
+  border: 0;
+  background: transparent;
+  cursor: ew-resize;
+  opacity: 0;
+  transition: opacity var(--t-fast);
+}
+.img-resize-handle::after {
+  content: "";
+  display: block;
+  width: 4px;
+  height: 100%;
+  margin: 0 auto;
+  border-radius: 3px;
+  background: var(--accent);
+}
+.doc-img-wrap:hover .img-resize-handle,
+.img-resize-handle:focus-visible { opacity: 1; }
 .nav-ts-fav.is-fav { color: var(--accent); opacity: 1; }
 .thread-reply-count { color: var(--ink-secondary); }
 .skeleton-stack { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; }

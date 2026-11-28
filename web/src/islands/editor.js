@@ -2,7 +2,7 @@
 // Single delegated event surface on [data-island="editor"], zero innerHTML for user content.
 
 import { ApiError, del, errMsg, get, getCSRFToken, post, uuidv7 } from '../js/api.js';
-import { $, $$, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, readBootstrap, setCE } from '../js/dom.js';
+import { $, $$, aria, clearChildren, copyText, el, emit, enc, focusElement, hit, readBootstrap, setCE } from '../js/dom.js';
 import { bindLinkPageSearch, CALLOUT_ICONS, calloutIconSvg, createBlockDOM, DEFAULT_BLOCK_PROPS, filterMentionPopover, filterSlashItems, handleBlockMenuKeydown, handleCodeTab, handleTableCellKeydown, highlightCodeEl, loadMorePageBlocks, matchMarkdownPrefix, mountInlineDatabase, mutateTableStructure, openBlockMenu, openLinkPopover, positionPopover, readTablePropsFromDOM, reconcileSnapshotBlocks, renderRemoteLeaseDOM, showDraftBanner, stepBlockFocus, stepPopoverKeydown, updateFloatingToolbar, uploadEditorFile } from '../js/editor-blocks.js';
 import { loadRetryOps, onRealtimeStatus, renderConflictCard, savePageDraft, saveRetryOps, subscribeRealtime } from '../js/realtime.js';
 import { applyFormatToCurrentSelection, applyLinkToRange, applyPasteToEditable, getCaretOffset, isCaretAtEdge, parseMarkdownBlocks, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, snapGraphemeOffset, spansLength, spansPlainText, splitSpansAt } from '../js/spans.js';
@@ -70,21 +70,23 @@ function initEditor() {
     for (const bEl of [...ordered].reverse()) removeBlock(bEl);
     clearSel();
     announce(`Deleted ${items.length} blocks`);
-    if (target) focusElement(editableEl(target) || target);
+    focusElement(target ? (editableEl(target) || target) : (slashTrigger || $('#page-title-h1')));
   };
-  const bid = (n) => n?.dataset?.blockId;
+  const bid = (n) => n?.dataset?.blockId, btype = (n) => n?.dataset?.blockType || '';
   const removeBlock = (bEl, id = bid(bEl)) => { bEl?.remove(); if (id) { blockMap.delete(id); queueOp({ op: 'delete', block_id: id }); } };
   const registerBlock = (id, type, props, depth = 0) => blockMap.set(id, { id, type, depth, version: 1, props });
   const focusEditable = (dom) => { const e = editableEl(dom) || $('.table-cell-editable', dom); if (e) { focusElement(e); if (e.classList.contains('block-editable')) setCaretOffset(e, 0); } return e; };
   const patchBlock = (id, patch) => { const m = blockMap.get(id); if (m) m.props = { ...m.props, ...patch }; queueOp({ op: 'update_props', block_id: id, patch }); };
-  const cycleCalloutIcon = (bEl) => {
-    const id = bid(bEl), mod = id && blockMap.get(id), aside = bEl && $('.doc-callout', bEl), iconWrap = aside && $('.callout-icon', aside);
-    if (!id || !mod || !aside || !iconWrap) return;
-    const next = CALLOUT_ICONS[(CALLOUT_ICONS.indexOf(mod.props?.icon || 'info') + 1) % CALLOUT_ICONS.length];
-    aside.dataset.calloutIcon = next;
-    clearChildren(iconWrap);
-    iconWrap.append(calloutIconSvg(next));
-    patchBlock(id, { icon: next });
+  const showPicker = (anchor, items, render, onPick, up = false) => {
+    if (!mentionPopover) return;
+    clearChildren(mentionPopover);
+    for (const it of items) mentionPopover.append(el('button', { className: 'slash-item', role: 'option', type: 'button', onClick: () => { mentionPopover.hidden = true; onPick(it); } }, ...render(it)));
+    mentionPopover.hidden = false;
+    positionPopover(mentionPopover, anchor, up);
+  };
+  const pickCalloutIcon = (bEl, anchor) => {
+    const id = bid(bEl), aside = bEl && $('.doc-callout', bEl), wrap = aside && $('.callout-icon', aside);
+    if (id && aside && wrap) showPicker(anchor || wrap, CALLOUT_ICONS, (ic) => [el('span', 'slash-item-left', calloutIconSvg(ic), ic)], (ic) => { aside.dataset.calloutIcon = ic; clearChildren(wrap); wrap.append(calloutIconSvg(ic)); patchBlock(id, { icon: ic }); });
   };
   const syncCodeCaption = (bEl) => {
     const id = bid(bEl), mod = id && blockMap.get(id), inp = bEl && $('[data-code-caption]', bEl);
@@ -136,12 +138,7 @@ function initEditor() {
     showDraftBanner(statusBanner, 'Offline. Read-only until the connection returns.', pendingOps);
   }
 
-  function showStatusBanner(msg, actionLabel, onAction) {
-    if (!statusBanner) return;
-    clearChildren(statusBanner);
-    statusBanner.append(el('span', null, msg), actionLabel && onAction ? btn('btn-xs', actionLabel, { onClick: onAction }) : null);
-    statusBanner.classList.remove('hidden');
-  }
+  const showStatusBanner = (msg, actionLabel, onAction) => showDraftBanner(statusBanner, msg, null, actionLabel, onAction);
 
   const hideStatusBanner = () => statusBanner?.classList.add('hidden');
   const hideConflictCard = () => { conflictBatch = []; if (conflictCard) { clearChildren(conflictCard); conflictCard.classList.add('hidden'); } };
@@ -183,7 +180,7 @@ function initEditor() {
     renderConflictCard(conflictCard,
       async () => {
         try {
-          const snap = await get(snapUrl(0)), ver = new Map((snap?.blocks || []).map((b) => [b.id, b.version || 1]));
+          const snap = await get(snapUrl()), ver = new Map((snap?.blocks || []).map((b) => [b.id, b.version || 1]));
           if (typeof snap?.page_version === 'number') pageVersion = snap.page_version;
           const retry = conflictBatch.map((o) => ({ ...o, op_id: uuidv7(), ...(o.block_id && ver.has(o.block_id) ? { block_version: ver.get(o.block_id) } : {}) }));
           hideConflictCard();
@@ -193,11 +190,11 @@ function initEditor() {
       },
       async () => {
         hideConflictCard(); pendingOps.length = 0; saveTransientRetry();
-        try { await applySnapshot(await get(snapUrl(0)), false); hideStatusBanner(); } catch { location.reload(); }
+        try { await applySnapshot(await get(snapUrl()), false); hideStatusBanner(); } catch { reload(); }
       },
       async () => {
         try {
-          const snap = await get(snapUrl(0)), ids = new Set(conflictBatch.map((o) => o.block_id).filter(Boolean));
+          const snap = await get(snapUrl()), ids = new Set(conflictBatch.map((o) => o.block_id).filter(Boolean));
           return {
             mine: conflictBatch.map((o) => spansPlainText(o.text) || o.patch?.code || o.op).join('\n'),
             theirs: (snap?.blocks || []).filter((b) => !ids.size || ids.has(b.id)).map((b) => spansPlainText(b.props?.text) || b.props?.code || '').join('\n'),
@@ -309,21 +306,21 @@ function initEditor() {
         setVersionPill(pendingOps.length ? 'saving' : 'synced');
         saveTransientRetry();
       } catch (err) {
-        if (err instanceof ApiError && err.status === 409) {
-          const code = err.body?.type || '';
-          if (code.includes('lease')) {
+        const st = err instanceof ApiError ? err.status : 0;
+        if (st === 409) {
+          if ((err.body?.type || '').includes('lease')) {
             showDraftReload('Block locked by another editor — draft saved.', batch);
-            applySnapshot(await get(snapUrl(0)).catch(() => null), true);
+            applySnapshot(await get(snapUrl()).catch(() => null), true);
           } else { setVersionPill('conflict'); showConflictCard(batch); }
-        } else if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        } else if (st === 401 || st === 403) {
           revokedReadOnly = true; applyEditableControls(false);
           showDraftReload('Session or permissions changed — draft saved.', batch);
-        } else if (err instanceof ApiError && err.status === 422) {
+        } else if (st === 422) {
           setVersionPill('error');
           const msg = err.message || 'Invalid edit rejected';
           showDraftReload(`${msg} — reverted to saved version.`, batch);
           announce(msg);
-          applySnapshot(await get(snapUrl(0)).catch(() => null), false);
+          applySnapshot(await get(snapUrl()).catch(() => null), false);
         } else {
           if (!offlineSince) offlineSince = Date.now();
           pendingOps.unshift(...batch.slice(0, 100 - pendingOps.length)); saveTransientRetry(); savePageDraft(pageId, pendingOps);
@@ -403,7 +400,7 @@ function initEditor() {
   const resetLeaseIdle = () => { clearTimeout(leaseIdleTimer); if (leasedBlockId) leaseIdleTimer = setTimeout(releaseLease, 10000); };
 
   function syncBlockTextModel(blockEl, recordUndo = true) {
-    const id = blockEl.dataset.blockId, ed = editableEl(blockEl), mod = blockMap.get(id);
+    const id = bid(blockEl), ed = editableEl(blockEl), mod = blockMap.get(id);
     if (!id || !ed || !mod) return;
     if (mod.type === 'code') {
       const prev = mod.props?.code || '', next = ed.textContent || '';
@@ -426,7 +423,7 @@ function initEditor() {
   function ensureEditableBelow(blockEl, shouldFocus = true, fresh = true) {
     if (!blockEl || !canEdit) return null;
     const next = blockEl.nextElementSibling, nextEd = bid(next) && editableEl(next);
-    const canReuse = nextEd && (!fresh || (next.dataset.blockType === 'paragraph' && spansLength(readSpansFromDOM(nextEd)) === 0));
+    const canReuse = nextEd && (!fresh || (btype(next) === 'paragraph' && spansLength(readSpansFromDOM(nextEd)) === 0));
     if (canReuse) { if (shouldFocus) { focusElement(nextEd); setCaretOffset(nextEd, 0); } return next; }
     return insertNewBlock('paragraph', bid(blockEl), null, { silent: true, focus: shouldFocus });
   }
@@ -494,7 +491,7 @@ function initEditor() {
     slashTargetBlockId = blockId;
     slashStartOffset = startOffset;
     slashPopover.hidden = false;
-    slashTrigger?.setAttribute('aria-expanded', 'true');
+    aria(slashTrigger, 'expanded', true);
     filterSlashMenu('');
     positionPopover(slashPopover, blockId ? blockElById(blockId) : slashTrigger, !blockId);
   }
@@ -502,7 +499,7 @@ function initEditor() {
   function closeSlashMenu() {
     if (!slashPopover || slashPopover.hidden) return;
     slashPopover.hidden = true;
-    slashTrigger?.setAttribute('aria-expanded', 'false');
+    aria(slashTrigger, 'expanded', false);
     if (slashTargetBlockId) editableEl(blockElById(slashTargetBlockId))?.removeAttribute('aria-activedescendant');
     slashTargetBlockId = null;
     slashStartOffset = 0;
@@ -565,14 +562,7 @@ function initEditor() {
       try {
         const list = (await get(`/api/v1/collections?workspace_id=${enc(bootstrap.workspace_id || '')}`))?.collections || [];
         if (!list.length) { showToast('No existing databases to embed'); return; }
-        if (mentionPopover) {
-          clearChildren(mentionPopover);
-          for (const c of list) {
-            mentionPopover.append(el('button', { className: 'slash-item', role: 'option', type: 'button', textContent: c.name || 'Database', onClick: () => { mentionPopover.hidden = true; insertDb(c.id, c.default_view_id || ''); } }));
-          }
-          mentionPopover.hidden = false;
-          positionPopover(mentionPopover, tEl || slashTrigger, !tEl);
-        }
+        showPicker(tEl || slashTrigger, list, (c) => [c.name || 'Database'], (c) => insertDb(c.id, c.default_view_id || ''), !tEl);
       } catch (err) { fail(err); }
       return;
     }
@@ -706,7 +696,7 @@ function initEditor() {
     patchBlock(id, { caption, alt });
   }
 
-  const onRoot = (ev, fn) => root.addEventListener(ev, fn), onDoc = (ev, fn) => document.addEventListener(ev, fn);
+  const onRoot = (ev, fn) => root.addEventListener(ev, fn), onDoc = (ev, fn) => document.addEventListener(ev, fn), clrDrop = () => $$('.is-drop-before,.is-drop-after', root).forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after'));
   const commitLink = (url) => {
     const { ed, start, end } = pendingLink;
     if (applyLinkToRange(ed, start, end, url, (bEl) => syncBlockTextModel(bEl, true))) closeLinkPopover(false);
@@ -890,7 +880,7 @@ function initEditor() {
       }
     }
     if (mod && e.shiftKey && key === 'm') { e.preventDefault(); emit('metis:open-comments'); return; }
-    if (mod && key === 'z' && (ed || (blocksContainer.contains(e.target) && !hit(e, 'input, textarea, select')))) { e.preventDefault(); runUndo(e.shiftKey); return; }
+    if (mod && key === 'z' && (ed || ((blocksContainer.contains(e.target) || e.target === slashTrigger) && !hit(e, 'input, textarea, select')))) { e.preventDefault(); runUndo(e.shiftKey); return; }
     if (mod && !e.shiftKey && (key === 'b' || key === 'i' || key === 'e')) { e.preventDefault(); applyToolbarFormat(key === 'e' ? 'code' : key); return; }
     if (mod && !e.shiftKey && key === 'k') {
       if (ed && !window.getSelection()?.isCollapsed) { e.preventDefault(); e.stopPropagation(); applyToolbarFormat('link'); }
@@ -898,7 +888,7 @@ function initEditor() {
     }
     if (e.altKey && e.key === 'F10' && toolbar && !toolbar.hidden) { e.preventDefault(); focusElement($('button', toolbar)); return; }
     if (!blockEl || !ed) return;
-    const id = blockEl.dataset.blockId;
+    const id = bid(blockEl), bt = btype(blockEl);
 
     if (mod && e.altKey && (e.key === '0' || e.key === '1' || e.key === '2' || e.key === '3')) {
       e.preventDefault();
@@ -914,13 +904,13 @@ function initEditor() {
     if (mod && e.shiftKey && e.key === 'Backspace') { e.preventDefault(); deleteBlockAndFocus(blockEl); return; }
 
     if (mod && e.key === 'Enter') {
-      if (blockEl.dataset.blockType === 'code') {
+      if (bt === 'code') {
         e.preventDefault();
         syncBlockTextModel(blockEl, true);
         ensureEditableBelow(blockEl, true);
         return;
       }
-      if (blockEl.dataset.blockType === 'todo') {
+      if (bt === 'todo') {
         e.preventDefault();
         const cb = $('.todo-checkbox', blockEl);
         if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change', { bubbles: true })); }
@@ -948,7 +938,7 @@ function initEditor() {
 
     if (e.key === 'Tab') {
       e.preventDefault();
-      if (blockEl.dataset.blockType === 'code') {
+      if (bt === 'code') {
         if (handleCodeTab(e, ed)) syncBlockTextModel(blockEl, true);
         return;
       }
@@ -956,18 +946,16 @@ function initEditor() {
       return;
     }
 
-    if (e.key === 'Enter' && !e.shiftKey && blockEl.dataset.blockType !== 'code') {
+    if (e.key === 'Enter' && !e.shiftKey && bt !== 'code') {
       e.preventDefault();
-      const bType = blockEl.dataset.blockType;
-      const spans = readSpansFromDOM(ed);
-      const totalLen = spansLength(spans);
-      if ((bType === 'todo' || bType === 'callout') && totalLen === 0) {
-        if (!(bType === 'todo' && shiftDepth(blockEl, ed, -1))) convertBlock(blockEl, 'paragraph');
+      const spans = readSpansFromDOM(ed), totalLen = spansLength(spans);
+      if ((bt === 'todo' || bt === 'callout') && totalLen === 0) {
+        if (!(bt === 'todo' && shiftDepth(blockEl, ed, -1))) convertBlock(blockEl, 'paragraph');
         return;
       }
       const { anchor } = getCaretOffset(ed);
       const snapped = snapGraphemeOffset(ed.textContent || '', anchor, -1);
-      if (bType === 'callout' && snapped >= totalLen) {
+      if (bt === 'callout' && snapped >= totalLen) {
         insertNewBlock('paragraph', id, null, { silent: true });
         return;
       }
@@ -976,7 +964,7 @@ function initEditor() {
       const modObj = blockMap.get(id);
       if (modObj) modObj.props = { ...modObj.props, text: left };
       const depth = Number(blockEl.dataset.depth || 0);
-      const nextType = bType === 'todo' ? 'todo' : (bType === 'callout' ? 'callout' : 'paragraph');
+      const nextType = bt === 'todo' || bt === 'callout' ? bt : 'paragraph';
       const nextProps = nextType === 'todo'
         ? { checked: false, text: right }
         : (nextType === 'callout' ? { icon: modObj?.props?.icon || 'info', tone: modObj?.props?.tone || 'neutral', text: right } : { text: right });
@@ -994,9 +982,9 @@ function initEditor() {
     if (e.key === 'Backspace') {
       const { anchor, collapsed } = getCaretOffset(ed);
       if (collapsed && anchor === 0) {
-        if (blockEl.dataset.blockType !== 'paragraph') { e.preventDefault(); convertBlock(blockEl, 'paragraph'); return; }
+        if (bt !== 'paragraph') { e.preventDefault(); convertBlock(blockEl, 'paragraph'); return; }
         const prev = blockEl.previousElementSibling;
-        if (prev?.dataset.blockId) {
+        if (bid(prev)) {
           e.preventDefault();
           if (editableEl(prev)) mergeBlocks(blockEl, prev);
           else if (spansLength(readSpansFromDOM(ed)) === 0) { removeBlock(blockEl, id); stepAdjacentBlock(prev, -1); }
@@ -1040,7 +1028,7 @@ function initEditor() {
       return;
     }
     const calloutIconEl = hit(e, '.callout-icon');
-    if (calloutIconEl && canEdit) { cycleCalloutIcon(calloutIconEl.closest('[data-block-id]')); return; }
+    if (calloutIconEl && canEdit) { e.stopPropagation(); pickCalloutIcon(calloutIconEl.closest('[data-block-id]'), calloutIconEl); return; }
     const tableBtn = hit(e, '[data-table-add-row], [data-table-add-col], [data-table-del-row], [data-table-del-col]');
     if (tableBtn && canEdit) {
       const bEl = tableBtn.closest('[data-block-id]'), id = bid(bEl), mod = id && blockMap.get(id);
@@ -1085,7 +1073,7 @@ function initEditor() {
     const linkPick = hit(e, '[data-link-page-href]');
     if (linkPick && pendingLink) { commitLink(linkPick.dataset.linkPageHref); return; }
     const menuTrigger = hit(e, '[data-block-menu-trigger]');
-    if (menuTrigger && blockMenu) { menuTargetBlockId = menuTrigger.dataset.blockMenuTrigger; openBlockMenu(blockMenu, menuTrigger, root); return; }
+    if (menuTrigger && blockMenu) { menuTargetBlockId = menuTrigger.dataset.blockMenuTrigger; openBlockMenu(blockMenu, menuTrigger); return; }
     const baction = hit(e, '#block-menu [data-baction]');
     if (baction && menuTargetBlockId) {
       const target = blockElById(menuTargetBlockId), act = baction.dataset.baction;
@@ -1097,7 +1085,7 @@ function initEditor() {
       else if (act === 'cycle-tone' && target.dataset.blockType === 'callout') {
         const mod = blockMap.get(menuTargetBlockId), tones = 'neutral,info,warning,success,danger'.split(','), nextTone = tones[(tones.indexOf(mod?.props?.tone || 'neutral') + 1) % 5], aside = $('.doc-callout', target);
         if (aside && mod) { aside.className = `doc-callout tone-${nextTone}`; patchBlock(menuTargetBlockId, { tone: nextTone }); }
-      } else if (act === 'cycle-icon' && target.dataset.blockType === 'callout') cycleCalloutIcon(target);
+      } else if (act === 'cycle-icon' && target.dataset.blockType === 'callout') pickCalloutIcon(target);
       else if (act === 'move-up' || act === 'move-down') moveBlockSibling(target, act === 'move-up' ? -1 : 1);
       else if (act === 'duplicate') { const mod = blockMap.get(menuTargetBlockId); if (mod) insertNewBlock(mod.type, menuTargetBlockId, cloneProps(mod.props)); }
       else if (act === 'copy-link') copyText(`${location.origin}${location.pathname}#b-${menuTargetBlockId}`).then((ok) => ok && showToast('Block link copied'));
@@ -1105,11 +1093,21 @@ function initEditor() {
     }
   });
 
+  onRoot('pointerdown', (e) => {
+    const h = canEdit && hit(e, '[data-img-resize]'), bEl = h && h.closest('[data-block-id]'), img = bEl && $('img.doc-image', bEl);
+    if (!img) return;
+    e.preventDefault();
+    const x0 = e.clientX, w0 = img.getBoundingClientRect().width || 420;
+    let w = w0 | 0;
+    document.onpointermove = (ev) => { w = Math.max(160, Math.min(720, w0 + ev.clientX - x0)) | 0; img.setAttribute('width', w); };
+    document.onpointerup = () => { document.onpointermove = document.onpointerup = null; patchBlock(bid(bEl), { width: w }); };
+  });
+
   onRoot('dragstart', (e) => {
     const bEl = hit(e, '[data-block-id]');
     if (bEl && canEdit) { dragBlockId = bid(bEl); e.dataTransfer?.setData('text/plain', dragBlockId); }
   });
-  onRoot('dragend', () => { dragBlockId = null; $$('.is-drop-before,.is-drop-after', root).forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after')); });
+  onRoot('dragend', () => { dragBlockId = null; clrDrop(); });
   bindLinkPageSearch(linkPopover, bootstrap);
   onRoot('submit', (e) => {
     if (e.target.id !== 'link-popover' || !pendingLink) return;
@@ -1121,7 +1119,7 @@ function initEditor() {
     const bEl = dragBlockId && hit(e, '[data-block-id]');
     if (!bEl || bid(bEl) === dragBlockId) return;
     e.preventDefault();
-    const before = e.clientY < bEl.getBoundingClientRect().top + bEl.getBoundingClientRect().height / 2;
+    const r = bEl.getBoundingClientRect(), before = e.clientY < r.top + r.height / 2;
     bEl.classList.toggle('is-drop-before', before);
     bEl.classList.toggle('is-drop-after', !before);
   });
@@ -1137,7 +1135,7 @@ function initEditor() {
     }
     if (!dragBlockId) return;
     const target = hit(e, '[data-block-id]'), dragged = blockElById(dragBlockId);
-    $$('.is-drop-before,.is-drop-after', root).forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after'));
+    clrDrop();
     dragBlockId = null;
     if (!target || !dragged || target === dragged || dragged.contains(target)) return;
     e.preventDefault();
@@ -1214,9 +1212,10 @@ function initEditor() {
       } else {
         let lastDom = null;
         for (const it of list) {
-          const dom = createLocalBlockDOM(it.blockId, it.type || 'paragraph', it.props || { text: [] }, it.depth || 0), afterEl = it.afterId && blockElById(it.afterId);
+          const tp = it.type || 'paragraph', dp = it.depth || 0, pr = it.props || { text: [] };
+          const dom = createLocalBlockDOM(it.blockId, tp, pr, dp), afterEl = it.afterId && blockElById(it.afterId);
           afterEl?.parentElement ? afterEl.parentElement.insertBefore(dom, afterEl.nextSibling) : blocksContainer.prepend(dom);
-          registerBlock(it.blockId, it.type || 'paragraph', it.props || {}, it.depth || 0);
+          registerBlock(it.blockId, tp, pr, dp);
           queueOp({ op: 'restore', block_id: it.blockId });
           lastDom = dom;
         }
@@ -1251,10 +1250,9 @@ function initEditor() {
   onDoc('metis:db-exit', (e) => { const bEl = e.detail?.blockId ? blockElById(e.detail.blockId) : null; if (bEl && e.detail?.dir) stepAdjacentBlock(bEl, e.detail.dir); });
   window.addEventListener('pagehide', () => {
     const csrf = getCSRFToken(), hdr = csrf ? { 'X-CSRF-Token': csrf } : {};
-    if (pendingOps.length && navigator.onLine) {
-      fetch(`${pageUrl}/ops`, { method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() }, body: JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: pendingOps.splice(0, 100) }), credentials: 'same-origin', keepalive: true }).catch(() => {});
-    }
-    if (leasedBlockId) fetch(`${pageUrl}/leases/${enc(leasedBlockId)}?field=text&conn_id=${enc(connId)}`, { method: 'DELETE', headers: hdr, credentials: 'same-origin', keepalive: true }).catch(() => {});
+    const keep = (u, method, headers, body) => fetch(u, { method, headers, body, credentials: 'same-origin', keepalive: true }).catch(() => {});
+    if (pendingOps.length && navigator.onLine) keep(`${pageUrl}/ops`, 'POST', { ...hdr, 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() }, JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: pendingOps.splice(0, 100) }));
+    if (leasedBlockId) keep(`${pageUrl}/leases/${enc(leasedBlockId)}?field=text&conn_id=${enc(connId)}`, 'DELETE', hdr);
   });
   window.addEventListener('offline', setOfflineReadOnly);
   window.addEventListener('online', () => { offlineSince = 0; hideStatusBanner(); applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); flushOps(); });
@@ -1268,7 +1266,7 @@ function initEditor() {
     if (frame.version && frame.version <= pageVersion && frame.type === 'inv') return;
     if (pendingOps.length || $('[data-composing="true"]', root) || (frame.type === 'inv' && (frame.version || 0) - pageVersion > 50)) { savePageDraft(pageId, pendingOps); showReloadBanner(); return; }
     try { await applySnapshot(await get(snapUrl(frame.type === 'resync' ? 0 : pageVersion)), true); } catch { showReloadBanner(); }
-  }, { since: pageVersion });
+  });
   onRealtimeStatus((st) => { if (st === 'offline' && !navigator.onLine) setOfflineReadOnly(); });
   $$('.code-block pre code', blocksContainer).forEach(highlightCodeEl);
   const restoredOps = loadRetryOps(pageId);

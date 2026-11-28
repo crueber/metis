@@ -895,6 +895,106 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
 
         await monitor.assertClean('DeepUX-8-DeletePageModal');
       });
+
+      // =========================================================================
+      // 9. U7 Editor power polish: callout icon picker, image drag resize, empty-page batch-delete + Mod+Z
+      // =========================================================================
+      await test.step('9. U7 Callout icon picker, image drag resize handle, and batch-delete empty-page focus + undo', async () => {
+        await createFreshPage(page, wsSlug, 'U7 Power Polish');
+        await page.locator('#page-title-h1').click();
+        await page.keyboard.press('End');
+        await page.keyboard.press('Enter');
+        await page.keyboard.type('> Callout picker test');
+        const calloutAside = page.locator('#page-blocks .block[data-block-type="callout"] .doc-callout').first();
+        await expect(calloutAside).toBeVisible();
+        await expect(calloutAside).toHaveAttribute('data-callout-icon', 'info');
+
+        // Click callout icon -> opens picker with all 5 icons -> pick 'warning'
+        await calloutAside.locator('.callout-icon').click();
+        const picker = page.locator('#mention-popover');
+        await expect(picker).toBeVisible();
+        await expect(picker.locator('.slash-item')).toHaveCount(5);
+        await picker.locator('.slash-item', { hasText: 'warning' }).click();
+        await expect(picker).toBeHidden();
+        await expect(calloutAside).toHaveAttribute('data-callout-icon', 'warning');
+
+        // Paste a tiny image and drag its [data-img-resize] handle
+        await calloutAside.locator('.callout-body').click();
+        await page.keyboard.press('End');
+        await page.keyboard.press('Enter');
+        const paraEd = page.locator('#page-blocks .block[data-block-type="paragraph"] .block-editable').last();
+        const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes('/api/v1/files') && r.request().method() === 'POST'),
+          paraEd.evaluate((ed, b64) => {
+            const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+            const dt = new DataTransfer();
+            dt.items.add(new File([bin], 'resize-test.png', { type: 'image/png' }));
+            ed.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+          }, pngB64),
+        ]);
+        const imgEl = page.locator('#page-blocks .block[data-block-type="image"] img.doc-image').first();
+        const handle = page.locator('#page-blocks .block[data-block-type="image"] [data-img-resize]').first();
+        await expect(imgEl).toBeVisible();
+        await expect(handle).toBeVisible();
+        // Drag resize handle horizontally using pointer events
+        const hb = await handle.boundingBox();
+        expect(hb).toBeTruthy();
+        await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(hb.x + hb.width / 2 + 120, hb.y + hb.height / 2, { steps: 4 });
+        await page.mouse.up();
+        const resizedW = Number(await imgEl.getAttribute('width'));
+        expect(resizedW).toBeGreaterThanOrEqual(160);
+        expect(resizedW).toBeLessThanOrEqual(720);
+
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
+        await page.reload({ waitUntil: 'networkidle' });
+        await expect(page.locator('#page-blocks .block[data-block-type="callout"] .doc-callout').first()).toHaveAttribute('data-callout-icon', 'warning');
+        await expect(page.locator('#page-blocks .block[data-block-type="image"] img.doc-image').first()).toHaveAttribute('width', String(resizedW));
+
+        // Batch-select all blocks (Mod+A twice from editable) -> Backspace empties page -> focus lands on #slash-trigger -> Mod+Z restores all blocks!
+        const firstEd = page.locator('#page-blocks .block .block-editable').first();
+        await firstEd.click();
+        await page.keyboard.press(SELECT_ALL);
+        await page.keyboard.press(SELECT_ALL);
+        await expect(page.locator('#page-blocks .block.is-selected').first()).toBeVisible();
+        await page.keyboard.press('Backspace');
+        await expect(page.locator('#page-blocks .block')).toHaveCount(0);
+        await expect(page.locator('#slash-trigger')).toBeFocused();
+        await page.keyboard.press(MOD_Z);
+        await expect(page.locator('#page-blocks .block[data-block-type="callout"]')).toHaveCount(1);
+        await expect(page.locator('#page-blocks .block[data-block-type="image"]')).toHaveCount(1);
+
+        await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
+
+        // Verify #block-menu stays inside the viewport when triggered near the bottom AND scrolls with .page-canvas-wrap
+        const lastBlock = page.locator('#page-blocks .block[data-block-id]').last();
+        await page.evaluate(() => {
+          const wrap = document.querySelector('.page-canvas-wrap');
+          const blocks = document.querySelector('#page-blocks');
+          if (wrap && blocks) {
+            blocks.style.paddingTop = '620px';
+            blocks.style.paddingBottom = '600px';
+            wrap.scrollTop = 100;
+          }
+        });
+        await lastBlock.locator('[data-block-menu-trigger]').click({ force: true });
+        const menuEl = page.locator('#block-menu');
+        await expect(menuEl).toBeVisible();
+        const mBox1 = await menuEl.boundingBox();
+        expect(mBox1).toBeTruthy();
+        expect(mBox1.y).toBeGreaterThanOrEqual(40);
+        expect(mBox1.y + mBox1.height).toBeLessThanOrEqual(800);
+        // Scroll .page-canvas-wrap down by 120px -> menu must scroll UP by ~120px with the page
+        await page.evaluate(() => { document.querySelector('.page-canvas-wrap').scrollTop += 120; });
+        const mBox2 = await menuEl.boundingBox();
+        expect(mBox1.y - mBox2.y).toBeGreaterThan(80);
+        await page.keyboard.press('Escape');
+        await expect(menuEl).toBeHidden();
+
+        await monitor.assertClean('DeepUX-9-U7Polish');
+      });
     } catch (err) {
       const errLines = server.getLogs().split('\n').filter((l) => /ERROR|500|409|ops|lease/i.test(l)).slice(-20).join('\n');
       if (errLines) console.error('=== SERVER LOGS ===\n' + errLines);
