@@ -27,10 +27,14 @@ var (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, os.Getenv))
+	os.Exit(runWithIO(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
 }
 
 func run(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	return runWithIO(args, defaultStdin(), stdout, stderr, getenv)
+}
+
+func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	if len(args) == 0 {
 		printUsage(stderr)
 		return 2
@@ -43,9 +47,24 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
+	case "--skill", "-skill", "skill":
+		printSkill(stdout)
+		return 0
 	case "version":
 		fmt.Fprintf(stdout, "metis %s (%s)\n", version, commit)
 		return 0
+	case "auth":
+		return runAuth(rest, stdin, stdout, stderr, getenv)
+	case "workspaces", "ws":
+		return runWorkspaces(rest, stdout, stderr, getenv)
+	case "pages", "page":
+		return runPages(rest, stdin, stdout, stderr, getenv)
+	case "search":
+		return runSearch(rest, stdout, stderr, getenv)
+	case "db":
+		return runDB(rest, stdout, stderr, getenv)
+	case "comment", "comments":
+		return runComment(rest, stdin, stdout, stderr, getenv)
 	case "serve":
 		return runServe(rest, stdout, stderr, getenv)
 	case "migrate":
@@ -67,8 +86,18 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: metis <command> [flags]")
+	fmt.Fprintln(w, "       metis --skill")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "Commands:")
+	fmt.Fprintln(w, "Agent & Data Commands (local SQLite or remote --url web server):")
+	fmt.Fprintln(w, "  --skill    Print the self-contained AI agent skill manual (Markdown)")
+	fmt.Fprintln(w, "  auth       Manage remote web server login (login, status, logout)")
+	fmt.Fprintln(w, "  workspaces List accessible workspaces")
+	fmt.Fprintln(w, "  pages      Read, create, append, update, or delete pages")
+	fmt.Fprintln(w, "  search     Full-text search across pages and blocks (FTS5)")
+	fmt.Fprintln(w, "  db         List databases, query rows, and add rows")
+	fmt.Fprintln(w, "  comment    List or add comments on a page")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Server & Operations Commands:")
 	fmt.Fprintln(w, "  serve      Start the sharing server and admin listener")
 	fmt.Fprintln(w, "  migrate    Apply pending database migrations and verify FTS5")
 	fmt.Fprintln(w, "  backup     Create a VACUUM INTO database backup and blob manifest")

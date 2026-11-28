@@ -293,6 +293,7 @@ func (s *Server) registerRoutes() error {
 		{"GET /w/{ws}/settings/teamspaces/{teamspaceID}", CapMember, s.handleSettingsTeamspaceDetailGet},
 		{"POST /w/{ws}/settings/teamspaces/{teamspaceID}", CapWorkspaceAdmin, s.handleSettingsTeamspaceDetailPost},
 
+		{"GET /api/v1/pages", CapMember, s.handleAPIPagesList},
 		{"POST /api/v1/pages", CapMember, s.handleAPIPageCreate},
 		{"PATCH /api/v1/pages/{pageID}", CapPageEdit, s.handleAPIPagePatch},
 		{"DELETE /api/v1/pages/{pageID}", CapPageEdit, s.handleAPIPageDelete},
@@ -347,6 +348,7 @@ func (s *Server) registerRoutes() error {
 		{"POST /s/{token}", CapShareLink, s.handleShareLinkPost},
 		{"GET /invites/{token}", CapPublic, s.handleInviteAcceptGet},
 		{"POST /invites/{token}", CapSession, s.handleInviteAcceptPost},
+		{"GET /api/v1/workspaces", CapSession, s.handleAPIWorkspaceList},
 		{"POST /api/v1/workspaces", CapSession, s.handleAPIWorkspaceCreate},
 		{"POST /api/v1/session/workspace", CapSession, s.handleAPISessionWorkspace},
 		{"PATCH /api/v1/me/preferences", CapSession, s.handleAPIPreferencesPatch},

@@ -106,6 +106,27 @@ func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
 	return scanUser(s.reader.QueryRowContext(ctx, query, id))
 }
 
+func (s *Store) ListUsers(ctx context.Context, limit int) ([]User, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.reader.QueryContext(ctx, `SELECT id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, last_seen_at, created_at, deactivated_at
+		FROM app_user WHERE deactivated_at IS NULL ORDER BY created_at ASC LIMIT ?;`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) VerifyUserEmail(ctx context.Context, userID string, now time.Time) error {
 	res, err := s.writer.ExecContext(ctx, "UPDATE app_user SET email_verified_at = ? WHERE id = ? AND email_verified_at IS NULL;", formatTime(now), userID)
 	if err != nil {

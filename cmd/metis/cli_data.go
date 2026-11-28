@@ -1,0 +1,743 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+)
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+// reorderFlags moves flags before positional args so both `metis pages get <id> --json`
+// and `metis pages get --json <id>` work naturally for agents and humans.
+func reorderFlags(args []string, boolFlags map[string]bool) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			name := strings.TrimLeft(a, "-")
+			if eq := strings.IndexByte(name, '='); eq >= 0 {
+				flags = append(flags, a)
+				continue
+			}
+			flags = append(flags, a)
+			if !boolFlags[name] && i+1 < len(args) {
+				flags = append(flags, args[i+1])
+				i++
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
+}
+
+func bindCommonFlags(fs *flag.FlagSet, opts *cliOptions) {
+	fs.BoolVar(&opts.JSON, "json", false, "output structured JSON")
+	fs.StringVar(&opts.URL, "url", "", "remote Metis server URL (web mode)")
+	fs.StringVar(&opts.DataDir, "data-dir", "", "local Metis data directory")
+	fs.StringVar(&opts.DBPath, "db", "", "local Metis SQLite database path")
+	fs.StringVar(&opts.Workspace, "workspace", "", "workspace slug or ID")
+	fs.StringVar(&opts.Workspace, "w", "", "workspace slug or ID (shorthand)")
+	fs.StringVar(&opts.AsEmail, "as", "", "local user email override")
+}
+
+func writeCLIJSON(w io.Writer, v any) int {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return 1
+	}
+	return 0
+}
+
+func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: metis auth <login|status|logout> [flags]")
+		return 2
+	}
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "login":
+		fs := flag.NewFlagSet("auth login", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var urlStr, email, password, ws string
+		var pwStdin, asJSON bool
+		fs.StringVar(&urlStr, "url", "", "Metis web server URL (e.g. https://notes.example.com)")
+		fs.StringVar(&email, "email", "", "account email")
+		fs.StringVar(&password, "password", "", "account password (prefer --password-stdin)")
+		fs.BoolVar(&pwStdin, "password-stdin", false, "read password from stdin")
+		fs.StringVar(&ws, "workspace", "", "default workspace slug or ID")
+		fs.StringVar(&ws, "w", "", "default workspace slug or ID")
+		fs.BoolVar(&asJSON, "json", false, "output JSON")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"password-stdin": true, "json": true})); err != nil {
+			return 2
+		}
+		if urlStr == "" && getenv != nil {
+			urlStr = strings.TrimSpace(getenv("METIS_URL"))
+		}
+		if pwStdin {
+			b, err := io.ReadAll(io.LimitReader(stdin, 4096))
+			if err != nil {
+				fmt.Fprintf(stderr, "read password: %v\n", err)
+				return 1
+			}
+			password = strings.TrimRight(string(b), "\r\n")
+		}
+		if urlStr == "" || email == "" || password == "" {
+			fmt.Fprintln(stderr, "usage: metis auth login --url <url> --email <email> (--password <pw> | --password-stdin) [--workspace <slug>]")
+			return 2
+		}
+		ctx := context.Background()
+		prof, err := loginRemote(ctx, urlStr, email, password, ws)
+		if err != nil {
+			fmt.Fprintf(stderr, "auth login error: %v\n", err)
+			return 1
+		}
+		path, err := saveCLIProfile(getenv, prof)
+		if err != nil {
+			fmt.Fprintf(stderr, "save profile error: %v\n", err)
+			return 1
+		}
+		if asJSON {
+			return writeCLIJSON(stdout, map[string]any{
+				"authenticated": true,
+				"mode":          "remote",
+				"url":           prof.URL,
+				"email":         prof.Email,
+				"workspace":     prof.Workspace,
+				"profile_path":  path,
+			})
+		}
+		fmt.Fprintf(stdout, "Signed in to %s as %s (profile saved to %s)\n", prof.URL, prof.Email, path)
+		return 0
+
+	case "status":
+		fs := flag.NewFlagSet("auth status", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		bindCommonFlags(fs, &opts)
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		ctx := context.Background()
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			if opts.JSON {
+				_ = writeCLIJSON(stdout, map[string]any{"ok": false, "error": err.Error()})
+				return 1
+			}
+			fmt.Fprintf(stderr, "status error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		wss, err := be.ListWorkspaces(ctx)
+		if err != nil {
+			if opts.JSON {
+				_ = writeCLIJSON(stdout, map[string]any{
+					"ok":     false,
+					"mode":   be.Mode(),
+					"target": be.Target(),
+					"actor":  be.Actor(),
+					"error":  err.Error(),
+				})
+				return 1
+			}
+			fmt.Fprintf(stderr, "connection check failed: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, map[string]any{
+				"ok":         true,
+				"mode":       be.Mode(),
+				"target":     be.Target(),
+				"actor":      be.Actor(),
+				"workspaces": wss,
+			})
+		}
+		fmt.Fprintf(stdout, "mode=%s target=%s actor=%s workspaces=%d\n", be.Mode(), be.Target(), be.Actor(), len(wss))
+		return 0
+
+	case "logout":
+		fs := flag.NewFlagSet("auth logout", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var asJSON bool
+		fs.BoolVar(&asJSON, "json", false, "output JSON")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		path, err := removeCLIProfile(getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "logout error: %v\n", err)
+			return 1
+		}
+		if asJSON {
+			return writeCLIJSON(stdout, map[string]any{"logged_out": true, "profile_path": path})
+		}
+		fmt.Fprintf(stdout, "Cleared remote CLI profile (%s); CLI will now use local mode by default.\n", path)
+		return 0
+
+	default:
+		fmt.Fprintf(stderr, "unknown auth subcommand %q (expected login, status, or logout)\n", sub)
+		return 2
+	}
+}
+
+func runWorkspaces(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := flag.NewFlagSet("workspaces", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var opts cliOptions
+	bindCommonFlags(fs, &opts)
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"json": true})); err != nil {
+		return 2
+	}
+	ctx := context.Background()
+	be, err := openCLIBackend(ctx, opts, getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	defer be.Close()
+
+	wss, err := be.ListWorkspaces(ctx)
+	if err != nil {
+		fmt.Fprintf(stderr, "list workspaces error: %v\n", err)
+		return 1
+	}
+	if opts.JSON {
+		return writeCLIJSON(stdout, map[string]any{"workspaces": wss})
+	}
+	for _, ws := range wss {
+		fmt.Fprintf(stdout, "%s\t%s\t%s\n", ws.Slug, ws.Name, ws.ID)
+	}
+	return 0
+}
+
+func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: metis pages <ls|get|create|append|update|delete> [flags]")
+		return 2
+	}
+	sub := args[0]
+	rest := args[1:]
+	ctx := context.Background()
+
+	switch sub {
+	case "ls", "list":
+		fs := flag.NewFlagSet("pages ls", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var teamspace, kind string
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&teamspace, "teamspace", "", "filter by teamspace slug, ID, or 'private'")
+		fs.StringVar(&kind, "kind", "", "filter by kind (doc, collection)")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		res, err := be.ListPages(ctx, opts.Workspace, teamspace, kind)
+		if err != nil {
+			fmt.Fprintf(stderr, "pages ls error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, res)
+		}
+		for _, p := range res.Pages {
+			indent := strings.Repeat("  ", p.Depth)
+			fmt.Fprintf(stdout, "%s%s\t%s\t%s\t%s\n", indent, p.Title, p.Kind, p.Slug, p.ID)
+		}
+		return 0
+
+	case "get", "read":
+		fs := flag.NewFlagSet("pages get", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		bindCommonFlags(fs, &opts)
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		if fs.NArg() < 1 {
+			fmt.Fprintln(stderr, "usage: metis pages get <page-id-or-slug> [--json]")
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		detail, err := be.GetPage(ctx, opts.Workspace, fs.Arg(0))
+		if err != nil {
+			fmt.Fprintf(stderr, "pages get error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, detail)
+		}
+		fmt.Fprintf(stdout, "# %s\n", detail.Page.Title)
+		if detail.Markdown != "" {
+			fmt.Fprintf(stdout, "\n%s\n", detail.Markdown)
+		}
+		return 0
+
+	case "create", "new":
+		fs := flag.NewFlagSet("pages create", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var in cliCreatePageInput
+		var bodyStdin bool
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&in.Title, "title", "", "page title")
+		fs.StringVar(&in.ParentID, "parent", "", "parent page ID or slug")
+		fs.StringVar(&in.Teamspace, "teamspace", "", "teamspace slug, ID, or 'private'")
+		fs.StringVar(&in.Template, "template", "", "template: blank, meeting, brief, daily")
+		fs.StringVar(&in.Icon, "icon", "", "optional emoji icon")
+		fs.StringVar(&in.BodyMD, "body", "", "initial Markdown body")
+		fs.BoolVar(&bodyStdin, "body-stdin", false, "read initial Markdown body from stdin")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true, "body-stdin": true})); err != nil {
+			return 2
+		}
+		if bodyStdin {
+			b, err := io.ReadAll(io.LimitReader(stdin, 2<<20))
+			if err != nil {
+				fmt.Fprintf(stderr, "read stdin: %v\n", err)
+				return 1
+			}
+			in.BodyMD = string(b)
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		pg, err := be.CreatePage(ctx, opts.Workspace, in)
+		if err != nil {
+			fmt.Fprintf(stderr, "pages create error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, map[string]any{"page": pg})
+		}
+		fmt.Fprintf(stdout, "created page id=%s slug=%s title=%q\n", pg.ID, pg.Slug, pg.Title)
+		return 0
+
+	case "append":
+		fs := flag.NewFlagSet("pages append", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var bodyMD string
+		var bodyStdin bool
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&bodyMD, "body", "", "Markdown content to append")
+		fs.BoolVar(&bodyStdin, "body-stdin", false, "read Markdown content from stdin")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true, "body-stdin": true})); err != nil {
+			return 2
+		}
+		if fs.NArg() < 1 {
+			fmt.Fprintln(stderr, "usage: metis pages append <page-id-or-slug> (--body <md> | --body-stdin) [--json]")
+			return 2
+		}
+		if bodyStdin {
+			b, err := io.ReadAll(io.LimitReader(stdin, 2<<20))
+			if err != nil {
+				fmt.Fprintf(stderr, "read stdin: %v\n", err)
+				return 1
+			}
+			bodyMD = string(b)
+		}
+		if strings.TrimSpace(bodyMD) == "" {
+			fmt.Fprintln(stderr, "error: --body or --body-stdin content is required")
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		res, err := be.AppendPage(ctx, opts.Workspace, fs.Arg(0), bodyMD)
+		if err != nil {
+			fmt.Fprintf(stderr, "pages append error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "appended %d block(s) to %s (version=%d)\n", res.BlocksAdded, res.PageID, res.PageVersion)
+		return 0
+
+	case "update":
+		fs := flag.NewFlagSet("pages update", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var title, icon, parent string
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&title, "title", "", "new page title")
+		fs.StringVar(&icon, "icon", "", "new page icon")
+		fs.StringVar(&parent, "parent", "", "new parent page ID or slug")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		if fs.NArg() < 1 {
+			fmt.Fprintln(stderr, "usage: metis pages update <page-id-or-slug> [--title <t>] [--icon <e>] [--parent <id>] [--json]")
+			return 2
+		}
+		setFlags := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+		var in cliUpdatePageInput
+		if setFlags["title"] {
+			in.Title = &title
+		}
+		if setFlags["icon"] {
+			in.Icon = &icon
+		}
+		if setFlags["parent"] {
+			in.ParentID = &parent
+		}
+		if in.Title == nil && in.Icon == nil && in.ParentID == nil {
+			fmt.Fprintln(stderr, "error: provide at least one of --title, --icon, or --parent")
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		pg, err := be.UpdatePage(ctx, opts.Workspace, fs.Arg(0), in)
+		if err != nil {
+			fmt.Fprintf(stderr, "pages update error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, map[string]any{"page": pg})
+		}
+		fmt.Fprintf(stdout, "updated page id=%s title=%q version=%d\n", pg.ID, pg.Title, pg.Version)
+		return 0
+
+	case "delete", "rm":
+		fs := flag.NewFlagSet("pages delete", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		bindCommonFlags(fs, &opts)
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		if fs.NArg() < 1 {
+			fmt.Fprintln(stderr, "usage: metis pages delete <page-id-or-slug> [--json]")
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		if err := be.DeletePage(ctx, opts.Workspace, fs.Arg(0)); err != nil {
+			fmt.Fprintf(stderr, "pages delete error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, map[string]any{"deleted": true, "page": fs.Arg(0)})
+		}
+		fmt.Fprintf(stdout, "moved page %s to trash\n", fs.Arg(0))
+		return 0
+
+	default:
+		fmt.Fprintf(stderr, "unknown pages subcommand %q (expected ls, get, create, append, update, delete)\n", sub)
+		return 2
+	}
+}
+
+func runSearch(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := flag.NewFlagSet("search", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var opts cliOptions
+	var in cliSearchInput
+	bindCommonFlags(fs, &opts)
+	fs.StringVar(&in.Scope, "scope", "all", "search scope: all or title")
+	fs.StringVar(&in.Teamspace, "in", "", "filter by teamspace slug")
+	fs.StringVar(&in.Type, "type", "", "filter by type: page, database, row")
+	fs.IntVar(&in.Limit, "limit", 20, "maximum results (1..20)")
+	if err := fs.Parse(reorderFlags(args, map[string]bool{"json": true})); err != nil {
+		return 2
+	}
+	in.Query = strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if in.Query == "" {
+		fmt.Fprintln(stderr, "usage: metis search <query> [--scope all|title] [--in <teamspace>] [--type page|database|row] [--limit N] [--json]")
+		return 2
+	}
+	ctx := context.Background()
+	be, err := openCLIBackend(ctx, opts, getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+	defer be.Close()
+	res, err := be.Search(ctx, opts.Workspace, in)
+	if err != nil {
+		fmt.Fprintf(stderr, "search error: %v\n", err)
+		return 1
+	}
+	if opts.JSON {
+		return writeCLIJSON(stdout, res)
+	}
+	for _, h := range res.Results {
+		fmt.Fprintf(stdout, "%s\t%s\t%s\n", h.Title, h.PageID, h.Snippet)
+	}
+	return 0
+}
+
+func runDB(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: metis db <ls|rows|add-row> [flags]")
+		return 2
+	}
+	sub := args[0]
+	rest := args[1:]
+	ctx := context.Background()
+
+	switch sub {
+	case "ls", "list":
+		fs := flag.NewFlagSet("db ls", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		bindCommonFlags(fs, &opts)
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		colls, err := be.ListDatabases(ctx, opts.Workspace)
+		if err != nil {
+			fmt.Fprintf(stderr, "db ls error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, map[string]any{"collections": colls})
+		}
+		for _, c := range colls {
+			fmt.Fprintf(stdout, "%s\t%s\t%s\n", c.Name, c.Slug, c.ID)
+		}
+		return 0
+
+	case "rows":
+		fs := flag.NewFlagSet("db rows", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var filter, sortBy, sortDir string
+		var limit int
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&filter, "filter", "", "quick text filter")
+		fs.StringVar(&sortBy, "sort", "", "property name or ID to sort by")
+		fs.StringVar(&sortDir, "dir", "asc", "sort direction (asc|desc)")
+		fs.IntVar(&limit, "limit", 100, "maximum rows")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		if fs.NArg() < 1 {
+			fmt.Fprintln(stderr, "usage: metis db rows <collection-id-or-slug> [--filter <text>] [--sort <prop>] [--dir asc|desc] [--limit N] [--json]")
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		res, err := be.ListDatabaseRows(ctx, opts.Workspace, fs.Arg(0), filter, sortBy, sortDir, limit)
+		if err != nil {
+			fmt.Fprintf(stderr, "db rows error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, res)
+		}
+		for _, r := range res.Rows {
+			keys := make([]string, 0, len(r.Values))
+			for k := range r.Values {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			pairs := make([]string, 0, len(keys))
+			for _, k := range keys {
+				pairs = append(pairs, k+"="+r.Values[k])
+			}
+			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", r.RowCode, r.Title, r.PageID, strings.Join(pairs, " "))
+		}
+		return 0
+
+	case "add-row":
+		fs := flag.NewFlagSet("db add-row", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var title string
+		var rawProps stringSliceFlag
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&title, "title", "", "row title")
+		fs.Var(&rawProps, "prop", "property assignment Name=Value (repeatable)")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		if fs.NArg() < 1 {
+			fmt.Fprintln(stderr, "usage: metis db add-row <collection-id-or-slug> --title <title> [--prop Name=Value]... [--json]")
+			return 2
+		}
+		props := make(map[string]string, len(rawProps))
+		for _, item := range rawProps {
+			k, v, ok := strings.Cut(item, "=")
+			if !ok || strings.TrimSpace(k) == "" {
+				fmt.Fprintf(stderr, "invalid --prop %q (expected Name=Value)\n", item)
+				return 2
+			}
+			props[strings.TrimSpace(k)] = v
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		row, err := be.AddDatabaseRow(ctx, opts.Workspace, fs.Arg(0), title, props)
+		if err != nil {
+			fmt.Fprintf(stderr, "db add-row error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, map[string]any{"row": row})
+		}
+		fmt.Fprintf(stdout, "created row code=%s id=%s title=%q\n", row.RowCode, row.PageID, row.Title)
+		return 0
+
+	default:
+		fmt.Fprintf(stderr, "unknown db subcommand %q (expected ls, rows, add-row)\n", sub)
+		return 2
+	}
+}
+
+func runComment(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "usage: metis comment <ls|add> <page-id-or-slug> [flags]")
+		return 2
+	}
+	sub := args[0]
+	rest := args[1:]
+	ctx := context.Background()
+
+	switch sub {
+	case "ls", "list":
+		fs := flag.NewFlagSet("comment ls", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		bindCommonFlags(fs, &opts)
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return 2
+		}
+		if fs.NArg() < 1 {
+			fmt.Fprintln(stderr, "usage: metis comment ls <page-id-or-slug> [--json]")
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		res, err := be.ListComments(ctx, opts.Workspace, fs.Arg(0))
+		if err != nil {
+			fmt.Fprintf(stderr, "comment ls error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, res)
+		}
+		for _, th := range res.Threads {
+			first := ""
+			if len(th.Comments) > 0 {
+				first = th.Comments[0].BodyText
+			}
+			fmt.Fprintf(stdout, "%s\t%s\t%s\n", th.ID, th.Status, first)
+		}
+		return 0
+
+	case "add":
+		fs := flag.NewFlagSet("comment add", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var body, blockID string
+		var bodyStdin bool
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&body, "body", "", "comment text")
+		fs.BoolVar(&bodyStdin, "body-stdin", false, "read comment text from stdin")
+		fs.StringVar(&blockID, "block-id", "", "optional block ID to anchor comment")
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true, "body-stdin": true})); err != nil {
+			return 2
+		}
+		if fs.NArg() < 1 {
+			fmt.Fprintln(stderr, "usage: metis comment add <page-id-or-slug> --body <text> [--block-id <id>] [--json]")
+			return 2
+		}
+		if bodyStdin {
+			b, err := io.ReadAll(io.LimitReader(stdin, 64*1024))
+			if err != nil {
+				fmt.Fprintf(stderr, "read stdin: %v\n", err)
+				return 1
+			}
+			body = strings.TrimSpace(string(b))
+		}
+		if strings.TrimSpace(body) == "" {
+			fmt.Fprintln(stderr, "error: --body or --body-stdin is required")
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		th, err := be.AddComment(ctx, opts.Workspace, fs.Arg(0), blockID, body)
+		if err != nil {
+			fmt.Fprintf(stderr, "comment add error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, map[string]any{"thread": th})
+		}
+		fmt.Fprintf(stdout, "created comment thread id=%s status=%s\n", th.ID, th.Status)
+		return 0
+
+	default:
+		fmt.Fprintf(stderr, "unknown comment subcommand %q (expected ls or add)\n", sub)
+		return 2
+	}
+}
+
+func defaultStdin() io.Reader { return os.Stdin }

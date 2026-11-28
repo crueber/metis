@@ -791,6 +791,115 @@ func (s *Server) handleLegacyPageRedirect(w http.ResponseWriter, r *http.Request
 	http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s", ws.Slug, res.Page.ID), http.StatusMovedPermanently)
 }
 
+func (s *Server) handleAPIWorkspaceList(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	workspaces, err := s.deps.Store.ListUserWorkspaces(r.Context(), p.UserID)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list workspaces.", true, nil)
+		return
+	}
+	type wsItem struct {
+		ID   string `json:"id"`
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+		Plan string `json:"plan"`
+	}
+	out := make([]wsItem, 0, len(workspaces))
+	for _, ws := range workspaces {
+		out = append(out, wsItem{
+			ID:   ws.ID,
+			Slug: ws.Slug,
+			Name: ws.Name,
+			Plan: ws.Plan,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspaces": out})
+}
+
+func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	q := r.URL.Query()
+	ws, mem, err := s.resolveSearchWorkspace(r.Context(), p.UserID, q.Get("workspace_id"), p.WorkspaceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
+		return
+	}
+	teamspaces, err := s.deps.Store.ListTeamspaces(r.Context(), ws.ID, false)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list teamspaces.", true, nil)
+		return
+	}
+	pages, err := s.deps.Store.ListSidebarPages(r.Context(), ws.ID, p.UserID)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list pages.", true, nil)
+		return
+	}
+	kindFilter := strings.ToLower(strings.TrimSpace(q.Get("kind")))
+	tsFilter := strings.TrimSpace(q.Get("teamspace"))
+	tsSlugByID := make(map[string]string, len(teamspaces))
+	type tsOut struct {
+		ID   string `json:"id"`
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+	}
+	tsItems := make([]tsOut, 0, len(teamspaces))
+	for _, ts := range teamspaces {
+		tsSlugByID[ts.ID] = ts.Slug
+		tsItems = append(tsItems, tsOut{ID: ts.ID, Slug: ts.Slug, Name: ts.Name})
+	}
+	type pageOut struct {
+		ID           string    `json:"id"`
+		Title        string    `json:"title"`
+		Slug         string    `json:"slug"`
+		Kind         string    `json:"kind"`
+		Icon         string    `json:"icon,omitempty"`
+		TeamspaceID  *string   `json:"teamspace_id,omitempty"`
+		ParentPageID *string   `json:"parent_page_id,omitempty"`
+		Depth        int       `json:"depth"`
+		Version      int       `json:"version"`
+		UpdatedAt    time.Time `json:"updated_at"`
+	}
+	out := make([]pageOut, 0, len(pages))
+	for _, pg := range pages {
+		if pg.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+			continue
+		}
+		if kindFilter != "" && pg.Kind != kindFilter {
+			continue
+		}
+		if tsFilter != "" {
+			if strings.EqualFold(tsFilter, "private") {
+				if pg.TeamspaceID != nil {
+					continue
+				}
+			} else if pg.TeamspaceID == nil || (*pg.TeamspaceID != tsFilter && !strings.EqualFold(tsSlugByID[*pg.TeamspaceID], tsFilter)) {
+				continue
+			}
+		}
+		out = append(out, pageOut{
+			ID:           pg.ID,
+			Title:        fallbackTitle(pg.Title),
+			Slug:         pg.Slug,
+			Kind:         pg.Kind,
+			Icon:         ptrString(pg.Icon),
+			TeamspaceID:  pg.TeamspaceID,
+			ParentPageID: pg.ParentPageID,
+			Depth:        pg.Depth,
+			Version:      pg.Version,
+			UpdatedAt:    pg.UpdatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"workspace":  map[string]any{"id": ws.ID, "slug": ws.Slug, "name": ws.Name},
+		"teamspaces": tsItems,
+		"pages":      out,
+	})
+}
+
 func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 	isJSON := strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json")
 	if !isJSON {
