@@ -94,6 +94,12 @@ func TestDesktopZeroPortInProcessAssetHandler(t *testing.T) {
 	if opts.Assets.Handler == nil {
 		t.Fatal("expected Wails AssetOptions.Handler to be wired")
 	}
+	if len(opts.Icon) < 8 || !bytes.Equal(opts.Icon[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+		t.Fatalf("expected valid embedded PNG desktop icon, got %d bytes", len(opts.Icon))
+	}
+	if opts.Linux.ApplicationID != "us.packden.metis.desktop" || opts.Linux.ProgramName != "metis-desktop" {
+		t.Fatalf("unexpected Linux desktop options: %+v", opts.Linux)
+	}
 
 	homePath := standaloneApp.DefaultHomePath()
 	if homePath != "/w/"+standaloneApp.OwnerWorkspace().Slug+"/home" {

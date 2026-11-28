@@ -554,6 +554,10 @@ code {
 }
 
 .auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   font-family: var(--font-serif);
   font-size: var(--fs-h1);
   line-height: var(--lh-h1);
@@ -562,6 +566,12 @@ code {
   margin: 0 0 24px;
   text-align: center;
   letter-spacing: -0.02em;
+}
+
+.auth-brand-icon {
+  display: block;
+  flex-shrink: 0;
+  border-radius: 6px;
 }
 
 .auth-desc {
@@ -681,17 +691,18 @@ code {
 }
 
 .brand-mark {
-  width: 19px;
-  height: 19px;
-  border-radius: var(--r-sm);
-  background-color: var(--ink-primary);
-  color: var(--bg-canvas);
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  background-color: #faf8f5;
+  border: 1px solid var(--border-strong);
   display: grid;
   place-items: center;
-  font-family: var(--font-serif);
-  font-weight: 600;
-  font-size: 0.75rem;
-  line-height: 1;
+  flex-shrink: 0;
+}
+
+.brand-mark svg {
+  display: block;
 }
 
 .sidebar-quickfind {

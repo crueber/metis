@@ -121,9 +121,29 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		t.Fatalf("GET home got %d", recHome.Code)
 	}
 	homeHTML := recHome.Body.String()
-	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`} {
+	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `href="/favicon.ico"`, `apple-touch-icon.png`, `stroke="#0F4C81"`} {
 		if !strings.Contains(homeHTML, want) {
 			t.Errorf("home HTML missing %s", want)
+		}
+	}
+
+	// Verify /favicon.ico and static icon assets serve cleanly with proper MIME types
+	for _, tc := range []struct {
+		path string
+		ct   string
+	}{
+		{"/favicon.ico", "image/x-icon"},
+		{"/static/favicon.svg", "image/svg+xml"},
+		{"/static/icon.svg", "image/svg+xml"},
+		{"/static/apple-touch-icon.png", "image/png"},
+	} {
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+tc.path, nil))
+		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+			t.Errorf("GET %s: code=%d len=%d", tc.path, rec.Code, rec.Body.Len())
+		}
+		if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, tc.ct) {
+			t.Errorf("GET %s Content-Type = %q, want prefix %q", tc.path, got, tc.ct)
 		}
 	}
 

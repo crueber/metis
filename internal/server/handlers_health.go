@@ -64,6 +64,8 @@ func detectStaticContentType(filePath string) string {
 		return "image/svg+xml"
 	case ".png":
 		return "image/png"
+	case ".ico":
+		return "image/x-icon"
 	case ".jpg", ".jpeg":
 		return "image/jpeg"
 	default:
@@ -75,7 +77,14 @@ func detectStaticContentType(filePath string) string {
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
-	cleaned := path.Clean(r.URL.Path)
+	s.serveStaticAsset(w, r, path.Clean(r.URL.Path))
+}
+
+func (s *Server) handleFavicon(w http.ResponseWriter, r *http.Request) {
+	s.serveStaticAsset(w, r, "/static/favicon.ico")
+}
+
+func (s *Server) serveStaticAsset(w http.ResponseWriter, r *http.Request, cleaned string) {
 	asset, ok := s.static[cleaned]
 	if !ok {
 		http.NotFound(w, r)

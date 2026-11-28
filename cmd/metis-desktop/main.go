@@ -441,6 +441,11 @@ func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openUR
 	return application.Options{
 		Name:        "Metis",
 		Description: "Local-first personal knowledge management and workspace app",
+		Icon:        appIcon,
+		Linux: application.LinuxOptions{
+			ApplicationID: "us.packden.metis.desktop",
+			ProgramName:   "metis-desktop",
+		},
 		Assets: application.AssetOptions{
 			Handler: newDesktopHandler(standaloneApp, openFile, openURL, printPage, trackTempDir),
 		},

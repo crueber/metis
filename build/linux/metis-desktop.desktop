@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Metis
+GenericName=Personal Knowledge Management
+Comment=Local-first personal knowledge management and workspace app
+Exec=metis-desktop
+Icon=metis
+Terminal=false
+Categories=Office;Utility;
+StartupNotify=true
+StartupWMClass=us.packden.metis.desktop

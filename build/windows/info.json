@@ -1,0 +1,15 @@
+{
+  "fixed": {
+    "file_version": "0.1.0.0"
+  },
+  "info": {
+    "0000": {
+      "ProductVersion": "0.1.0",
+      "CompanyName": "Packden",
+      "FileDescription": "Local-first personal knowledge management and workspace app",
+      "LegalCopyright": "Copyright (c) 2026 Christopher Rueber",
+      "ProductName": "Metis",
+      "Comments": "Zero-port Wails v3 desktop app"
+    }
+  }
+}

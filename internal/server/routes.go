@@ -260,6 +260,7 @@ func (s *Server) registerRoutes() error {
 		fn      http.HandlerFunc
 	}{
 		{"GET /static/", CapPublic, s.handleStatic},
+		{"GET /favicon.ico", CapPublic, s.handleFavicon},
 		{"GET /healthz", CapPublic, s.handleHealthz},
 		{"GET /readyz", CapPublic, s.handleReadyz},
 
