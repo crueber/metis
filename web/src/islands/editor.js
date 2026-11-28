@@ -2,7 +2,7 @@
 // Single delegated event surface on [data-island="editor"], zero innerHTML for user content.
 
 import { ApiError, del, errMsg, get, getCSRFToken, post, uuidv7 } from '../js/api.js';
-import { $, $$, clearChildren, el, focusElement, readBootstrap, setCE } from '../js/dom.js';
+import { $, $$, clearChildren, el, emit, enc, focusElement, hit, readBootstrap, setCE } from '../js/dom.js';
 import { bindLinkPageSearch, createBlockDOM, DEFAULT_BLOCK_PROPS, filterMentionPopover, filterSlashItems, handleBlockMenuKeydown, handleCodeTab, handleTableCellKeydown, loadMorePageBlocks, matchMarkdownPrefix, mountInlineDatabase, mutateTableStructure, openBlockMenu, openLinkPopover, positionPopover, readTablePropsFromDOM, reconcileSnapshotBlocks, renderRemoteLeaseDOM, stepBlockFocus, stepPopoverKeydown, updateFloatingToolbar, uploadEditorFile } from '../js/editor-blocks.js';
 import { loadRetryOps, onRealtimeStatus, renderConflictCard, savePageDraft, saveRetryOps, subscribeRealtime } from '../js/realtime.js';
 import { applyFormatToCurrentSelection, applyLinkToRange, applyPasteToEditable, getCaretOffset, isCaretAtEdge, parseMarkdownBlocks, readSpansFromDOM, renderSpansToElement, setCaretOffset, snapGraphemeOffset, spansLength, splitSpansAt } from '../js/spans.js';
@@ -46,7 +46,7 @@ function initEditor() {
   const allBlocksInOrder = () => $$('.block[data-block-id]', blocksContainer);
   const saveTransientRetry = () => saveRetryOps(pageId, pendingOps, 300000);
   const spansPlainText = (spans) => (spans || []).map((s) => s?.v || '').join('');
-  const pageUrl = `/api/v1/pages/${encodeURIComponent(pageId)}`;
+  const pageUrl = `/api/v1/pages/${enc(pageId)}`;
   const snapUrl = (since = 0) => `${pageUrl}/snapshot?since=${since}`;
   const showReloadBanner = (msg = 'Updated elsewhere') => showStatusBanner(msg, 'Reload', () => location.reload());
   const cloneProps = (p) => JSON.parse(JSON.stringify(p || {}));
@@ -244,7 +244,7 @@ function initEditor() {
     return (flushPromise = run);
   }
 
-  const dropLease = (id) => del(`${pageUrl}/leases/${encodeURIComponent(id)}?field=text&conn_id=${encodeURIComponent(connId)}`).catch(() => {});
+  const dropLease = (id) => del(`${pageUrl}/leases/${enc(id)}?field=text&conn_id=${enc(connId)}`).catch(() => {});
 
   async function acquireLease(blockId) {
     if (!canEdit || !blockId || leasedBlockId === blockId) return true;
@@ -454,7 +454,7 @@ function initEditor() {
       try {
         const [res] = await Promise.all([post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pageId, title: 'Untitled' }), flushOps().then(() => releaseLease())]);
         const nid = res?.page?.id || res?.id;
-        if (nid && bootstrap.workspace_slug) location.assign(`/w/${encodeURIComponent(bootstrap.workspace_slug)}/p/${encodeURIComponent(nid)}`);
+        if (nid && bootstrap.workspace_slug) location.assign(`/w/${enc(bootstrap.workspace_slug)}/p/${enc(nid)}`);
       } catch (err) { fail(err); }
       return;
     }
@@ -588,7 +588,7 @@ function initEditor() {
   // --- Single Delegated Listeners on [data-island="editor"] ---
 
   root.addEventListener('focusin', (e) => {
-    const blockEl = e.target.closest?.('[data-block-id]');
+    const blockEl = hit(e, '[data-block-id]');
     if (!blockEl || !e.target.closest('.block-editable')) return;
     blockEl.dataset.editorState = 'warm';
     const bid = blockEl.dataset.blockId;
@@ -597,10 +597,10 @@ function initEditor() {
   });
 
   root.addEventListener('focusout', (e) => {
-    const blockEl = e.target.closest?.('[data-block-id]');
+    const blockEl = hit(e, '[data-block-id]');
     if (!blockEl || (e.relatedTarget && (blockEl.contains(e.relatedTarget) || slashPopover?.contains(e.relatedTarget)))) return;
-    if (e.target.closest?.('.table-cell-editable')) syncTableBlock(blockEl);
-    else if (e.target.closest?.('[data-image-caption], [data-image-alt]')) syncImageMeta(blockEl);
+    if (hit(e, '.table-cell-editable')) syncTableBlock(blockEl);
+    else if (hit(e, '[data-image-caption], [data-image-alt]')) syncImageMeta(blockEl);
     else {
       syncBlockTextModel(blockEl, true);
       if (leasedBlockId === blockEl.dataset.blockId && !blocksContainer.contains(e.relatedTarget)) {
@@ -609,9 +609,9 @@ function initEditor() {
     }
   });
 
-  root.addEventListener('compositionstart', (e) => { const ed = e.target.closest?.('.block-editable'); if (ed) ed.dataset.composing = 'true'; });
+  root.addEventListener('compositionstart', (e) => { const ed = hit(e, '.block-editable'); if (ed) ed.dataset.composing = 'true'; });
   root.addEventListener('compositionend', (e) => {
-    const ed = e.target.closest?.('.block-editable'), blockEl = ed?.closest('[data-block-id]');
+    const ed = hit(e, '.block-editable'), blockEl = ed?.closest('[data-block-id]');
     if (!ed || !blockEl) return;
     delete ed.dataset.composing;
     syncBlockTextModel(blockEl, true);
@@ -619,7 +619,7 @@ function initEditor() {
 
   root.addEventListener('beforeinput', (e) => {
     if (!canEdit) { e.preventDefault(); return; }
-    const ed = e.target.closest?.('.block-editable');
+    const ed = hit(e, '.block-editable');
     if (!ed || e.isComposing || ed.dataset.composing === 'true') return;
     const fmts = { formatBold: 'b', formatItalic: 'i', formatUnderline: 'u' };
     if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') { e.preventDefault(); runUndo(e.inputType === 'historyRedo'); }
@@ -627,11 +627,11 @@ function initEditor() {
   });
 
   root.addEventListener('input', (e) => {
-    const blockEl = e.target.closest?.('[data-block-id]');
+    const blockEl = hit(e, '[data-block-id]');
     if (!blockEl) return;
-    if (e.target.closest?.('.table-cell-editable')) { syncTableBlock(blockEl); return; }
-    if (e.target.closest?.('[data-image-caption], [data-image-alt]')) { syncImageMeta(blockEl); return; }
-    const ed = e.target.closest?.('.block-editable');
+    if (hit(e, '.table-cell-editable')) { syncTableBlock(blockEl); return; }
+    if (hit(e, '[data-image-caption], [data-image-alt]')) { syncImageMeta(blockEl); return; }
+    const ed = hit(e, '.block-editable');
     if (!ed || ed.dataset.composing === 'true') return;
     resetLeaseIdle();
     const beforeCaret = (ed.textContent || '').slice(0, getCaretOffset(ed).anchor);
@@ -656,7 +656,7 @@ function initEditor() {
     if (!canEdit) return;
     const dt = e.clipboardData;
     const files = dt?.files?.length ? [...dt.files] : [...(dt?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
-    const blockEl = e.target.closest?.('[data-block-id]');
+    const blockEl = hit(e, '[data-block-id]');
     if (files.length) {
       e.preventDefault();
       let afterId = blockEl?.dataset?.blockId || null;
@@ -668,7 +668,7 @@ function initEditor() {
       }
       return;
     }
-    const ed = e.target.closest?.('.block-editable');
+    const ed = hit(e, '.block-editable');
     if (!ed || !blockEl) return;
     e.preventDefault();
     const plain = dt?.getData('text/plain') || '';
@@ -690,8 +690,8 @@ function initEditor() {
   root.addEventListener('keydown', (e) => {
     if (!canEdit) return;
     const mod = e.metaKey || e.ctrlKey;
-    const ed = e.target.closest?.('.block-editable');
-    const blockEl = e.target.closest?.('[data-block-id]');
+    const ed = hit(e, '.block-editable');
+    const blockEl = hit(e, '[data-block-id]');
 
     if (linkPopover && !linkPopover.hidden && linkPopover.contains(e.target)) {
       if (e.key === 'Escape') { e.preventDefault(); closeLinkPopover(true); }
@@ -703,7 +703,7 @@ function initEditor() {
     if (stepPopoverKeydown(e, slashPopover, slashActiveIdx, (n) => { slashActiveIdx = n; }, (it) => selectSlashOption(it.dataset.insert), closeSlashMenu, ed)) return;
     if (stepPopoverKeydown(e, mentionPopover, mentionActiveIdx, (n) => { mentionActiveIdx = n; }, commitMention, closeMentionMenu, ed)) return;
 
-    if (blockEl && e.target.closest?.('.table-cell-editable')) {
+    if (blockEl && hit(e, '.table-cell-editable')) {
       const tableOpts = {
         onExitBelow: () => { syncTableBlock(blockEl); ensureEditableBelow(blockEl, true); },
         onAddRow: (colIdx = 0) => {
@@ -719,19 +719,19 @@ function initEditor() {
       if (handleTableCellKeydown(e, blockEl, blocksContainer, tableOpts)) return;
     }
 
-    const canExit = blockEl && e.target.closest?.('[data-image-caption], [data-image-alt]');
+    const canExit = blockEl && hit(e, '[data-image-caption], [data-image-alt]');
     if (canExit) {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); syncImageMeta(blockEl); ensureEditableBelow(blockEl, true); return; }
       if (!e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { if (stepAdjacentBlock(blockEl, e.key === 'ArrowUp' ? -1 : 1)) e.preventDefault(); return; }
     }
-    if (blockEl && !ed && (e.target.classList?.contains('doc-divider') || e.target.closest?.('.doc-file-link'))) {
-      if (e.key === 'Enter' && !e.target.closest?.('.doc-file-link')) { e.preventDefault(); ensureEditableBelow(blockEl, true); return; }
+    if (blockEl && !ed && (e.target.classList?.contains('doc-divider') || hit(e, '.doc-file-link'))) {
+      if (e.key === 'Enter' && !hit(e, '.doc-file-link')) { e.preventDefault(); ensureEditableBelow(blockEl, true); return; }
       if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); deleteBlockAndFocus(blockEl); return; }
       if (!e.altKey && !mod && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { if (stepAdjacentBlock(blockEl, e.key === 'ArrowUp' ? -1 : 1)) e.preventDefault(); return; }
     }
 
     const key = e.key.toLowerCase();
-    if (mod && e.shiftKey && key === 'm') { e.preventDefault(); document.dispatchEvent(new CustomEvent('metis:open-comments')); return; }
+    if (mod && e.shiftKey && key === 'm') { e.preventDefault(); emit('metis:open-comments'); return; }
     if (mod && key === 'z') { e.preventDefault(); runUndo(e.shiftKey); return; }
     if (mod && !e.shiftKey && (key === 'b' || key === 'i' || key === 'e')) { e.preventDefault(); applyToolbarFormat(key === 'e' ? 'code' : key); return; }
     if (mod && !e.shiftKey && key === 'k') {
@@ -866,7 +866,7 @@ function initEditor() {
   });
 
   root.addEventListener('change', async (e) => {
-    const fileInp = e.target.closest?.('#editor-image-input, #editor-file-input');
+    const fileInp = hit(e, '#editor-image-input, #editor-file-input');
     if (fileInp?.files?.length && pendingMedia) {
       const ctx = pendingMedia;
       pendingMedia = null;
@@ -874,7 +874,7 @@ function initEditor() {
       return;
     }
 
-    const cb = e.target.closest?.('.todo-checkbox');
+    const cb = hit(e, '.todo-checkbox');
     const blockEl = cb?.closest('[data-block-id]');
     if (!cb || !blockEl || !canEdit) return;
     cb.closest('.todo-item')?.classList.toggle('done', cb.checked);
@@ -885,7 +885,7 @@ function initEditor() {
   });
 
   root.addEventListener('click', async (e) => {
-    const tableBtn = e.target.closest?.('[data-table-add-row], [data-table-add-col], [data-table-del-row], [data-table-del-col]');
+    const tableBtn = hit(e, '[data-table-add-row], [data-table-add-col], [data-table-del-row], [data-table-del-col]');
     if (tableBtn && canEdit) {
       const bEl = tableBtn.closest('[data-block-id]'), mod = bEl && blockMap.get(bEl.dataset.blockId);
       const kind = tableBtn.hasAttribute('data-table-add-row') ? 'row' : tableBtn.hasAttribute('data-table-add-col') ? 'col' : tableBtn.hasAttribute('data-table-del-col') ? 'del-col' : 'del-row';
@@ -895,19 +895,19 @@ function initEditor() {
       }
       return;
     }
-    const copyBtn = e.target.closest?.('[data-action="copy-code"]');
+    const copyBtn = hit(e, '[data-action="copy-code"]');
     if (copyBtn) {
       try { await navigator.clipboard.writeText(copyBtn.closest('.code-block')?.querySelector('pre code')?.textContent || ''); showToast('Copied code block'); } catch { showToast('Unable to copy'); }
       return;
     }
-    const slashOpt = e.target.closest?.('.slash-item[data-insert]');
+    const slashOpt = hit(e, '.slash-item[data-insert]');
     if (slashOpt) { selectSlashOption(slashOpt.dataset.insert); return; }
-    if (e.target.closest?.('#slash-trigger')) { slashPopover?.hidden ? openSlashMenu(null) : closeSlashMenu(); return; }
-    const fmtBtn = e.target.closest?.('#format-toolbar [data-fmt]');
+    if (hit(e, '#slash-trigger')) { slashPopover?.hidden ? openSlashMenu(null) : closeSlashMenu(); return; }
+    const fmtBtn = hit(e, '#format-toolbar [data-fmt]');
     if (fmtBtn) { applyToolbarFormat(fmtBtn.dataset.fmt); return; }
-    const mentionBtn = e.target.closest?.('[data-mention-id]');
+    const mentionBtn = hit(e, '[data-mention-id]');
     if (mentionBtn && mentionTargetBlockId) { commitMention(mentionBtn); return; }
-    if (e.target.closest?.('#link-remove-btn') && pendingLink) {
+    if (hit(e, '#link-remove-btn') && pendingLink) {
       const { ed, start, end } = pendingLink;
       closeLinkPopover(false);
       applyLinkToRange(ed, start, end, null, (bEl) => syncBlockTextModel(bEl, true));
@@ -919,9 +919,9 @@ function initEditor() {
       else insertNewBlock('paragraph', null, null, { silent: true });
       return;
     }
-    const loadMoreBtn = e.target.closest?.('#load-more-blocks');
+    const loadMoreBtn = hit(e, '#load-more-blocks');
     if (loadMoreBtn) { if (!(await loadMorePageBlocks(loadMoreBtn, pageId, blockMap, blocksContainer, canEdit))) showToast('Unable to load more blocks'); return; }
-    const langEl = e.target.closest?.('.code-lang');
+    const langEl = hit(e, '.code-lang');
     if (langEl && canEdit) {
       const bEl = langEl.closest('[data-block-id]'), mod = bEl && blockMap.get(bEl.dataset.blockId), langs = ['go', 'js', 'ts', 'sql', 'python', 'bash', 'json', 'html', 'css', 'text'];
       if (bEl && mod) {
@@ -932,15 +932,15 @@ function initEditor() {
       }
       return;
     }
-    const linkPick = e.target.closest?.('[data-link-page-href]');
+    const linkPick = hit(e, '[data-link-page-href]');
     if (linkPick && pendingLink) {
       const { ed, start, end } = pendingLink;
       if (applyLinkToRange(ed, start, end, linkPick.dataset.linkPageHref, (bEl) => syncBlockTextModel(bEl, true))) closeLinkPopover(false);
       return;
     }
-    const menuTrigger = e.target.closest?.('[data-block-menu-trigger]');
+    const menuTrigger = hit(e, '[data-block-menu-trigger]');
     if (menuTrigger && blockMenu) { menuTargetBlockId = menuTrigger.dataset.blockMenuTrigger; openBlockMenu(blockMenu, menuTrigger, root); return; }
-    const baction = e.target.closest?.('#block-menu [data-baction]');
+    const baction = hit(e, '#block-menu [data-baction]');
     if (baction && menuTargetBlockId) {
       const target = blockElById(menuTargetBlockId), act = baction.dataset.baction;
       blockMenu.hidden = true;
@@ -959,7 +959,7 @@ function initEditor() {
   });
 
   root.addEventListener('dragstart', (e) => {
-    const bEl = e.target.closest?.('[data-block-id]');
+    const bEl = hit(e, '[data-block-id]');
     if (bEl && canEdit) { dragBlockId = bEl.dataset.blockId; e.dataTransfer?.setData('text/plain', dragBlockId); }
   });
   root.addEventListener('dragend', () => { dragBlockId = null; $$('.is-drop-before,.is-drop-after', root).forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after')); });
@@ -972,7 +972,7 @@ function initEditor() {
   });
   root.addEventListener('dragover', (e) => {
     if (!dragBlockId && e.dataTransfer?.types?.includes('Files') && canEdit) { e.preventDefault(); return; }
-    const bEl = dragBlockId && e.target.closest?.('[data-block-id]');
+    const bEl = dragBlockId && hit(e, '[data-block-id]');
     if (!bEl || bEl.dataset.blockId === dragBlockId) return;
     e.preventDefault();
     const before = e.clientY < bEl.getBoundingClientRect().top + bEl.getBoundingClientRect().height / 2;
@@ -982,7 +982,7 @@ function initEditor() {
   root.addEventListener('drop', async (e) => {
     if (!dragBlockId && e.dataTransfer?.files?.length && canEdit) {
       e.preventDefault();
-      let afterId = e.target.closest?.('[data-block-id]')?.dataset?.blockId || null;
+      let afterId = hit(e, '[data-block-id]')?.dataset?.blockId || null;
       for (const f of [...e.dataTransfer.files]) {
         const ins = await uploadAndInsertMedia(f, null, afterId);
         if (ins?.dataset?.blockId) afterId = ins.dataset.blockId;
@@ -990,7 +990,7 @@ function initEditor() {
       return;
     }
     if (!dragBlockId) return;
-    const target = e.target.closest?.('[data-block-id]'), dragged = blockElById(dragBlockId);
+    const target = hit(e, '[data-block-id]'), dragged = blockElById(dragBlockId);
     $$('.is-drop-before,.is-drop-after', root).forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after'));
     dragBlockId = null;
     if (!target || !dragged || target === dragged || dragged.contains(target)) return;
@@ -1063,7 +1063,7 @@ function initEditor() {
     if (pendingOps.length && navigator.onLine) {
       fetch(`${pageUrl}/ops`, { method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() }, body: JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: pendingOps.splice(0, 100) }), credentials: 'same-origin', keepalive: true }).catch(() => {});
     }
-    if (leasedBlockId) fetch(`${pageUrl}/leases/${encodeURIComponent(leasedBlockId)}?field=text&conn_id=${encodeURIComponent(connId)}`, { method: 'DELETE', headers: hdr, credentials: 'same-origin', keepalive: true }).catch(() => {});
+    if (leasedBlockId) fetch(`${pageUrl}/leases/${enc(leasedBlockId)}?field=text&conn_id=${enc(connId)}`, { method: 'DELETE', headers: hdr, credentials: 'same-origin', keepalive: true }).catch(() => {});
   });
   window.addEventListener('offline', setOfflineReadOnly);
   window.addEventListener('online', () => { hideStatusBanner(); applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); flushOps(); });
@@ -1084,10 +1084,10 @@ function initEditor() {
   if (!navigator.onLine) setOfflineReadOnly();
   else { applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); }
   document.addEventListener('click', (e) => {
-    if (blockMenu && !blockMenu.hidden && !blockMenu.contains(e.target) && !e.target.closest?.('[data-block-menu-trigger]')) blockMenu.hidden = true;
-    if (slashPopover && !slashPopover.hidden && !slashPopover.contains(e.target) && !e.target.closest?.('#slash-trigger')) closeSlashMenu();
+    if (blockMenu && !blockMenu.hidden && !blockMenu.contains(e.target) && !hit(e, '[data-block-menu-trigger]')) blockMenu.hidden = true;
+    if (slashPopover && !slashPopover.hidden && !slashPopover.contains(e.target) && !hit(e, '#slash-trigger')) closeSlashMenu();
     if (mentionPopover && !mentionPopover.hidden && !mentionPopover.contains(e.target)) closeMentionMenu();
-    if (linkPopover && !linkPopover.hidden && !linkPopover.contains(e.target) && !e.target.closest?.('#format-toolbar')) closeLinkPopover(false);
+    if (linkPopover && !linkPopover.hidden && !linkPopover.contains(e.target) && !hit(e, '#format-toolbar')) closeLinkPopover(false);
   });
 }
 

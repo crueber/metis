@@ -528,20 +528,20 @@ func (s *Server) handleSettingsWorkspacePost(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		newOwnerUserID := strings.TrimSpace(r.FormValue("new_owner_id"))
-		targetMem, err := s.deps.Store.GetWorkspaceMembership(ctx, wctx.ws.ID, newOwnerUserID)
-		if err != nil {
-			s.renderSettingsWorkspace(w, r, wctx, http.StatusNotFound, "", "Target member not found.")
-			return
-		}
-		if _, err := s.deps.Store.UpdateMembershipRole(ctx, wctx.ws.ID, targetMem.ID, "owner", now); err != nil {
+		if err := s.deps.Store.TransferWorkspaceOwnership(ctx, wctx.ws.ID, wctx.principal.UserID, newOwnerUserID, now); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				s.renderSettingsWorkspace(w, r, wctx, http.StatusNotFound, "", "Target member not found.")
+				return
+			}
+			if errors.Is(err, store.ErrConflict) {
+				s.renderSettingsWorkspace(w, r, wctx, http.StatusConflict, "", err.Error())
+				return
+			}
 			s.renderSettingsWorkspace(w, r, wctx, http.StatusInternalServerError, "", "Unable to transfer ownership.")
 			return
 		}
-		if _, err := s.deps.Store.UpdateMembershipRole(ctx, wctx.ws.ID, wctx.mem.ID, "admin", now); err != nil {
-			s.renderSettingsWorkspace(w, r, wctx, http.StatusInternalServerError, "", "Unable to update prior owner role.")
-			return
-		}
 		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "ownership_transfer", "workspace", wctx.ws.ID, "allow", wctx.ws.ID, map[string]any{"new_owner_id": newOwnerUserID})
+		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/workspace?notice=ownership_transferred", wctx.ws.Slug), http.StatusSeeOther)
 
 	case "delete":
@@ -592,6 +592,22 @@ func (s *Server) handleSettingsTeamspaceDetailGet(w http.ResponseWriter, r *http
 	s.renderSettingsTeamspaces(w, r, wctx, http.StatusOK, &ts, settingsNoticeFromQuery(r), "")
 }
 
+func (s *Server) isTeamspaceAdmin(ctx context.Context, workspaceID, teamspaceID, userID string) bool {
+	if teamspaceID == "" || userID == "" {
+		return false
+	}
+	members, err := s.deps.Store.ListTeamspaceMembers(ctx, workspaceID, teamspaceID)
+	if err != nil {
+		return false
+	}
+	for _, m := range members {
+		if m.UserID == userID && m.Role == "admin" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) renderSettingsTeamspaces(w http.ResponseWriter, r *http.Request, wctx workspaceContext, status int, selected *store.Teamspace, notice, errMsg string) {
 	ctx := r.Context()
 	allTS, err := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, true)
@@ -601,6 +617,7 @@ func (s *Server) renderSettingsTeamspaces(w http.ResponseWriter, r *http.Request
 	}
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
+	memberCounts, _ := s.deps.Store.CountTeamspaceMembers(ctx, wctx.ws.ID)
 
 	pageCounts := make(map[string]int)
 	for _, sp := range sidebarPages {
@@ -617,13 +634,19 @@ func (s *Server) renderSettingsTeamspaces(w http.ResponseWriter, r *http.Request
 			Slug:          ts.Slug,
 			Color:         ts.Color,
 			DefaultAccess: dbRoleToTeamspaceAccess(ts.DefaultRole),
+			MemberCount:   memberCounts[ts.ID],
 			PageCount:     pageCounts[ts.ID],
 			IsArchived:    ts.ArchivedAt != nil,
 		})
 	}
 
+	canManageTS := isWorkspaceAdmin(wctx.mem.Role)
 	var detail *view.TeamspaceDetail
+	var wsMembers []view.MemberItem
 	if selected != nil {
+		if !canManageTS {
+			canManageTS = s.isTeamspaceAdmin(ctx, wctx.ws.ID, selected.ID, wctx.principal.UserID)
+		}
 		tsMembers, _ := s.deps.Store.ListTeamspaceMembers(ctx, wctx.ws.ID, selected.ID)
 		memberItems := make([]view.TeamspaceMemberItem, 0, len(tsMembers))
 		for _, m := range tsMembers {
@@ -644,6 +667,19 @@ func (s *Server) renderSettingsTeamspaces(w http.ResponseWriter, r *http.Request
 			IsArchived:    selected.ArchivedAt != nil,
 			Members:       memberItems,
 		}
+		if canManageTS {
+			if rawMems, merr := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID); merr == nil {
+				for _, m := range rawMems {
+					wsMembers = append(wsMembers, view.MemberItem{
+						MembershipID: m.MembershipID,
+						UserID:       m.UserID,
+						DisplayName:  m.DisplayName,
+						Email:        m.Email,
+						Role:         m.Role,
+					})
+				}
+			}
+		}
 	}
 
 	crumbs := []view.Breadcrumb{
@@ -656,6 +692,8 @@ func (s *Server) renderSettingsTeamspaces(w http.ResponseWriter, r *http.Request
 		Shell:              shell,
 		ActiveSection:      "teamspaces",
 		CanManageWorkspace: isWorkspaceAdmin(wctx.mem.Role),
+		CanManageTeamspace: canManageTS,
+		Members:            wsMembers,
 		Teamspaces:         tsItems,
 		SelectedTeamspace:  detail,
 		Notice:             notice,
@@ -702,11 +740,6 @@ func (s *Server) handleSettingsTeamspaceDetailPost(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	if !isWorkspaceAdmin(wctx.mem.Role) {
-		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapWorkspaceAdmin)})
-		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only workspace Owners and Admins can modify teamspaces.", false)
-		return
-	}
 	if !s.parseLimitedForm(w, r) {
 		return
 	}
@@ -723,6 +756,12 @@ func (s *Server) handleSettingsTeamspaceDetailPost(w http.ResponseWriter, r *htt
 	}
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load teamspace.", true)
+		return
+	}
+
+	if !isWorkspaceAdmin(wctx.mem.Role) && !s.isTeamspaceAdmin(ctx, wctx.ws.ID, ts.ID, wctx.principal.UserID) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapWorkspaceAdmin)})
+		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only workspace Owners, Admins, or teamspace Admins can modify this teamspace.", false)
 		return
 	}
 
@@ -749,6 +788,38 @@ func (s *Server) handleSettingsTeamspaceDetailPost(w http.ResponseWriter, r *htt
 		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_archive", "teamspace", ts.ID, "allow", wctx.ws.ID, nil)
 		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces?notice=teamspace_archived", wctx.ws.Slug), http.StatusSeeOther)
+
+	case "add_member", "update_member_role":
+		userID := strings.TrimSpace(r.FormValue("user_id"))
+		role := strings.TrimSpace(r.FormValue("role"))
+		switch role {
+		case "admin", "editor", "commenter", "viewer":
+		default:
+			s.renderSettingsTeamspaces(w, r, wctx, http.StatusUnprocessableEntity, &ts, "", "Invalid teamspace role.")
+			return
+		}
+		if _, err := s.deps.Store.GetWorkspaceMembership(ctx, wctx.ws.ID, userID); err != nil {
+			s.renderSettingsTeamspaces(w, r, wctx, http.StatusNotFound, &ts, "", "Workspace member not found.")
+			return
+		}
+		actorID := wctx.principal.UserID
+		if _, err := s.deps.Store.UpsertTeamspaceMembership(ctx, wctx.ws.ID, ts.ID, userID, role, &actorID, now); err != nil {
+			s.renderSettingsTeamspaces(w, r, wctx, http.StatusUnprocessableEntity, &ts, "", "Unable to update teamspace member.")
+			return
+		}
+		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_member_update", "teamspace", ts.ID, "allow", wctx.ws.ID, map[string]any{"user_id": userID, "role": role})
+		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces/%s?notice=teamspace_updated", wctx.ws.Slug, ts.ID), http.StatusSeeOther)
+
+	case "remove_member":
+		memID := strings.TrimSpace(r.FormValue("membership_id"))
+		if err := s.deps.Store.RemoveMembership(ctx, wctx.ws.ID, memID, now); err != nil {
+			s.renderSettingsTeamspaces(w, r, wctx, http.StatusNotFound, &ts, "", "Teamspace membership not found.")
+			return
+		}
+		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_member_remove", "teamspace", ts.ID, "allow", wctx.ws.ID, map[string]any{"membership_id": memID})
+		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
+		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces/%s?notice=teamspace_updated", wctx.ws.Slug, ts.ID), http.StatusSeeOther)
 
 	default:
 		s.renderSettingsTeamspaces(w, r, wctx, http.StatusBadRequest, &ts, "", "Unknown action.")

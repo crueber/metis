@@ -72,22 +72,24 @@ type SidebarCollapseState struct {
 
 // BootstrapData is serialized safely into <script type="application/json" id="page-bootstrap">.
 type BootstrapData struct {
-	WorkspaceID      string               `json:"workspace_id"`
-	WorkspaceSlug    string               `json:"workspace_slug"`
-	UserID           string               `json:"user_id"`
-	Screen           string               `json:"screen"`
-	PageID           string               `json:"page_id,omitempty"`
-	PageVersion      int                  `json:"page_version,omitempty"`
-	Theme            string               `json:"theme"`
-	Density          string               `json:"density"`
-	SidebarCollapsed SidebarCollapseState `json:"sidebar_collapsed"`
-	IsStandalone     bool                 `json:"is_standalone"`
-	CanEdit          bool                 `json:"can_edit,omitempty"`
-	BlockVersions    map[string]int64     `json:"block_versions,omitempty"`
-	Blocks           []BootstrapBlock     `json:"blocks,omitempty"`
-	Leases           []ActiveLease        `json:"leases,omitempty"`
-	HasMoreBlocks    bool                 `json:"has_more_blocks,omitempty"`
-	TotalBlocks      int                  `json:"total_blocks,omitempty"`
+	WorkspaceID        string               `json:"workspace_id"`
+	WorkspaceSlug      string               `json:"workspace_slug"`
+	UserID             string               `json:"user_id"`
+	Screen             string               `json:"screen"`
+	PageID             string               `json:"page_id,omitempty"`
+	ActiveTeamspaceID  string               `json:"active_teamspace_id,omitempty"`
+	ActiveParentPageID string               `json:"active_parent_page_id,omitempty"`
+	PageVersion        int                  `json:"page_version,omitempty"`
+	Theme              string               `json:"theme"`
+	Density            string               `json:"density"`
+	SidebarCollapsed   SidebarCollapseState `json:"sidebar_collapsed"`
+	IsStandalone       bool                 `json:"is_standalone"`
+	CanEdit            bool                 `json:"can_edit,omitempty"`
+	BlockVersions      map[string]int64     `json:"block_versions,omitempty"`
+	Blocks             []BootstrapBlock     `json:"blocks,omitempty"`
+	Leases             []ActiveLease        `json:"leases,omitempty"`
+	HasMoreBlocks      bool                 `json:"has_more_blocks,omitempty"`
+	TotalBlocks        int                  `json:"total_blocks,omitempty"`
 }
 
 // ShellData provides the shared state required by layouts/app.html, sidebar, topbar, and Quick Find.
@@ -108,6 +110,8 @@ type ShellData struct {
 	User                     UserSummary
 	InboxUnreadCount         int
 	ActivePageID             string
+	NewPageTeamspaceID       string
+	NewPageParentPageID      string
 	Breadcrumbs              []Breadcrumb
 	Favorites                []NavPage
 	Teamspaces               []NavTeamspace
@@ -331,6 +335,8 @@ type DatabaseViewData struct {
 	ActiveSort    string             `json:"active_sort"`
 	ActiveSortDir string             `json:"active_sort_dir,omitempty"`
 	CanEdit       bool               `json:"can_edit"`
+	TotalCount    int                `json:"total_count"`
+	BoardCounts   map[string]int     `json:"board_counts,omitempty"`
 	HasMore       bool               `json:"has_more"`
 	NextCursor    string             `json:"next_cursor,omitempty"`
 	Tabs          []DatabaseViewTab  `json:"tabs"`
@@ -677,6 +683,7 @@ type SettingsData struct {
 	Shell                   ShellData
 	ActiveSection           string // "account" | "appearance" | "members" | "workspace" | "teamspaces"
 	CanManageWorkspace      bool
+	CanManageTeamspace      bool
 	Forbidden               bool
 	Notice                  string
 	Error                   string

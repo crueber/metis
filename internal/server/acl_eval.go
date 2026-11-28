@@ -88,6 +88,31 @@ func (s *Server) auditAdminOverrideIfNeeded(ctx context.Context, r *http.Request
 	})
 }
 
+type aclBatchContext struct {
+	snap      *store.UserWorkspaceACLSnapshot
+	pagesByID map[string]store.Page
+}
+
+type aclBatchCtxKey struct{}
+
+func withACLBatchContext(ctx context.Context, snap *store.UserWorkspaceACLSnapshot, pagesByID map[string]store.Page) context.Context {
+	if snap == nil && len(pagesByID) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, aclBatchCtxKey{}, &aclBatchContext{
+		snap:      snap,
+		pagesByID: pagesByID,
+	})
+}
+
+func aclBatchFromContext(ctx context.Context) *aclBatchContext {
+	if ctx == nil {
+		return nil
+	}
+	b, _ := ctx.Value(aclBatchCtxKey{}).(*aclBatchContext)
+	return b
+}
+
 func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem store.Membership, pg store.Page) acl.EvalInput {
 	in := acl.EvalInput{
 		PrincipalKind:      acl.PrincipalUser,
@@ -100,12 +125,26 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 	if mem.Role == "guest" {
 		in.PrincipalKind = acl.PrincipalGuest
 	}
-	if u, err := s.deps.Store.GetUserByID(ctx, mem.UserID); err == nil && u.DeactivatedAt != nil {
+
+	batch := aclBatchFromContext(ctx)
+	var snap *store.UserWorkspaceACLSnapshot
+	if batch != nil && batch.snap != nil && batch.snap.WorkspaceID == ws.ID && batch.snap.UserID == mem.UserID {
+		snap = batch.snap
+	}
+
+	if snap != nil {
+		in.UserDisabled = snap.UserDisabled
+	} else if u, err := s.deps.Store.GetUserByID(ctx, mem.UserID); err == nil && u.DeactivatedAt != nil {
 		in.UserDisabled = true
 	}
 
 	// Layer 1: Direct page grant (page_acl)
-	if grant, err := s.deps.Store.GetUserPageACL(ctx, ws.ID, pg.ID, mem.UserID); err == nil {
+	if snap != nil {
+		if role, ok := snap.PageGrants[pg.ID]; ok {
+			in.HasPageGrant = true
+			in.PageGrantRole = acl.Role(role)
+		}
+	} else if grant, err := s.deps.Store.GetUserPageACL(ctx, ws.ID, pg.ID, mem.UserID); err == nil {
 		in.HasPageGrant = true
 		in.PageGrantRole = acl.Role(grant.Role)
 	}
@@ -114,14 +153,29 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 	var hostPage *store.Page
 	if pg.CollectionID != nil && *pg.CollectionID != "" {
 		if coll, err := s.dbViewSvc.GetCollection(ctx, ws.ID, *pg.CollectionID); err == nil {
-			if cGrant, gerr := s.deps.Store.GetUserPageACL(ctx, ws.ID, coll.PageID, mem.UserID); gerr == nil {
+			if snap != nil {
+				if role, ok := snap.PageGrants[coll.PageID]; ok {
+					in.HasCollectionGrant = true
+					in.CollectionGrantRole = acl.Role(role)
+				}
+			} else if cGrant, gerr := s.deps.Store.GetUserPageACL(ctx, ws.ID, coll.PageID, mem.UserID); gerr == nil {
 				in.HasCollectionGrant = true
 				in.CollectionGrantRole = acl.Role(cGrant.Role)
 			}
-			if hp, perr := s.deps.Store.GetPageByID(ctx, ws.ID, coll.PageID); perr == nil {
-				hostPage = &hp
-				if hp.DeletedAt != nil {
-					in.PageTrashed = true
+			if batch != nil && batch.pagesByID != nil {
+				if hp, ok := batch.pagesByID[coll.PageID]; ok {
+					hostPage = &hp
+					if hp.DeletedAt != nil {
+						in.PageTrashed = true
+					}
+				}
+			}
+			if hostPage == nil {
+				if hp, perr := s.deps.Store.GetPageByID(ctx, ws.ID, coll.PageID); perr == nil {
+					hostPage = &hp
+					if hp.DeletedAt != nil {
+						in.PageTrashed = true
+					}
 				}
 			}
 		}
@@ -135,26 +189,40 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 		tsID = *hostPage.TeamspaceID
 	}
 	if tsID != "" {
-		if tsMembers, err := s.deps.Store.ListTeamspaceMembers(ctx, ws.ID, tsID); err == nil {
-			for _, tm := range tsMembers {
-				if tm.UserID == mem.UserID {
+		if snap != nil {
+			if role, ok := snap.TeamspaceRoles[tsID]; ok {
+				in.HasTeamspaceRole = true
+				in.TeamspaceRole = mapTeamspaceRoleToACL(role)
+			} else if ts, ok := snap.TeamspacesByID[tsID]; ok {
+				if ts.DefaultRole != "" {
 					in.HasTeamspaceRole = true
-					in.TeamspaceRole = mapTeamspaceRoleToACL(tm.Role)
-					break
+					in.TeamspaceRole = mapTeamspaceRoleToACL(ts.DefaultRole)
+				} else {
+					in.IsOpenTeamspace = true
 				}
 			}
-		}
-		if !in.HasTeamspaceRole {
-			if teamspaces, err := s.deps.Store.ListTeamspaces(ctx, ws.ID, true); err == nil {
-				for _, ts := range teamspaces {
-					if ts.ID == tsID {
-						if ts.DefaultRole != "" {
-							in.HasTeamspaceRole = true
-							in.TeamspaceRole = mapTeamspaceRoleToACL(ts.DefaultRole)
-						} else {
-							in.IsOpenTeamspace = true
-						}
+		} else {
+			if tsMembers, err := s.deps.Store.ListTeamspaceMembers(ctx, ws.ID, tsID); err == nil {
+				for _, tm := range tsMembers {
+					if tm.UserID == mem.UserID {
+						in.HasTeamspaceRole = true
+						in.TeamspaceRole = mapTeamspaceRoleToACL(tm.Role)
 						break
+					}
+				}
+			}
+			if !in.HasTeamspaceRole {
+				if teamspaces, err := s.deps.Store.ListTeamspaces(ctx, ws.ID, true); err == nil {
+					for _, ts := range teamspaces {
+						if ts.ID == tsID {
+							if ts.DefaultRole != "" {
+								in.HasTeamspaceRole = true
+								in.TeamspaceRole = mapTeamspaceRoleToACL(ts.DefaultRole)
+							} else {
+								in.IsOpenTeamspace = true
+							}
+							break
+						}
 					}
 				}
 			}
@@ -179,15 +247,17 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 	// R9: Page, collection host, or ancestor restriction
 	in.PageRestricted, in.HasRestrictedGrant, in.RestrictedGrantRole = s.resolvePageRestriction(ctx, ws, mem, pg, hostPage)
 
-	// Note: If pg.GeneralRole is set on a teamspace page without an explicit teamspace membership
-	// and general_role grants higher than teamspace default_role, respect page general_role if user
-	// didn't explicitly get a teamspace member row? Wait: R2 specifies teamspace layer > general_role,
-	// unless user only had general_role on a private page.
 	_ = errors.Is // keep import if unused
 	return in
 }
 
 func (s *Server) resolvePageRestriction(ctx context.Context, ws store.Workspace, mem store.Membership, pg store.Page, hostPage *store.Page) (restricted bool, hasGrant bool, grantRole acl.Role) {
+	batch := aclBatchFromContext(ctx)
+	var snap *store.UserWorkspaceACLSnapshot
+	if batch != nil && batch.snap != nil && batch.snap.WorkspaceID == ws.ID && batch.snap.UserID == mem.UserID {
+		snap = batch.snap
+	}
+
 	visited := make(map[string]bool)
 	var restrictedChain []store.Page
 
@@ -203,6 +273,12 @@ func (s *Server) resolvePageRestriction(ctx context.Context, ws store.Workspace,
 			}
 			if cur.ParentPageID == nil || *cur.ParentPageID == "" {
 				break
+			}
+			if batch != nil && batch.pagesByID != nil {
+				if parent, ok := batch.pagesByID[*cur.ParentPageID]; ok {
+					cur = parent
+					continue
+				}
 			}
 			parent, err := s.deps.Store.GetPageByID(ctx, ws.ID, *cur.ParentPageID)
 			if err != nil {
@@ -224,7 +300,15 @@ func (s *Server) resolvePageRestriction(ctx context.Context, ws store.Workspace,
 	for idx, rp := range restrictedChain {
 		var rRole acl.Role
 		found := false
-		if grant, err := s.deps.Store.GetUserPageACL(ctx, ws.ID, rp.ID, mem.UserID); err == nil {
+		if snap != nil {
+			if role, ok := snap.PageGrants[rp.ID]; ok {
+				rRole = acl.Role(role)
+				found = true
+			} else if rp.OwnerMemberID != nil && *rp.OwnerMemberID == mem.ID {
+				rRole = acl.RolePageFull
+				found = true
+			}
+		} else if grant, err := s.deps.Store.GetUserPageACL(ctx, ws.ID, rp.ID, mem.UserID); err == nil {
 			rRole = acl.Role(grant.Role)
 			found = true
 		} else if rp.OwnerMemberID != nil && *rp.OwnerMemberID == mem.ID {

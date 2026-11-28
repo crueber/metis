@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -241,20 +242,18 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	// Query 1 (page handler): load sidebar pages, which returns full Page rows for all live visible pages.
-	sidebarPages, err := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
-	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load pages.", true)
-		return
-	}
+	// Sidebar pages were already loaded in ResolveWorkspaceBundle (zero extra SQL query!).
+	sidebarPages := wctx.sidebarPages
 
 	pageByID := make(map[string]store.Page, len(sidebarPages))
 	for _, sp := range sidebarPages {
 		pageByID[sp.ID] = sp
 	}
+	ctx = withACLBatchContext(ctx, wctx.aclSnap, pageByID)
 
 	page, foundInSidebar := pageByID[pageID]
 	if !foundInSidebar {
+		var err error
 		// Fallback query only when page is archived, deleted, private to another user, or missing.
 		page, err = s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID)
 		if errors.Is(err, store.ErrNotFound) {
@@ -275,7 +274,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	pageDec := s.pageEffectiveDecision(ctx, w, r, wctx.ws, wctx.mem, page)
 	if !pageDec.Caps.Has(acl.CapView) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
-		shell := s.buildShellData(ctx, w, r, wctx, "access_denied", "Access Denied", page.ID, nil, &view.PageDetail{ID: page.ID, AccessDenied: true}, nil, sidebarPages, nil)
+		shell := s.buildShellData(ctx, w, r, wctx, "access_denied", "Access Denied", page.ID, nil, &view.PageDetail{ID: page.ID, AccessDenied: true}, wctx.teamspaces, sidebarPages, nil)
 		notice := ""
 		alreadyReq := r.URL.Query().Get("requested") == "1"
 		if alreadyReq {
@@ -301,40 +300,61 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Query 2, 3, 4 (page handler): load teamspaces, favorite pages, and initial 500 blocks window (+1 sentinel).
-	teamspaces, err := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
-	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load teamspaces.", true)
-		return
-	}
-	favSummaries, err := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
-	if err != nil {
-		favSummaries = nil
-	}
-	rawBlocks, err := s.deps.Store.ListLiveBlocksWindow(ctx, page.ID, initialPageBlockLimit+1, 0)
+	teamspaces := wctx.teamspaces
+	canSharePage := pageDec.Caps.Has(acl.CapShare)
+	now := s.nowFn().UTC()
+
+	// Single batched query: load blocks + total count, favorites/recents, unread count,
+	// comments/backlinks, active leases, and share modal data in one SQLite round-trip.
+	renderBundle, err := s.deps.Store.LoadPageRenderBundle(ctx, wctx.ws.ID, wctx.principal.UserID, page.ID, initialPageBlockLimit, canSharePage, now)
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page blocks.", true)
 		return
 	}
-	hasMoreBlocks := len(rawBlocks) > initialPageBlockLimit
-	totalLiveBlocks := len(rawBlocks)
-	if hasMoreBlocks {
-		rawBlocks = rawBlocks[:initialPageBlockLimit]
-		if cnt, cerr := s.deps.Store.CountLiveBlocks(ctx, page.ID); cerr == nil && cnt > len(rawBlocks) {
-			totalLiveBlocks = cnt
-		}
-	}
+	rawBlocks := renderBundle.Blocks
+	hasMoreBlocks := renderBundle.HasMore
+	totalLiveBlocks := renderBundle.TotalBlocks
+	unreadCnt := renderBundle.UnreadCount
+	wctx.unreadCount = &unreadCnt
 
+	type favPair struct {
+		summary store.PageSummary
+		favAt   time.Time
+	}
+	favPairs := make([]favPair, 0, len(renderBundle.FavoriteIDs))
 	isFav := false
-	for _, f := range favSummaries {
-		if f.ID == page.ID {
+	for fid, favAt := range renderBundle.FavoriteIDs {
+		if fid == page.ID {
 			isFav = true
-			break
+		}
+		if fp, ok := pageByID[fid]; ok && s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, fp) {
+			favPairs = append(favPairs, favPair{
+				summary: store.PageSummary{
+					ID:          fp.ID,
+					WorkspaceID: fp.WorkspaceID,
+					TeamspaceID: fp.TeamspaceID,
+					Title:       fp.Title,
+					Slug:        fp.Slug,
+					Icon:        fp.Icon,
+					UpdatedAt:   fp.UpdatedAt,
+					FavoritedAt: &favAt,
+				},
+				favAt: favAt,
+			})
 		}
 	}
+	sort.Slice(favPairs, func(i, j int) bool {
+		if favPairs[i].favAt.Equal(favPairs[j].favAt) {
+			return favPairs[i].summary.ID < favPairs[j].summary.ID
+		}
+		return favPairs[i].favAt.After(favPairs[j].favAt)
+	})
+	favSummaries := make([]store.PageSummary, 0, len(favPairs))
+	for _, fp := range favPairs {
+		favSummaries = append(favSummaries, fp.summary)
+	}
 
-	// Query 5 (page handler): record recent page visit.
-	now := s.nowFn().UTC()
+	// Record recent page visit.
 	_ = s.deps.Store.RecordPageVisit(ctx, wctx.principal.UserID, wctx.ws.ID, page.ID, now)
 
 	tsName := ""
@@ -365,13 +385,12 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		IsFavorited:   isFav,
 		CanEdit:       pageDec.Caps.Has(acl.CapEditContent) && page.ArchivedAt == nil,
 		CanComment:    pageDec.Caps.Has(acl.CapComment) && page.ArchivedAt == nil,
-		CanShare:      pageDec.Caps.Has(acl.CapShare),
+		CanShare:      canSharePage,
 	}
 
-	activeLeases := s.pageSvc.Leases().ListActive(ctx, page.ID)
-	viewLeases := make([]view.ActiveLease, 0, len(activeLeases))
-	leaseByBlock := make(map[string]view.ActiveLease, len(activeLeases))
-	for _, l := range activeLeases {
+	viewLeases := make([]view.ActiveLease, 0, len(renderBundle.Leases))
+	leaseByBlock := make(map[string]view.ActiveLease, len(renderBundle.Leases))
+	for _, l := range renderBundle.Leases {
 		holderName := l.HolderName
 		if holderName == "" {
 			holderName = "Another editor"
@@ -430,7 +449,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	drawer := s.buildPageDrawerData(ctx, wctx, page, "comments", teamspaces, pageByID)
+	drawer := s.buildPageDrawerFromBundle(ctx, wctx, page, "comments", teamspaces, pageByID, renderBundle, detail.CanComment)
 
 	var pageDB *view.DatabaseViewData
 	if page.Kind == "collection" {
@@ -443,13 +462,13 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	shareModal := s.buildShareModalData(ctx, r, wctx, page, detail.CanShare, teamspaces)
+	shareModal := s.buildShareModalFromPreloaded(r, wctx, page, detail.CanShare, teamspaces, renderBundle.PageACLs, renderBundle.ShareLinks)
 	shell := s.buildShellData(ctx, w, r, wctx, "page", detail.Title, page.ID, crumbs, &detail, teamspaces, sidebarPages, favSummaries)
 	shell.IncludeEditorScript = true
 	shell.IncludeDBViewScript = includeDBView
 	shell.IncludeCommentsScript = true
 	shell.PageCommentCount = drawer.OpenCount
-	shell.RecentPages = s.buildRecentPagesForShell(ctx, wctx, teamspaces, pageByID)
+	shell.RecentPages = s.buildRecentPagesFromBundle(ctx, wctx, teamspaces, pageByID, renderBundle.RecentStates)
 	shell.Bootstrap.CanEdit = editableCanvas
 	shell.Bootstrap.BlockVersions = blockVersions
 	shell.Bootstrap.Blocks = bootBlocks

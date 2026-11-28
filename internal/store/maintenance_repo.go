@@ -13,6 +13,8 @@ type PurgeReport struct {
 	PagesPurged    int64
 	BlocksPurged   int64
 	CommentsPurged int64
+	FilesPurged    int64
+	OrphanedSHA256 []string
 }
 
 type AuditPseudonymizationReport struct {
@@ -64,6 +66,25 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			return err
 		}
 
+		candidateSHAs := make(map[string]struct{})
+		collectFileSHAs := func(query string, qargs ...any) error {
+			fRows, ferr := tx.QueryContext(ctx, query, qargs...)
+			if ferr != nil {
+				return ferr
+			}
+			defer fRows.Close()
+			for fRows.Next() {
+				var sha string
+				if err := fRows.Scan(&sha); err != nil {
+					return err
+				}
+				if sha != "" {
+					candidateSHAs[sha] = struct{}{}
+				}
+			}
+			return fRows.Err()
+		}
+
 		if len(pageTargets) > 0 {
 			pageIDs := make([]string, 0, len(pageTargets))
 			for _, pt := range pageTargets {
@@ -71,6 +92,45 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			}
 			ph := placeholdersFor(len(pageIDs))
 			args := stringsToAny(pageIDs)
+
+			// Collect SHAs for files tied to purged pages (by page_id or media block reference) and hard-delete those file rows.
+			if err := collectFileSHAs(`
+				SELECT DISTINCT sha256 FROM file
+				WHERE page_id IN (`+ph+`)
+				   OR id IN (
+				     SELECT json_extract(b.props, '$.file_id')
+				     FROM block b
+				     WHERE b.page_id IN (`+ph+`) AND b.type IN ('image', 'file')
+				       AND json_extract(b.props, '$.file_id') IS NOT NULL
+				   );`, append(append([]any{}, args...), args...)...); err != nil {
+				return err
+			}
+			fRes, err := tx.ExecContext(ctx, `
+				DELETE FROM file
+				WHERE page_id IN (`+ph+`)
+				   OR (
+				     id IN (
+				       SELECT json_extract(b.props, '$.file_id')
+				       FROM block b
+				       WHERE b.page_id IN (`+ph+`) AND b.type IN ('image', 'file')
+				         AND json_extract(b.props, '$.file_id') IS NOT NULL
+				     )
+				     AND NOT EXISTS (
+				       SELECT 1 FROM block lb
+				       JOIN page lp ON lp.id = lb.page_id AND lp.workspace_id = lb.workspace_id
+				       WHERE lb.workspace_id = file.workspace_id
+				         AND lb.deleted_at IS NULL AND lp.deleted_at IS NULL
+				         AND lb.page_id NOT IN (`+ph+`)
+				         AND lb.type IN ('image', 'file')
+				         AND json_extract(lb.props, '$.file_id') = file.id
+				     )
+				   );`, append(append(append([]any{}, args...), args...), args...)...)
+			if err != nil {
+				return err
+			}
+			if n, _ := fRes.RowsAffected(); n > 0 {
+				report.FilesPurged += n
+			}
 
 			// 2. Leases
 			if _, err := tx.ExecContext(ctx, `DELETE FROM lease WHERE page_id IN (`+ph+`);`, args...); err != nil {
@@ -209,6 +269,29 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			return err
 		}
 		report.CommentsPurged, _ = cRes.RowsAffected()
+
+		// 12. Purge expired soft-deleted file rows (e.g. from deleted/replaced media blocks)
+		if err := collectFileSHAs(`SELECT DISTINCT sha256 FROM file WHERE deleted_at IS NOT NULL AND deleted_at <= ?;`, cutoff); err != nil {
+			return err
+		}
+		efRes, err := tx.ExecContext(ctx, `DELETE FROM file WHERE deleted_at IS NOT NULL AND deleted_at <= ?;`, cutoff)
+		if err != nil {
+			return err
+		}
+		if n, _ := efRes.RowsAffected(); n > 0 {
+			report.FilesPurged += n
+		}
+
+		// Determine which purged SHAs now have zero remaining references in the file table.
+		for sha := range candidateSHAs {
+			var rem int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM file WHERE sha256 = ?;`, sha).Scan(&rem); err != nil {
+				return err
+			}
+			if rem == 0 {
+				report.OrphanedSHA256 = append(report.OrphanedSHA256, sha)
+			}
+		}
 
 		return nil
 	})

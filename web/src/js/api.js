@@ -11,25 +11,16 @@ export class ApiError extends Error {
 export function getCSRFToken() {
   const m = document.querySelector('meta[name="csrf-token"]')?.content;
   if (m) return m;
-  for (const part of (document.cookie || '').split(';')) {
-    const i = part.indexOf('='), k = i > 0 ? part.slice(0, i).trim() : '';
-    if (k === '__Host-metis_csrf' || k === 'metis_csrf') {
-      const v = part.slice(i + 1).trim();
-      try { return decodeURIComponent(v); } catch { return v; }
-    }
-  }
-  return '';
+  const hit = /(?:^|;\s*)(?:__Host-)?metis_csrf=([^;]*)/.exec(document.cookie || '');
+  try { return hit ? decodeURIComponent(hit[1].trim()) : ''; } catch { return hit?.[1] || ''; }
 }
 
 export async function request(method, url, body, opts = {}) {
   const m = String(method || 'GET').toUpperCase(), headers = new Headers(opts.headers || {});
   headers.set('Accept', 'application/json');
   if (!/^(GET|HEAD|OPTIONS)$/.test(m) && !headers.has('X-CSRF-Token')) { const c = getCSRFToken(); if (c) headers.set('X-CSRF-Token', c); }
-  let fetchBody;
-  if (body != null) {
-    if (body instanceof FormData || typeof body === 'string') fetchBody = body;
-    else { if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json'); fetchBody = JSON.stringify(body); }
-  }
+  let fetchBody = body;
+  if (body != null && !(body instanceof FormData) && typeof body !== 'string') { if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json'); fetchBody = JSON.stringify(body); }
   const resp = await fetch(url, { method: m, headers, body: fetchBody, credentials: 'same-origin', signal: opts.signal });
   if (resp.status === 204) return null;
   const p = ((resp.headers.get('Content-Type') || '').toLowerCase().includes('json') ? await resp.json().catch(() => null) : null) || {};
@@ -61,8 +52,8 @@ export const errMsg = (e, fb) => (e instanceof ApiError ? e.message : fb);
 
 export function uuidv7() {
   const b = crypto.getRandomValues(new Uint8Array(16)), now = BigInt(Date.now());
-  for (let i = 0; i < 6; i++) b[i] = Number((now >> BigInt((5 - i) * 8)) & 0xffn);
-  b[6] = (b[6] & 0x0f) | 0x70; b[8] = (b[8] & 0x3f) | 0x80;
-  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  for (let i = 0; i < 6; i++) b[i] = Number((now >> BigInt((5 - i) * 8)) & 255n);
+  b[6] = (b[6] & 15) | 112; b[8] = (b[8] & 63) | 128;
+  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }

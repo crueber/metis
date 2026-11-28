@@ -1076,6 +1076,22 @@ func (s *Store) ListOrphanedBlobsForGC(ctx context.Context, deletedBefore time.T
 	return orphans, rows.Err()
 }
 
+// HardDeleteExpiredFiles removes soft-deleted file rows older than deletedBefore.
+func (s *Store) HardDeleteExpiredFiles(ctx context.Context, deletedBefore time.Time) (int64, error) {
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM file WHERE deleted_at IS NOT NULL AND deleted_at <= ?;`, formatTime(deletedBefore))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// CountBlobReferences returns the number of file rows (live or soft-deleted) referencing sha256.
+func (s *Store) CountBlobReferences(ctx context.Context, sha256 string) (int, error) {
+	var cnt int
+	err := s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM file WHERE sha256 = ?;`, sha256).Scan(&cnt)
+	return cnt, err
+}
+
 // --- Scanners ---
 
 const selectShareLinkCols = `SELECT id, workspace_id, page_id, kind, slug, token_hash, role, password_hash, allow_index, max_uses, use_count, expires_at, revoked_at, created_by, created_at, last_used_at FROM share_link`

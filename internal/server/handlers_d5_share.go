@@ -45,6 +45,14 @@ func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx 
 	if err != nil {
 		grantsRaw = nil
 	}
+	linksRaw, err := s.deps.Store.ListPageShareLinks(ctx, wctx.ws.ID, pg.ID)
+	if err != nil {
+		linksRaw = nil
+	}
+	return s.buildShareModalFromPreloaded(r, wctx, pg, canShare, teamspaces, grantsRaw, linksRaw)
+}
+
+func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceContext, pg store.Page, canShare bool, teamspaces []store.Teamspace, grantsRaw []store.PageACL, linksRaw []store.ShareLink) view.ShareModalData {
 	grants := make([]view.ShareGrantRow, 0, len(grantsRaw))
 	for _, g := range grantsRaw {
 		if g.Role == "none" {
@@ -82,15 +90,14 @@ func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx 
 		}
 	}
 
-	linksRaw, err := s.deps.Store.ListPageShareLinks(ctx, wctx.ws.ID, pg.ID)
-	if err != nil {
-		linksRaw = nil
-	}
 	var published, allowIndex bool
 	var publicURL string
 	var shareLinks []view.ShareLinkItem
 	base := s.effectiveBaseURL(r)
 	for _, l := range linksRaw {
+		if l.RevokedAt != nil {
+			continue
+		}
 		if l.Kind == "publish" {
 			published = true
 			allowIndex = l.AllowIndex

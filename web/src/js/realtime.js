@@ -2,12 +2,12 @@
 // Zero frameworks, zero external dependencies, single connection per tab.
 
 import { post } from './api.js';
-import { clearChildren, el, readBootstrap } from './dom.js';
+import { btn, clearChildren, el, enc, readBootstrap } from './dom.js';
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
-const handlers = new Set(), statusHandlers = new Set(), topicSince = new Map(), activeTopics = new Set();
+const handlers = new Set(), statusHandlers = new Set(), activeTopics = new Set();
 let initialized = false, mode = 'idle', status = navigator.onLine ? 'connecting' : 'offline';
-let ws = null, connId = '', epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false, wailsUnsub = null;
+let ws = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false, wailsUnsub = null;
 
 const sendWS = (obj) => { if (mode === 'ws' && ws?.readyState === WebSocket.OPEN) try { ws.send(JSON.stringify(obj)); } catch {} };
 
@@ -19,16 +19,8 @@ function notifyStatus(next) {
 function dispatchFrame(frame) {
   if (!frame || typeof frame !== 'object') return;
   if (typeof frame.seq === 'number' && frame.seq > maxSince) maxSince = frame.seq;
-  if (typeof frame.version === 'number' && frame.topic) {
-    if (frame.version > (topicSince.get(frame.topic) || 0)) topicSince.set(frame.topic, frame.version);
-  }
-  if (frame.type === 'hello') { connId = frame.conn_id || connId; epoch = frame.epoch || epoch; sendSub(); }
-  else if (frame.type === 'subscribed') {
-    if (frame.epoch) epoch = frame.epoch;
-    for (const [k, v] of Object.entries(frame.versions || {})) {
-      if (typeof v === 'number') topicSince.set(k, v);
-    }
-  }
+  if (frame.type === 'hello') { epoch = frame.epoch || epoch; sendSub(); }
+  else if (frame.type === 'subscribed' && frame.epoch) epoch = frame.epoch;
   for (const entry of handlers) {
     if (!entry.topics?.length || matchesEntry(entry.topics, frame)) { try { entry.fn(frame); } catch {} }
   }
@@ -58,7 +50,7 @@ async function connectWebSocket() {
   try {
     const ticket = (await post('/api/v1/ws-ticket', {}))?.ticket;
     if (!ticket) throw new Error('missing ws ticket');
-    const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/v1/ws?ticket=${encodeURIComponent(ticket)}&since=${maxSince}`, 'metis.v1');
+    const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/v1/ws?ticket=${enc(ticket)}&since=${maxSince}`, 'metis.v1');
     ws = sock;
     sock.addEventListener('open', () => { reconnectIdx = 0; notifyStatus('connected'); });
     sock.addEventListener('message', (ev) => { if (typeof ev.data === 'string') { try { dispatchFrame(JSON.parse(ev.data)); } catch {} } });
@@ -111,9 +103,9 @@ export function renderConflictCard(cardEl, onKeepMine, onKeepTheirs, onLoadBoth)
   cardEl.append(el('div', { className: 'conflict-card-head' },
     el('span', { textContent: 'Conflict detected — another session saved changes first.' }),
     el('div', { className: 'conflict-card-actions' },
-      el('button', { className: 'btn btn-accent btn-xs', type: 'button', textContent: 'Keep mine', onClick: onKeepMine }),
-      el('button', { className: 'btn btn-xs', type: 'button', textContent: 'Keep theirs', onClick: onKeepTheirs }),
-      el('button', { className: 'btn btn-ghost btn-xs', type: 'button', textContent: 'Open both', onClick: async () => {
+      btn('btn-accent btn-xs', 'Keep mine', { onClick: onKeepMine }),
+      btn('btn-xs', 'Keep theirs', { onClick: onKeepTheirs }),
+      btn('btn-ghost btn-xs', 'Open both', { onClick: async () => {
         clearChildren(box);
         const pair = await onLoadBoth();
         if (!pair) return;

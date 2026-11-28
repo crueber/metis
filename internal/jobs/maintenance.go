@@ -94,8 +94,18 @@ func (p *Pool) EnqueueDueMaintenance(ctx context.Context, now time.Time) ([]stri
 
 func (p *Pool) handlePurgeTrash(ctx context.Context, job store.Job) error {
 	cutoff := p.clock().UTC().Add(-TrashRetention)
-	_, err := p.store.PurgeExpiredTrash(ctx, cutoff)
-	return err
+	rep, err := p.store.PurgeExpiredTrash(ctx, cutoff)
+	if err != nil {
+		return err
+	}
+	if p.blobs != nil {
+		for _, sha := range rep.OrphanedSHA256 {
+			if berr := p.blobs.DeleteUnreferencedBlob(ctx, sha); berr != nil {
+				slog.Warn("failed to remove orphaned blob during trash purge", "sha256", sha, "error", berr)
+			}
+		}
+	}
+	return nil
 }
 
 func (p *Pool) handlePruneRevisions(ctx context.Context, job store.Job) error {

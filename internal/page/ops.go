@@ -1270,6 +1270,7 @@ func (s *Service) applyUpdatePropsTx(
 		return AppliedOp{}, nil, nil, nil, err
 	}
 
+	oldMediaFileID := extractMediaFileID(cur.Type, cur.Props)
 	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
 	normProps, plainText, err := block.Validate(cur.Type, mergedRaw)
 	if err != nil {
@@ -1286,6 +1287,10 @@ func (s *Service) applyUpdatePropsTx(
 	updated, err := s.store.UpdateBlockTx(ctx, tx, cur)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
+	}
+	newMediaFileID := extractMediaFileID(updated.Type, updated.Props)
+	if oldMediaFileID != "" && oldMediaFileID != newMediaFileID {
+		s.softDeleteUnreferencedFileTx(ctx, tx, req.WorkspaceID, oldMediaFileID, now)
 	}
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
@@ -1954,6 +1959,7 @@ func (s *Service) applyConvertTx(
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 
+	oldMediaFileID := extractMediaFileID(cur.Type, cur.Props)
 	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
 	beforeJSON := blockJSON(cur)
 	cur.Type = op.Type
@@ -1966,6 +1972,10 @@ func (s *Service) applyConvertTx(
 	updated, err := s.store.UpdateBlockTx(ctx, tx, cur)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
+	}
+	newMediaFileID := extractMediaFileID(updated.Type, updated.Props)
+	if oldMediaFileID != "" && oldMediaFileID != newMediaFileID {
+		s.softDeleteUnreferencedFileTx(ctx, tx, req.WorkspaceID, oldMediaFileID, now)
 	}
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
@@ -2045,18 +2055,8 @@ func (s *Service) applyDeleteTx(
 	for _, did := range deletedIDs {
 		_ = s.store.ReplaceBlockPageLinksTx(ctx, tx, req.WorkspaceID, req.PageID, did, nil)
 	}
-	if cur.Type == "image" || cur.Type == "file" {
-		var mediaProps struct {
-			FileID string `json:"file_id"`
-		}
-		if json.Unmarshal([]byte(cur.Props), &mediaProps) == nil && mediaProps.FileID != "" {
-			var liveRefs int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block WHERE workspace_id = ? AND deleted_at IS NULL AND type IN ('image','file') AND json_extract(props, '$.file_id') = ?;`,
-				req.WorkspaceID, mediaProps.FileID).Scan(&liveRefs); err == nil && liveRefs == 0 {
-				_, _ = tx.ExecContext(ctx, `UPDATE file SET deleted_at = ? WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
-					now.Format("2006-01-02T15:04:05.000Z"), req.WorkspaceID, mediaProps.FileID)
-			}
-		}
+	if oldFileID := extractMediaFileID(cur.Type, cur.Props); oldFileID != "" {
+		s.softDeleteUnreferencedFileTx(ctx, tx, req.WorkspaceID, oldFileID, now)
 	}
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
@@ -2575,4 +2575,37 @@ func splitStringAtUTF16(s string, utf16Offset int) (string, string, error) {
 		return s, "", nil
 	}
 	return "", "", fmt.Errorf("split offset %d exceeds string length %d", utf16Offset, cur)
+}
+
+func extractMediaFileID(blockType, propsJSON string) string {
+	if blockType != "image" && blockType != "file" {
+		return ""
+	}
+	var mediaProps struct {
+		FileID string `json:"file_id"`
+	}
+	if json.Unmarshal([]byte(propsJSON), &mediaProps) == nil {
+		return strings.TrimSpace(mediaProps.FileID)
+	}
+	return ""
+}
+
+func (s *Service) softDeleteUnreferencedFileTx(ctx context.Context, tx *sql.Tx, workspaceID, fileID string, now time.Time) {
+	if fileID == "" {
+		return
+	}
+	var liveRefs int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM block b
+		JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
+		WHERE b.workspace_id = ?
+		  AND b.deleted_at IS NULL
+		  AND p.deleted_at IS NULL
+		  AND b.type IN ('image','file')
+		  AND json_extract(b.props, '$.file_id') = ?;`,
+		workspaceID, fileID).Scan(&liveRefs); err == nil && liveRefs == 0 {
+		_, _ = tx.ExecContext(ctx, `UPDATE file SET status = 'deleted', deleted_at = ? WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
+			now.UTC().Format("2006-01-02T15:04:05.000Z"), workspaceID, fileID)
+	}
 }

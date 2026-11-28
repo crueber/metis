@@ -2,7 +2,6 @@ package server
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -13,8 +12,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"git.packden.us/crueber/metis/internal/auth"
@@ -22,13 +24,20 @@ import (
 	"git.packden.us/crueber/metis/internal/store"
 )
 
-const exportDownloadTTL = 24 * time.Hour
+const (
+	exportDownloadTTL     = 24 * time.Hour
+	defaultMaxExportBytes = int64(256 << 20) // 256 MiB disk-backed export cap
+	maxConcurrentExports  = int32(2)
+)
+
+var errExportTooLarge = errors.New("workspace export exceeds maximum allowed size")
 
 type storedExport struct {
 	WorkspaceID string
 	UserID      string
 	Slug        string
-	ZipBytes    []byte
+	FilePath    string
+	SizeBytes   int64
 	ExpiresAt   time.Time
 }
 
@@ -265,20 +274,95 @@ func (s *Server) verifyExportToken(token string) (exportTokenClaims, bool) {
 	return claims, true
 }
 
-func (s *Server) buildExportZip(snap store.WorkspaceExport) ([]byte, error) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
+type limitedExportWriter struct {
+	w       io.Writer
+	limit   int64
+	written int64
+}
+
+func (l *limitedExportWriter) Write(p []byte) (int, error) {
+	if l.limit > 0 && l.written+int64(len(p)) > l.limit {
+		return 0, errExportTooLarge
+	}
+	n, err := l.w.Write(p)
+	l.written += int64(n)
+	return n, err
+}
+
+func (s *Server) exportDir() string {
+	base := s.deps.Store.DataDir()
+	if base == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, "exports")
+}
+
+func (s *Server) exportSizeCap() int64 {
+	if s.maxExportBytes > 0 {
+		return s.maxExportBytes
+	}
+	return defaultMaxExportBytes
+}
+
+// CleanupExpiredExports deletes expired export archives from both memory and disk.
+func (s *Server) CleanupExpiredExports(now time.Time) {
+	now = now.UTC()
+	s.exportsMu.Lock()
+	for id, item := range s.exports {
+		if !now.Before(item.ExpiresAt) {
+			if item.FilePath != "" {
+				_ = os.Remove(item.FilePath)
+			}
+			delete(s.exports, id)
+		}
+	}
+	s.exportsMu.Unlock()
+
+	// Also sweep any orphaned on-disk export files whose mtime is older than exportDownloadTTL.
+	if entries, err := os.ReadDir(s.exportDir()); err == nil {
+		cutoff := now.Add(-exportDownloadTTL)
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasPrefix(entry.Name(), "export-") {
+				continue
+			}
+			if info, ierr := entry.Info(); ierr == nil && info.ModTime().UTC().Before(cutoff) {
+				_ = os.Remove(filepath.Join(s.exportDir(), entry.Name()))
+			}
+		}
+	}
+}
+
+func (s *Server) writeExportZipToDisk(exportID string, snap store.WorkspaceExport) (string, int64, error) {
+	dir := s.exportDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", 0, err
+	}
+	destPath := filepath.Join(dir, "export-"+exportID+".zip")
+	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", 0, err
+	}
+	cleanup := true
+	defer func() {
+		_ = f.Close()
+		if cleanup {
+			_ = os.Remove(destPath)
+		}
+	}()
+
+	lw := &limitedExportWriter{w: f, limit: s.exportSizeCap()}
+	zw := zip.NewWriter(lw)
 
 	snapBytes, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
-		return nil, err
+		return "", 0, err
 	}
 	wJSON, err := zw.Create("workspace.json")
 	if err != nil {
-		return nil, err
+		return "", 0, err
 	}
 	if _, err := wJSON.Write(snapBytes); err != nil {
-		return nil, err
+		return "", 0, err
 	}
 
 	blocksByPage := make(map[string][]store.ExportBlock)
@@ -295,7 +379,7 @@ func (s *Server) buildExportZip(snap store.WorkspaceExport) ([]byte, error) {
 		name := fmt.Sprintf("pages/%s-%s.md", slug, pg.ID)
 		pw, err := zw.Create(name)
 		if err != nil {
-			return nil, err
+			return "", 0, err
 		}
 		var md strings.Builder
 		md.WriteString("# ")
@@ -309,7 +393,7 @@ func (s *Server) buildExportZip(snap store.WorkspaceExport) ([]byte, error) {
 			md.WriteString("\n\n")
 		}
 		if _, err := io.WriteString(pw, md.String()); err != nil {
-			return nil, err
+			return "", 0, err
 		}
 	}
 
@@ -319,27 +403,36 @@ func (s *Server) buildExportZip(snap store.WorkspaceExport) ([]byte, error) {
 		files := make([]store.ExportFileRef, len(snap.Files))
 		copy(files, snap.Files)
 		sort.Slice(files, func(i, j int) bool { return files[i].SHA256 < files[j].SHA256 })
-		for _, f := range files {
-			if f.SHA256 == "" || seen[f.SHA256] {
+		for _, fl := range files {
+			if fl.SHA256 == "" || seen[fl.SHA256] {
 				continue
 			}
-			seen[f.SHA256] = true
-			rc, _, oerr := s.blobSvc.Store().Open(f.SHA256)
+			seen[fl.SHA256] = true
+			rc, _, oerr := s.blobSvc.Store().Open(fl.SHA256)
 			if oerr != nil {
 				continue
 			}
-			bw, cerr := zw.Create("blobs/" + f.SHA256)
-			if cerr == nil {
-				_, _ = io.Copy(bw, rc)
+			bw, cerr := zw.Create("blobs/" + fl.SHA256)
+			if cerr != nil {
+				_ = rc.Close()
+				return "", 0, cerr
 			}
+			_, copyErr := io.Copy(bw, rc)
 			_ = rc.Close()
+			if copyErr != nil {
+				return "", 0, copyErr
+			}
 		}
 	}
 
 	if err := zw.Close(); err != nil {
-		return nil, err
+		return "", 0, err
 	}
-	return buf.Bytes(), nil
+	if err := f.Sync(); err != nil {
+		return "", 0, err
+	}
+	cleanup = false
+	return destPath, lw.written, nil
 }
 
 // POST /api/v1/workspaces/{workspaceID}/export
@@ -364,21 +457,34 @@ func (s *Server) handleAPIWorkspaceExportCreate(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	if cur := atomic.AddInt32(&s.activeExports, 1); cur > maxConcurrentExports {
+		atomic.AddInt32(&s.activeExports, -1)
+		writeProblem(w, r, http.StatusTooManyRequests, "export_busy", "Too Many Requests", "Too many concurrent workspace exports in progress.", true, nil)
+		return
+	}
+	defer atomic.AddInt32(&s.activeExports, -1)
+
+	now := s.nowFn().UTC()
+	s.CleanupExpiredExports(now)
+
 	snap, err := s.deps.Store.ExportWorkspaceSnapshot(r.Context(), ws.ID)
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to export workspace snapshot.", true, nil)
 		return
 	}
 
-	zipBytes, err := s.buildExportZip(snap)
+	exportID := ids.New()
+	filePath, sizeBytes, err := s.writeExportZipToDisk(exportID, snap)
+	if errors.Is(err, errExportTooLarge) {
+		writeProblem(w, r, http.StatusRequestEntityTooLarge, "export_too_large", "Payload Too Large", "Workspace export exceeds the maximum archive size limit.", false, nil)
+		return
+	}
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to build export archive.", true, nil)
 		return
 	}
 
-	now := s.nowFn().UTC()
 	expAt := now.Add(exportDownloadTTL)
-	exportID := ids.New()
 	tok, err := s.signExportToken(exportTokenClaims{
 		ExportID:    exportID,
 		WorkspaceID: ws.ID,
@@ -386,32 +492,29 @@ func (s *Server) handleAPIWorkspaceExportCreate(w http.ResponseWriter, r *http.R
 		ExpiresAt:   expAt,
 	})
 	if err != nil {
+		_ = os.Remove(filePath)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to sign export token.", true, nil)
 		return
 	}
 
 	s.exportsMu.Lock()
-	for id, item := range s.exports {
-		if !now.Before(item.ExpiresAt) {
-			delete(s.exports, id)
-		}
-	}
 	s.exports[exportID] = storedExport{
 		WorkspaceID: ws.ID,
 		UserID:      p.UserID,
 		Slug:        ws.Slug,
-		ZipBytes:    zipBytes,
+		FilePath:    filePath,
+		SizeBytes:   sizeBytes,
 		ExpiresAt:   expAt,
 	}
 	s.exportsMu.Unlock()
 
 	downloadURL := fmt.Sprintf("/api/v1/exports/%s?token=%s", exportID, url.QueryEscape(tok))
-	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_export_create", "workspace", ws.ID, "allow", ws.ID, map[string]any{"export_id": exportID, "size_bytes": len(zipBytes)})
+	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_export_create", "workspace", ws.ID, "allow", ws.ID, map[string]any{"export_id": exportID, "size_bytes": sizeBytes})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"export_id":    exportID,
 		"download_url": downloadURL,
 		"expires_at":   expAt.Format(time.RFC3339),
-		"size_bytes":   len(zipBytes),
+		"size_bytes":   sizeBytes,
 	})
 }
 
@@ -439,10 +542,17 @@ func (s *Server) handleAPIWorkspaceExportDownload(w http.ResponseWriter, r *http
 	s.exportsMu.Lock()
 	item, exists := s.exports[exportID]
 	s.exportsMu.Unlock()
-	if !exists || !s.nowFn().UTC().Before(item.ExpiresAt) {
+	if !exists || !s.nowFn().UTC().Before(item.ExpiresAt) || item.FilePath == "" {
 		writeProblem(w, r, http.StatusGone, "export_expired", "Gone", "Export archive is no longer available.", false, nil)
 		return
 	}
+
+	f, err := os.Open(item.FilePath)
+	if err != nil {
+		writeProblem(w, r, http.StatusGone, "export_expired", "Gone", "Export archive is no longer available.", false, nil)
+		return
+	}
+	defer f.Close()
 
 	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_export_download", "workspace", item.WorkspaceID, "allow", item.WorkspaceID, map[string]any{"export_id": exportID})
 	w.Header().Set("Content-Type", "application/zip")
@@ -450,5 +560,5 @@ func (s *Server) handleAPIWorkspaceExportDownload(w http.ResponseWriter, r *http
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(item.ZipBytes)
+	_, _ = io.Copy(w, f)
 }

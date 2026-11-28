@@ -2,12 +2,12 @@
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
 import { del, errMsg, get, patch, post, withRetry } from '../js/api.js';
-import { $, $$, clearChildren, el, focusElement, getFocusable, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
+import { $, $$, btn, clearChildren, el, emit, enc, focusElement, getFocusable, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
 const bootstrap = readBootstrap(), htmlEl = document.documentElement, fail = (err, m = 'Request failed') => showToast(errMsg(err, m));
-const pageHref = (slug, id) => `/w/${encodeURIComponent(slug)}/p/${encodeURIComponent(id)}`;
+const pageHref = (slug, id) => `/w/${enc(slug)}/p/${enc(id)}`;
 let lastMobileTrigger = null;
 
 function bindMenuToggle(trigger, menu, focusFirst = false) {
@@ -85,7 +85,7 @@ function initWorkspaceSwitcher() {
     const { switchWsId: id, switchWsSlug: slug } = btn.dataset;
     if (!id || !slug) return;
     if (id === bootstrap.workspace_id) { setOpen(false); return; }
-    try { await post('/api/v1/session/workspace', { workspace_id: id }); location.assign(`/w/${encodeURIComponent(slug)}/home`); }
+    try { await post('/api/v1/session/workspace', { workspace_id: id }); location.assign(`/w/${enc(slug)}/home`); }
     catch (err) { fail(err); }
   });
 }
@@ -98,7 +98,10 @@ function initNewPage() {
     const btn = $('#btn-new-page');
     if (btn) btn.disabled = true;
     try {
-      const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled' });
+      const payload = { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled' };
+      if (bootstrap.active_teamspace_id) payload.teamspace_id = bootstrap.active_teamspace_id;
+      if (bootstrap.active_parent_page_id) payload.parent_page_id = bootstrap.active_parent_page_id;
+      const res = await post('/api/v1/pages', payload);
       const pageId = res?.page?.id || res?.id;
       if (pageId && bootstrap.workspace_slug) { location.assign(pageHref(bootstrap.workspace_slug, pageId)); return; }
       showToast('Created new page');
@@ -117,7 +120,7 @@ function initFavoriteToggle() {
     const setFav = (v) => { favBtn.setAttribute('aria-pressed', String(v)); favBtn.classList.toggle('is-favorited', v); };
     setFav(next);
     try {
-      await withRetry(() => patch(`/api/v1/pages/${encodeURIComponent(pageId)}/state`, { favorited: next }));
+      await withRetry(() => patch(`/api/v1/pages/${enc(pageId)}/state`, { favorited: next }));
       showToast(next ? 'Added to favorites' : 'Removed from favorites');
     } catch (err) { setFav(prev); fail(err); }
   });
@@ -130,7 +133,7 @@ function initInlineTitleRename() {
   let committedTitle = (h1.dataset.initialTitle || h1.textContent || 'Untitled').trim() || 'Untitled', saving = false;
   if (committedTitle === 'Untitled' && !$('#page-blocks .block[data-block-id]')) selectAllText(h1);
   h1.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); document.dispatchEvent(new CustomEvent('metis:focus-first-block')); }
+    if (e.key === 'Enter' || e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); emit('metis:focus-first-block'); }
     else if (e.key === 'Escape') { e.preventDefault(); h1.textContent = committedTitle; h1.blur(); }
   });
   h1.addEventListener('blur', async () => {
@@ -142,8 +145,8 @@ function initInlineTitleRename() {
     if (!pageId) return;
     saving = true;
     const prevTitle = committedTitle;
-    const req = patch(`/api/v1/pages/${encodeURIComponent(pageId)}`, { title: nextTitle });
-    document.dispatchEvent(new CustomEvent('metis:title-saving', { detail: { pageId, promise: req } }));
+    const req = patch(`/api/v1/pages/${enc(pageId)}`, { title: nextTitle });
+    emit('metis:title-saving', { pageId, promise: req });
     try {
       const res = await req;
       const saved = (res?.page?.title || nextTitle).trim() || 'Untitled';
@@ -155,7 +158,7 @@ function initInlineTitleRename() {
       if (res?.page?.version) {
         const pill = $('#page-version-pill');
         if (pill) pill.textContent = `v${res.page.version} · synced`;
-        document.dispatchEvent(new CustomEvent('metis:page-version', { detail: { pageId, version: res.page.version } }));
+        emit('metis:page-version', { pageId, version: res.page.version });
       }
       showToast('Renamed page');
     } catch (err) { h1.textContent = prevTitle; fail(err); }
@@ -189,7 +192,7 @@ function initSettingsEnhancements() {
     const id = sel.dataset.membershipId, prev = sel.dataset.currentRole || sel.value, next = sel.value;
     if (!id || next === prev) return;
     sel.disabled = true;
-    try { await patch(`/api/v1/memberships/${encodeURIComponent(id)}`, { role: next }); sel.dataset.currentRole = next; showToast('Role updated'); }
+    try { await patch(`/api/v1/memberships/${enc(id)}`, { role: next }); sel.dataset.currentRole = next; showToast('Role updated'); }
     catch (err) { sel.value = prev; fail(err); }
     finally { sel.disabled = false; }
   });
@@ -198,7 +201,7 @@ function initSettingsEnhancements() {
     if (!wsId) return;
     btn.disabled = true;
     try {
-      const res = await post(`/api/v1/workspaces/${encodeURIComponent(wsId)}/export`, {});
+      const res = await post(`/api/v1/workspaces/${enc(wsId)}/export`, {});
       const dl = res?.export?.download_url || res?.download_url;
       if (!dl) throw new Error('Missing export URL');
       if (bootstrap.is_standalone || location.protocol === 'wails:') {
@@ -215,7 +218,7 @@ function initShareModal() {
   const modal = $('#share-modal'), openBtn = $('#open-share');
   if (!modal || !openBtn) return;
   let lastTrigger = null;
-  const pageId = modal.dataset.pageId || bootstrap.page_id, pageApi = pageId ? `/api/v1/pages/${encodeURIComponent(pageId)}` : '';
+  const pageId = modal.dataset.pageId || bootstrap.page_id, pageApi = pageId ? `/api/v1/pages/${enc(pageId)}` : '';
   const closeModal = () => { if (modal.open) modal.close(); if (lastTrigger) { focusElement(lastTrigger); lastTrigger = null; } };
   openBtn.addEventListener('click', () => { lastTrigger = openBtn; modal.showModal(); });
   for (const id of ['#close-share', '#done-share']) $(id, modal)?.addEventListener('click', closeModal);
@@ -248,7 +251,7 @@ function initShareModal() {
     if (!gid || !pageApi) return;
     sel.disabled = true;
     try {
-      await patch(`${pageApi}/share/grants/${encodeURIComponent(gid)}`, { role: next === '__remove__' ? null : next });
+      await patch(`${pageApi}/share/grants/${enc(gid)}`, { role: next === '__remove__' ? null : next });
       if (next === '__remove__') { sel.closest('.access-row')?.remove(); showToast('Removed access'); }
       else { sel.dataset.currentRole = next; showToast('Updated access'); }
     } catch (err) { sel.value = prev; fail(err); }
@@ -284,7 +287,7 @@ function initShareModal() {
       const res = await post(`${pageApi}/share/links`, { role: 'view' }), lid = res?.link?.id || '';
       if (res?.link?.url) $('#share-links-list', modal)?.appendChild(el('div', { className: 'access-row', dataset: { linkId: lid } },
         el('span', { className: 'pub-url-field', textContent: res.link.url }),
-        el('button', { className: 'btn btn-danger btn-xs', type: 'button', textContent: 'Revoke', dataset: { revokeLink: lid } })
+        btn('btn-danger btn-xs', 'Revoke', { dataset: { revokeLink: lid } })
       ));
       showToast('Link created');
     } catch (err) { fail(err); }
@@ -292,7 +295,7 @@ function initShareModal() {
   on(modal, 'click', '[data-revoke-link]', async (_e, btn) => {
     const lid = btn.dataset.revokeLink;
     if (!lid) return;
-    try { await del(`/api/v1/share-links/${encodeURIComponent(lid)}`); btn.closest('.access-row')?.remove(); showToast('Link revoked'); }
+    try { await del(`/api/v1/share-links/${enc(lid)}`); btn.closest('.access-row')?.remove(); showToast('Link revoked'); }
     catch (err) { fail(err); }
   });
 
@@ -305,8 +308,8 @@ function initShareModal() {
     } catch { showToast('Copy failed'); }
   };
   const copyCanonicalBtn = $('#copy-share-link', modal);
-  copyCanonicalBtn?.addEventListener('click', () => copyText(copyCanonicalBtn.dataset.canonicalUrl || location.href, 'Page link copied', $('#copy-share-label', modal)));
-  copyPubBtn?.addEventListener('click', () => copyText(pubField?.textContent || '', 'Public URL copied'));
+  copyCanonicalBtn?.addEventListener('click', () => copyText(copyCanonicalBtn.dataset.canonicalUrl || location.href, 'Link copied', $('#copy-share-label', modal)));
+  copyPubBtn?.addEventListener('click', () => copyText(pubField?.textContent || '', 'Link copied'));
 }
 
 function initRealtimeChrome() {
@@ -337,7 +340,7 @@ function initRealtimeChrome() {
     } else if (f.type === 'subscribed' && pageTopic && !document.hidden) {
       sendPresence(pageTopic);
     } else if (f.type === 'acl.changed') {
-      document.dispatchEvent(new CustomEvent('metis:acl-changed', { detail: f }));
+      emit('metis:acl-changed', f);
       if (f.revoked) showToast('Permissions changed — reload');
     }
   }, { since: Number(bootstrap.page_version || 0) });
@@ -350,34 +353,29 @@ function initDesktopDownloads() {
     const raw = link.getAttribute('href') || '';
     if (!raw || raw.startsWith('#')) return;
     const u = new URL(link.href, location.href);
-    if (u.origin !== location.origin && /^(https?:|mailto:)$/.test(u.protocol)) {
+    if (u.origin !== location.origin && /^(https?:|mailto:)$/.test(u.protocol)) { e.preventDefault(); post('/_desktop/open-url', { url: u.href }).catch(() => showToast('Unable to open link')); }
+    else if (u.origin === location.origin && (link.hasAttribute('download') || link.classList.contains('doc-file-link'))) {
       e.preventDefault();
-      post('/_desktop/open-url', { url: u.href }).catch(() => showToast('Unable to open link'));
-    } else if (u.origin === location.origin && (link.hasAttribute('download') || link.classList.contains('doc-file-link'))) {
-      e.preventDefault();
-      try { const res = await post('/_desktop/open-file', { path: u.pathname + u.search, filename: link.getAttribute('download') || '' }); showToast(`Opened ${res?.name || 'file'}`); }
+      try { showToast(`Opened ${(await post('/_desktop/open-file', { path: u.pathname + u.search, filename: link.getAttribute('download') || '' }))?.name || 'file'}`); }
       catch (err) { fail(err); }
     }
   });
 }
 
 function initPageMenu() {
-  const btn = $('#page-menu-btn'), menu = $('#page-menu');
-  if (!btn || !menu) return;
-  const setOpen = bindMenuToggle(btn, menu);
+  const btnEl = $('#page-menu-btn'), menu = $('#page-menu');
+  if (!btnEl || !menu) return;
+  const setOpen = bindMenuToggle(btnEl, menu);
   on(menu, 'click', '[data-paction]', async (_e, it) => {
     setOpen(false);
     const act = it.dataset.paction, pid = bootstrap.page_id, slug = bootstrap.workspace_slug;
-    if (act === 'print') { window.print(); return; }
-    if (act === 'copy-link') { navigator.clipboard?.writeText(location.href).then(() => showToast('Page link copied')).catch(() => showToast('Unable to copy link')); return; }
+    if (act === 'print') return window.print();
+    if (act === 'copy-link') return navigator.clipboard?.writeText(location.href).then(() => showToast('Link copied'), () => showToast('Copy failed'));
     if (act === 'subpage' && pid) {
-      try {
-        const res = await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pid, title: 'Untitled' });
-        const nid = res?.page?.id || res?.id;
-        if (nid && slug) location.assign(pageHref(slug, nid));
-      } catch (err) { fail(err); }
-    } else if (act === 'delete' && pid && window.confirm('Move this page to trash?')) {
-      try { await del(`/api/v1/pages/${encodeURIComponent(pid)}`); location.assign(`/w/${encodeURIComponent(slug || '')}/home`); }
+      try { const nid = (await post('/api/v1/pages', { workspace_id: bootstrap.workspace_id, parent_page_id: pid, title: 'Untitled' }))?.page?.id; if (nid && slug) location.assign(pageHref(slug, nid)); }
+      catch (err) { fail(err); }
+    } else if (act === 'delete' && pid && confirm('Move this page to trash?')) {
+      try { await del(`/api/v1/pages/${enc(pid)}`); location.assign(`/w/${enc(slug || '')}/home`); }
       catch (err) { fail(err); }
     }
   });

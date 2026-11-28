@@ -54,29 +54,31 @@ type Deps struct {
 
 // Server serves the Metis HTTP application and isolated admin metrics/pprof endpoints.
 type Server struct {
-	deps         Deps
-	mux          *http.ServeMux
-	handler      http.Handler
-	adminHandler http.Handler
-	routes       []registeredRoute
-	static       map[string]staticAsset
-	secretKey    []byte
-	metrics      *metrics.Registry
-	logger       *slog.Logger
-	build        string
-	nowFn        func() time.Time
-	pageSvc      *page.Service
-	dbViewSvc    *dbview.Service
-	commentSvc   *comment.Service
-	searchSvc    *search.Service
-	blobSvc      *blob.Service
-	notifySvc    *notify.Service
-	aclCache     *acl.Cache
-	hub          *realtime.Hub
-	exportsMu    sync.Mutex
-	exports      map[string]storedExport
-	renderRevMu  sync.RWMutex
-	renderRev    map[string]uint64
+	deps           Deps
+	mux            *http.ServeMux
+	handler        http.Handler
+	adminHandler   http.Handler
+	routes         []registeredRoute
+	static         map[string]staticAsset
+	secretKey      []byte
+	metrics        *metrics.Registry
+	logger         *slog.Logger
+	build          string
+	nowFn          func() time.Time
+	pageSvc        *page.Service
+	dbViewSvc      *dbview.Service
+	commentSvc     *comment.Service
+	searchSvc      *search.Service
+	blobSvc        *blob.Service
+	notifySvc      *notify.Service
+	aclCache       *acl.Cache
+	hub            *realtime.Hub
+	exportsMu      sync.Mutex
+	exports        map[string]storedExport
+	maxExportBytes int64
+	activeExports  int32
+	renderRevMu    sync.RWMutex
+	renderRev      map[string]uint64
 }
 
 // New constructs a Server, registers all D0 routes through the deny-by-default capability guard,
@@ -247,7 +249,7 @@ func (s *Server) pageRenderRev(pageID string) uint64 {
 	return s.renderRev[pageID]
 }
 
-// SweepRealtime expires stale block leases, presence entries, and revoked WebSocket sessions.
+// SweepRealtime expires stale block leases, presence entries, revoked WebSocket sessions, and expired exports.
 func (s *Server) SweepRealtime(ctx context.Context) {
 	if s.pageSvc != nil && s.pageSvc.Leases() != nil {
 		s.pageSvc.Leases().SweepExpired(ctx)
@@ -256,6 +258,7 @@ func (s *Server) SweepRealtime(ctx context.Context) {
 		s.hub.SweepExpiredPresence()
 		s.hub.ValidateActiveSessions(ctx)
 	}
+	s.CleanupExpiredExports(s.nowFn().UTC())
 }
 
 // Hub returns the realtime Hub attached to this Server.

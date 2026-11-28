@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
 
@@ -435,34 +434,26 @@ func (s *Service) ProjectView(ctx context.Context, in ProjectViewInput) (Project
 		return ProjectedView{}, fmt.Errorf("%w: invalid quick_filter %q", ErrInvalidView, in.QuickFilter)
 	}
 
+	var savedFilters []FilterRule
+	_ = json.Unmarshal([]byte(activeView.Filters), &savedFilters)
+	var savedSorts []SortRule
+	_ = json.Unmarshal([]byte(activeView.Sorts), &savedSorts)
+
 	sortBy := strings.TrimSpace(in.SortBy)
-	if sortBy == "" {
-		sortBy = "id"
-	}
 	sortDir := strings.ToLower(strings.TrimSpace(in.SortDir))
+	if sortBy == "" {
+		if len(savedSorts) > 0 && strings.TrimSpace(savedSorts[0].PropertyID) != "" {
+			sortBy = strings.TrimSpace(savedSorts[0].PropertyID)
+			if sortDir == "" && strings.EqualFold(savedSorts[0].Dir, SortDesc) {
+				sortDir = SortDesc
+			}
+		} else {
+			sortBy = "id"
+		}
+	}
 	if sortDir != SortDesc {
 		sortDir = SortAsc
 	}
-
-	// Load rows for projection (with optional cursor pagination).
-	var allRawRows []store.CollectionRow
-	afterKey, afterID := "", ""
-	if in.Cursor != "" {
-		k, id, derr := ids.DecodeCursor(in.Cursor)
-		if derr != nil {
-			return ProjectedView{}, fmt.Errorf("%w: invalid cursor", ErrInvalidView)
-		}
-		afterKey, afterID = k, id
-	}
-	limit := in.Limit
-	if limit <= 0 || limit > 200 {
-		limit = 200
-	}
-	rawRows, hasMore, nextCursor, err := s.store.ListCollectionRows(ctx, in.WorkspaceID, in.CollectionID, afterKey, afterID, limit)
-	if err != nil {
-		return ProjectedView{}, mapStoreErr(err)
-	}
-	allRawRows = append(allRawRows, rawRows...)
 
 	propByID := make(map[string]store.Property, len(props))
 	var statusProp, priorityProp, ownerProp, dueProp *store.Property
@@ -489,34 +480,74 @@ func (s *Service) ProjectView(ctx context.Context, in ProjectViewInput) (Project
 		statusCfg, _ = ParsePropertyConfig(statusProp.Config)
 	}
 
-	var savedFilters []FilterRule
-	_ = json.Unmarshal([]byte(activeView.Filters), &savedFilters)
-	var savedSorts []SortRule
-	_ = json.Unmarshal([]byte(activeView.Sorts), &savedSorts)
-
-	projected := make([]ProjectedRow, 0, len(allRawRows))
-	for _, r := range allRawRows {
-		pr := buildProjectedRow(r, props, visibleProps, statusProp, statusCfg, priorityProp, ownerProp, dueProp)
-		if !matchesSavedFilters(pr, savedFilters) {
-			continue
+	// Determine SQL sort strategy and group-by property for global SQL filtering/sorting/counting.
+	sortKind := "id"
+	sortPropID := ""
+	switch strings.ToLower(sortBy) {
+	case "id", "":
+		sortKind = "id"
+	case "status":
+		if statusProp != nil {
+			sortKind = "status"
+			sortPropID = statusProp.ID
 		}
-		projected = append(projected, pr)
+	case "priority":
+		if priorityProp != nil {
+			sortKind = "text"
+			sortPropID = priorityProp.ID
+		}
+	default:
+		if p, ok := propByID[sortBy]; ok {
+			sortPropID = p.ID
+			switch p.Type {
+			case PropStatus:
+				sortKind = "status"
+			case PropNumber, PropCheckbox:
+				sortKind = "number"
+			case PropDate:
+				sortKind = "date"
+			case PropTitle:
+				sortKind = "title"
+			default:
+				sortKind = "text"
+			}
+		} else {
+			// Also allow matching by property name (case-insensitive)
+			for _, p := range props {
+				if strings.EqualFold(p.Name, sortBy) {
+					sortPropID = p.ID
+					switch p.Type {
+					case PropStatus:
+						sortKind = "status"
+					case PropNumber, PropCheckbox:
+						sortKind = "number"
+					case PropDate:
+						sortKind = "date"
+					case PropTitle:
+						sortKind = "title"
+					default:
+						sortKind = "text"
+					}
+					break
+				}
+			}
+		}
 	}
 
-	totalBeforeQuick := len(projected)
-	filtered := make([]ProjectedRow, 0, len(projected))
-	for _, pr := range projected {
-		if !matchesQuickFilter(pr, quickFilter) {
-			continue
+	var statusOptionIDs []string
+	if sortKind == "status" {
+		cfg := statusCfg
+		if sp, ok := propByID[sortPropID]; ok && (statusProp == nil || sp.ID != statusProp.ID) {
+			cfg, _ = ParsePropertyConfig(sp.Config)
 		}
-		filtered = append(filtered, pr)
+		for _, o := range cfg.Options {
+			statusOptionIDs = append(statusOptionIDs, o.ID)
+		}
 	}
 
-	sortProjectedRows(filtered, sortBy, sortDir, savedSorts, statusCfg, statusProp, priorityProp, propByID)
-
-	var boardCols []BoardColumn
+	var groupProp *store.Property
 	if activeView.Kind == ViewBoard || activeView.GroupByPropertyID != nil {
-		groupProp := statusProp
+		groupProp = statusProp
 		if activeView.GroupByPropertyID != nil {
 			if gp, ok := propByID[*activeView.GroupByPropertyID]; ok {
 				groupProp = &gp
@@ -530,7 +561,77 @@ func (s *Service) ProjectView(ctx context.Context, in ProjectViewInput) (Project
 				}
 			}
 		}
-		boardCols = buildBoardColumns(filtered, groupProp)
+	}
+
+	sqlFilters := make([]store.CollectionFilterRule, 0, len(savedFilters))
+	for _, f := range savedFilters {
+		p, ok := propByID[f.PropertyID]
+		if !ok {
+			continue
+		}
+		alt := ""
+		if p.Type == PropStatus || p.Type == PropSelect {
+			if cfg, cerr := ParsePropertyConfig(p.Config); cerr == nil {
+				for _, o := range cfg.Options {
+					if strings.EqualFold(o.ID, f.Value) || strings.EqualFold(o.Label, f.Value) {
+						alt = o.ID
+						break
+					}
+				}
+			}
+		}
+		sqlFilters = append(sqlFilters, store.CollectionFilterRule{
+			PropertyID:   f.PropertyID,
+			PropertyType: p.Type,
+			Op:           f.Op,
+			Value:        f.Value,
+			AltValue:     alt,
+		})
+	}
+
+	statusPropID := ""
+	if statusProp != nil {
+		statusPropID = statusProp.ID
+	}
+	groupPropID := ""
+	if groupProp != nil {
+		groupPropID = groupProp.ID
+	}
+
+	limit := in.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+
+	qRes, err := s.store.QueryCollectionRows(ctx, store.QueryCollectionRowsInput{
+		WorkspaceID:      in.WorkspaceID,
+		CollectionID:     in.CollectionID,
+		SavedFilters:     sqlFilters,
+		QuickFilter:      quickFilter,
+		StatusPropertyID: statusPropID,
+		StatusOptionIDs:  statusOptionIDs,
+		SortKind:         sortKind,
+		SortPropertyID:   sortPropID,
+		SortDir:          sortDir,
+		GroupPropertyID:  groupPropID,
+		Limit:            limit,
+		Cursor:           in.Cursor,
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid cursor") {
+			return ProjectedView{}, fmt.Errorf("%w: invalid cursor", ErrInvalidView)
+		}
+		return ProjectedView{}, mapStoreErr(err)
+	}
+
+	filtered := make([]ProjectedRow, 0, len(qRes.Rows))
+	for _, r := range qRes.Rows {
+		filtered = append(filtered, buildProjectedRow(r, props, visibleProps, statusProp, statusCfg, priorityProp, ownerProp, dueProp))
+	}
+
+	var boardCols []BoardColumn
+	if activeView.Kind == ViewBoard || activeView.GroupByPropertyID != nil {
+		boardCols = buildBoardColumnsWithGlobalCounts(filtered, groupProp, qRes.BoardCounts, qRes.FilteredTotal)
 	}
 
 	return ProjectedView{
@@ -542,11 +643,11 @@ func (s *Service) ProjectView(ctx context.Context, in ProjectViewInput) (Project
 		QuickFilter:       quickFilter,
 		SortBy:            sortBy,
 		SortDir:           sortDir,
-		TotalCount:        totalBeforeQuick,
+		TotalCount:        qRes.TotalBeforeQF,
 		Rows:              filtered,
 		BoardColumns:      boardCols,
-		HasMore:           hasMore,
-		NextCursor:        nextCursor,
+		HasMore:           qRes.HasMore,
+		NextCursor:        qRes.NextCursor,
 	}, nil
 }
 
@@ -863,15 +964,19 @@ func compareFloatPtrsWithNullLast(a, b *float64) int {
 	return 0
 }
 
-func buildBoardColumns(rows []ProjectedRow, groupProp *store.Property) []BoardColumn {
+func buildBoardColumnsWithGlobalCounts(rows []ProjectedRow, groupProp *store.Property, globalCounts map[string]int, globalTotal int) []BoardColumn {
 	if groupProp == nil {
+		cnt := len(rows)
+		if globalTotal > cnt {
+			cnt = globalTotal
+		}
 		col := BoardColumn{
 			Key:   "",
 			Label: "All Items",
-			Count: len(rows),
+			Count: cnt,
 			Rows:  rows,
 		}
-		if len(rows) == 0 {
+		if cnt == 0 {
 			col.EmptyLabel = "No items"
 		}
 		return []BoardColumn{col}
@@ -903,25 +1008,44 @@ func buildBoardColumns(rows []ProjectedRow, groupProp *store.Property) []BoardCo
 		}
 	}
 
+	uncatGlobal := len(uncategorized)
+	if globalCounts != nil {
+		uncatGlobal = 0
+		for k, cnt := range globalCounts {
+			if idx, ok := colIdx[strings.ToLower(k)]; ok {
+				cols[idx].Count += cnt
+			} else {
+				uncatGlobal += cnt
+			}
+		}
+	} else {
+		for i := range cols {
+			cols[i].Count = len(cols[i].Rows)
+		}
+	}
+
 	for i := range cols {
-		cols[i].Count = len(cols[i].Rows)
 		if cols[i].Count == 0 {
 			cols[i].EmptyLabel = "No items"
 		}
 	}
-	if len(uncategorized) > 0 || len(cols) == 0 {
+	if uncatGlobal > 0 || len(uncategorized) > 0 || len(cols) == 0 {
 		col := BoardColumn{
 			Key:   "",
 			Label: "Uncategorized",
-			Count: len(uncategorized),
+			Count: uncatGlobal,
 			Rows:  uncategorized,
 		}
-		if len(uncategorized) == 0 {
+		if uncatGlobal == 0 {
 			col.EmptyLabel = "No items"
 		}
 		cols = append(cols, col)
 	}
 	return cols
+}
+
+func buildBoardColumns(rows []ProjectedRow, groupProp *store.Property) []BoardColumn {
+	return buildBoardColumnsWithGlobalCounts(rows, groupProp, nil, len(rows))
 }
 
 // ProjectRow loads and projects a single row page (kind='row') with its collection and properties for S10 Row Detail.

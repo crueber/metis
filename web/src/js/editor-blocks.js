@@ -1,12 +1,12 @@
 // Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
 
 import { get, getCSRFToken } from './api.js';
-import { $, $$, clearChildren, el, focusElement, setCE } from './dom.js';
+import { $, $$, btn, clearChildren, el, emit, enc, focusElement, hit, setCE } from './dom.js';
 import { focusElementAtEnd, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, spansLength } from './spans.js';
 
 function svgIcon(paths, size = 14) {
   const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg');
-  for (const [k, v] of [['width', size], ['height', size], ['viewBox', '0 0 16 16'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.5'], ['stroke-linecap', 'round'], ['aria-hidden', 'true']]) s.setAttribute(k, String(v));
+  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, v);
   for (const [tag, attrs] of paths) {
     const p = document.createElementNS(ns, tag);
     for (const [k, v] of Object.entries(attrs)) p.setAttribute(k, v);
@@ -17,25 +17,17 @@ function svgIcon(paths, size = 14) {
 
 export function formatByteSize(n) {
   let v = Number(n) || 0, u = 0;
-  const units = ['B', 'KB', 'MB', 'GB'];
   while (v >= 1024 && u < 3) { v /= 1024; u++; }
-  return `${u ? v.toFixed(1) : v} ${units[u]}`;
+  return `${u ? v.toFixed(1) : v} ${'B,KB,MB,GB'.split(',')[u]}`;
 }
 
 export async function uploadEditorFile(file, pageId) {
-  if (file.size > 25 * 1024 * 1024) throw new Error('File exceeds 25 MiB limit');
-  const fd = new FormData();
-  const fname = file.name || (file.type?.startsWith('image/') ? `pasted-image.${file.type.split('/')[1] || 'png'}` : 'pasted-file.bin');
-  fd.append('file', file, fname);
+  if (file.size > 26214400) throw new Error('File exceeds 25 MiB limit');
+  const fd = new FormData(), csrf = getCSRFToken();
+  fd.append('file', file, file.name || (file.type?.startsWith('image/') ? `pasted-image.${file.type.split('/')[1] || 'png'}` : 'pasted-file.bin'));
   fd.append('page_id', pageId);
-  const headers = {};
-  const csrf = getCSRFToken();
-  if (csrf) headers['X-CSRF-Token'] = csrf;
-  const resp = await fetch('/api/v1/files', { method: 'POST', headers, body: fd, credentials: 'same-origin' });
-  if (!resp.ok) {
-    const errBody = await resp.json().catch(() => null);
-    throw new Error(errBody?.detail || errBody?.title || 'Upload failed');
-  }
+  const resp = await fetch('/api/v1/files', { method: 'POST', headers: csrf ? { 'X-CSRF-Token': csrf } : {}, body: fd, credentials: 'same-origin' });
+  if (!resp.ok) { const e = await resp.json().catch(() => null); throw new Error(e?.detail || e?.title || 'Upload failed'); }
   return resp.json();
 }
 
@@ -91,7 +83,7 @@ export function buildStaticTableWrap(props, canEdit) {
   if (!canEdit) return [wrap];
   return [wrap, el('div', { className: 'table-actions' },
     [['+ Row', 'tableAddRow'], ['+ Column', 'tableAddCol'], ['- Row', 'tableDelRow'], ['- Column', 'tableDelCol']]
-      .map(([txt, key]) => el('button', { className: 'btn btn-ghost btn-xs', type: 'button', textContent: txt, dataset: { [key]: '' } }))
+      .map(([txt, key]) => btn('btn-ghost btn-xs', txt, { dataset: { [key]: '' } }))
   )];
 }
 
@@ -130,7 +122,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
   } else if (type === 'code') {
     const codeEl = el('code', { className: 'block-editable', ...edAttrs(canEdit, 'Code block', 'code'), textContent: props.code || '' });
     content.appendChild(el('div', { className: 'code-block' },
-      el('div', { className: 'code-header' }, el('span', { className: 'code-lang', textContent: props.language || 'text' }), el('button', { className: 'btn btn-xs', type: 'button', textContent: 'Copy', dataset: { action: 'copy-code' } })),
+      el('div', { className: 'code-header' }, el('span', { className: 'code-lang', textContent: props.language || 'text' }), btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })),
       el('pre', { className: 'code-pre' }, codeEl)));
   } else if (type === 'heading') {
     const lvl = props.level === 1 ? 1 : props.level === 3 ? 3 : 2;
@@ -210,7 +202,7 @@ export function mutateTableStructure(blockEl, mod, kind, canEdit) {
 }
 
 export function handleTableCellKeydown(e, blockEl, blocksContainer, opts = {}) {
-  const cell = e.target.closest?.('.table-cell-editable');
+  const cell = hit(e, '.table-cell-editable');
   if (!cell) return false;
   const cells = $$('.table-cell-editable', blockEl), idx = cells.indexOf(cell);
   if (idx === -1) return false;
@@ -267,7 +259,7 @@ export function filterSlashItems(pop, query, targetBlockEl) {
 }
 
 export async function mountInlineDatabase(contentEl, collId, viewId, pageId) {
-  const resp = await fetch(`/api/v1/collections/${encodeURIComponent(collId)}/fragment?view_id=${encodeURIComponent(viewId || '')}&page_id=${encodeURIComponent(pageId || '')}`, { headers: { Accept: 'text/html' }, credentials: 'same-origin' });
+  const resp = await fetch(`/api/v1/collections/${enc(collId)}/fragment?view_id=${enc(viewId || '')}&page_id=${enc(pageId || '')}`, { headers: { Accept: 'text/html' }, credentials: 'same-origin' });
   if (!resp.ok) throw new Error('Unable to load embedded database');
   const parsed = new DOMParser().parseFromString(await resp.text(), 'text/html').querySelector('section[data-island="dbview"]');
   if (!parsed) throw new Error('Invalid database fragment');
@@ -275,7 +267,7 @@ export async function mountInlineDatabase(contentEl, collId, viewId, pageId) {
   clearChildren(contentEl);
   contentEl.appendChild(sec);
   await import('../islands/dbview.js');
-  document.dispatchEvent(new CustomEvent('metis:mount-dbview', { detail: { element: sec } }));
+  emit('metis:mount-dbview', { element: sec });
 }
 
 export function matchMarkdownPrefix(txt) {
@@ -324,7 +316,7 @@ export async function filterMentionPopover(mentionPopover, blockEl, workspaceId,
   if (!mentionPopover || !blockEl) return 0;
   const k = workspaceId || '_';
   if (!mentionCache.has(k)) {
-    mentionCache.set(k, get(`/api/v1/search?type=person&limit=20&workspace_id=${encodeURIComponent(workspaceId || '')}`)
+    mentionCache.set(k, get(`/api/v1/search?type=person&limit=20&workspace_id=${enc(workspaceId || '')}`)
       .then((r) => (mentionCache.set(k, r?.results || []), mentionCache.get(k)))
       .catch((e) => { mentionCache.delete(k); throw e; }));
   }
@@ -425,7 +417,7 @@ export function bindLinkPageSearch(linkPopover, bootstrap) {
     if (!q || /^(https?:|mailto:|\/)/i.test(q)) { box.classList.add('hidden'); return; }
     timer = setTimeout(async () => {
       try {
-        const res = await get(`/api/v1/search?q=${encodeURIComponent(q)}&limit=5&workspace_id=${encodeURIComponent(bootstrap.workspace_id || '')}`);
+        const res = await get(`/api/v1/search?q=${enc(q)}&limit=5&workspace_id=${enc(bootstrap.workspace_id || '')}`);
         clearChildren(box);
         for (const h of res?.results || []) box.appendChild(el('button', { className: 'ws-menu-item', type: 'button', role: 'option', textContent: h.title || 'Untitled', dataset: { linkPageHref: h.href || `/w/${bootstrap.workspace_slug}/p/${h.page_id}` } }));
         box.classList.toggle('hidden', !box.children.length);
@@ -437,7 +429,7 @@ export function bindLinkPageSearch(linkPopover, bootstrap) {
 export async function loadMorePageBlocks(btn, pageId, blockMap, blocksContainer, canEdit) {
   btn.disabled = true;
   try {
-    const snap = await get(`/api/v1/pages/${encodeURIComponent(pageId)}/snapshot?limit=200&offset=${blockMap.size}`);
+    const snap = await get(`/api/v1/pages/${enc(pageId)}/snapshot?limit=200&offset=${blockMap.size}`);
     for (const b of snap?.blocks || []) {
       if (!b?.id || blockMap.has(b.id)) continue;
       blockMap.set(b.id, { ...b, props: b.props || {} });

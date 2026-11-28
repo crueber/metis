@@ -1,6 +1,6 @@
 // D4 Quick Find Modal Island (<= 5 KiB gzip, zero innerHTML).
 import { get } from '../js/api.js';
-import { $, $$, clearChildren, el, focusElement, readBootstrap } from '../js/dom.js';
+import { $, $$, clearChildren, el, enc, focusElement, hit, readBootstrap } from '../js/dom.js';
 
 function appendMarkedText(box, text) {
   let rest = String(text || '');
@@ -50,7 +50,7 @@ function initQuickFind() {
     else for (const h of hits) {
       const snip = h.snippet ? el('div', { className: 'qf-result-snippet' }) : null;
       if (snip) appendMarkedText(snip, h.snippet);
-      resultsEl.appendChild(el('a', { className: 'qf-result', href: h.href || `/w/${encodeURIComponent(wsSlug)}/p/${encodeURIComponent(h.page_id)}`, role: 'option' },
+      resultsEl.appendChild(el('a', { className: 'qf-result', href: h.href || `/w/${enc(wsSlug)}/p/${enc(h.page_id)}`, role: 'option' },
         el('div', { className: 'qf-result-main' }, el('div', { className: 'qf-result-title', textContent: h.title || 'Untitled' }), el('div', { className: 'qf-result-path', textContent: h.path || '' }), snip),
         el('span', { className: 'kbd', textContent: '↵' })));
     }
@@ -82,14 +82,14 @@ function initQuickFind() {
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(runSearch, 120); });
   dialog.addEventListener('click', (e) => {
     if (e.target === dialog) { closeDialog(); return; }
-    const chip = e.target.closest?.('.filter-chip[data-chip]');
+    const chip = hit(e, '.filter-chip[data-chip]');
     if (chip) { chip.setAttribute('aria-pressed', String(chip.classList.toggle('active'))); runSearch(); }
   });
   dialog.addEventListener('keydown', (e) => {
     const items = $$('.qf-result', resultsEl);
     if (e.key === 'Escape') { e.preventDefault(); closeDialog(); }
     else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && items.length) { e.preventDefault(); focusedIdx += e.key === 'ArrowDown' ? 1 : -1; syncFocus(); }
-    else if (e.key === 'Enter' && items[focusedIdx] && (document.activeElement === input || e.target.closest?.('.filter-chip'))) {
+    else if (e.key === 'Enter' && items[focusedIdx] && (document.activeElement === input || hit(e, '.filter-chip'))) {
       e.preventDefault();
       const href = items[focusedIdx].getAttribute('href');
       closeDialog();

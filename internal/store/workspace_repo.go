@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -530,7 +532,8 @@ func (s *Store) ListTeamspaceMembers(ctx context.Context, workspaceID, teamspace
 	return members, rows.Err()
 }
 
-// UpdateMembershipRole updates a workspace or teamspace membership role, refusing to demote the sole workspace owner.
+// UpdateMembershipRole updates a workspace or teamspace membership role, refusing to demote the sole workspace owner
+// or create a second workspace owner (use TransferWorkspaceOwnership for ownership transfer).
 func (s *Store) UpdateMembershipRole(ctx context.Context, workspaceID, membershipID, newRole string, now time.Time) (Membership, error) {
 	var updated Membership
 	nowUTC := now.UTC()
@@ -546,6 +549,16 @@ func (s *Store) UpdateMembershipRole(ctx context.Context, workspaceID, membershi
 			return err
 		}
 
+		if cur.TeamspaceID == nil && newRole == "owner" && cur.Role != "owner" {
+			var ownerCount int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM membership WHERE workspace_id = ? AND teamspace_id IS NULL AND role = 'owner';`, workspaceID).Scan(&ownerCount); err != nil {
+				return err
+			}
+			if ownerCount >= 1 {
+				return fmt.Errorf("%w: workspace already has an owner; use ownership transfer", ErrConflict)
+			}
+		}
+
 		if cur.TeamspaceID == nil && cur.Role == "owner" && newRole != "owner" {
 			var ownerCount int
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM membership WHERE workspace_id = ? AND teamspace_id IS NULL AND role = 'owner';`, workspaceID).Scan(&ownerCount); err != nil {
@@ -557,6 +570,9 @@ func (s *Store) UpdateMembershipRole(ctx context.Context, workspaceID, membershi
 		}
 
 		if _, err := tx.ExecContext(ctx, `UPDATE membership SET role = ?, updated_at = ? WHERE id = ?;`, newRole, nowStr, cur.ID); err != nil {
+			if isUniqueViolation(err) {
+				return fmt.Errorf("%w: workspace already has an owner", ErrConflict)
+			}
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE workspace SET acl_epoch = acl_epoch + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID); err != nil {
@@ -569,6 +585,436 @@ func (s *Store) UpdateMembershipRole(ctx context.Context, workspaceID, membershi
 		return nil
 	})
 	return updated, err
+}
+
+// TransferWorkspaceOwnership atomically demotes fromUserID from owner to admin and promotes toUserID to owner.
+func (s *Store) TransferWorkspaceOwnership(ctx context.Context, workspaceID, fromUserID, toUserID string, now time.Time) error {
+	if fromUserID == "" || toUserID == "" || fromUserID == toUserID {
+		return fmt.Errorf("%w: invalid ownership transfer target", ErrConflict)
+	}
+	nowStr := formatTime(now.UTC())
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		fromMem, err := scanMembership(tx.QueryRowContext(ctx, `SELECT id, workspace_id, teamspace_id, user_id, role, invited_by, created_at, updated_at
+			FROM membership WHERE workspace_id = ? AND user_id = ? AND teamspace_id IS NULL;`, workspaceID, fromUserID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if fromMem.Role != "owner" {
+			return fmt.Errorf("%w: caller is not the workspace owner", ErrConflict)
+		}
+
+		toMem, err := scanMembership(tx.QueryRowContext(ctx, `SELECT id, workspace_id, teamspace_id, user_id, role, invited_by, created_at, updated_at
+			FROM membership WHERE workspace_id = ? AND user_id = ? AND teamspace_id IS NULL;`, workspaceID, toUserID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if toMem.Role == "guest" {
+			return fmt.Errorf("%w: cannot transfer workspace ownership to a guest", ErrConflict)
+		}
+
+		// Demote current owner first so the unique single-owner partial index is never violated.
+		if _, err := tx.ExecContext(ctx, `UPDATE membership SET role = 'admin', updated_at = ? WHERE id = ?;`, nowStr, fromMem.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE membership SET role = 'owner', updated_at = ? WHERE id = ?;`, nowStr, toMem.ID); err != nil {
+			if isUniqueViolation(err) {
+				return fmt.Errorf("%w: workspace already has an owner", ErrConflict)
+			}
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE workspace SET acl_epoch = acl_epoch + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
+// CountTeamspaceMembers returns active member counts keyed by teamspace_id for a workspace.
+func (s *Store) CountTeamspaceMembers(ctx context.Context, workspaceID string) (map[string]int, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT m.teamspace_id, COUNT(*)
+		FROM membership m
+		JOIN app_user u ON u.id = m.user_id
+		WHERE m.workspace_id = ? AND m.teamspace_id IS NOT NULL AND u.deactivated_at IS NULL
+		GROUP BY m.teamspace_id;`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int)
+	for rows.Next() {
+		var tsID string
+		var cnt int
+		if err := rows.Scan(&tsID, &cnt); err != nil {
+			return nil, err
+		}
+		out[tsID] = cnt
+	}
+	return out, rows.Err()
+}
+
+// UserWorkspaceACLSnapshot holds all per-user ACL inputs for a workspace loaded in a single SQL round-trip.
+type UserWorkspaceACLSnapshot struct {
+	WorkspaceID    string
+	UserID         string
+	UserDisabled   bool
+	TeamspacesByID map[string]Teamspace
+	TeamspaceRoles map[string]string
+	PageGrants     map[string]string
+}
+
+// WorkspaceBundle holds everything resolveWorkspace and per-request ACL batching need in 1 SQL query.
+type WorkspaceBundle struct {
+	Workspace     Workspace
+	Workspaces    []Workspace
+	Membership    Membership
+	Prefs         UserPreferences
+	DisplayName   string
+	EmailVerified bool
+	Teamspaces    []Teamspace
+	SidebarPages  []Page
+	ACLSnapshot   UserWorkspaceACLSnapshot
+}
+
+// ResolveWorkspaceBundle loads workspaces, active membership, user preferences/status,
+// workspace teamspaces, live sidebar pages, and the user's teamspace roles + page_acl grants in 1 SQL query.
+func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug string) (WorkspaceBundle, error) {
+	const q = `
+		WITH target_ws AS (
+			SELECT w.id, m.id AS mem_id FROM workspace w
+			JOIN membership m ON m.workspace_id = w.id AND m.teamspace_id IS NULL AND m.user_id = ?
+			WHERE w.slug = ? AND w.deleted_at IS NULL
+			LIMIT 1
+		)
+		SELECT 'ws' AS kind,
+			json_object(
+				'id', w.id, 'slug', w.slug, 'name', w.name, 'plan', w.plan,
+				'acl_epoch', w.acl_epoch, 'tree_version', w.tree_version, 'settings', w.settings,
+				'created_at', w.created_at, 'updated_at', w.updated_at,
+				'mem_id', m.id, 'mem_role', m.role, 'mem_invited_by', m.invited_by,
+				'mem_created_at', m.created_at, 'mem_updated_at', m.updated_at
+			) AS payload
+		FROM workspace w
+		JOIN membership m ON m.workspace_id = w.id AND m.teamspace_id IS NULL AND m.user_id = ?
+		WHERE w.deleted_at IS NULL
+		UNION ALL
+		SELECT 'user',
+			json_object(
+				'display_name', u.display_name,
+				'email_verified', CASE WHEN u.email_verified_at IS NOT NULL THEN 1 ELSE 0 END,
+				'disabled', CASE WHEN u.deactivated_at IS NOT NULL THEN 1 ELSE 0 END,
+				'prefs', u.preferences
+			)
+		FROM app_user u
+		WHERE u.id = ?
+		UNION ALL
+		SELECT 'ts',
+			json_object(
+				'id', t.id, 'workspace_id', t.workspace_id, 'slug', t.slug, 'name', t.name,
+				'color', t.color, 'icon', t.icon, 'default_role', t.default_role,
+				'created_at', t.created_at, 'updated_at', t.updated_at,
+				'archived_at', t.archived_at, 'deleted_at', t.deleted_at
+			)
+		FROM teamspace t
+		WHERE t.workspace_id = (SELECT id FROM target_ws) AND t.deleted_at IS NULL
+		UNION ALL
+		SELECT 'ts_mem',
+			json_object('ts_id', m.teamspace_id, 'role', m.role)
+		FROM membership m
+		WHERE m.workspace_id = (SELECT id FROM target_ws) AND m.user_id = ? AND m.teamspace_id IS NOT NULL
+		UNION ALL
+		SELECT 'page_acl',
+			json_object('page_id', pa.page_id, 'role', pa.role)
+		FROM page_acl pa
+		WHERE pa.workspace_id = (SELECT id FROM target_ws) AND pa.user_id = ?
+		UNION ALL
+		SELECT 'page',
+			json_object(
+				'id', p.id, 'workspace_id', p.workspace_id, 'teamspace_id', p.teamspace_id,
+				'parent_page_id', p.parent_page_id, 'collection_id', p.collection_id,
+				'owner_member_id', p.owner_member_id, 'general_role', p.general_role,
+				'kind', p.kind, 'title', p.title, 'icon', p.icon, 'slug', p.slug,
+				'depth', p.depth, 'restricted', p.restricted, 'row_number', p.row_number,
+				'order_key', p.order_key, 'version', p.version, 'acl_epoch', p.acl_epoch,
+				'created_by', p.created_by, 'updated_by', p.updated_by,
+				'created_at', p.created_at, 'updated_at', p.updated_at
+			)
+		FROM page p
+		WHERE p.workspace_id = (SELECT id FROM target_ws)
+		  AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.kind != 'row'
+		  AND (p.owner_member_id IS NULL OR p.owner_member_id = (SELECT mem_id FROM target_ws));`
+
+	rows, err := s.reader.QueryContext(ctx, q, userID, wsSlug, userID, userID, userID, userID)
+	if err != nil {
+		return WorkspaceBundle{}, err
+	}
+	defer rows.Close()
+
+	bundle := WorkspaceBundle{
+		Prefs: UserPreferences{
+			Theme:             "light",
+			Density:           "compact",
+			CollapsedSections: map[string]bool{},
+		},
+		ACLSnapshot: UserWorkspaceACLSnapshot{
+			UserID:         userID,
+			TeamspacesByID: make(map[string]Teamspace),
+			TeamspaceRoles: make(map[string]string),
+			PageGrants:     make(map[string]string),
+		},
+	}
+
+	foundWS := false
+	for rows.Next() {
+		var kind, payload string
+		if err := rows.Scan(&kind, &payload); err != nil {
+			return WorkspaceBundle{}, err
+		}
+		switch kind {
+		case "ws":
+			var rec struct {
+				ID           string  `json:"id"`
+				Slug         string  `json:"slug"`
+				Name         string  `json:"name"`
+				Plan         string  `json:"plan"`
+				ACLEpoch     int     `json:"acl_epoch"`
+				TreeVersion  int     `json:"tree_version"`
+				Settings     string  `json:"settings"`
+				CreatedAt    string  `json:"created_at"`
+				UpdatedAt    string  `json:"updated_at"`
+				MemID        string  `json:"mem_id"`
+				MemRole      string  `json:"mem_role"`
+				MemInvitedBy *string `json:"mem_invited_by"`
+				MemCreatedAt string  `json:"mem_created_at"`
+				MemUpdatedAt string  `json:"mem_updated_at"`
+			}
+			if err := json.Unmarshal([]byte(payload), &rec); err != nil {
+				return WorkspaceBundle{}, err
+			}
+			ws := Workspace{
+				ID:          rec.ID,
+				Slug:        rec.Slug,
+				Name:        rec.Name,
+				Plan:        rec.Plan,
+				ACLEpoch:    rec.ACLEpoch,
+				TreeVersion: rec.TreeVersion,
+				Settings:    rec.Settings,
+			}
+			if t, perr := parseTime(rec.CreatedAt); perr == nil {
+				ws.CreatedAt = t
+			}
+			if t, perr := parseTime(rec.UpdatedAt); perr == nil {
+				ws.UpdatedAt = t
+			}
+			bundle.Workspaces = append(bundle.Workspaces, ws)
+			if ws.Slug == wsSlug {
+				foundWS = true
+				bundle.Workspace = ws
+				bundle.ACLSnapshot.WorkspaceID = ws.ID
+				mem := Membership{
+					ID:          rec.MemID,
+					WorkspaceID: ws.ID,
+					UserID:      userID,
+					Role:        rec.MemRole,
+					InvitedBy:   rec.MemInvitedBy,
+				}
+				if t, perr := parseTime(rec.MemCreatedAt); perr == nil {
+					mem.CreatedAt = t
+				}
+				if t, perr := parseTime(rec.MemUpdatedAt); perr == nil {
+					mem.UpdatedAt = t
+				}
+				bundle.Membership = mem
+			}
+		case "user":
+			var rec struct {
+				DisplayName   string `json:"display_name"`
+				EmailVerified int    `json:"email_verified"`
+				Disabled      int    `json:"disabled"`
+				Prefs         string `json:"prefs"`
+			}
+			if err := json.Unmarshal([]byte(payload), &rec); err == nil {
+				bundle.DisplayName = rec.DisplayName
+				bundle.EmailVerified = rec.EmailVerified == 1
+				bundle.ACLSnapshot.UserDisabled = rec.Disabled == 1
+				if strings.TrimSpace(rec.Prefs) != "" {
+					var p UserPreferences
+					if json.Unmarshal([]byte(rec.Prefs), &p) == nil {
+						if p.Theme == "" {
+							p.Theme = "light"
+						}
+						if p.Density == "" {
+							p.Density = "compact"
+						}
+						if p.CollapsedSections == nil {
+							p.CollapsedSections = map[string]bool{}
+						}
+						bundle.Prefs = p
+					}
+				}
+			}
+		case "ts":
+			var rec struct {
+				ID          string  `json:"id"`
+				WorkspaceID string  `json:"workspace_id"`
+				Slug        string  `json:"slug"`
+				Name        string  `json:"name"`
+				Color       string  `json:"color"`
+				Icon        *string `json:"icon"`
+				DefaultRole string  `json:"default_role"`
+				CreatedAt   string  `json:"created_at"`
+				UpdatedAt   string  `json:"updated_at"`
+				ArchivedAt  *string `json:"archived_at"`
+				DeletedAt   *string `json:"deleted_at"`
+			}
+			if err := json.Unmarshal([]byte(payload), &rec); err == nil {
+				ts := Teamspace{
+					ID:          rec.ID,
+					WorkspaceID: rec.WorkspaceID,
+					Slug:        rec.Slug,
+					Name:        rec.Name,
+					Color:       rec.Color,
+					Icon:        rec.Icon,
+					DefaultRole: rec.DefaultRole,
+				}
+				if t, perr := parseTime(rec.CreatedAt); perr == nil {
+					ts.CreatedAt = t
+				}
+				if t, perr := parseTime(rec.UpdatedAt); perr == nil {
+					ts.UpdatedAt = t
+				}
+				if rec.ArchivedAt != nil {
+					if t, perr := parseTime(*rec.ArchivedAt); perr == nil {
+						ts.ArchivedAt = &t
+					}
+				}
+				if rec.DeletedAt != nil {
+					if t, perr := parseTime(*rec.DeletedAt); perr == nil {
+						ts.DeletedAt = &t
+					}
+				}
+				bundle.ACLSnapshot.TeamspacesByID[ts.ID] = ts
+				if ts.ArchivedAt == nil {
+					bundle.Teamspaces = append(bundle.Teamspaces, ts)
+				}
+			}
+		case "ts_mem":
+			var rec struct {
+				TSID string `json:"ts_id"`
+				Role string `json:"role"`
+			}
+			if err := json.Unmarshal([]byte(payload), &rec); err == nil && rec.TSID != "" {
+				bundle.ACLSnapshot.TeamspaceRoles[rec.TSID] = rec.Role
+			}
+		case "page_acl":
+			var rec struct {
+				PageID string `json:"page_id"`
+				Role   string `json:"role"`
+			}
+			if err := json.Unmarshal([]byte(payload), &rec); err == nil && rec.PageID != "" {
+				bundle.ACLSnapshot.PageGrants[rec.PageID] = rec.Role
+			}
+		case "page":
+			var rec struct {
+				ID            string  `json:"id"`
+				WorkspaceID   string  `json:"workspace_id"`
+				TeamspaceID   *string `json:"teamspace_id"`
+				ParentPageID  *string `json:"parent_page_id"`
+				CollectionID  *string `json:"collection_id"`
+				OwnerMemberID *string `json:"owner_member_id"`
+				GeneralRole   *string `json:"general_role"`
+				Kind          string  `json:"kind"`
+				Title         string  `json:"title"`
+				Icon          *string `json:"icon"`
+				Slug          string  `json:"slug"`
+				Depth         int     `json:"depth"`
+				Restricted    int     `json:"restricted"`
+				RowNumber     *int    `json:"row_number"`
+				OrderKey      string  `json:"order_key"`
+				Version       int     `json:"version"`
+				ACLEpoch      int     `json:"acl_epoch"`
+				CreatedBy     string  `json:"created_by"`
+				UpdatedBy     string  `json:"updated_by"`
+				CreatedAt     string  `json:"created_at"`
+				UpdatedAt     string  `json:"updated_at"`
+			}
+			if err := json.Unmarshal([]byte(payload), &rec); err == nil {
+				pg := Page{
+					ID:            rec.ID,
+					WorkspaceID:   rec.WorkspaceID,
+					TeamspaceID:   rec.TeamspaceID,
+					ParentPageID:  rec.ParentPageID,
+					CollectionID:  rec.CollectionID,
+					OwnerMemberID: rec.OwnerMemberID,
+					GeneralRole:   rec.GeneralRole,
+					Kind:          rec.Kind,
+					Title:         rec.Title,
+					Icon:          rec.Icon,
+					Slug:          rec.Slug,
+					Depth:         rec.Depth,
+					Restricted:    rec.Restricted == 1,
+					RowNumber:     rec.RowNumber,
+					OrderKey:      rec.OrderKey,
+					Version:       rec.Version,
+					ACLEpoch:      rec.ACLEpoch,
+					CreatedBy:     rec.CreatedBy,
+					UpdatedBy:     rec.UpdatedBy,
+				}
+				if t, perr := parseTime(rec.CreatedAt); perr == nil {
+					pg.CreatedAt = t
+				}
+				if t, perr := parseTime(rec.UpdatedAt); perr == nil {
+					pg.UpdatedAt = t
+				}
+				bundle.SidebarPages = append(bundle.SidebarPages, pg)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return WorkspaceBundle{}, err
+	}
+	if !foundWS {
+		return WorkspaceBundle{}, ErrNotFound
+	}
+	sort.Slice(bundle.SidebarPages, func(i, j int) bool {
+		a, b := bundle.SidebarPages[i], bundle.SidebarPages[j]
+		if a.Depth != b.Depth {
+			return a.Depth < b.Depth
+		}
+		ap, bp := "", ""
+		if a.ParentPageID != nil {
+			ap = *a.ParentPageID
+		}
+		if b.ParentPageID != nil {
+			bp = *b.ParentPageID
+		}
+		if ap != bp {
+			return ap < bp
+		}
+		if a.OrderKey != b.OrderKey {
+			return a.OrderKey < b.OrderKey
+		}
+		return a.ID < b.ID
+	})
+	sort.Slice(bundle.Workspaces, func(i, j int) bool {
+		if bundle.Workspaces[i].CreatedAt.Equal(bundle.Workspaces[j].CreatedAt) {
+			return bundle.Workspaces[i].ID < bundle.Workspaces[j].ID
+		}
+		return bundle.Workspaces[i].CreatedAt.Before(bundle.Workspaces[j].CreatedAt)
+	})
+	sort.Slice(bundle.Teamspaces, func(i, j int) bool {
+		if bundle.Teamspaces[i].CreatedAt.Equal(bundle.Teamspaces[j].CreatedAt) {
+			return bundle.Teamspaces[i].ID < bundle.Teamspaces[j].ID
+		}
+		return bundle.Teamspaces[i].CreatedAt.Before(bundle.Teamspaces[j].CreatedAt)
+	})
+	return bundle, nil
 }
 
 // RemoveMembership removes a workspace or teamspace membership, refusing to remove the sole workspace owner.

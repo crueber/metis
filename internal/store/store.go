@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -10,9 +11,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 
 	"git.packden.us/crueber/metis/internal/metrics"
 )
@@ -27,13 +29,107 @@ var (
 )
 
 type Store struct {
-	writer   *sql.DB
-	reader   *sql.DB
-	dataDir  string
-	dbPath   string
-	lockFile *os.File
-	noLock   bool
+	writer     *sql.DB
+	reader     *sql.DB
+	dataDir    string
+	dbPath     string
+	lockFile   *os.File
+	noLock     bool
+	queryCount atomic.Int64
 }
+
+type countingConnector struct {
+	drv     *sqlite.Driver
+	dsn     string
+	counter *atomic.Int64
+}
+
+func (c *countingConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	raw, err := c.drv.Open(c.dsn)
+	if err != nil {
+		return nil, err
+	}
+	return &countingConn{Conn: raw, counter: c.counter}, nil
+}
+
+func (c *countingConnector) Driver() driver.Driver { return c.drv }
+
+type countingConn struct {
+	driver.Conn
+	counter *atomic.Int64
+}
+
+func (c *countingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.counter != nil {
+		c.counter.Add(1)
+	}
+	if qc, ok := c.Conn.(driver.QueryerContext); ok {
+		return qc.QueryContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c *countingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.counter != nil {
+		c.counter.Add(1)
+	}
+	if ec, ok := c.Conn.(driver.ExecerContext); ok {
+		return ec.ExecContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c *countingConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	var st driver.Stmt
+	var err error
+	if pc, ok := c.Conn.(driver.ConnPrepareContext); ok {
+		st, err = pc.PrepareContext(ctx, query)
+	} else {
+		st, err = c.Conn.Prepare(query)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &countingStmt{Stmt: st, counter: c.counter}, nil
+}
+
+func (c *countingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	if bt, ok := c.Conn.(driver.ConnBeginTx); ok {
+		return bt.BeginTx(ctx, opts)
+	}
+	return c.Conn.Begin() //nolint:staticcheck
+}
+
+type countingStmt struct {
+	driver.Stmt
+	counter *atomic.Int64
+}
+
+func (s *countingStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	if s.counter != nil {
+		s.counter.Add(1)
+	}
+	if qc, ok := s.Stmt.(driver.StmtQueryContext); ok {
+		return qc.QueryContext(ctx, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (s *countingStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	if s.counter != nil {
+		s.counter.Add(1)
+	}
+	if ec, ok := s.Stmt.(driver.StmtExecContext); ok {
+		return ec.ExecContext(ctx, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+// QueryCount returns the total number of SQL queries and statements executed against this Store.
+func (s *Store) QueryCount() int64 { return s.queryCount.Load() }
+
+// ResetQueryCount resets the SQL query counter to zero.
+func (s *Store) ResetQueryCount() { s.queryCount.Store(0) }
 
 type Options struct {
 	NoLock    bool
@@ -82,13 +178,17 @@ func Open(ctx context.Context, dataDir, dbPath string, opts Options) (*Store, er
 		_ = lockFile.Sync()
 	}
 
+	s := &Store{
+		dataDir:  dataDir,
+		dbPath:   dbPath,
+		lockFile: lockFile,
+		noLock:   opts.NoLock,
+	}
+
+	drv := &sqlite.Driver{}
 	basePragmas := "_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-65536)&_pragma=wal_autocheckpoint(1000)"
 	writerDSN := fmt.Sprintf("file:%s?%s&_txlock=immediate", dbPath, basePragmas)
-	writer, err := sql.Open("sqlite", writerDSN)
-	if err != nil {
-		releaseLockFile(lockFile)
-		return nil, fmt.Errorf("failed to open writer db: %w", err)
-	}
+	writer := sql.OpenDB(&countingConnector{drv: drv, dsn: writerDSN, counter: &s.queryCount})
 	writer.SetMaxOpenConns(1)
 	writer.SetMaxIdleConns(1)
 
@@ -97,23 +197,12 @@ func Open(ctx context.Context, dataDir, dbPath string, opts Options) (*Store, er
 		maxReaders = 4
 	}
 	readerDSN := fmt.Sprintf("file:%s?%s", dbPath, basePragmas)
-	reader, err := sql.Open("sqlite", readerDSN)
-	if err != nil {
-		writer.Close()
-		releaseLockFile(lockFile)
-		return nil, fmt.Errorf("failed to open reader db: %w", err)
-	}
+	reader := sql.OpenDB(&countingConnector{drv: drv, dsn: readerDSN, counter: &s.queryCount})
 	reader.SetMaxOpenConns(maxReaders)
 	reader.SetMaxIdleConns(maxReaders)
 
-	s := &Store{
-		writer:   writer,
-		reader:   reader,
-		dataDir:  dataDir,
-		dbPath:   dbPath,
-		lockFile: lockFile,
-		noLock:   opts.NoLock,
-	}
+	s.writer = writer
+	s.reader = reader
 
 	if err := s.VerifyFTS5(ctx); err != nil {
 		s.Close()

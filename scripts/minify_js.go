@@ -338,6 +338,17 @@ func minifyJS(src string) string {
 				j++
 			}
 			tok := src[i:j]
+			if tok == "window" && prevSig != '.' && j < n && src[j] == '.' {
+				k := j + 1
+				for k < n && isIdent(src[k]) {
+					k++
+				}
+				switch src[j+1 : k] {
+				case "getSelection", "confirm", "innerWidth", "innerHeight", "matchMedia", "print", "location", "history":
+					i = j + 1
+					continue
+				}
+			}
 			if (tok == "true" || tok == "false") && prevSig != '.' {
 				k := j
 				for k < n && (src[k] == ' ' || src[k] == '\t' || src[k] == '\r' || src[k] == '\n') {

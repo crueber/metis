@@ -631,6 +631,34 @@ func (s *Store) DeletePageSoft(ctx context.Context, workspaceID, pageID, updated
 			return err
 		}
 
+		// Soft-delete files attached to trashed pages unless still referenced by a live block on another live page.
+		if _, err := tx.ExecContext(ctx, targetCTE+`
+			UPDATE file
+			SET status = 'deleted', deleted_at = ?
+			WHERE workspace_id = ? AND deleted_at IS NULL
+			  AND (
+			    page_id IN (SELECT id FROM affected)
+			    OR id IN (
+			      SELECT json_extract(b.props, '$.file_id')
+			      FROM block b
+			      WHERE b.workspace_id = ? AND b.page_id IN (SELECT id FROM affected)
+			        AND b.type IN ('image', 'file')
+			        AND json_extract(b.props, '$.file_id') IS NOT NULL
+			    )
+			  )
+			  AND NOT EXISTS (
+			    SELECT 1 FROM block lb
+			    JOIN page lp ON lp.id = lb.page_id AND lp.workspace_id = lb.workspace_id
+			    WHERE lb.workspace_id = file.workspace_id
+			      AND lb.deleted_at IS NULL
+			      AND lp.deleted_at IS NULL
+			      AND lb.type IN ('image', 'file')
+			      AND json_extract(lb.props, '$.file_id') = file.id
+			  );`,
+			workspaceID, pageID, workspaceID, workspaceID, nowStr, workspaceID, workspaceID); err != nil {
+			return err
+		}
+
 		if _, err := tx.ExecContext(ctx, `
 			WITH RECURSIVE sub(id, lvl) AS (
 				SELECT id, 0 FROM page WHERE workspace_id = ? AND id = ?
@@ -784,6 +812,26 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 						return err
 					}
 					restoredIDs = append(restoredIDs, rid)
+				}
+			}
+		}
+
+		// Restore files soft-deleted alongside any restored page at origDeletedAt.
+		if origDeletedAt != "" {
+			for _, pid := range restoredIDs {
+				if _, err := tx.ExecContext(ctx, `UPDATE file SET status = 'ready', deleted_at = NULL
+					WHERE workspace_id = ? AND deleted_at = ?
+					  AND (
+					    page_id = ?
+					    OR id IN (
+					      SELECT json_extract(b.props, '$.file_id')
+					      FROM block b
+					      WHERE b.workspace_id = ? AND b.page_id = ? AND b.deleted_at IS NULL
+					        AND b.type IN ('image', 'file')
+					        AND json_extract(b.props, '$.file_id') IS NOT NULL
+					    )
+					  );`, workspaceID, origDeletedAt, pid, workspaceID, pid); err != nil {
+					return err
 				}
 			}
 		}

@@ -303,6 +303,164 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 	}
 }
 
+func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceContext, pg store.Page, activeTab string, teamspaces []store.Teamspace, pageByID map[string]store.Page, bundle store.PageRenderBundle, canComment bool) view.DrawerData {
+	if activeTab != "backlinks" {
+		activeTab = "comments"
+	}
+	now := s.nowFn().UTC()
+	canView := s.makeCanViewFunc(ctx, wctx.ws, wctx.mem, pageByID)
+
+	tsNames := make(map[string]string, len(teamspaces))
+	for _, ts := range teamspaces {
+		tsNames[ts.ID] = ts.Name
+	}
+
+	liveBlockIDs := make(map[string]bool, len(bundle.Blocks))
+	for _, b := range bundle.Blocks {
+		liveBlockIDs[b.ID] = true
+	}
+
+	commentsByThread := make(map[string][]store.Comment, len(bundle.Threads))
+	for _, cm := range bundle.Comments {
+		commentsByThread[cm.ThreadID] = append(commentsByThread[cm.ThreadID], cm)
+	}
+
+	isAdmin := isWorkspaceAdmin(wctx.mem.Role)
+	openCount := 0
+	threadItems := make([]view.ThreadItem, 0, len(bundle.Threads))
+	for _, th := range bundle.Threads {
+		if th.Status == comment.StatusOpen {
+			openCount++
+		}
+		rawComments := commentsByThread[th.ID]
+		commentItems := make([]view.CommentItem, 0, len(rawComments))
+		for _, cm := range rawComments {
+			authorName := cm.AuthorName
+			if authorName == "" {
+				authorName = "Member"
+			}
+			var spans []block.Span
+			if cm.DeletedAt == nil && strings.TrimSpace(cm.Body) != "" {
+				_ = json.Unmarshal([]byte(cm.Body), &spans)
+			}
+			isDeleted := cm.DeletedAt != nil
+			bodyText := cm.BodyText
+			if isDeleted {
+				bodyText = "Comment deleted"
+				spans = nil
+			}
+			commentItems = append(commentItems, view.CommentItem{
+				ID:             cm.ID,
+				AuthorID:       cm.AuthorID,
+				AuthorName:     authorName,
+				AuthorInitials: initialsOf(authorName),
+				AuthorColor:    cm.AuthorColor,
+				CreatedLabel:   formatRelativeTime(now, cm.CreatedAt),
+				RichHTML:       block.RenderSpansHTML(spans),
+				BodyText:       bodyText,
+				IsDeleted:      isDeleted,
+				IsEdited:       cm.EditedAt != nil,
+				CanEdit:        !isDeleted && (cm.AuthorID == wctx.principal.UserID || isAdmin),
+			})
+		}
+		blockID := ""
+		orphaned := false
+		if th.BlockID != nil && *th.BlockID != "" {
+			blockID = *th.BlockID
+			if !bundle.HasMore && !liveBlockIDs[blockID] {
+				orphaned = true
+			}
+		}
+		anchorLabel := "Page comment"
+		if blockID != "" {
+			anchorLabel = "Block comment"
+			var anc struct {
+				Quote string `json:"quote"`
+			}
+			if json.Unmarshal([]byte(th.Anchor), &anc) == nil && strings.TrimSpace(anc.Quote) != "" {
+				anchorLabel = strings.TrimSpace(anc.Quote)
+			}
+		}
+		threadItems = append(threadItems, view.ThreadItem{
+			ID:          th.ID,
+			BlockID:     blockID,
+			AnchorLabel: anchorLabel,
+			Status:      th.Status,
+			IsResolved:  th.Status == comment.StatusResolved,
+			IsOrphaned:  orphaned,
+			Comments:    commentItems,
+		})
+	}
+
+	blItems := make([]view.BacklinkItem, 0, len(bundle.Backlinks))
+	for _, bl := range bundle.Backlinks {
+		if !canView(bl.SourcePageID) {
+			continue
+		}
+		pathLabel := bl.TeamspaceName
+		if pathLabel == "" && bl.TeamspaceID != nil && tsNames[*bl.TeamspaceID] != "" {
+			pathLabel = tsNames[*bl.TeamspaceID]
+		}
+		if pathLabel == "" {
+			pathLabel = "My Docs"
+		}
+		href := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, bl.SourcePageID)
+		if bl.BlockID != "" {
+			href += "#b-" + bl.BlockID
+		}
+		blItems = append(blItems, view.BacklinkItem{
+			SourcePageID: bl.SourcePageID,
+			SourceTitle:  fallbackTitle(bl.SourceTitle),
+			PathLabel:    pathLabel,
+			Href:         href,
+			SnippetParts: view.ParseMarkedSnippet(bl.Snippet),
+		})
+	}
+
+	return view.DrawerData{
+		PageID:        pg.ID,
+		WorkspaceSlug: wctx.ws.Slug,
+		ActiveTab:     activeTab,
+		OpenCount:     openCount,
+		BacklinkCount: len(blItems),
+		CanComment:    canComment,
+		Threads:       threadItems,
+		Backlinks:     blItems,
+	}
+}
+
+func (s *Server) buildRecentPagesFromBundle(ctx context.Context, wctx workspaceContext, teamspaces []store.Teamspace, pageByID map[string]store.Page, states []store.RecentPageState) []view.RecentPageItem {
+	tsNames := make(map[string]string, len(teamspaces))
+	for _, ts := range teamspaces {
+		tsNames[ts.ID] = ts.Name
+	}
+	now := s.nowFn().UTC()
+	out := make([]view.RecentPageItem, 0, 6)
+	for _, st := range states {
+		if len(out) >= 6 {
+			break
+		}
+		pg, ok := pageByID[st.PageID]
+		if !ok || pg.DeletedAt != nil || !s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, pg) {
+			continue
+		}
+		container := "Private"
+		if pg.TeamspaceID != nil && tsNames[*pg.TeamspaceID] != "" {
+			container = tsNames[*pg.TeamspaceID]
+		}
+		out = append(out, view.RecentPageItem{
+			ID:            pg.ID,
+			Title:         fallbackTitle(pg.Title),
+			Slug:          pg.Slug,
+			Icon:          ptrString(pg.Icon),
+			ContainerName: container,
+			MetaLabel:     "Opened " + formatRelativeTime(now, st.LastOpenedAt),
+			Href:          fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, pg.ID),
+		})
+	}
+	return out
+}
+
 // H8: GET /w/{ws}/p/{pageID}/comments
 func (s *Server) handleWorkspacePageComments(w http.ResponseWriter, r *http.Request) {
 	s.handleWorkspacePageDrawerFragment(w, r, "comments", "drawer_comments")

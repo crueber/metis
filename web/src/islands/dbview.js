@@ -1,14 +1,12 @@
 // D3 General-Purpose Database & S10 Row Properties Island (<= 9 KiB gzip, zero innerHTML).
 
-import { ApiError, del, errMsg, patch, post } from '../js/api.js';
-import { $, $$, clearChildren, el, focusElement, selectAllText, setCE, setTabActive } from '../js/dom.js';
+import { ApiError, del, errMsg, get, patch, post } from '../js/api.js';
+import { $, $$, btn as mkBtn, clearChildren, el, emit, enc, focusElement, hit, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { showToast } from '../js/toast.js';
 
 const FILTER_CYCLE = ['all', 'active', 'done'], PROP_TYPES = ['text', 'number', 'select', 'status', 'date', 'person', 'checkbox'];
 const statusClassFor = (s) => (/progress|doing|reference|medium/i.test(s || '') ? 'st-progress' : /^(done|archive|complete)$/i.test(s || '') ? 'st-done' : 'st-todo');
-const rowNumOf = (c) => Number(/(\d+)$/.exec(c || '')?.[1] || 0);
-const fail = (err, msg = 'Action failed') => showToast(errMsg(err, msg));
-const mkBtn = (cls, text, extra) => el('button', { className: cls ? `btn ${cls}` : 'btn', type: 'button', textContent: text, ...extra });
+const rowNumOf = (c) => Number(/(\d+)$/.exec(c || '')?.[1] || 0), fail = (err, msg = 'Action failed') => showToast(errMsg(err, msg));
 
 function unwrap(raw) {
   if (raw == null) return '';
@@ -55,7 +53,7 @@ function initDatabaseIsland(section) {
       const next = (titleEl.textContent || '').trim() || 'Untitled Database', prev = titleEl.dataset.initialTitle || '';
       titleEl.textContent = next;
       if (next === prev) return;
-      try { await patch(`/api/v1/pages/${encodeURIComponent(model.page_id)}`, { title: next }); titleEl.dataset.initialTitle = model.title = next; showToast('Renamed database'); }
+      try { await patch(`/api/v1/pages/${enc(model.page_id)}`, { title: next }); titleEl.dataset.initialTitle = model.title = next; showToast('Renamed database'); }
       catch (err) { titleEl.textContent = prev; fail(err); }
     });
   }
@@ -87,15 +85,15 @@ function initDatabaseIsland(section) {
           const cur = getProps().find((p) => p.id === editingPropId);
           const payload = { name, config: cfg, ...(cur && cur.type !== 'title' && cur.type !== type ? { type } : {}) };
           let res;
-          try { res = await patch(`/api/v1/properties/${encodeURIComponent(editingPropId)}`, payload); }
+          try { res = await patch(`/api/v1/properties/${enc(editingPropId)}`, payload); }
           catch (err) {
-            if (err instanceof ApiError && err.status === 409 && window.confirm('Changing type may lose incompatible values. Continue?')) res = await patch(`/api/v1/properties/${encodeURIComponent(editingPropId)}`, { ...payload, confirm_lossy: true });
+            if (err instanceof ApiError && err.status === 409 && window.confirm('Changing type may lose incompatible values. Continue?')) res = await patch(`/api/v1/properties/${enc(editingPropId)}`, { ...payload, confirm_lossy: true });
             else throw err;
           }
           if (res?.property && cur) { cur.name = res.property.name; cur.type = res.property.type; if (cfg.options) cur.options = cfg.options; }
           showToast(`Updated ${name}`);
         } else {
-          const res = await post(`/api/v1/collections/${encodeURIComponent(model.collection_id)}/properties`, { name, type, config: cfg });
+          const res = await post(`/api/v1/collections/${enc(model.collection_id)}/properties`, { name, type, config: cfg });
           if (res?.property) model.properties = [...getProps(), { id: res.property.id, name: res.property.name, type: res.property.type, options: cfg.options || [] }];
           showToast(`Added ${name}`);
         }
@@ -153,11 +151,13 @@ function initDatabaseIsland(section) {
       const fp = filterCol ? getProps().find((p) => p.id === filterCol) : null;
       list = list.filter((r) => (fp ? cellValFor(r, fp) : `${r.row_code || ''} ${r.title || ''} ${getProps().map((p) => cellValFor(r, p)).join(' ')}`).toLowerCase().includes(searchFilter));
     }
-    const dirMul = sortDir === 'desc' ? -1 : 1, propById = getProps().find((p) => p.id === activeSort || p.name.toLowerCase() === activeSort);
+    const dirMul = sortDir === 'desc' ? -1 : 1, p = getProps().find((x) => x.id === activeSort || x.name.toLowerCase() === activeSort);
+    const rank = (v) => { const o = p.options || [], i = o.findIndex((x) => (x.id || '').toLowerCase() === v || (x.label || '').toLowerCase() === v); return i < 0 ? o.length + 1 : i; };
     return list.sort((a, b) => {
-      const cmp = activeSort === 'id' || !propById ? rowNumOf(a.row_code) - rowNumOf(b.row_code) || (a.row_code || '').localeCompare(b.row_code || '')
-        : propById.type === 'number' ? (Number(cellValFor(a, propById)) || 0) - (Number(cellValFor(b, propById)) || 0)
-        : cellValFor(a, propById).localeCompare(cellValFor(b, propById));
+      if (activeSort === 'id' || !p) return (rowNumOf(a.row_code) - rowNumOf(b.row_code) || (a.row_code || '').localeCompare(b.row_code || '')) * dirMul;
+      const va = cellValFor(a, p), vb = cellValFor(b, p);
+      if (!va || !vb) return !va && !vb ? rowNumOf(a.row_code) - rowNumOf(b.row_code) : va ? -1 : 1;
+      const cmp = p.type === 'status' ? rank(va.toLowerCase()) - rank(vb.toLowerCase()) : p.type === 'number' ? (Number(va) || 0) - (Number(vb) || 0) : va.localeCompare(vb);
       return cmp * dirMul || rowNumOf(a.row_code) - rowNumOf(b.row_code);
     });
   }
@@ -191,7 +191,8 @@ function initDatabaseIsland(section) {
       const board = el('div', { className: 'db-board' }), cardProps = props.filter((p) => p.type !== 'title' && p.id !== gp.id);
       colKeys.forEach((key, ci) => {
         const items = rows.filter((r) => { const v = cellValFor(r, gp); return key === '' ? (!v || !labels.includes(v)) : v === key; });
-        const colEl = el('div', { className: 'board-col', dataset: { boardStatus: key } }, el('div', { className: 'board-col-header' }, renderPill(key), el('span', { className: 'board-count', textContent: String(items.length) })));
+        const cnt = !searchFilter && model.board_counts && key in model.board_counts ? model.board_counts[key] : items.length;
+        const colEl = el('div', { className: 'board-col', dataset: { boardStatus: key } }, el('div', { className: 'board-col-header' }, renderPill(key), el('span', { className: 'board-count', textContent: String(cnt) })));
         if (!items.length) colEl.appendChild(el('div', { className: 'board-empty', textContent: 'No items' }));
         else for (const r of items) {
           const mv = canEdit ? el('span', { className: 'board-card-move' },
@@ -236,13 +237,13 @@ function initDatabaseIsland(section) {
             : el('td', { className: 'task-title-cell' }, el('a', { href: r.href, textContent: r.title }));
         }
         if (p.type === 'status' || p.type === 'select') {
-          const cur = cellValFor(r, p), base = optLabels(p), opts = p.type === 'status' ? base.map((o) => [o, o]) : [['', '—'], ...base.map((o) => [o, o])];
+          const cur = cellValFor(r, p), base = optLabels(p), opts = (p.type === 'status' ? [] : [['', '—']]).concat(base.map((o) => [o, o]));
           if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
-          return canEdit ? mkSel(`${p.name} for ${r.row_code}`, p.type === 'status' ? { rowStatusSelect: r.page_id, propId: p.id, currentStatus: cur } : { rowPropSelect: r.page_id, propId: p.id, prevVal: cur }, opts, cur) : el('td', null, cur ? renderPill(cur) : el('span', { className: 'task-due-cell', textContent: '—' }));
+          return canEdit ? mkSel(`${p.name} for ${r.row_code}`, { rowSel: r.page_id, propId: p.id, propType: p.type, prevVal: cur }, opts, cur) : el('td', null, cur ? renderPill(cur) : el('span', { className: 'task-due-cell', textContent: '—' }));
         }
         if (p.type === 'person') {
           const curId = rawVal || r.owner_id || '';
-          return canEdit && members.length ? mkSel(`${p.name} for ${r.row_code}`, { rowOwnerSelect: r.page_id, propId: p.id, prevVal: curId }, [['', '—'], ...members.map((m) => [m.id, m.name])], curId) : el('td', null, renderMetaNode(r, p) || el('span', { className: 'task-due-cell', textContent: '—' }));
+          return canEdit && members.length ? mkSel(`${p.name} for ${r.row_code}`, { rowSel: r.page_id, propId: p.id, propType: 'person', prevVal: curId }, [['', '—'], ...members.map((m) => [m.id, m.name])], curId) : el('td', null, renderMetaNode(r, p) || el('span', { className: 'task-due-cell', textContent: '—' }));
         }
         if (p.type === 'checkbox') {
           const chk = Boolean(cell?.checked || rawVal === 'true');
@@ -282,7 +283,7 @@ function initDatabaseIsland(section) {
       let cell = row.cells.find((c) => c.property_id === item.property_id);
       if (!cell) { cell = { property_id: item.property_id, version: 0 }; row.cells.push(cell); }
       const srv = srvMap[item.property_id];
-      cell.version = srv?.version ?? srv?.Version ?? ((cell.version || 0) + 1);
+      cell.version = srv?.version ?? ((cell.version || 0) + 1);
       if (typeof item.value === 'boolean') { cell.checked = item.value; cell.raw_value = String(item.value); cell.display_text = item.value ? 'Yes' : 'No'; }
       else { cell.raw_value = item.value == null ? '' : String(item.value); cell.display_text = cell.raw_value; }
     }
@@ -292,7 +293,7 @@ function initDatabaseIsland(section) {
     const row = rowById(rowId), existing = row?.cells?.find((c) => c.property_id === propId);
     const values = [{ property_id: propId, value, expected_version: existing?.version }];
     try {
-      const res = await patch(`/api/v1/rows/${encodeURIComponent(rowId)}/values`, { values });
+      const res = await patch(`/api/v1/rows/${enc(rowId)}/values`, { values });
       syncRowCellCache(rowId, values, res);
       showToast('Updated row');
     } catch (err) {
@@ -319,36 +320,36 @@ function initDatabaseIsland(section) {
     patchProp(rowId, gp.id, nextVal || null, () => { setLocal(prevVal); renderView(); });
   }
 
-  const exitDatabaseBlock = (dir) => { const b = section.closest?.('[data-block-id]'); if (b) document.dispatchEvent(new CustomEvent('metis:db-exit', { detail: { blockId: b.dataset.blockId, dir } })); };
+  const exitDatabaseBlock = (dir) => { const b = section.closest?.('[data-block-id]'); if (b) emit('metis:db-exit', { blockId: b.dataset.blockId, dir }); };
 
   section.addEventListener('click', async (e) => {
-    const moveBtn = e.target.closest?.('[data-board-move]');
+    const moveBtn = hit(e, '[data-board-move]');
     if (moveBtn && canEdit) {
       moveBoardRow(moveBtn.dataset.boardMove, moveBtn.dataset.targetStatus);
       focusElement($(`.board-card[data-row-page-id="${CSS.escape(moveBtn.dataset.boardMove)}"] [data-board-move], .board-card[data-row-page-id="${CSS.escape(moveBtn.dataset.boardMove)}"] a`, container));
       return;
     }
-    if (e.target.closest?.('[data-db-toggle-prop]') && schemaBar) { !schemaBar.classList.contains('hidden') && !editingPropId ? schemaBar.classList.add('hidden') : openSchemaBar(null); return; }
-    const editProp = e.target.closest?.('[data-db-edit-prop]');
+    if (hit(e, '[data-db-toggle-prop]') && schemaBar) { !schemaBar.classList.contains('hidden') && !editingPropId ? schemaBar.classList.add('hidden') : openSchemaBar(null); return; }
+    const editProp = hit(e, '[data-db-edit-prop]');
     if (editProp && canEdit) { const p = getProps().find((x) => x.id === editProp.dataset.dbEditProp); if (p) openSchemaBar(p); return; }
-    const delProp = e.target.closest?.('[data-db-del-prop]');
-    if (delProp && canEdit && window.confirm(`Delete "${delProp.dataset.propName}"?`)) {
+    const delProp = hit(e, '[data-db-del-prop]');
+    if (delProp && canEdit && confirm(`Delete "${delProp.dataset.propName}"?`)) {
       const pid = delProp.dataset.dbDelProp;
-      try { await patch(`/api/v1/properties/${encodeURIComponent(pid)}`, { delete: true }); model.properties = getProps().filter((p) => p.id !== pid); renderView(); showToast('Deleted property'); }
+      try { await patch(`/api/v1/properties/${enc(pid)}`, { delete: true }); model.properties = getProps().filter((p) => p.id !== pid); renderView(); showToast('Deleted property'); }
       catch (err) { fail(err); }
       return;
     }
-    const delRow = e.target.closest?.('[data-db-del-row]');
+    const delRow = hit(e, '[data-db-del-row]');
     if (delRow && canEdit) {
       const rid = delRow.dataset.dbDelRow;
-      try { await del(`/api/v1/pages/${encodeURIComponent(rid)}`); model.rows = (model.rows || []).filter((r) => r.page_id !== rid); renderView(); showToast('Deleted row'); }
+      try { await del(`/api/v1/pages/${enc(rid)}`); model.rows = (model.rows || []).filter((r) => r.page_id !== rid); renderView(); showToast('Deleted row'); }
       catch (err) { fail(err); }
       return;
     }
-    if (e.target.closest?.('[data-db-add-view]') && canEdit) {
+    if (hit(e, '[data-db-add-view]') && canEdit) {
       const kinds = ['table', 'board', 'list'], k = kinds[(kinds.indexOf(activeKind) + 1) % 3], name = `${k[0].toUpperCase() + k.slice(1)} ${$$('.view-tab', tabsWrap).length + 1}`;
       try {
-        const res = await post(`/api/v1/collections/${encodeURIComponent(model.collection_id)}/views`, { name, kind: k });
+        const res = await post(`/api/v1/collections/${enc(model.collection_id)}/views`, { name, kind: k });
         if (res?.view) {
           const tab = el('a', { className: 'view-tab', href: '#', role: 'tab', 'aria-selected': 'false', textContent: res.view.name, dataset: { dbViewId: res.view.id, dbViewKind: res.view.kind } });
           tabsWrap.appendChild(tab); tab.click(); showToast(`Created ${res.view.name}`);
@@ -356,34 +357,45 @@ function initDatabaseIsland(section) {
       } catch (err) { fail(err); }
       return;
     }
-    const sortCol = e.target.closest?.('[data-db-sort-col]');
+    const sortCol = hit(e, '[data-db-sort-col]');
     if (sortCol) { const colId = sortCol.dataset.dbSortCol; sortDir = activeSort === colId && sortDir === 'asc' ? 'desc' : 'asc'; activeSort = colId; renderView(); return; }
-    const tab = e.target.closest?.('.view-tab[data-db-view-kind]');
+    const tab = hit(e, '.view-tab[data-db-view-kind]');
     if (tab) {
       e.preventDefault();
       activeKind = tab.dataset.dbViewKind || 'table';
-      const viewId = tab.dataset.dbViewId || '';
+      const viewId = tab.dataset.dbViewId || '', b = section.closest?.('[data-block-id]');
       if (viewId) model.active_view_id = viewId;
       setTabActive($$('.view-tab[data-db-view-kind]', section), tab);
+      if (tab.href && !b) try { history.replaceState(null, '', tab.href); } catch {}
+      if (viewId && model.collection_id) {
+        try {
+          const r = await get(`/api/v1/collections/${enc(model.collection_id)}/rows?view=${enc(viewId)}`);
+          if (r?.rows) model.rows = r.rows.map((x) => x.view_row || x);
+          if (r?.sort_by) activeSort = r.sort_by;
+          sortDir = r?.sort_dir === 'desc' ? 'desc' : 'asc';
+          if (r?.quick_filter) activeFilter = r.quick_filter;
+          groupById = r?.view?.group_by_property_id || groupById;
+          if (r?.board_columns) model.board_counts = Object.fromEntries(r.board_columns.map((c) => [c.label, c.count]));
+        } catch {}
+      }
       renderView();
-      const b = section.closest?.('[data-block-id]');
-      if (b && viewId) document.dispatchEvent(new CustomEvent('metis:db-view-change', { detail: { blockId: b.dataset.blockId, viewId } }));
+      if (b && viewId) emit('metis:db-view-change', { blockId: b.dataset.blockId, viewId });
       return;
     }
-    if (e.target.closest?.('[data-db-filter]')) { activeFilter = FILTER_CYCLE[(FILTER_CYCLE.indexOf(activeFilter) + 1) % 3]; renderView(); return; }
-    if (e.target.closest?.('[data-db-sort]')) {
+    if (hit(e, '[data-db-filter]')) { activeFilter = FILTER_CYCLE[(FILTER_CYCLE.indexOf(activeFilter) + 1) % 3]; renderView(); return; }
+    if (hit(e, '[data-db-sort]')) {
       const cycle = ['id', ...getProps().filter((p) => p.type !== 'title').map((p) => p.id)];
       const curIdx = cycle.findIndex((id) => id === activeSort || getProps().find((p) => p.id === id)?.name.toLowerCase() === activeSort);
       activeSort = cycle[(curIdx + 1) % cycle.length]; sortDir = 'asc'; renderView(); return;
     }
-    if (e.target.closest?.('[data-db-add-row]') && canEdit) {
+    if (hit(e, '[data-db-add-row]') && canEdit) {
       try {
-        const res = await post(`/api/v1/collections/${encodeURIComponent(model.collection_id)}/rows`, { title: 'Untitled' });
+        const res = await post(`/api/v1/collections/${enc(model.collection_id)}/rows`, { title: 'Untitled' });
         if (res?.row) {
-          const cells = Object.entries(res.row.values || {}).map(([pid, cv]) => ({ property_id: pid, raw_value: cv.value || cv.Value || '', version: cv.version || cv.Version || 1 }));
+          const cells = Object.entries(res.row.values || {}).map(([pid, cv]) => ({ property_id: pid, raw_value: cv.value || '', version: cv.version || 1 }));
           const sp = getStatusProp();
           model.rows = model.rows || [];
-          model.rows.push({ page_id: res.row.page_id, row_code: res.row.row_code || 'NEW', title: res.row.title || 'Untitled', href: res.row.href || `/w/${encodeURIComponent(model.workspace_slug || '')}/p/${encodeURIComponent(res.row.page_id)}`, status: sp ? (optLabels(sp)[0] || 'To Do') : '', status_class: 'st-todo', cells, version: 1 });
+          model.rows.push({ page_id: res.row.page_id, row_code: res.row.row_code || 'NEW', title: res.row.title || 'Untitled', href: res.row.href || `/w/${enc(model.workspace_slug || '')}/p/${enc(res.row.page_id)}`, status: sp ? (optLabels(sp)[0] || 'To Do') : '', status_class: 'st-todo', cells, version: 1 });
           renderView();
           const created = $(`[data-row-page-id="${CSS.escape(res.row.page_id)}"] .db-cell-editable`, container);
           if (created) selectAllText(created);
@@ -394,7 +406,7 @@ function initDatabaseIsland(section) {
   });
 
   section.addEventListener('keydown', (e) => {
-    const cell = e.target.closest?.('.db-cell-editable');
+    const cell = hit(e, '.db-cell-editable');
     if (cell) {
       const cells = $$('.db-cell-editable', container), idx = cells.indexOf(cell);
       if (e.key === 'Enter') { e.preventDefault(); const next = cells[idx + 1] || $('[data-db-add-row]', section); next ? focusElement(next) : cell.blur(); }
@@ -402,12 +414,12 @@ function initDatabaseIsland(section) {
       else if (e.key === 'Escape') { e.preventDefault(); cell.textContent !== (cell.dataset.initialValue || '') ? (cell.textContent = cell.dataset.initialValue || '') : exitDatabaseBlock(1); }
       return;
     }
-    const inp = e.target.closest?.('[data-row-prop-input]');
+    const inp = hit(e, '[data-row-prop-input]');
     if (inp && (e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); if (e.key === 'Escape') inp.value = inp.dataset.prevVal || ''; inp.blur(); }
   });
 
   section.addEventListener('focusout', (e) => {
-    const inp = e.target.closest?.('[data-row-prop-input]');
+    const inp = hit(e, '[data-row-prop-input]');
     if (inp && canEdit) {
       const prev = inp.dataset.prevVal || '', raw = inp.value;
       if (raw === prev) return;
@@ -415,7 +427,7 @@ function initDatabaseIsland(section) {
       patchProp(inp.dataset.rowPropInput, inp.dataset.propId, inp.dataset.propType === 'number' ? (raw === '' ? null : Number(raw)) : (raw || null), () => { inp.value = inp.dataset.prevVal = prev; });
       return;
     }
-    const cell = e.target.closest?.('.db-cell-editable');
+    const cell = hit(e, '.db-cell-editable');
     if (!cell || !canEdit) return;
     const nextVal = (cell.textContent || '').trim() || 'Untitled', prevVal = cell.dataset.initialValue || '';
     cell.textContent = nextVal;
@@ -429,37 +441,28 @@ function initDatabaseIsland(section) {
   });
 
   section.addEventListener('change', (e) => {
-    const ownerSel = e.target.closest?.('[data-row-owner-select]');
-    if (ownerSel && canEdit) {
-      const prev = ownerSel.dataset.prevVal || '', next = ownerSel.value, mem = (model.members || []).find((m) => m.id === next), row = rowById(ownerSel.dataset.rowOwnerSelect);
-      ownerSel.dataset.prevVal = next;
-      if (row) Object.assign(row, { owner_id: next, owner_name: mem?.name || '', owner_initials: mem?.initials || '', owner_color: mem?.color || '' });
-      patchProp(ownerSel.dataset.rowOwnerSelect, ownerSel.dataset.propId, next || null, () => { ownerSel.value = ownerSel.dataset.prevVal = prev; });
-      return;
-    }
-    const propSel = e.target.closest?.('[data-row-prop-select]');
-    if (propSel && canEdit) {
-      const prev = propSel.dataset.prevVal || '', next = propSel.value;
-      propSel.dataset.prevVal = next;
-      patchProp(propSel.dataset.rowPropSelect, propSel.dataset.propId, next || null, () => { propSel.value = propSel.dataset.prevVal = prev; });
-      return;
-    }
-    const propChk = e.target.closest?.('[data-row-prop-check]');
-    if (propChk && canEdit) { const next = propChk.checked; patchProp(propChk.dataset.rowPropCheck, propChk.dataset.propId, next, () => { propChk.checked = !next; }); return; }
-    const sel = e.target.closest?.('[data-row-status-select]');
+    const chk = hit(e, '[data-row-prop-check]');
+    if (chk && canEdit) { const next = chk.checked; patchProp(chk.dataset.rowPropCheck, chk.dataset.propId, next, () => { chk.checked = !next; }); return; }
+    const sel = hit(e, '[data-row-sel],[data-row-status-select]');
     if (!sel || !canEdit) return;
-    const prev = sel.dataset.currentStatus || '', next = sel.value, statusPropId = sel.dataset.propId || getStatusProp()?.id, row = rowById(sel.dataset.rowStatusSelect);
-    if (!statusPropId || !sel.dataset.rowStatusSelect) return;
-    sel.dataset.currentStatus = next;
-    if (row) Object.assign(row, { status: next, status_class: statusClassFor(next) });
-    patchProp(sel.dataset.rowStatusSelect, statusPropId, next, () => { sel.value = sel.dataset.currentStatus = prev; if (row) Object.assign(row, { status: prev, status_class: statusClassFor(prev) }); });
+    const rid = sel.dataset.rowSel || sel.dataset.rowStatusSelect, pt = sel.dataset.propType || 'status', pid = sel.dataset.propId || (pt === 'status' ? getStatusProp()?.id : '');
+    if (!rid || !pid) return;
+    const prev = sel.dataset.prevVal ?? sel.dataset.currentStatus ?? '', next = sel.value, row = rowById(rid);
+    sel.dataset.prevVal = sel.dataset.currentStatus = next;
+    const apply = (v) => {
+      if (!row) return;
+      if (pt === 'person') { const m = (model.members || []).find((x) => x.id === v); Object.assign(row, { owner_id: v, owner_name: m?.name || '', owner_initials: m?.initials || '', owner_color: m?.color || '' }); }
+      else if (pt === 'status') Object.assign(row, { status: v, status_class: statusClassFor(v) });
+    };
+    apply(next);
+    patchProp(rid, pid, pt === 'status' ? next : (next || null), () => { sel.value = sel.dataset.prevVal = sel.dataset.currentStatus = prev; apply(prev); });
   });
 
-  section.addEventListener('dragstart', (e) => { const c = e.target.closest?.('.board-card[data-row-page-id]'); if (c && canEdit) { dragRowId = c.dataset.rowPageId; e.dataTransfer?.setData('text/plain', dragRowId); } });
-  section.addEventListener('dragover', (e) => { const c = dragRowId && e.target.closest?.('.board-col[data-board-status]'); if (c) { e.preventDefault(); clearDrag(); c.classList.add('is-drag-over'); } });
-  section.addEventListener('dragleave', (e) => { const c = e.target.closest?.('.board-col[data-board-status]'); if (c && !c.contains(e.relatedTarget)) c.classList.remove('is-drag-over'); });
+  section.addEventListener('dragstart', (e) => { const c = hit(e, '.board-card[data-row-page-id]'); if (c && canEdit) { dragRowId = c.dataset.rowPageId; e.dataTransfer?.setData('text/plain', dragRowId); } });
+  section.addEventListener('dragover', (e) => { const c = dragRowId && hit(e, '.board-col[data-board-status]'); if (c) { e.preventDefault(); clearDrag(); c.classList.add('is-drag-over'); } });
+  section.addEventListener('dragleave', (e) => { const c = hit(e, '.board-col[data-board-status]'); if (c && !c.contains(e.relatedTarget)) c.classList.remove('is-drag-over'); });
   section.addEventListener('dragend', () => { dragRowId = null; clearDrag(); });
-  section.addEventListener('drop', (e) => { clearDrag(); const col = dragRowId && e.target.closest?.('.board-col[data-board-status]'), rowId = dragRowId; dragRowId = null; if (col) { e.preventDefault(); moveBoardRow(rowId, col.dataset.boardStatus); } });
+  section.addEventListener('drop', (e) => { clearDrag(); const col = dragRowId && hit(e, '.board-col[data-board-status]'), rowId = dragRowId; dragRowId = null; if (col) { e.preventDefault(); moveBoardRow(rowId, col.dataset.boardStatus); } });
 
   renderView();
 }
@@ -471,7 +474,7 @@ function initRowPropertiesIsland(sec) {
     const { propId, propType } = wrap.dataset, ver = Number(wrap.dataset.propVersion || 0);
     const val = propType === 'checkbox' ? ctrl.checked : propType === 'number' ? (ctrl.value === '' ? null : Number(ctrl.value)) : (ctrl.value || null);
     try {
-      const res = await patch(`/api/v1/rows/${encodeURIComponent(rowPageId)}/values`, { values: [{ property_id: propId, value: val, expected_version: ver || undefined }] });
+      const res = await patch(`/api/v1/rows/${enc(rowPageId)}/values`, { values: [{ property_id: propId, value: val, expected_version: ver || undefined }] });
       wrap.dataset.propVersion = String(res?.row?.values?.[propId]?.version ?? ver + 1);
       showToast('Saved property');
     } catch (err) { fail(err); }

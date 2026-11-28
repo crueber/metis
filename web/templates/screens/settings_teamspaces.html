@@ -20,7 +20,7 @@
       <section class="settings-section" aria-labelledby="sec-ts-detail">
         <h2 class="settings-section-title" id="sec-ts-detail">{{.SelectedTeamspace.Name}}</h2>
         <p class="settings-section-desc"><a class="text-link" href="/w/{{.Shell.Workspace.Slug}}/settings/teamspaces">← All teamspaces</a></p>
-        {{if .CanManageWorkspace}}
+        {{if or .CanManageWorkspace .CanManageTeamspace}}
         <div class="settings-card">
           <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/teamspaces/{{.SelectedTeamspace.ID}}">
             <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
@@ -55,6 +55,57 @@
           </form>
         </div>
 
+        <div class="settings-card">
+          <h3 class="settings-section-title">Teamspace members</h3>
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/teamspaces/{{.SelectedTeamspace.ID}}">
+            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+            <input type="hidden" name="action" value="add_member">
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="ts_member_user">Member</label>
+                <select class="select-compact" id="ts_member_user" name="user_id">
+                  {{range .Members}}
+                  <option value="{{.UserID}}">{{.DisplayName}} ({{.Email}})</option>
+                  {{end}}
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="ts_member_role">Role</label>
+                <select class="select-compact" id="ts_member_role" name="role">
+                  <option value="editor">Editor</option>
+                  <option value="admin">Admin</option>
+                  <option value="commenter">Commenter</option>
+                  <option value="viewer">Viewer</option>
+                </select>
+              </div>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-secondary" type="submit">Add or update member</button>
+            </div>
+          </form>
+          {{if .SelectedTeamspace.Members}}
+          <table class="db-table">
+            <thead><tr><th>Member</th><th>Role</th><th>Actions</th></tr></thead>
+            <tbody>
+              {{range .SelectedTeamspace.Members}}
+              <tr>
+                <td>{{.DisplayName}} ({{.Email}})</td>
+                <td>{{.Role}}</td>
+                <td>
+                  <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/settings/teamspaces/{{$.SelectedTeamspace.ID}}" class="inline-form">
+                    <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                    <input type="hidden" name="action" value="remove_member">
+                    <input type="hidden" name="membership_id" value="{{.MembershipID}}">
+                    <button class="btn btn-ghost btn-xs" type="submit">Remove</button>
+                  </form>
+                </td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+          {{end}}
+        </div>
+
         {{if not .SelectedTeamspace.IsArchived}}
         <div class="settings-actions">
           <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/teamspaces/{{.SelectedTeamspace.ID}}">
@@ -66,7 +117,7 @@
         {{end}}
         {{else}}
         <div class="settings-card">
-          <p class="settings-section-desc">Default workspace access: <strong>{{.SelectedTeamspace.DefaultAccess}}</strong>. Only workspace Owners and Admins can edit teamspace settings.</p>
+          <p class="settings-section-desc">Default workspace access: <strong>{{.SelectedTeamspace.DefaultAccess}}</strong>. Only workspace Owners, Admins, or teamspace Admins can edit teamspace settings.</p>
         </div>
         {{end}}
       </section>

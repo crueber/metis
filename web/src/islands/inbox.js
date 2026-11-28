@@ -1,6 +1,6 @@
 // D5 Inbox Two-Pane Island (<= 4 KiB gzip, zero innerHTML).
 import { errMsg, get, patch, post } from '../js/api.js';
-import { $, $$, clearChildren, el, readBootstrap, setTabActive } from '../js/dom.js';
+import { $, $$, btn, clearChildren, el, enc, hit, readBootstrap, setTabActive } from '../js/dom.js';
 import { subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
@@ -38,7 +38,7 @@ function initInbox() {
       el('div', { className: 'preview-toolbar' },
         el('div', { className: 'breadcrumbs' }, el('span', { textContent: it.breadcrumb || '' })),
         el('div', { className: 'settings-inline-row' },
-          el('button', { className: 'btn btn-xs', id: 'preview-toggle-read', type: 'button', textContent: it.unread ? 'Mark as read' : 'Mark unread', dataset: { notifId: it.id, unread: String(Boolean(it.unread)) } }),
+          btn('btn-xs', it.unread ? 'Mark as read' : 'Mark unread', { id: 'preview-toggle-read', dataset: { notifId: it.id, unread: String(Boolean(it.unread)) } }),
           it.page_href ? el('a', { className: 'btn btn-accent btn-xs', href: it.page_href, textContent: 'Open page ↗' }) : null)),
       el('div', { className: 'preview-card' },
         el('div', { className: 'section-kicker', textContent: 'Referenced block' }),
@@ -54,50 +54,50 @@ function initInbox() {
     );
   }
 
-  function buildNotifRow(n) {
+  const renderRow = (n) => {
     const row = el('div', { className: `notif-item${n.unread ? '' : ' is-read'}${n.id === selectedId ? ' selected' : ''}`, dataset: { notifId: n.id } },
-      el('a', { className: 'notif-row-link', href: `/w/${encodeURIComponent(wsSlug)}/inbox?item=${encodeURIComponent(n.id)}&filter=${encodeURIComponent(activeFilter)}` },
+      el('a', { className: 'notif-row-link', href: `/w/${enc(wsSlug)}/inbox?item=${enc(n.id)}&filter=${enc(activeFilter)}` },
         el('div', { className: 'notif-top' },
           el('div', { className: 'notif-actor-row' }, el('span', { className: 'unread-dot', 'aria-hidden': 'true' }), el('span', { className: 'notif-headline', textContent: n.headline || '' })),
           el('span', { className: 'notif-time', textContent: n.time_label || '' })),
         n.snippet ? el('div', { className: 'notif-sub', textContent: n.snippet }) : null));
     if (n.type === 'access_request') {
       row.appendChild(el('div', { className: 'notif-actions' }, ...(n.request_status === 'pending'
-        ? [el('button', { className: 'btn btn-accent btn-xs', type: 'button', textContent: 'Approve', dataset: { reqAction: 'approve', reqId: n.access_request_id, notifId: n.id } }),
-           el('button', { className: 'btn btn-xs', type: 'button', textContent: 'Decline', dataset: { reqAction: 'decline', reqId: n.access_request_id, notifId: n.id } })]
+        ? [btn('btn-accent btn-xs', 'Approve', { dataset: { reqAction: 'approve', reqId: n.access_request_id, notifId: n.id } }),
+           btn('btn-xs', 'Decline', { dataset: { reqAction: 'decline', reqId: n.access_request_id, notifId: n.id } })]
         : [el('span', { className: `status-pill ${n.request_status === 'approved' ? 'st-done' : 'st-todo'}`, textContent: n.request_status === 'approved' ? `Approved · ${n.desired_role || 'Can edit'}` : 'Declined' })])));
     }
     return row;
-  }
+  };
 
   async function reloadFilter(filter) {
     activeFilter = root.dataset.filter = filter;
     const hf = $('#mark-all-read-filter', root); if (hf) hf.value = filter;
     setTabActive($$('.inbox-tab', root), $(`.inbox-tab[data-inbox-filter="${filter}"]`, root));
     clearPreview();
-    history.replaceState(null, '', `/w/${encodeURIComponent(wsSlug)}/inbox?filter=${encodeURIComponent(filter)}`);
+    history.replaceState(null, '', `/w/${enc(wsSlug)}/inbox?filter=${enc(filter)}`);
     try {
-      const res = await fetchNotifs(`filter=${encodeURIComponent(filter)}&limit=50`);
+      const res = await fetchNotifs(`filter=${enc(filter)}&limit=50`);
       if (typeof res?.unread === 'number') updateBadge(res.unread);
       clearChildren(listEl);
       const items = res?.items || [];
       if (!items.length) listEl.appendChild(el('div', { className: 'empty-state', textContent: filter === 'unread' ? "You're all caught up." : 'No notifications in this view.' }));
-      else for (const it of items) { itemCache.set(it.id, it); listEl.appendChild(buildNotifRow(it)); }
+      else for (const it of items) { itemCache.set(it.id, it); listEl.appendChild(renderRow(it)); }
       if (res?.next_cursor) listEl.appendChild(el('div', { className: 'inbox-load-more-wrap' }, el('button', { className: 'btn btn-secondary btn-xs', id: 'inbox-load-more', type: 'button', textContent: 'Load more', dataset: { nextCursor: res.next_cursor } })));
     } catch (err) { fail(err); }
   }
 
   root.addEventListener('click', async (e) => {
-    const tab = e.target.closest?.('.inbox-tab[data-inbox-filter]');
+    const tab = hit(e, '.inbox-tab[data-inbox-filter]');
     if (tab) { e.preventDefault(); await reloadFilter(tab.dataset.inboxFilter || 'all'); return; }
-    const reqBtn = e.target.closest?.('[data-req-action]');
+    const reqBtn = hit(e, '[data-req-action]');
     if (reqBtn) {
       e.preventDefault(); e.stopPropagation();
       const { reqAction: action, reqId, notifId } = reqBtn.dataset, box = reqBtn.closest('.notif-actions');
       if (!reqId) return;
       $$('button', box).forEach((b) => { b.disabled = true; });
       try {
-        const res = await post(`/api/v1/access-requests/${encodeURIComponent(reqId)}/decide`, { decision: action });
+        const res = await post(`/api/v1/access-requests/${enc(reqId)}/decide`, { decision: action });
         if (box) { clearChildren(box); box.appendChild(el('span', { className: `status-pill ${action === 'approve' ? 'st-done' : 'st-todo'}`, textContent: action === 'approve' ? `Approved · ${res?.grant?.role || 'Can edit'}` : 'Declined' })); }
         const row = reqBtn.closest('.notif-item');
         if (row && !row.classList.contains('is-read')) {
@@ -109,11 +109,11 @@ function initInbox() {
       } catch (err) { $$('button', box).forEach((b) => { b.disabled = false; }); fail(err); }
       return;
     }
-    const readBtn = e.target.closest?.('#preview-toggle-read');
+    const readBtn = hit(e, '#preview-toggle-read');
     if (readBtn) {
       const id = readBtn.dataset.notifId, nextRead = readBtn.dataset.unread === 'true';
       try {
-        const res = await patch(`/api/v1/notifications/${encodeURIComponent(id)}`, { read: nextRead });
+        const res = await patch(`/api/v1/notifications/${enc(id)}`, { read: nextRead });
         const row = $(`.notif-item[data-notif-id="${CSS.escape(id)}"]`, listEl);
         row?.classList.toggle('is-read', nextRead);
         readBtn.dataset.unread = String(!nextRead);
@@ -123,19 +123,19 @@ function initInbox() {
       } catch (err) { fail(err); }
       return;
     }
-    const loadMore = e.target.closest?.('#inbox-load-more');
+    const loadMore = hit(e, '#inbox-load-more');
     if (loadMore?.dataset.nextCursor) {
       loadMore.disabled = true; loadMore.textContent = 'Loading…';
       try {
-        const res = await fetchNotifs(`filter=${encodeURIComponent(activeFilter)}&cursor=${encodeURIComponent(loadMore.dataset.nextCursor)}&limit=50`);
+        const res = await fetchNotifs(`filter=${enc(activeFilter)}&cursor=${enc(loadMore.dataset.nextCursor)}&limit=50`);
         const wrap = loadMore.closest('.inbox-load-more-wrap');
-        for (const it of res?.items || []) { itemCache.set(it.id, it); listEl.insertBefore(buildNotifRow(it), wrap); }
+        for (const it of res?.items || []) { itemCache.set(it.id, it); listEl.insertBefore(renderRow(it), wrap); }
         if (res?.next_cursor) { loadMore.dataset.nextCursor = res.next_cursor; loadMore.disabled = false; loadMore.textContent = 'Load more'; }
         else wrap?.remove();
       } catch (err) { loadMore.disabled = false; loadMore.textContent = 'Load more'; fail(err); }
       return;
     }
-    const rowLink = e.target.closest?.('.notif-row-link');
+    const rowLink = hit(e, '.notif-row-link');
     if (rowLink) {
       e.preventDefault();
       const row = rowLink.closest('.notif-item'), id = row?.dataset.notifId;
@@ -143,9 +143,9 @@ function initInbox() {
       selectedId = root.dataset.selectedId = id;
       $$('.notif-item.selected', listEl).forEach((n) => n.classList.remove('selected'));
       row.classList.add('selected');
-      history.replaceState(null, '', `/w/${encodeURIComponent(wsSlug)}/inbox?item=${encodeURIComponent(id)}&filter=${encodeURIComponent(activeFilter)}`);
+      history.replaceState(null, '', `/w/${enc(wsSlug)}/inbox?item=${enc(id)}&filter=${enc(activeFilter)}`);
       try {
-        const res = await fetchNotifs(`item=${encodeURIComponent(id)}&filter=${encodeURIComponent(activeFilter)}`);
+        const res = await fetchNotifs(`item=${enc(id)}&filter=${enc(activeFilter)}`);
         const found = (res?.items || []).find((x) => x.id === id) || itemCache.get(id);
         if (found) { itemCache.set(id, found); renderPreview(found); }
       } catch { if (itemCache.has(id)) renderPreview(itemCache.get(id)); }

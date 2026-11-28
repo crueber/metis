@@ -294,12 +294,6 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 	for _, v := range proj.Views {
 		q := url.Values{}
 		q.Set("view", v.Slug)
-		if proj.QuickFilter != "" && proj.QuickFilter != dbview.FilterAll {
-			q.Set("filter", proj.QuickFilter)
-		}
-		if proj.SortBy != "" && proj.SortBy != "id" {
-			q.Set("sort", proj.SortBy)
-		}
 		tabs = append(tabs, view.DatabaseViewTab{
 			ID:       v.ID,
 			Name:     v.Name,
@@ -327,11 +321,13 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 	}
 
 	boardCols := make([]view.BoardColumn, 0, len(proj.BoardColumns))
+	boardCounts := make(map[string]int, len(proj.BoardColumns))
 	for _, col := range proj.BoardColumns {
 		colRows := make([]view.DatabaseRow, 0, len(col.Rows))
 		for _, pr := range col.Rows {
 			colRows = append(colRows, mapProjectedRowToView(ws.Slug, pr, proj.Properties, memberByID))
 		}
+		boardCounts[col.Label] = col.Count
 		boardCols = append(boardCols, view.BoardColumn{
 			Key:         col.Label,
 			Label:       col.Label,
@@ -362,6 +358,8 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		ActiveSort:    proj.SortBy,
 		ActiveSortDir: proj.SortDir,
 		CanEdit:       canEdit,
+		TotalCount:    proj.TotalCount,
+		BoardCounts:   boardCounts,
 		HasMore:       proj.HasMore,
 		NextCursor:    proj.NextCursor,
 		Tabs:          tabs,

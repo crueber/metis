@@ -16,11 +16,16 @@ import (
 )
 
 type workspaceContext struct {
-	ws         store.Workspace
-	workspaces []store.Workspace
-	mem        store.Membership
-	prefs      store.UserPreferences
-	principal  auth.Principal
+	ws            store.Workspace
+	workspaces    []store.Workspace
+	mem           store.Membership
+	prefs         store.UserPreferences
+	principal     auth.Principal
+	teamspaces    []store.Teamspace
+	sidebarPages  []store.Page
+	aclSnap       *store.UserWorkspaceACLSnapshot
+	emailVerified bool
+	unreadCount   *int
 }
 
 func (s *Server) resolveWorkspace(w http.ResponseWriter, r *http.Request) (workspaceContext, bool) {
@@ -36,57 +41,35 @@ func (s *Server) resolveWorkspace(w http.ResponseWriter, r *http.Request) (works
 		return workspaceContext{}, false
 	}
 
-	workspaces, err := s.deps.Store.ListUserWorkspaces(r.Context(), p.UserID)
+	bundle, err := s.deps.Store.ResolveWorkspaceBundle(r.Context(), p.UserID, wsSlug)
+	if errors.Is(err, store.ErrNotFound) {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
+		return workspaceContext{}, false
+	}
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace.", true)
 		return workspaceContext{}, false
 	}
 
-	var matched store.Workspace
-	found := false
-	for _, ws := range workspaces {
-		if ws.Slug == wsSlug {
-			matched = ws
-			found = true
-			break
-		}
-	}
-	if !found {
-		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
-		return workspaceContext{}, false
+	if p.IsStandalone && bundle.DisplayName != "" {
+		p.DisplayName = bundle.DisplayName
 	}
 
-	mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), matched.ID, p.UserID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false)
-			return workspaceContext{}, false
-		}
-		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace membership.", true)
-		return workspaceContext{}, false
-	}
-
-	prefs, err := s.deps.Store.GetUserPreferences(r.Context(), p.UserID)
-	if err != nil {
-		prefs = store.UserPreferences{Theme: "light", Density: "compact", CollapsedSections: map[string]bool{}}
-	}
-
-	if p.IsStandalone {
-		if u, uerr := s.deps.Store.GetUserByID(r.Context(), p.UserID); uerr == nil && u.DisplayName != "" {
-			p.DisplayName = u.DisplayName
-		}
-	}
-
-	p.WorkspaceID = matched.ID
-	p.WorkspaceRole = mem.Role
+	p.WorkspaceID = bundle.Workspace.ID
+	p.WorkspaceRole = bundle.Membership.Role
 	p.IsWorkspaceMember = true
+	snap := bundle.ACLSnapshot
 
 	return workspaceContext{
-		ws:         matched,
-		workspaces: workspaces,
-		mem:        mem,
-		prefs:      prefs,
-		principal:  p,
+		ws:            bundle.Workspace,
+		workspaces:    bundle.Workspaces,
+		mem:           bundle.Membership,
+		prefs:         bundle.Prefs,
+		principal:     p,
+		teamspaces:    bundle.Teamspaces,
+		sidebarPages:  bundle.SidebarPages,
+		aclSnap:       &snap,
+		emailVerified: bundle.EmailVerified,
 	}, true
 }
 
@@ -162,15 +145,26 @@ func (s *Server) buildShellData(
 		})
 	}
 
+	pageByID := make(map[string]store.Page, len(sidebarPages))
+	for _, sp := range sidebarPages {
+		pageByID[sp.ID] = sp
+	}
+	evalCtx := ctx
+	if aclBatchFromContext(evalCtx) == nil && wctx.aclSnap != nil {
+		evalCtx = withACLBatchContext(evalCtx, wctx.aclSnap, pageByID)
+	}
+
 	visibleSidebar := make([]store.Page, 0, len(sidebarPages))
 	for _, sp := range sidebarPages {
-		if s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, sp) {
+		if s.canViewPageACL(evalCtx, nil, nil, wctx.ws, wctx.mem, sp) {
 			visibleSidebar = append(visibleSidebar, sp)
 		}
 	}
 	navTeamspaces, privateNav := buildSidebarTrees(teamspaces, visibleSidebar, favSet, activePageID)
 	unreadCount := 0
-	if s.notifySvc != nil {
+	if wctx.unreadCount != nil {
+		unreadCount = *wctx.unreadCount
+	} else if s.notifySvc != nil {
 		if cnt, uerr := s.notifySvc.UnreadCount(ctx, wctx.ws.ID, wctx.principal.UserID); uerr == nil {
 			unreadCount = cnt
 		}
@@ -192,7 +186,7 @@ func (s *Server) buildShellData(
 	userSummary := view.UserSummary{
 		ID:            wctx.principal.UserID,
 		Email:         wctx.principal.Email,
-		EmailVerified: true,
+		EmailVerified: wctx.emailVerified || wctx.principal.IsStandalone,
 		DisplayName:   wctx.principal.DisplayName,
 		FirstName:     firstNameOf(wctx.principal.DisplayName),
 		Initials:      initialsOf(wctx.principal.DisplayName),
@@ -205,9 +199,12 @@ func (s *Server) buildShellData(
 	qfTeamspace := ""
 	qfTeamspaceSlug := ""
 	qfTeamspaceActive := false
+	newPageTeamspaceID := ""
+	newPageParentPageID := ""
 	if activePageID != "" {
-		for _, sp := range sidebarPages {
-			if sp.ID == activePageID && sp.TeamspaceID != nil {
+		if sp, ok := pageByID[activePageID]; ok {
+			if sp.TeamspaceID != nil && *sp.TeamspaceID != "" {
+				newPageTeamspaceID = *sp.TeamspaceID
 				for _, ts := range teamspaces {
 					if ts.ID == *sp.TeamspaceID {
 						qfTeamspace = ts.Name
@@ -216,8 +213,12 @@ func (s *Server) buildShellData(
 						break
 					}
 				}
-				break
 			}
+			if sp.Kind != "row" && sp.Depth < store.MaxPageDepth {
+				newPageParentPageID = sp.ID
+			}
+		} else if pageDetail != nil && pageDetail.TeamspaceID != "" {
+			newPageTeamspaceID = pageDetail.TeamspaceID
 		}
 	}
 	if qfTeamspace == "" && len(teamspaces) > 0 {
@@ -238,6 +239,8 @@ func (s *Server) buildShellData(
 		User:                     userSummary,
 		InboxUnreadCount:         unreadCount,
 		ActivePageID:             activePageID,
+		NewPageTeamspaceID:       newPageTeamspaceID,
+		NewPageParentPageID:      newPageParentPageID,
 		QuickFindTeamspace:       qfTeamspace,
 		QuickFindTeamspaceSlug:   qfTeamspaceSlug,
 		QuickFindTeamspaceActive: qfTeamspaceActive,
@@ -252,16 +255,18 @@ func (s *Server) buildShellData(
 		CanShare:                 canShare,
 		CanEdit:                  canEdit,
 		Bootstrap: view.BootstrapData{
-			WorkspaceID:      wctx.ws.ID,
-			WorkspaceSlug:    wctx.ws.Slug,
-			UserID:           wctx.principal.UserID,
-			Screen:           screen,
-			PageID:           activePageID,
-			PageVersion:      pageVersion,
-			Theme:            theme,
-			Density:          density,
-			SidebarCollapsed: collapsed,
-			IsStandalone:     wctx.principal.IsStandalone,
+			WorkspaceID:        wctx.ws.ID,
+			WorkspaceSlug:      wctx.ws.Slug,
+			UserID:             wctx.principal.UserID,
+			Screen:             screen,
+			PageID:             activePageID,
+			ActiveTeamspaceID:  newPageTeamspaceID,
+			ActiveParentPageID: newPageParentPageID,
+			PageVersion:        pageVersion,
+			Theme:              theme,
+			Density:            density,
+			SidebarCollapsed:   collapsed,
+			IsStandalone:       wctx.principal.IsStandalone,
 		},
 	}
 }

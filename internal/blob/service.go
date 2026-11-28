@@ -103,7 +103,8 @@ func (s *Service) SoftDelete(ctx context.Context, workspaceID, fileID string) er
 	return s.store.SoftDeleteFile(ctx, workspaceID, fileID, s.nowFn().UTC())
 }
 
-// GCOrphanedBlobs deletes on-disk blobs whose last file reference was deleted >= 30 days ago.
+// GCOrphanedBlobs deletes on-disk blobs whose last file reference was deleted >= 30 days ago
+// and hard-deletes those expired file rows so workspace storage and metadata stay clean.
 func (s *Service) GCOrphanedBlobs(ctx context.Context) (int, error) {
 	cutoff := s.nowFn().UTC().Add(-BlobGCRetention)
 	orphans, err := s.store.ListOrphanedBlobsForGC(ctx, cutoff)
@@ -123,5 +124,23 @@ func (s *Service) GCOrphanedBlobs(ctx context.Context) (int, error) {
 		}
 		deleted++
 	}
+	if _, err := s.store.HardDeleteExpiredFiles(ctx, cutoff); err != nil {
+		return deleted, err
+	}
 	return deleted, nil
+}
+
+// DeleteUnreferencedBlob removes sha256 from disk if zero file records still reference it.
+func (s *Service) DeleteUnreferencedBlob(ctx context.Context, sha256 string) error {
+	if sha256 == "" {
+		return nil
+	}
+	refs, err := s.store.CountBlobReferences(ctx, sha256)
+	if err != nil {
+		return err
+	}
+	if refs > 0 {
+		return nil
+	}
+	return s.blobs.Delete(sha256)
 }
