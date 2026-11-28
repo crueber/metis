@@ -1,0 +1,161 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/store"
+)
+
+func TestPageVersionHistoryAPIAndACL(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	base := "https://metis.example.com"
+
+	alice, aliceCookies, aliceCSRF := loginTestUser(t, env, "hist-alice@acme.test", "Alice Hist", "CorrectHorseBattery1!")
+	bob, bobCookies, bobCSRF := loginTestUser(t, env, "hist-bob@acme.test", "Bob Viewer", "CorrectHorseBattery2!")
+
+	ws, err := env.store.CreateWorkspace(ctx, "hist-ws", "Hist WS", alice.ID)
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	if _, err := env.store.Writer().ExecContext(ctx,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', datetime('now'), datetime('now'));`,
+		ids.New(), ws.ID, bob.ID,
+	); err != nil {
+		t.Fatalf("insert member membership: %v", err)
+	}
+
+	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "History Spec",
+		CreatedBy:   alice.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreatePage: %v", err)
+	}
+	if _, err := env.store.UpsertPageACL(ctx, ws.ID, pg.ID, bob.ID, "view", alice.ID, time.Now().UTC()); err != nil {
+		t.Fatalf("UpsertPageACL: %v", err)
+	}
+
+	// Commit batch 1: insert block b1
+	b1 := ids.New()
+	sendOps := func(baseVer int, ops []map[string]any) int {
+		body, _ := json.Marshal(map[string]any{
+			"base_version": baseVer,
+			"atomic":       true,
+			"client_id":    "hist-c1",
+			"ops":          ops,
+		})
+		req := httptest.NewRequest(http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/ops", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Origin", base)
+		req.Header.Set("X-CSRF-Token", aliceCSRF)
+		req.Header.Set("Idempotency-Key", ids.New())
+		for _, c := range aliceCookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("ops batch failed (%d): %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			PageVersion int `json:"page_version"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.PageVersion
+	}
+
+	v2 := sendOps(pg.Version, []map[string]any{{
+		"op_id":           ids.New(),
+		"op":              "insert",
+		"client_block_id": b1,
+		"type":            "paragraph",
+		"props":           map[string]any{"text": []map[string]any{{"t": "text", "v": "Original paragraph"}}},
+	}})
+	v3 := sendOps(v2, []map[string]any{{
+		"op_id":    ids.New(),
+		"op":       "delete",
+		"block_id": b1,
+	}})
+
+	// 1) Viewer Bob can list history (can_edit=false) and preview v2, but CANNOT restore (403).
+	reqList := httptest.NewRequest(http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/history", nil)
+	reqList.Header.Set("Accept", "application/json")
+	for _, c := range bobCookies {
+		reqList.AddCookie(c)
+	}
+	recList := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("viewer GET /history got %d: %s", recList.Code, recList.Body.String())
+	}
+	var listResp struct {
+		CurrentVersion int  `json:"current_version"`
+		CanEdit        bool `json:"can_edit"`
+		Sessions       []struct {
+			Version        int   `json:"version"`
+			EndPageVersion int64 `json:"end_page_version"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("unmarshal history: %v", err)
+	}
+	if listResp.CurrentVersion != v3 || listResp.CanEdit || len(listResp.Sessions) < 1 {
+		t.Fatalf("unexpected viewer history response: %+v", listResp)
+	}
+
+	reqPrev := httptest.NewRequest(http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/history/2", nil)
+	reqPrev.Header.Set("Accept", "application/json")
+	for _, c := range bobCookies {
+		reqPrev.AddCookie(c)
+	}
+	recPrev := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recPrev, reqPrev)
+	if recPrev.Code != http.StatusOK {
+		t.Fatalf("viewer GET /history/2 got %d: %s", recPrev.Code, recPrev.Body.String())
+	}
+	if !bytes.Contains(recPrev.Body.Bytes(), []byte("Original paragraph")) {
+		t.Fatalf("expected reconstructed preview text, got %s", recPrev.Body.String())
+	}
+
+	reqDeny := httptest.NewRequest(http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/history/2/restore", nil)
+	reqDeny.Header.Set("Accept", "application/json")
+	reqDeny.Header.Set("Origin", base)
+	reqDeny.Header.Set("X-CSRF-Token", bobCSRF)
+	for _, c := range bobCookies {
+		reqDeny.AddCookie(c)
+	}
+	recDeny := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recDeny, reqDeny)
+	if recDeny.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for viewer restore, got %d: %s", recDeny.Code, recDeny.Body.String())
+	}
+
+	// 2) Editor Alice restores v2 -> 200, live blocks contain "Original paragraph" again.
+	reqRes := httptest.NewRequest(http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/history/2/restore", nil)
+	reqRes.Header.Set("Accept", "application/json")
+	reqRes.Header.Set("Origin", base)
+	reqRes.Header.Set("X-CSRF-Token", aliceCSRF)
+	for _, c := range aliceCookies {
+		reqRes.AddCookie(c)
+	}
+	recRes := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recRes, reqRes)
+	if recRes.Code != http.StatusOK {
+		t.Fatalf("owner POST /history/2/restore got %d: %s", recRes.Code, recRes.Body.String())
+	}
+
+	blocks, err := env.store.ListLiveBlocksByPage(ctx, pg.ID)
+	if err != nil || len(blocks) != 1 || blocks[0].PlainText != "Original paragraph" {
+		t.Fatalf("expected restored live block 'Original paragraph', got blocks=%+v err=%v", blocks, err)
+	}
+}

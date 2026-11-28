@@ -42,6 +42,7 @@ func materializeRoutePattern(pattern string) (string, string) {
 		"{exportID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1015",
 		"{token}", "invalid-token-0000",
 		"{membershipID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1016",
+		"{version}", "1",
 	)
 	path = replacer.Replace(path)
 	if path == "" {

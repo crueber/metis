@@ -174,7 +174,14 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await page.reload({ waitUntil: 'networkidle' });
       await expect(page.locator('#page-blocks')).toContainText('Section One');
       await expect(page.locator('#page-blocks')).toContainText('Verify accessibility');
+      await page.click('#page-menu-btn');
+      await page.click('#page-menu [data-paction="history"]');
+      await expect(page.locator('#right-drawer')).not.toHaveClass(/hidden/);
+      await expect(page.locator('#page-history-list .history-card').first()).toContainText('v1', { timeout: 5000 });
+      await page.click('#page-history-list [data-history-preview]');
+      await expect(page.locator('#page-history-list .history-preview')).toContainText('Section One', { timeout: 5000 });
       await runAxeAudit(page, 'S04-Editor');
+      await page.click('#close-drawer');
       await monitor.assertClean('S04');
     } finally {
       await context.close();

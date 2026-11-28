@@ -752,7 +752,7 @@ func shortenPrivateIdents(src string) string {
 		allIdents[name] = true
 		counts[name]++
 
-		if jsReserved[name] || len(name) < 5 {
+		if jsReserved[name] || len(name) < 3 {
 			unsafe[name] = true
 		}
 		if inImportExport {
@@ -797,8 +797,8 @@ func shortenPrivateIdents(src string) string {
 			continue
 		}
 		c := counts[name]
-		if c >= 2 && (len(name)-2)*c >= 4 {
-			cands = append(cands, cand{name: name, score: (len(name) - 2) * c})
+		if c >= 2 && (len(name)-1)*c >= 3 {
+			cands = append(cands, cand{name: name, score: (len(name) - 1) * c})
 		}
 	}
 	sort.Slice(cands, func(i, j int) bool {
@@ -808,6 +808,7 @@ func shortenPrivateIdents(src string) string {
 		return cands[i].name < cands[j].name
 	})
 
+	const singleAlpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	nextShort := 0
 	genShort := func() string {
@@ -815,12 +816,14 @@ func shortenPrivateIdents(src string) string {
 			var s string
 			n := nextShort
 			nextShort++
-			if n < len(alphabet) {
-				s = "$" + string(alphabet[n])
-			} else if n < 2*len(alphabet) {
-				s = "_" + string(alphabet[n-len(alphabet)])
+			if n < len(singleAlpha) {
+				s = string(singleAlpha[n])
+			} else if n < len(singleAlpha)+len(alphabet) {
+				s = "$" + string(alphabet[n-len(singleAlpha)])
+			} else if n < len(singleAlpha)+2*len(alphabet) {
+				s = "_" + string(alphabet[n-len(singleAlpha)-len(alphabet)])
 			} else {
-				m := n - 2*len(alphabet)
+				m := n - len(singleAlpha) - 2*len(alphabet)
 				s = "$" + string(alphabet[m/len(alphabet)]) + string(alphabet[m%len(alphabet)])
 			}
 			if !allIdents[s] && !jsReserved[s] {

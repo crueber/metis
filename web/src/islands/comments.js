@@ -1,7 +1,7 @@
 // D4 Comments & Backlinks Drawer Island (<= 5 KiB gzip, zero innerHTML).
 
-import { errMsg, patch, post } from '../js/api.js';
-import { $, $$, btn, el, enc, focusElement, hit, setCE, setTabActive } from '../js/dom.js';
+import { errMsg, get, patch, post } from '../js/api.js';
+import { $, $$, btn, clearChildren, el, enc, focusElement, hit, setCE, setTabActive } from '../js/dom.js';
 import { showToast } from '../js/toast.js';
 
 function initCommentsDrawer() {
@@ -14,6 +14,53 @@ function initCommentsDrawer() {
     document.body.classList.toggle('drawer-open', open);
     if (toggleBtn) { toggleBtn.classList.toggle('active', open); toggleBtn.setAttribute('aria-expanded', String(open)); }
   };
+  const selectTab = (name) => {
+    const tab = $(`.drawer-tab[data-drawer-tab="${CSS.escape(name)}"]`, drawer);
+    if (tab) setTabActive($$('.drawer-tab', drawer), tab);
+    $('#drawer-panel-comments', drawer)?.classList.toggle('hidden', name !== 'comments');
+    $('#drawer-reply-footer', drawer)?.classList.toggle('hidden', name !== 'comments');
+    $('#drawer-panel-backlinks', drawer)?.classList.toggle('hidden', name !== 'backlinks');
+    $('#drawer-panel-history', drawer)?.classList.toggle('hidden', name !== 'history');
+    if (name === 'history') loadHistory();
+  };
+  async function loadHistory() {
+    const panel = $('#drawer-panel-history', drawer), pageId = $('.drawer-shell', drawer)?.dataset.pageId;
+    if (!panel || !pageId) return;
+    clearChildren(panel);
+    panel.appendChild(el('div', { className: 'empty-card', textContent: 'Loading version history…' }));
+    try {
+      const res = await get(`/api/v1/pages/${enc(pageId)}/history`);
+      const list = res?.sessions || [];
+      clearChildren(panel);
+      if (!list.length) { panel.appendChild(el('div', { className: 'empty-card', textContent: 'No revision history yet.' })); return; }
+      const wrap = el('div', { className: 'history-list', id: 'page-history-list' });
+      for (const s of list) {
+        const edits = `${s.op_count} ${s.op_count === 1 ? 'edit' : 'edits'} · ${s.block_count} ${s.block_count === 1 ? 'block' : 'blocks'}`;
+        wrap.appendChild(el('article', { className: 'history-card', dataset: { historyVersion: String(s.end_page_version) } },
+          el('div', { className: 'history-head' },
+            el('span', { className: 'history-ver', textContent: `v${s.version}` }),
+            s.is_current ? el('span', { className: 'meta-pill sync-synced', textContent: 'Current' }) : null,
+            el('span', { className: 'comment-time', textContent: s.time_label || '' })
+          ),
+          el('div', { className: 'history-meta' },
+            el('span', { className: 'comment-author' },
+              el('span', { className: 'owner-mini av-l', 'aria-hidden': 'true', textContent: s.actor_initials || '?' }),
+              el('span', { textContent: s.actor_name || 'Member' })
+            ),
+            el('span', { className: 'history-summary', textContent: edits })
+          ),
+          el('div', { className: 'history-actions' },
+            btn('btn-ghost btn-xs', 'Preview', { dataset: { historyPreview: String(s.end_page_version) } }),
+            res.can_edit && !s.is_current ? btn('btn-xs', 'Restore', { dataset: { historyRestore: String(s.end_page_version) } }) : null
+          )
+        ));
+      }
+      panel.appendChild(wrap);
+    } catch (err) {
+      clearChildren(panel);
+      panel.appendChild(el('div', { className: 'empty-card', textContent: errMsg(err, 'Unable to load history') }));
+    }
+  }
   toggleBtn?.addEventListener('click', () => setDrawerOpen(drawer.classList.contains('hidden')));
 
   document.addEventListener('keydown', (e) => {
@@ -25,12 +72,13 @@ function initCommentsDrawer() {
 
   document.addEventListener('metis:open-comments', (e) => {
     setDrawerOpen(true);
-    $('.drawer-tab[data-drawer-tab="comments"]', drawer)?.click();
+    selectTab('comments');
     pendingBlockId = e.detail?.blockId || '';
     if (pendingBlockId) targetThreadId = '';
     const input = $('#comment-reply-input', drawer);
     if (input) { input.placeholder = pendingBlockId ? 'Comment on selected block…' : 'Reply or start thread...'; focusElement(input); }
   });
+  document.addEventListener('metis:open-history', () => { setDrawerOpen(true); selectTab('history'); });
 
   const updateOpenCount = (delta) => {
     for (const c of [$('#topbar-comment-count'), $('#drawer-open-count')]) if (c) c.textContent = String(Math.max(0, Number(c.textContent || 0) + delta));
@@ -44,12 +92,36 @@ function initCommentsDrawer() {
   drawer.addEventListener('click', async (e) => {
     if (hit(e, '#close-drawer')) { setDrawerOpen(false); if (toggleBtn) focusElement(toggleBtn); return; }
     const tab = hit(e, '.drawer-tab[data-drawer-tab]');
-    if (tab) {
-      setTabActive($$('.drawer-tab', drawer), tab);
-      const isC = tab.dataset.drawerTab !== 'backlinks';
-      $('#drawer-panel-comments', drawer)?.classList.toggle('hidden', !isC);
-      $('#drawer-reply-footer', drawer)?.classList.toggle('hidden', !isC);
-      $('#drawer-panel-backlinks', drawer)?.classList.toggle('hidden', isC);
+    if (tab) { selectTab(tab.dataset.drawerTab || 'comments'); return; }
+    const prevBtn = hit(e, '[data-history-preview]');
+    if (prevBtn) {
+      const card = prevBtn.closest('.history-card'), pageId = $('.drawer-shell', drawer)?.dataset.pageId, ver = prevBtn.dataset.historyPreview;
+      if (!card || !pageId || !ver) return;
+      const existing = $('.history-preview', card);
+      if (existing) { existing.remove(); prevBtn.textContent = 'Preview'; return; }
+      prevBtn.disabled = true;
+      try {
+        const snap = await get(`/api/v1/pages/${enc(pageId)}/history/${enc(ver)}`);
+        const box = el('div', { className: 'history-preview' });
+        const blocks = snap?.blocks || [];
+        if (!blocks.length) box.appendChild(el('div', { className: 'history-preview-line is-muted', textContent: '(Empty page)' }));
+        else for (const b of blocks.slice(0, 30)) box.appendChild(el('div', { className: 'history-preview-line', textContent: b.plain_text || `[${b.type}]` }));
+        card.appendChild(box);
+        prevBtn.textContent = 'Hide preview';
+      } catch (err) { fail(err); }
+      finally { prevBtn.disabled = false; }
+      return;
+    }
+    const resBtn = hit(e, '[data-history-restore]');
+    if (resBtn) {
+      const pageId = $('.drawer-shell', drawer)?.dataset.pageId, ver = resBtn.dataset.historyRestore;
+      if (!pageId || !ver || !confirm('Restore this version? A new revision will be saved.')) return;
+      resBtn.disabled = true;
+      try {
+        await post(`/api/v1/pages/${enc(pageId)}/history/${enc(ver)}/restore`, {});
+        showToast('Version restored');
+        location.reload();
+      } catch (err) { fail(err); resBtn.disabled = false; }
       return;
     }
     const replyBtn = hit(e, '[data-thread-reply]');

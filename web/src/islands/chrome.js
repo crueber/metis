@@ -376,6 +376,7 @@ function initPageMenu() {
   on(menu, 'click', '[data-paction]', async (_e, it) => {
     setOpen(false);
     const act = it.dataset.paction, pid = bootstrap.page_id, slug = bootstrap.workspace_slug;
+    if (act === 'history') return emit('metis:open-history');
     if (act === 'print') return window.print();
     if (act === 'copy-link') return navigator.clipboard?.writeText(location.href).then(() => showToast('Link copied'), () => showToast('Copy failed'));
     if (act === 'subpage' && pid) {

@@ -2,8 +2,9 @@
 <div class="drawer-shell" data-island="comments" data-page-id="{{.PageID}}" data-ws-slug="{{.WorkspaceSlug}}" data-active-tab="{{if .ActiveTab}}{{.ActiveTab}}{{else}}comments{{end}}">
   <div class="drawer-header">
     <div class="drawer-tabs" role="tablist" aria-label="Inspector tabs">
-      <button class="drawer-tab{{if ne .ActiveTab "backlinks"}} active{{end}}" data-drawer-tab="comments" role="tab" aria-controls="drawer-panel-comments" aria-selected="{{if ne .ActiveTab "backlinks"}}true{{else}}false{{end}}" tabindex="{{if ne .ActiveTab "backlinks"}}0{{else}}-1{{end}}" type="button">Comments (<span id="drawer-open-count">{{.OpenCount}}</span>)</button>
+      <button class="drawer-tab{{if and (ne .ActiveTab "backlinks") (ne .ActiveTab "history")}} active{{end}}" data-drawer-tab="comments" role="tab" aria-controls="drawer-panel-comments" aria-selected="{{if and (ne .ActiveTab "backlinks") (ne .ActiveTab "history")}}true{{else}}false{{end}}" tabindex="{{if and (ne .ActiveTab "backlinks") (ne .ActiveTab "history")}}0{{else}}-1{{end}}" type="button">Comments (<span id="drawer-open-count">{{.OpenCount}}</span>)</button>
       <button class="drawer-tab{{if eq .ActiveTab "backlinks"}} active{{end}}" data-drawer-tab="backlinks" role="tab" aria-controls="drawer-panel-backlinks" aria-selected="{{if eq .ActiveTab "backlinks"}}true{{else}}false{{end}}" tabindex="{{if eq .ActiveTab "backlinks"}}0{{else}}-1{{end}}" type="button">Backlinks (<span>{{.BacklinkCount}}</span>)</button>
+      <button class="drawer-tab{{if eq .ActiveTab "history"}} active{{end}}" data-drawer-tab="history" role="tab" aria-controls="drawer-panel-history" aria-selected="{{if eq .ActiveTab "history"}}true{{else}}false{{end}}" tabindex="{{if eq .ActiveTab "history"}}0{{else}}-1{{end}}" type="button">History</button>
     </div>
     <button class="btn btn-ghost btn-xs icon-btn" id="close-drawer" aria-label="Close panel" type="button">
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
@@ -71,6 +72,10 @@
     {{else}}
       <div class="empty-card">Nothing links here yet.</div>
     {{end}}
+  </div>
+
+  <div class="drawer-body{{if ne .ActiveTab "history"}} hidden{{end}}" id="drawer-panel-history" role="tabpanel">
+    <div class="empty-card" id="history-loading-state">Open History to view edit sessions.</div>
   </div>
 
   {{if .CanComment}}

@@ -27,9 +27,7 @@ func TestGroupRevisionSessions(t *testing.T) {
 			{ID: "r1", BlockID: "b1", PageVersion: 2, ActorID: "u1", CreatedAt: t0},
 			{ID: "r2", BlockID: "b1", PageVersion: 3, ActorID: "u1", CreatedAt: t0.Add(30 * time.Second)},
 			{ID: "r3", BlockID: "b2", PageVersion: 4, ActorID: "u1", CreatedAt: t0.Add(4 * time.Minute)},
-			// Different actor -> new logical version
 			{ID: "r4", BlockID: "b2", PageVersion: 5, ActorID: "u2", CreatedAt: t0.Add(4*time.Minute + 10*time.Second)},
-			// Same actor u2 after 6m gap (> default 5m) -> new logical version
 			{ID: "r5", BlockID: "b3", PageVersion: 6, ActorID: "u2", CreatedAt: t0.Add(11 * time.Minute)},
 		}
 
@@ -50,13 +48,14 @@ func TestGroupRevisionSessions(t *testing.T) {
 	})
 }
 
-func TestServiceListRevisionSessions(t *testing.T) {
+func TestServiceListReconstructAndRestoreVersions(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 
 	b1 := ids.New()
+	b2 := ids.New()
 
-	// Batch 1: insert block
+	// Batch 1 (page v2): insert b1
 	r1, err := env.svc.ApplyBatch(ctx, BatchRequest{
 		WorkspaceID:    env.wsID,
 		PageID:         env.pageID,
@@ -76,7 +75,7 @@ func TestServiceListRevisionSessions(t *testing.T) {
 		t.Fatalf("batch 1 failed: %v", err)
 	}
 
-	// Acquire lease and send a second edit 45s later by same actor -> stays 1 logical edit session.
+	// Batch 2 (page v3): edit b1 45s later by same actor -> stays logical session 1
 	env.advance(45 * time.Second)
 	lease, err := env.leases.AcquireOrRenew(ctx, env.wsID, env.pageID, b1, "text", env.userA, "Alice", "conn-1")
 	if err != nil {
@@ -102,28 +101,31 @@ func TestServiceListRevisionSessions(t *testing.T) {
 		t.Fatalf("batch 2 failed: %v", err)
 	}
 
-	// Third edit 10 minutes later -> starts logical session v2.
+	// Batch 3 (page v4): 10m later -> delete b1 and insert b2 -> logical session 2
 	env.advance(10 * time.Minute)
-	lease2, err := env.leases.AcquireOrRenew(ctx, env.wsID, env.pageID, b1, "text", env.userA, "Alice", "conn-1")
-	if err != nil {
-		t.Fatalf("AcquireOrRenew 2 failed: %v", err)
-	}
-	if _, err := env.svc.ApplyBatch(ctx, BatchRequest{
+	r3, err := env.svc.ApplyBatch(ctx, BatchRequest{
 		WorkspaceID:    env.wsID,
 		PageID:         env.pageID,
 		ActorID:        env.userA,
 		ClientID:       "conn-1",
 		IdempotencyKey: ids.New(),
 		BaseVersion:    r2.PageVersion,
-		Ops: []Op{{
-			OpID:         ids.New(),
-			Kind:         "update_text",
-			BlockID:      b1,
-			BlockVersion: 2,
-			LeaseID:      lease2.ID,
-			Text:         []block.Span{{T: block.SpanText, V: "Later revision."}},
-		}},
-	}); err != nil {
+		Ops: []Op{
+			{
+				OpID:    ids.New(),
+				Kind:    "delete",
+				BlockID: b1,
+			},
+			{
+				OpID:          ids.New(),
+				Kind:          "insert",
+				ClientBlockID: b2,
+				Type:          "paragraph",
+				Props:         json.RawMessage(`{"text":[{"t":"text","v":"Replaced content."}]}`),
+			},
+		},
+	})
+	if err != nil {
 		t.Fatalf("batch 3 failed: %v", err)
 	}
 
@@ -137,11 +139,69 @@ func TestServiceListRevisionSessions(t *testing.T) {
 	if sessions[0].Version != 1 || sessions[0].OpCount != 2 || sessions[0].StartPageVersion != 2 || sessions[0].EndPageVersion != 3 {
 		t.Fatalf("unexpected session 1: %+v", sessions[0])
 	}
-	if sessions[1].Version != 2 || sessions[1].OpCount != 1 || sessions[1].StartPageVersion != 4 || sessions[1].EndPageVersion != 4 {
+	if sessions[1].Version != 2 || sessions[1].OpCount != 2 || sessions[1].StartPageVersion != 4 || sessions[1].EndPageVersion != 4 {
 		t.Fatalf("unexpected session 2: %+v", sessions[1])
 	}
 
-	// Workspace isolation / missing page check
+	// Reconstruct at page v3 -> b1 live with "Sentence one. Sentence two.", b2 absent.
+	atV3, err := env.svc.ReconstructBlocksAtVersion(ctx, env.wsID, env.pageID, r2.PageVersion)
+	if err != nil {
+		t.Fatalf("ReconstructBlocksAtVersion(3) failed: %v", err)
+	}
+	if len(atV3) != 1 || atV3[0].ID != b1 || atV3[0].PlainText != "Sentence one. Sentence two." {
+		t.Fatalf("unexpected reconstruction at v3: %+v", atV3)
+	}
+
+	// Reconstruct at page v4 -> b2 live with "Replaced content.", b1 deleted.
+	atV4, err := env.svc.ReconstructBlocksAtVersion(ctx, env.wsID, env.pageID, r3.PageVersion)
+	if err != nil {
+		t.Fatalf("ReconstructBlocksAtVersion(4) failed: %v", err)
+	}
+	if len(atV4) != 1 || atV4[0].ID != b2 || atV4[0].PlainText != "Replaced content." {
+		t.Fatalf("unexpected reconstruction at v4: %+v", atV4)
+	}
+
+	// Invalid/future version -> ErrNotFound
+	if _, err := env.svc.ReconstructBlocksAtVersion(ctx, env.wsID, env.pageID, 999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for future version, got %v", err)
+	}
+
+	// Non-destructive RestoreToVersion(3) -> bumps to page v5, revives b1, soft-deletes b2.
+	env.advance(10 * time.Minute)
+	restoredVer, err := env.svc.RestoreToVersion(ctx, env.wsID, env.pageID, r2.PageVersion, env.userA)
+	if err != nil {
+		t.Fatalf("RestoreToVersion(3) failed: %v", err)
+	}
+	if restoredVer != r3.PageVersion+1 {
+		t.Fatalf("expected restored page version %d, got %d", r3.PageVersion+1, restoredVer)
+	}
+
+	snap, err := env.svc.GetSnapshot(ctx, env.wsID, env.pageID, 0, nil)
+	if err != nil {
+		t.Fatalf("GetSnapshot after restore: %v", err)
+	}
+	if len(snap.Blocks) != 1 || snap.Blocks[0].ID != b1 || snap.Blocks[0].PlainText != "Sentence one. Sentence two." {
+		t.Fatalf("unexpected live blocks after restore to v3: %+v", snap.Blocks)
+	}
+
+	// Because restore is non-destructive, we can restore forward back to v4!
+	env.advance(10 * time.Minute)
+	reRestoredVer, err := env.svc.RestoreToVersion(ctx, env.wsID, env.pageID, r3.PageVersion, env.userA)
+	if err != nil {
+		t.Fatalf("RestoreToVersion(4) failed: %v", err)
+	}
+	if reRestoredVer != restoredVer+1 {
+		t.Fatalf("expected re-restored page version %d, got %d", restoredVer+1, reRestoredVer)
+	}
+	snap2, err := env.svc.GetSnapshot(ctx, env.wsID, env.pageID, 0, nil)
+	if err != nil {
+		t.Fatalf("GetSnapshot after forward restore: %v", err)
+	}
+	if len(snap2.Blocks) != 1 || snap2.Blocks[0].ID != b2 || snap2.Blocks[0].PlainText != "Replaced content." {
+		t.Fatalf("unexpected live blocks after forward restore to v4: %+v", snap2.Blocks)
+	}
+
+	// Workspace isolation / deleted page checks
 	if _, err := env.svc.ListRevisionSessions(ctx, "wrong-ws", env.pageID, 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for wrong workspace, got %v", err)
 	}

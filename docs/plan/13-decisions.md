@@ -250,6 +250,15 @@ A standalone `data/` directory is directly compatible with server mode. `github.
 **Consequences:** Zero data-loss regression, intact append-only `block_revision` invariant (ADR-016), drastically fewer per-keystroke ops/revisions, and a calm writing UI.
 **Refs:** 05 §2.2, 06 §8, ADR-016.
 
+### ADR-028 — Session-grouped page version history drawer with preview and non-destructive restore
+
+**Status:** Accepted (supersedes ADR-016 UI deferral)
+**Context:** Users need direct access to page revision history to inspect past edits and recover content without leaving the page editor.
+**Options:** Separate full-screen history route; side-by-side diff app; lightweight History tab in `#right-drawer` reachable from the `...` Page actions menu, backed by session-grouped `block_revision` reconstruction and non-destructive forward restore.
+**Decision:** Expose `GET /api/v1/pages/{pageID}/history` (`CapPageView`), `GET /api/v1/pages/{pageID}/history/{version}` (`CapPageView`), and `POST /api/v1/pages/{pageID}/history/{version}/restore` (`CapPageEdit` + CSRF). Add `Version history` to the topbar `...` menu and a `History` tab to `#right-drawer` showing 5-minute same-actor edit sessions, inline read-only block previews, and non-destructive restore (appending new forward `block_revision` rows, updating FTS5, publishing WS invalidation, and recording an audit event).
+**Consequences:** Full revision visibility and safe recovery in both desktop and sharing server modes while keeping `block_revision` strictly append-only and respecting zero-framework JS budgets.
+**Refs:** 06 §8, ADR-016, ADR-027.
+
 ## 2. Supersessions and conflict resolutions
 
 | # | Conflict | Resolution | Reference |

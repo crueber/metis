@@ -40,6 +40,7 @@
         <button class="btn btn-ghost btn-xs icon-btn" id="page-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="page-menu" aria-label="Page actions" title="Page actions">⋯</button>
         <div class="ws-menu page-actions-menu" id="page-menu" role="menu" aria-label="Page actions" hidden>
           {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="subpage">New subpage</button>{{end}}
+          <button class="ws-menu-item" role="menuitem" type="button" data-paction="history">Version history</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="copy-link">Copy page link</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="print">Print / Save PDF</button>
           {{if .CanEdit}}<div class="ws-menu-sep" role="separator"></div><button class="ws-menu-item danger" role="menuitem" type="button" data-paction="delete">Delete page</button>{{end}}

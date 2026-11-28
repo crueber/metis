@@ -1,0 +1,236 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/page"
+	"git.packden.us/crueber/metis/internal/store"
+)
+
+type historySessionWire struct {
+	Version          int       `json:"version"`
+	StartPageVersion int64     `json:"start_page_version"`
+	EndPageVersion   int64     `json:"end_page_version"`
+	ActorID          string    `json:"actor_id"`
+	ActorName        string    `json:"actor_name"`
+	ActorInitials    string    `json:"actor_initials"`
+	ActorColor       string    `json:"actor_color"`
+	StartedAt        time.Time `json:"started_at"`
+	EndedAt          time.Time `json:"ended_at"`
+	TimeLabel        string    `json:"time_label"`
+	OpCount          int       `json:"op_count"`
+	BlockCount       int       `json:"block_count"`
+	IsCurrent        bool      `json:"is_current"`
+}
+
+type historyPreviewBlockWire struct {
+	ID        string `json:"id"`
+	Type      string `json:"type"`
+	Depth     int    `json:"depth"`
+	PlainText string `json:"plain_text"`
+}
+
+// GET /api/v1/pages/{pageID}/history
+func (s *Server) handleAPIPageHistoryList(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	if pageID == "" {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		return
+	}
+	canEdit := s.canEditPageACL(r.Context(), w, r, ws, mem, pg)
+
+	sessions, err := s.pageSvc.ListRevisionSessions(r.Context(), ws.ID, pg.ID, page.DefaultRevisionSessionGap)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page history.", true, nil)
+		return
+	}
+
+	actorNames := make(map[string]string)
+	actorColors := make(map[string]string)
+	for _, sess := range sessions {
+		if sess.ActorID == "" {
+			continue
+		}
+		if _, seen := actorNames[sess.ActorID]; seen {
+			continue
+		}
+		if u, uerr := s.deps.Store.GetUserByID(r.Context(), sess.ActorID); uerr == nil {
+			actorNames[sess.ActorID] = strings.TrimSpace(u.DisplayName)
+			actorColors[sess.ActorID] = u.AvatarColor
+		}
+	}
+
+	now := time.Now().UTC()
+	out := make([]historySessionWire, 0, len(sessions))
+	// Return newest logical version first for immediate scanning.
+	for i := len(sessions) - 1; i >= 0; i-- {
+		sess := sessions[i]
+		name := actorNames[sess.ActorID]
+		if name == "" {
+			name = "Workspace member"
+		}
+		out = append(out, historySessionWire{
+			Version:          sess.Version,
+			StartPageVersion: sess.StartPageVersion,
+			EndPageVersion:   sess.EndPageVersion,
+			ActorID:          sess.ActorID,
+			ActorName:        name,
+			ActorInitials:    initialsOf(name),
+			ActorColor:       actorColors[sess.ActorID],
+			StartedAt:        sess.StartedAt,
+			EndedAt:          sess.EndedAt,
+			TimeLabel:        formatRelativeTime(now, sess.EndedAt),
+			OpCount:          sess.OpCount,
+			BlockCount:       len(sess.BlockIDs),
+			IsCurrent:        i == len(sessions)-1,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"page_id":         pg.ID,
+		"current_version": pg.Version,
+		"can_edit":        canEdit,
+		"sessions":        out,
+	})
+}
+
+// GET /api/v1/pages/{pageID}/history/{version}
+func (s *Server) handleAPIPageHistoryVersionGet(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	rawVer := strings.TrimSpace(r.PathValue("version"))
+	ver, err := strconv.ParseInt(rawVer, 10, 64)
+	if pageID == "" || err != nil || ver < 1 {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid page version.", false, []FieldError{{Field: "version", Code: "invalid"}})
+		return
+	}
+
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		return
+	}
+
+	blocks, err := s.pageSvc.ReconstructBlocksAtVersion(r.Context(), ws.ID, pg.ID, ver)
+	if err != nil {
+		if errors.Is(err, page.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Version not found.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to reconstruct version.", true, nil)
+		return
+	}
+
+	wireBlocks := make([]historyPreviewBlockWire, 0, len(blocks))
+	for _, b := range blocks {
+		wireBlocks = append(wireBlocks, historyPreviewBlockWire{
+			ID:        b.ID,
+			Type:      b.Type,
+			Depth:     b.Depth,
+			PlainText: b.PlainText,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"page_id":      pg.ID,
+		"page_version": ver,
+		"blocks":       wireBlocks,
+	})
+}
+
+// POST /api/v1/pages/{pageID}/history/{version}/restore
+func (s *Server) handleAPIPageHistoryVersionRestore(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	rawVer := strings.TrimSpace(r.PathValue("version"))
+	ver, err := strconv.ParseInt(rawVer, 10, 64)
+	if pageID == "" || err != nil || ver < 1 {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid page version.", false, []FieldError{{Field: "version", Code: "invalid"}})
+		return
+	}
+
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageEdit)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to restore versions of this page.", false, nil)
+		return
+	}
+
+	newVer, err := s.pageSvc.RestoreToVersion(r.Context(), ws.ID, pg.ID, ver, p.UserID)
+	if err != nil {
+		if errors.Is(err, page.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Version not found.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to restore version.", true, nil)
+		return
+	}
+
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "page:"+pg.ID, newVer, []string{"blocks"}, "")
+	}
+	s.recordAudit(r.Context(), r, p.UserID, "user", "page_version_restore", "page", pg.ID, "allow", ws.ID, map[string]any{
+		"restored_from_version": ver,
+		"new_page_version":      newVer,
+	})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"page_id":               pg.ID,
+		"restored_from_version": ver,
+		"page_version":          newVer,
+	})
+}
