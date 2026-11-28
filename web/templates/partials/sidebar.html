@@ -201,19 +201,23 @@
     </div>
   </div>
 </aside>
-<dialog class="modal" id="new-ws-modal" aria-label="Create workspace">
-  <div class="modal-head">
+<dialog class="modal modal-sm" id="new-ws-modal" aria-label="Create workspace">
+  <div class="modal-head modal-head-simple">
     <div class="modal-head-top">
       <span class="modal-title">Create workspace</span>
-      <button class="btn btn-ghost btn-xs icon-btn" id="close-new-ws" aria-label="Close dialog" type="button">×</button>
+      <button class="btn btn-ghost btn-xs icon-btn" id="close-new-ws" aria-label="Close dialog" type="button">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+      </button>
     </div>
   </div>
-  <form class="modal-content" id="new-ws-form">
-    <div class="form-field">
-      <label for="new-ws-name">Workspace name</label>
-      <input class="input-compact" id="new-ws-name" name="name" type="text" required placeholder="Studio Notes" autocomplete="off">
+  <form id="new-ws-form">
+    <div class="modal-content">
+      <div class="form-field">
+        <label for="new-ws-name">Workspace name</label>
+        <input class="input-compact" id="new-ws-name" name="name" type="text" required placeholder="Studio Notes" autocomplete="off" autofocus>
+      </div>
     </div>
-    <div class="modal-footer">
+    <div class="modal-footer modal-footer-end">
       <button class="btn" id="cancel-new-ws" type="button">Cancel</button>
       <button class="btn btn-accent" type="submit">Create</button>
     </div>

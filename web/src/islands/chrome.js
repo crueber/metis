@@ -391,7 +391,7 @@ function initPageMenu() {
       if (act === 'history') return emit('metis:open-history');
       if (act === 'print') return window.print();
       if (act === 'copy-link') return copyText(location.href).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed'));
-      if (act === 'move') return moveModal?.showModal?.();
+      if (act === 'move') { moveModal?.showModal?.(); focusElement($('#move-page-dest', moveModal)); return; }
       if (act === 'duplicate' && pid) {
         try { const nid = (await post(`/api/v1/pages/${enc(pid)}/duplicate`, {}))?.page?.id; if (nid && slug) location.assign(pageHref(slug, nid)); }
         catch (err) { fail(err); }
@@ -409,8 +409,8 @@ function initPageMenu() {
     e.preventDefault();
     const pid = bootstrap.page_id, raw = $('#move-page-dest', moveForm)?.value || '';
     if (!pid) return;
-    const tsId = raw.startsWith('ts:') ? (raw.slice(3) || null) : null;
-    try { await patch(`/api/v1/pages/${enc(pid)}`, { teamspace_id: tsId, parent_page_id: null }); moveModal?.close?.(); location.reload(); }
+    const payload = raw.startsWith('p:') ? { parent_page_id: raw.slice(2) } : { teamspace_id: raw.startsWith('ts:') ? (raw.slice(3) || null) : null, parent_page_id: null };
+    try { await patch(`/api/v1/pages/${enc(pid)}`, payload); moveModal?.close?.(); location.reload(); }
     catch (err) { fail(err); }
   });
   const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker');
