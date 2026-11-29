@@ -1,0 +1,22 @@
+# gitleaks configuration for Metis.
+#
+# The default ruleset stays fully enabled. The allowlist below matches only
+# deterministic placeholder values that are hard-coded in tests, E2E specs,
+# scripted smoke tests, and documentation examples; it does not suppress
+# path-based scanning, so a real credential committed to any of those files
+# still fails the scan.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Deterministic non-secret fixtures used by tests, docs, and install smoke checks"
+regexTarget = "match"
+regexes = [
+  # Repeated-hex secret keys in Go tests, install-smoke.sh, and config examples.
+  '''0123456789abcdef(0123456789abcdef)+''',
+  # E2E account passwords.
+  '''correct-horse-battery-staple-[0-9]+''',
+  # Example Idempotency-Key values in tests and docs/plan/07-api-and-sync.md.
+  '''0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1c[0-9a-f]{2}''',
+]

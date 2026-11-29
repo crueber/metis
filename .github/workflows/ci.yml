@@ -131,7 +131,7 @@ jobs:
         run: make security
 
       - name: Run secret scan (gitleaks)
-        run: gitleaks detect --source . --no-git --redact --exit-code 1
+        run: gitleaks detect --source . --no-git --redact --exit-code 1 --config .gitleaks.toml
 
       - name: Run vulnerability and misconfiguration scan (trivy)
         run: trivy fs --exit-code 1 --severity HIGH,CRITICAL --scanners vuln,misconfig,secret .
