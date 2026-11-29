@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"testing"
@@ -156,6 +157,9 @@ func TestSearch100kBudget(t *testing.T) {
 	}
 	if raceDetectorEnabled {
 		t.Skip("skipping 100k wall-clock latency budget under -race instrumentation")
+	}
+	if os.Getenv("CI") != "" {
+		t.Skip("shared CI runners are not a reference host; the 30ms p95 budget is enforced by the nightly BenchmarkSearch100k")
 	}
 	_, svc, wsID := seed100kBlocksCorpus(t)
 	ctx := context.Background()
