@@ -107,11 +107,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-
       - name: Install Linux desktop build dependencies
         run: |
           SUDO=""
@@ -137,9 +132,9 @@ jobs:
           rm -f "/tmp/${TRIVY_TGZ}" /tmp/trivy
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
           # Use the setup-python 3.12 interpreter; only pass --break-system-packages when PEP 668 applies.
-          # setuptools<81 provides pkg_resources, which semgrep 1.106.0's opentelemetry dependency imports.
-          python3 -m pip install --quiet "setuptools<81" semgrep==1.106.0 \
-            || python3 -m pip install --quiet --break-system-packages "setuptools<81" semgrep==1.106.0
+          # semgrep 1.187.0 runs on both forge interpreters (3.11 on bookworm, 3.14 on GitHub).
+          python3 -m pip install --quiet semgrep==1.187.0 \
+            || python3 -m pip install --quiet --break-system-packages semgrep==1.187.0
 
       - name: Run Go security scanners (govulncheck + gosec)
         run: make security
