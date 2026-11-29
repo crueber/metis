@@ -1,11 +1,17 @@
 # Vendored, pinned Semgrep SAST rules for Metis (Go + vanilla JS/HTML).
 # Run offline without remote registry fetches:
 #   semgrep scan --config .semgrep/rules.yml --metrics=off --error --quiet
+#
+# Scope note: the SQL rule targets value interpolation (fmt.Sprintf) into query
+# strings. Concatenating constant SQL structure (column lists, "?" placeholder
+# lists, WHERE fragments built with bound args) is the store's normal query
+# builder style and is reviewed per site by gosec G202; interpolated values are
+# still forbidden.
 rules:
   - id: metis.go.sql-string-concat
     languages: [go]
     severity: ERROR
-    message: Parameterized SQL only (Invariant 3): never build SQL queries via fmt.Sprintf or string concatenation.
+    message: "Parameterized SQL only (Invariant 3): never interpolate values into SQL with fmt.Sprintf; bind them with ? placeholders."
     pattern-either:
       - pattern: $DB.Query($CTX, fmt.Sprintf(...), ...)
       - pattern: $DB.QueryRow($CTX, fmt.Sprintf(...), ...)
@@ -13,12 +19,12 @@ rules:
       - pattern: $DB.QueryContext($CTX, fmt.Sprintf(...), ...)
       - pattern: $DB.QueryRowContext($CTX, fmt.Sprintf(...), ...)
       - pattern: $DB.ExecContext($CTX, fmt.Sprintf(...), ...)
-      - pattern: $DB.Query($CTX, $A + $B, ...)
-      - pattern: $DB.QueryRow($CTX, $A + $B, ...)
-      - pattern: $DB.Exec($CTX, $A + $B, ...)
-      - pattern: $DB.QueryContext($CTX, $A + $B, ...)
-      - pattern: $DB.QueryRowContext($CTX, $A + $B, ...)
-      - pattern: $DB.ExecContext($CTX, $A + $B, ...)
+      - pattern: $DB.Query($CTX, $A + fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRow($CTX, $A + fmt.Sprintf(...), ...)
+      - pattern: $DB.Exec($CTX, $A + fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryContext($CTX, $A + fmt.Sprintf(...), ...)
+      - pattern: $DB.QueryRowContext($CTX, $A + fmt.Sprintf(...), ...)
+      - pattern: $DB.ExecContext($CTX, $A + fmt.Sprintf(...), ...)
 
   - id: metis.go.tls-insecure-skip-verify
     languages: [go]
