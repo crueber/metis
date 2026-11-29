@@ -126,6 +126,7 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 
 	envFileValues := make(map[string]string)
 	if fileExists(envFilePath) {
+		// #nosec G304 -- env file path comes from the operator --config flag or the metis.env default
 		f, err := os.Open(envFilePath)
 		if err != nil {
 			return cfg, fmt.Errorf("failed to open env file %s: %w", envFilePath, err)

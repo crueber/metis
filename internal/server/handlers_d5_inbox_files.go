@@ -366,6 +366,7 @@ func (s *Server) handleAPINotificationsReadAll(w http.ResponseWriter, r *http.Re
 		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, "")
 	}
 	if !isJSON && !wantsJSON(r) {
+		// #nosec G710 -- target is a same-origin /w/{slug}/inbox path; filter is validated before redirect
 		http.Redirect(w, r, fmt.Sprintf("/w/%s/inbox?filter=%s", ws.Slug, filter), http.StatusSeeOther)
 		return
 	}
@@ -534,6 +535,7 @@ func (s *Server) handleAPIFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, blob.DefaultMaxFileBytes+256*1024)
+	// #nosec G120 -- body is capped by the http.MaxBytesReader assignment immediately above
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {

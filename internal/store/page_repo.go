@@ -375,6 +375,7 @@ func (s *Store) UpdatePageIcon(ctx context.Context, workspaceID, pageID string, 
 
 // ListSidebarPages lists live, non-archived pages visible to viewerUserID in workspaceID.
 func (s *Store) ListSidebarPages(ctx context.Context, workspaceID, viewerUserID string) ([]Page, error) {
+	// #nosec G202 -- selectPageColumns is a constant column list; all values bound via ?
 	query := selectPageColumns + `
 		WHERE workspace_id = ? AND deleted_at IS NULL AND archived_at IS NULL AND kind != 'row'
 		AND (
@@ -403,6 +404,7 @@ func (s *Store) ListSidebarPages(ctx context.Context, workspaceID, viewerUserID 
 
 // GetPageAncestry returns the ancestor chain from root down to pageID (inclusive) for breadcrumbs.
 func (s *Store) GetPageAncestry(ctx context.Context, workspaceID, pageID string) ([]Page, error) {
+	// #nosec G202 -- recursive CTE is constant SQL; all values bound via ?
 	query := `
 		WITH RECURSIVE chain(id, parent_page_id, lvl) AS (
 			SELECT id, parent_page_id, 0 FROM page WHERE workspace_id = ? AND id = ?

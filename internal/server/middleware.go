@@ -160,6 +160,7 @@ func (g *gzipResponseWriter) decide(eof bool) {
 		g.compress = false
 		g.w.WriteHeader(g.status)
 		if g.buf.Len() > 0 {
+			// #nosec G705 -- flushes bytes already produced by the wrapped handler; no request input concatenated
 			_, _ = g.w.Write(g.buf.Bytes())
 			g.buf.Reset()
 		}

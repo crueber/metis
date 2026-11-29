@@ -252,6 +252,7 @@ func BuildWorkspaceExportZip(ctx context.Context, st *store.Store, blobSvc *blob
 	}
 
 	tmpPath := destPath + ".tmp"
+	// #nosec G304 -- export path is the configured export dir or a job payload set by an operator
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return "", fmt.Errorf("create temp export zip: %w", err)

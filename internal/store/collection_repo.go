@@ -957,6 +957,7 @@ func (s *Store) ListCollectionRows(ctx context.Context, workspaceID, collectionI
 		args = append(args, id)
 	}
 
+	// #nosec G202 -- IN placeholders derive from slice length; every ID is bound via ?
 	vRows, err := s.reader.QueryContext(ctx, `
 		SELECT row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at
 		FROM row_values

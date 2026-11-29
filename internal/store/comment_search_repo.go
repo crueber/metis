@@ -222,6 +222,7 @@ func (s *Store) ListThreadsByPage(ctx context.Context, workspaceID, pageID strin
 		args = append(args, id)
 	}
 
+	// #nosec G202 -- IN placeholders derive from slice length; every ID is bound via ?
 	cRows, err := s.reader.QueryContext(ctx, `
 		SELECT c.id, c.workspace_id, c.thread_id, c.page_id, c.author_id, u.display_name, u.avatar_color,
 			c.body, c.body_text, c.client_op_id, c.created_at, c.edited_at, c.deleted_at

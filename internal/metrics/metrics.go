@@ -15,13 +15,11 @@ type Labels map[string]string
 
 type counterFamily struct {
 	mu     sync.RWMutex
-	help   string
 	values map[string]*labeledInt64
 }
 
 type gaugeFamily struct {
 	mu     sync.RWMutex
-	help   string
 	values map[string]*labeledInt64
 }
 
@@ -41,7 +39,6 @@ type Histogram struct {
 
 type histogramFamily struct {
 	mu      sync.RWMutex
-	help    string
 	buckets []float64
 	values  map[string]*Histogram
 }

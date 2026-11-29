@@ -97,7 +97,8 @@ func (c *countingConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driv
 	if bt, ok := c.Conn.(driver.ConnBeginTx); ok {
 		return bt.BeginTx(ctx, opts)
 	}
-	return c.Conn.Begin() //nolint:staticcheck
+	//lint:ignore SA1019 countingConn must satisfy driver.Conn for drivers without ConnBeginTx
+	return c.Conn.Begin()
 }
 
 type countingStmt struct {
@@ -158,6 +159,7 @@ func Open(ctx context.Context, dataDir, dbPath string, opts Options) (*Store, er
 	if !opts.NoLock {
 		lockPath := filepath.Join(dataDir, "metis.lock")
 		var err error
+		// #nosec G304 -- lock path is dataDir/metis.lock under the operator-configured data dir
 		lockFile, err = os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			return nil, fmt.Errorf("failed to open lock file: %w", err)
@@ -165,7 +167,7 @@ func Open(ctx context.Context, dataDir, dbPath string, opts Options) (*Store, er
 
 		if err := flock(lockFile); err != nil {
 			holderPID := readLockHolderPID(lockPath)
-			lockFile.Close()
+			_ = lockFile.Close()
 			if holderPID != "" {
 				return nil, fmt.Errorf("database locked by another Metis instance (data dir: %s, holder PID: %s): %w", dataDir, holderPID, err)
 			}
@@ -205,13 +207,13 @@ func Open(ctx context.Context, dataDir, dbPath string, opts Options) (*Store, er
 	s.reader = reader
 
 	if err := s.VerifyFTS5(ctx); err != nil {
-		s.Close()
+		_ = s.Close()
 		return nil, err
 	}
 
 	if !opts.NoMigrate {
 		if err := s.Migrate(ctx); err != nil {
-			s.Close()
+			_ = s.Close()
 			return nil, err
 		}
 	}
@@ -271,6 +273,7 @@ func (s *Store) WithTx(ctx context.Context, fn func(*sql.Tx) error) error {
 		}
 		metrics.IncCounter("metis_sqlite_busy_total")
 		if attempt < 2 {
+			// #nosec G404 -- jitter for SQLITE_BUSY retry backoff, not security-sensitive
 			jitter := time.Duration(10+rand.IntN(31)) * time.Millisecond
 			select {
 			case <-ctx.Done():
@@ -323,6 +326,7 @@ func (s *Store) VerifyFTS5(ctx context.Context) error {
 }
 
 func readLockHolderPID(lockPath string) string {
+	// #nosec G304 -- reads the file holding the PID of the process that owns the data dir lock
 	b, err := os.ReadFile(lockPath)
 	if err != nil {
 		return ""

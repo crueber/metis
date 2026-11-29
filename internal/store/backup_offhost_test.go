@@ -52,7 +52,7 @@ func TestBackupRetention48_14_8_12(t *testing.T) {
 	}
 	ancientLegacy := touchSnap(now.AddDate(-2, 0, 0), true)
 
-	removed := PruneBackups(dir, now, DefaultRetentionPolicy)
+	removed := PruneBackups(dir, DefaultRetentionPolicy)
 	if removed == 0 {
 		t.Fatalf("expected PruneBackups to prune excess snapshots, removed=0")
 	}

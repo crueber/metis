@@ -215,6 +215,7 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 	}
 
 	// Live blocks on non-deleted pages
+	// #nosec G202 -- blockSelectColsWithAlias returns a constant column list; workspace bound via ?
 	bRows, err := s.reader.QueryContext(ctx, `
 		SELECT `+blockSelectColsWithAlias("b")+`
 		FROM block b
@@ -539,6 +540,7 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 	if err := writeRaw(`],"blocks":[`); err != nil {
 		return nil, nil, err
 	}
+	// #nosec G202 -- blockSelectColsWithAlias returns a constant column list; workspace bound via ?
 	bRows, err := s.reader.QueryContext(ctx, `
 		SELECT `+blockSelectColsWithAlias("b")+`
 		FROM block b

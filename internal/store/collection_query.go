@@ -239,6 +239,7 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 	if in.GroupPropertyID != "" {
 		boardCounts = make(map[string]int)
 		bcArgs := append([]any{in.GroupPropertyID}, filtArgs...)
+		// #nosec G202 -- filtWhere holds constant SQL fragments; all filter values bound via ?
 		bcRows, err := s.reader.QueryContext(ctx, `
 			SELECT lower(COALESCE(gv.sort_text, '')), COUNT(*)
 			FROM page p
@@ -298,8 +299,6 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 			caseParts.WriteString("CASE lower(COALESCE(sv.sort_text, '')) WHEN 'todo' THEN 0 WHEN 'doing' THEN 1 WHEN 'done' THEN 2 ELSE NULL END")
 		}
 		rankExpr := caseParts.String()
-		selectNullExpr = fmt.Sprintf("CASE WHEN (%s) IS NULL THEN 1 ELSE 0 END", rankExpr)
-		selectNumExpr = fmt.Sprintf("COALESCE((%s), 0)", rankExpr)
 		selectStrExpr = "''"
 
 		// Note: we evaluate rank via a CTE/subquery so caseArgs are bound cleanly once in the SELECT projection!
@@ -622,6 +621,7 @@ func (s *Store) scanAndHydrateCollectionQuery(
 	for _, id := range rowIDs {
 		args = append(args, id)
 	}
+	// #nosec G202 -- IN placeholders derive from slice length; every ID is bound via ?
 	vRows, err := s.reader.QueryContext(ctx, `
 		SELECT row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at
 		FROM row_values

@@ -105,6 +105,7 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 				   );`, append(append([]any{}, args...), args...)...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			fRes, err := tx.ExecContext(ctx, `
 				DELETE FROM file
 				WHERE page_id IN (`+ph+`)
@@ -133,52 +134,66 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			}
 
 			// 2. Leases
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM lease WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
 			// 3. Revisions
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM block_revision WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
 			// 4. Comments & Threads
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM comment WHERE page_id IN (`+ph+`) OR thread_id IN (SELECT id FROM thread WHERE page_id IN (`+ph+`));`, append(append([]any{}, args...), args...)...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM thread WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
 			// 5. Row values
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM row_values WHERE row_page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
 			// 6. Page ACLs, links, aliases, user state, access requests, notifications
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM page_acl WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM page_link WHERE source_page_id IN (`+ph+`) OR target_page_id IN (`+ph+`);`, append(append([]any{}, args...), args...)...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM page_slug_alias WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM user_page_state WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM access_request WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM notification WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
 			// Revoke share links pointing to purged pages (never delete share_link rows)
 			revokeArgs := append([]any{cutoff}, args...)
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `UPDATE share_link SET revoked_at = COALESCE(revoked_at, ?), page_id = NULL WHERE page_id IN (`+ph+`);`, revokeArgs...); err != nil {
 				return err
 			}
 			// FTS cleanup
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
@@ -186,6 +201,7 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			// 7. Blocks bottom-up by depth 4 -> 0
 			for d := 4; d >= 0; d-- {
 				dArgs := append([]any{d}, args...)
+				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 				res, err := tx.ExecContext(ctx, `DELETE FROM block WHERE depth = ? AND page_id IN (`+ph+`);`, dArgs...)
 				if err != nil {
 					return err
@@ -195,18 +211,23 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			}
 
 			// 8. Collections, properties, views hosted by purged pages: null page.collection_id first
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `UPDATE page SET collection_id = NULL WHERE collection_id IN (SELECT id FROM collection WHERE page_id IN (`+ph+`));`, args...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM view_config WHERE view_id IN (SELECT v.id FROM view v JOIN collection c ON c.id = v.collection_id WHERE c.page_id IN (`+ph+`));`, args...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM view WHERE collection_id IN (SELECT id FROM collection WHERE page_id IN (`+ph+`));`, args...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM property WHERE collection_id IN (SELECT id FROM collection WHERE page_id IN (`+ph+`));`, args...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM collection WHERE page_id IN (`+ph+`);`, args...); err != nil {
 				return err
 			}
@@ -214,6 +235,7 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			// 9. Host & row pages bottom-up by depth 9 -> 0
 			for d := MaxPageDepth; d >= 0; d-- {
 				dArgs := append([]any{d}, args...)
+				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 				res, err := tx.ExecContext(ctx, `DELETE FROM page WHERE depth = ? AND id IN (`+ph+`);`, dArgs...)
 				if err != nil {
 					return err
@@ -243,17 +265,21 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 		if len(expiredBlockIDs) > 0 {
 			bph := placeholdersFor(len(expiredBlockIDs))
 			bArgs := stringsToAny(expiredBlockIDs)
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM lease WHERE block_id IN (`+bph+`);`, bArgs...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM block_revision WHERE block_id IN (`+bph+`);`, bArgs...); err != nil {
 				return err
 			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id IN (`+bph+`);`, bArgs...); err != nil {
 				return err
 			}
 			for d := 4; d >= 0; d-- {
 				dArgs := append([]any{d}, bArgs...)
+				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 				res, err := tx.ExecContext(ctx, `DELETE FROM block WHERE depth = ? AND id IN (`+bph+`);`, dArgs...)
 				if err != nil {
 					return err
@@ -346,6 +372,7 @@ func (s *Store) HardDeleteFileRecords(ctx context.Context, fileIDs []string) (in
 		return 0, nil
 	}
 	ph := placeholdersFor(len(fileIDs))
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 	res, err := s.writer.ExecContext(ctx, `DELETE FROM file WHERE id IN (`+ph+`) AND deleted_at IS NOT NULL;`, stringsToAny(fileIDs)...)
 	if err != nil {
 		return 0, err

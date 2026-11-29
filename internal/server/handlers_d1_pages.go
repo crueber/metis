@@ -408,6 +408,7 @@ func (s *Server) handleWorkspaceHomePinPost(w http.ResponseWriter, r *http.Reque
 		next = fmt.Sprintf("/w/%s/home", wctx.ws.Slug)
 	}
 	if pageID == "" {
+		// #nosec G710 -- next is sanitizeNext output or a /w/{slug}/home fallback, same-origin only
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
@@ -445,6 +446,7 @@ func (s *Server) handleWorkspaceHomePinPost(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.recordAudit(ctx, r, wctx.principal.UserID, "user", "workspace_pin_"+action, "page", pageID, "allow", wctx.ws.ID, nil)
+	// #nosec G710 -- next is sanitizeNext output or a /w/{slug}/home fallback, same-origin only
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 

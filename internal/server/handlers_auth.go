@@ -31,6 +31,7 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 		if next != "" {
 			dest = next
 		}
+		// #nosec G710 -- dest is sanitizeNext output: same-origin path only, no scheme or host
 		http.Redirect(w, r, dest, http.StatusSeeOther)
 		return
 	}
@@ -127,6 +128,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		dest = next
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	// #nosec G710 -- dest is sanitizeNext output: same-origin path only, no scheme or host
 	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 

@@ -383,7 +383,7 @@ func (p *Pool) handleBackup(ctx context.Context, job store.Job) error {
 			return err
 		}
 	}
-	store.PruneBackups(destDir, now, store.DefaultRetentionPolicy)
+	store.PruneBackups(destDir, store.DefaultRetentionPolicy)
 	metrics.SetGauge("metis_backup_last_success_timestamp_seconds", manifest.Timestamp.Unix())
 	age := int64(now.Sub(manifest.Timestamp).Seconds())
 	if age < 0 {

@@ -73,6 +73,7 @@ func BuildSessionCookie(r *http.Request, token string, maxAgeSeconds int, baseUR
 	if !secure {
 		name = DevSessionCookieName
 	}
+	// #nosec G124 -- Secure computed per request; HttpOnly and SameSite=Lax set explicitly
 	return &http.Cookie{
 		Name:     name,
 		Value:    token,
@@ -91,6 +92,7 @@ func ClearSessionCookie(r *http.Request, baseURL string, dev bool) *http.Cookie 
 	if !secure {
 		name = DevSessionCookieName
 	}
+	// #nosec G124 -- Secure computed per request; HttpOnly and SameSite=Lax set explicitly
 	return &http.Cookie{
 		Name:     name,
 		Value:    "",
@@ -111,6 +113,7 @@ func BuildCSRFCookie(r *http.Request, token string, maxAgeSeconds int, baseURL s
 	if !secure {
 		name = DevCSRFCookieName
 	}
+	// #nosec G124 -- JS-readable double-submit CSRF token; Secure computed, SameSite=Lax set
 	return &http.Cookie{
 		Name:     name,
 		Value:    token,
@@ -129,6 +132,7 @@ func ClearCSRFCookie(r *http.Request, baseURL string, dev bool) *http.Cookie {
 	if !secure {
 		name = DevCSRFCookieName
 	}
+	// #nosec G124 -- JS-readable double-submit CSRF token; Secure computed, SameSite=Lax set
 	return &http.Cookie{
 		Name:     name,
 		Value:    "",

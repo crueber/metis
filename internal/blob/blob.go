@@ -12,6 +12,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"os"
@@ -118,6 +119,7 @@ func (s *Store) Ingest(r io.Reader, declaredMIME string, currentWorkspaceUsageBy
 
 	// Stream into a temporary file while counting bytes and hashing.
 	tmpRawPath := filepath.Join(s.tmpDir, "upload-"+ids.New())
+	// #nosec G304 -- temp upload path is the blob tmp dir plus a random IDs.New() name
 	tmpFile, err := os.OpenFile(tmpRawPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, blobFilePerm)
 	if err != nil {
 		return StoredBlob{}, fmt.Errorf("create temp upload file: %w", err)
@@ -206,6 +208,7 @@ func (s *Store) Ingest(r io.Reader, declaredMIME string, currentWorkspaceUsageBy
 	sum := hex.EncodeToString(sumArr[:])
 
 	tmpSanPath := filepath.Join(s.tmpDir, "san-"+ids.New())
+	// #nosec G304 -- temp sanitize path is the blob tmp dir plus a random IDs.New() name
 	sanFile, err := os.OpenFile(tmpSanPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, blobFilePerm)
 	if err != nil {
 		return StoredBlob{}, fmt.Errorf("create sanitized temp file: %w", err)
@@ -298,6 +301,7 @@ func (s *Store) Open(sha256Hex string) (*os.File, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	// #nosec G304 -- p comes from BlobPath, which only emits paths under blobsDir for a validated SHA-256
 	f, err := os.Open(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -585,7 +589,11 @@ func sanitizeWebP(raw []byte) ([]byte, int, int, error) {
 			copy(cleanPayload, payload)
 			cleanPayload[0] &^= 0x20 | 0x08 | 0x04 | 0x02
 			chunksBuf.WriteString("VP8X")
-			_ = binary.Write(&chunksBuf, binary.LittleEndian, uint32(len(cleanPayload)))
+			chunkLen, ok := lengthToUint32(len(cleanPayload))
+			if !ok {
+				return nil, 0, 0, ErrInvalidImage
+			}
+			_ = binary.Write(&chunksBuf, binary.LittleEndian, chunkLen)
 			chunksBuf.Write(cleanPayload)
 			if len(cleanPayload)%2 == 1 {
 				chunksBuf.WriteByte(0)
@@ -605,10 +613,23 @@ func sanitizeWebP(raw []byte) ([]byte, int, int, error) {
 
 	var out bytes.Buffer
 	out.WriteString("RIFF")
-	_ = binary.Write(&out, binary.LittleEndian, uint32(4+chunksBuf.Len()))
+	riffLen, ok := lengthToUint32(4 + chunksBuf.Len())
+	if !ok {
+		return nil, 0, 0, ErrInvalidImage
+	}
+	_ = binary.Write(&out, binary.LittleEndian, riffLen)
 	out.WriteString("WEBP")
 	out.Write(chunksBuf.Bytes())
 	return out.Bytes(), width, height, nil
+}
+
+// lengthToUint32 converts a byte count to the uint32 used by RIFF length fields,
+// reporting false when the count would overflow the on-disk field.
+func lengthToUint32(n int) (uint32, bool) {
+	if n < 0 || int64(n) > math.MaxUint32 {
+		return 0, false
+	}
+	return uint32(n), true
 }
 
 func sanitizeFilename(name string) string {

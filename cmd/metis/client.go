@@ -206,6 +206,7 @@ func loadCLIProfile(getenv func(string) string) (*cliProfile, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	// #nosec G304 -- CLI profile path is the per-user config dir (or METIS_CLI_CONFIG override)
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, path, nil
@@ -1035,7 +1036,7 @@ func logoutRemote(ctx context.Context, prof cliProfile) error {
 		return err
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("server logout returned HTTP %d", resp.StatusCode)
 	}
@@ -1065,7 +1066,7 @@ func loginRemote(ctx context.Context, baseURL, email, password, workspace string
 		return cliProfile{}, fmt.Errorf("connect to %s: %w", baseURL, err)
 	}
 	_, _ = io.Copy(io.Discard, respGet.Body)
-	respGet.Body.Close()
+	_ = respGet.Body.Close()
 
 	var csrfName, csrfToken string
 	for _, c := range respGet.Cookies() {
@@ -1097,7 +1098,7 @@ func loginRemote(ctx context.Context, baseURL, email, password, workspace string
 		return cliProfile{}, fmt.Errorf("login request failed: %w", err)
 	}
 	_, _ = io.Copy(io.Discard, respPost.Body)
-	respPost.Body.Close()
+	_ = respPost.Body.Close()
 
 	if respPost.StatusCode != http.StatusSeeOther && respPost.StatusCode != http.StatusFound && respPost.StatusCode != http.StatusOK {
 		return cliProfile{}, fmt.Errorf("login failed (HTTP %d): invalid credentials or account locked", respPost.StatusCode)

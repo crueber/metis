@@ -411,40 +411,6 @@ func isWorkspaceAdmin(role string) bool {
 	return role == "owner" || role == "admin"
 }
 
-func canAccessPage(mem store.Membership, p store.Page) bool {
-	if p.OwnerMemberID != nil && *p.OwnerMemberID != "" && *p.OwnerMemberID != mem.ID {
-		return isWorkspaceAdmin(mem.Role)
-	}
-	return true
-}
-
-func canEditPage(mem store.Membership, p store.Page) bool {
-	if p.ArchivedAt != nil || p.DeletedAt != nil {
-		return false
-	}
-	if p.OwnerMemberID != nil && *p.OwnerMemberID != "" && *p.OwnerMemberID != mem.ID {
-		return isWorkspaceAdmin(mem.Role)
-	}
-	return mem.Role == "owner" || mem.Role == "admin" || mem.Role == "member"
-}
-
-func canCommentPage(mem store.Membership, p store.Page) bool {
-	if p.ArchivedAt != nil || p.DeletedAt != nil {
-		return false
-	}
-	if p.OwnerMemberID != nil && *p.OwnerMemberID != "" && *p.OwnerMemberID != mem.ID {
-		return isWorkspaceAdmin(mem.Role)
-	}
-	return mem.Role == "owner" || mem.Role == "admin" || mem.Role == "member"
-}
-
-func canSharePage(mem store.Membership, p store.Page) bool {
-	if isWorkspaceAdmin(mem.Role) {
-		return true
-	}
-	return p.OwnerMemberID != nil && *p.OwnerMemberID == mem.ID
-}
-
 func (s *Server) resolveAccessiblePage(ctx context.Context, userID, pageID string) (store.Workspace, store.Membership, store.Page, error) {
 	workspaces, err := s.deps.Store.ListUserWorkspaces(ctx, userID)
 	if err != nil {

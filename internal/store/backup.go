@@ -132,12 +132,14 @@ func RestoreWithKey(dbBackupPath, blobsSrcDir, targetDataDir, backupKey, ageIden
 	var manifest BackupManifest
 	hasManifest := false
 	snapManifestPath := SnapshotManifestPath(dbBackupPath)
+	// #nosec G304 -- manifest path is derived from the operator-supplied backup file path
 	if mb, err := os.ReadFile(snapManifestPath); err == nil {
 		if err := json.Unmarshal(mb, &manifest); err == nil && manifest.SHA256 != "" {
 			hasManifest = true
 		}
 	} else {
 		legacyManifestPath := filepath.Join(filepath.Dir(dbBackupPath), "manifest.json")
+		// #nosec G304 -- legacy manifest path is the directory of the operator-supplied backup path
 		if mb, err := os.ReadFile(legacyManifestPath); err == nil {
 			var cand BackupManifest
 			if err := json.Unmarshal(mb, &cand); err == nil && cand.SHA256 != "" {
@@ -351,6 +353,7 @@ func buildBlobManifest(blobsDir string) ([]BlobManifestEntry, error) {
 }
 
 func hashAndSyncFile(path string) (string, int64, error) {
+	// #nosec G304 -- caller passes a backup artifact path, not request-controlled input
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
@@ -372,6 +375,7 @@ func hashAndSyncFile(path string) (string, int64, error) {
 }
 
 func hashFile(path string) (string, int64, error) {
+	// #nosec G304 -- caller passes a backup artifact path, not request-controlled input
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
@@ -390,12 +394,14 @@ func hashFile(path string) (string, int64, error) {
 }
 
 func copyAndSyncFile(srcPath, dstPath string, mode os.FileMode) error {
+	// #nosec G304 -- backup copy between operator-configured source and destination paths
 	srcF, err := os.Open(srcPath)
 	if err != nil {
 		return err
 	}
 	defer srcF.Close()
 
+	// #nosec G304 -- backup copy between operator-configured source and destination paths
 	dstF, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
 		return err

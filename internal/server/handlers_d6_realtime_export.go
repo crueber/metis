@@ -321,6 +321,7 @@ func (s *Server) writeExportZipToDisk(ctx context.Context, exportID, workspaceID
 		return "", 0, err
 	}
 	destPath := filepath.Join(dir, "export-"+exportID+".zip")
+	// #nosec G304 -- destPath is exportDir() plus a server-generated export ID
 	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", 0, err
@@ -480,6 +481,7 @@ func (s *Server) handleAPIWorkspaceExportCreate(w http.ResponseWriter, r *http.R
 	s.exportsMu.Unlock()
 
 	downloadURL := fmt.Sprintf("/api/v1/exports/%s", exportID)
+	// #nosec G124 -- Secure unless dev mode; HttpOnly and SameSite=Strict set explicitly
 	http.SetCookie(w, &http.Cookie{
 		Name:     "metis_export_tok",
 		Value:    tok,
@@ -533,6 +535,7 @@ func (s *Server) handleAPIWorkspaceExportDownload(w http.ResponseWriter, r *http
 		delete(s.exports, exportID)
 	}
 	s.exportsMu.Unlock()
+	// #nosec G124 -- Secure unless dev mode; HttpOnly and SameSite=Strict set explicitly
 	http.SetCookie(w, &http.Cookie{
 		Name:     "metis_export_tok",
 		Value:    "",

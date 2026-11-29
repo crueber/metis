@@ -150,6 +150,7 @@ func (s *Server) handleCollectionSlugRedirect(w http.ResponseWriter, r *http.Req
 	if rawQ := r.URL.RawQuery; rawQ != "" {
 		target += "?" + rawQ
 	}
+	// #nosec G710 -- target is a same-origin /w/{slug}/p/{pageID} path; raw query is appended
 	http.Redirect(w, r, target, http.StatusMovedPermanently)
 }
 

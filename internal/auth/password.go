@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -154,6 +155,7 @@ type parsedArgon2id struct {
 	threads uint8
 	salt    []byte
 	hash    []byte
+	hashLen uint32
 }
 
 func parseArgon2idPHC(encoded string) (parsedArgon2id, error) {
@@ -198,6 +200,10 @@ func parseArgon2idPHC(encoded string) (parsedArgon2id, error) {
 	if err != nil || len(hash) == 0 {
 		return parsedArgon2id{}, ErrInvalidHash
 	}
+	hashLen := len(hash)
+	if hashLen < 0 || int64(hashLen) > math.MaxUint32 {
+		return parsedArgon2id{}, ErrInvalidHash
+	}
 
 	return parsedArgon2id{
 		version: ver,
@@ -206,6 +212,7 @@ func parseArgon2idPHC(encoded string) (parsedArgon2id, error) {
 		threads: uint8(par),
 		salt:    salt,
 		hash:    hash,
+		hashLen: uint32(hashLen),
 	}, nil
 }
 
@@ -222,7 +229,7 @@ func VerifyPassword(ctx context.Context, password, encodedHash string) (matched 
 	defer releaseHashSlot()
 
 	norm := NormalizeNFKC(password)
-	computed := argon2.IDKey([]byte(norm), parsed.salt, parsed.time, parsed.memory, parsed.threads, uint32(len(parsed.hash)))
+	computed := argon2.IDKey([]byte(norm), parsed.salt, parsed.time, parsed.memory, parsed.threads, parsed.hashLen)
 	if subtle.ConstantTimeCompare(computed, parsed.hash) != 1 {
 		return false, false, nil
 	}
@@ -259,5 +266,5 @@ func NeedsRehash(encodedHash string) bool {
 		parsed.time < Argon2Time ||
 		parsed.threads < Argon2Threads ||
 		len(parsed.salt) < Argon2SaltLen ||
-		uint32(len(parsed.hash)) < Argon2KeyLen
+		parsed.hashLen < Argon2KeyLen
 }

@@ -106,6 +106,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if _, err := s.writer.ExecContext(ctx, "VACUUM INTO ?;", prePath); err != nil {
 			return fmt.Errorf("pre-migration VACUUM INTO failed: %w", err)
 		}
+		// #nosec G304 -- prePath is a timestamped backup inside the store data dir
 		if f, err := os.Open(prePath); err == nil {
 			_ = f.Sync()
 			_ = f.Close()

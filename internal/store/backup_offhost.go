@@ -82,15 +82,11 @@ func parseBackupBaseAndTime(name string) (base string, ts time.Time, ok bool) {
 // PruneBackups applies tiered 48/14/8/12 snapshot retention to destDir, deleting unretained
 // snapshots and all their sidecar files (.db, .db.enc, .db.age, .manifest.json, .json).
 // Returns the number of snapshots removed.
-func PruneBackups(destDir string, now time.Time, policy RetentionPolicy) int {
+func PruneBackups(destDir string, policy RetentionPolicy) int {
 	entries, err := os.ReadDir(destDir)
 	if err != nil {
 		return 0
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	now = now.UTC()
 
 	byBase := make(map[string]*backupSnapshotEntry)
 	for _, e := range entries {
@@ -213,6 +209,7 @@ func EncryptBackupFile(ctx context.Context, srcPath, backupKey, ageRecipient str
 	if ageRecipient != "" {
 		if ageBin, lerr := exec.LookPath("age"); lerr == nil {
 			outPath = srcPath + ".age"
+			// #nosec G204 -- ageBin comes from exec.LookPath("age"); arguments are operator config, no shell
 			cmd := exec.CommandContext(ctx, ageBin, "-r", ageRecipient, "-o", outPath, srcPath)
 			if out, cerr := cmd.CombinedOutput(); cerr != nil {
 				return "", "", "", fmt.Errorf("age encrypt failed: %w (%s)", cerr, strings.TrimSpace(string(out)))
@@ -237,6 +234,7 @@ func EncryptBackupFile(ctx context.Context, srcPath, backupKey, ageRecipient str
 	if err != nil {
 		return "", "", "", err
 	}
+	// #nosec G304 -- srcPath is the local backup snapshot selected by the operator
 	plaintext, err := os.ReadFile(srcPath)
 	if err != nil {
 		return "", "", "", err
@@ -274,6 +272,7 @@ func DecryptBackupFile(ctx context.Context, srcPath, dstPath, backupKey, ageIden
 		if strings.TrimSpace(ageIdentityFile) == "" {
 			return errors.New("age identity file is required to decrypt .age backup")
 		}
+		// #nosec G204 -- ageBin comes from exec.LookPath("age"); arguments are operator config, no shell
 		cmd := exec.CommandContext(ctx, ageBin, "-d", "-i", ageIdentityFile, "-o", dstPath, srcPath)
 		if out, cerr := cmd.CombinedOutput(); cerr != nil {
 			return fmt.Errorf("age decrypt failed: %w (%s)", cerr, strings.TrimSpace(string(out)))
@@ -281,6 +280,7 @@ func DecryptBackupFile(ctx context.Context, srcPath, dstPath, backupKey, ageIden
 		return os.Chmod(dstPath, 0600)
 	}
 
+	// #nosec G304 -- srcPath is the encrypted backup archive selected by the operator
 	raw, err := os.ReadFile(srcPath)
 	if err != nil {
 		return err
@@ -306,6 +306,7 @@ func DecryptBackupFile(ctx context.Context, srcPath, dstPath, backupKey, ageIden
 	if err != nil {
 		return fmt.Errorf("backup decryption/authentication failed: %w", err)
 	}
+	// #nosec G703 -- dstPath is the operator-supplied restore destination, not request input
 	return os.WriteFile(dstPath, plaintext, 0600)
 }
 
@@ -362,7 +363,7 @@ func ShipBackupOffhost(ctx context.Context, localDBPath string, manifest *Backup
 	if err := copyAndSyncFile(snapManifestPath, filepath.Join(dstDir, filepath.Base(snapManifestPath)), 0600); err != nil {
 		return fmt.Errorf("ship backup manifest: %w", err)
 	}
-	PruneBackups(dstDir, now, DefaultRetentionPolicy)
+	PruneBackups(dstDir, DefaultRetentionPolicy)
 	return nil
 }
 
@@ -376,6 +377,7 @@ func sanitizeBackupTargetForManifest(target string) string {
 }
 
 func httpPutFile(ctx context.Context, dstURL, srcPath, contentType string) error {
+	// #nosec G304 -- srcPath is the local backup artifact staged for off-host upload
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return err
