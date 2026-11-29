@@ -391,6 +391,9 @@ func TestBackpressureCoalesceAndSlowConsumer1013(t *testing.T) {
 }
 
 func Test100SocketFanoutLatencyP95(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("100-socket wall-clock fanout budget is not meaningful under -race instrumentation; the non-race check job enforces it")
+	}
 	hub, srv, _ := newTestHub(t, func(context.Context, string, string, string) bool { return true }, func(o *HubOptions) {
 		o.MaxConnsPerUser = 120
 		o.OutboundBufSize = 64

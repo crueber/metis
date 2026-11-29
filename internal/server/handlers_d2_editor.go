@@ -227,7 +227,10 @@ func (s *Server) handleAPIPageOps(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	// Large atomic batches (hundreds of ops) can take several seconds on slow
+	// or loaded hardware; keep a bounded deadline without turning a valid batch
+	// into a retryable 500.
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
 	resp, err := s.pageSvc.ApplyBatch(ctx, req)
