@@ -8,7 +8,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 FUZZTIME ?= 10s
 
-.PHONY: help dev dev-desktop dev-server fmt fmt-check lint test test-slow cover-check fuzz bench e2e security assets assets-check build build-server build-desktop docker-build docker-up docker-down package install-smoke check repo-check release publish
+.PHONY: help dev dev-desktop dev-server fmt fmt-check lint test test-slow cover-check fuzz bench e2e security assets assets-check build build-server build-desktop docker-build docker-up docker-down package install-smoke check repo-check release publish verify-release
 
 help: ## List every target
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -131,14 +131,18 @@ install-smoke: ## Verify clean-environment binary migration, startup, healthz/re
 	@echo "==> Running clean install smoke test"
 	@bash scripts/install-smoke.sh
 
-check: fmt-check assets-check lint test repo-check ## Gate: format, assets, lint, tests, repository check
+check: fmt-check assets-check lint cover-check repo-check ## Gate: format, assets, lint, coverage, repository check
 
 repo-check: ## Verify repository baseline, workflows, and dependency licenses
 	@bash scripts/check-repo.sh
 
-release: ## Build release archives, packages, SBOM, and SHA256SUMS
+release: ## Build release archives, packages, SBOM, and SHA256SUMS (signed when RELEASE_SIGNING_KEY is set)
 	@echo "==> Building release artifacts"
 	@bash scripts/release.sh
+
+verify-release: ## Verify dist/SHA256SUMS against dist/SHA256SUMS.sig (ed25519)
+	@echo "==> Verifying release checksums signature"
+	$(GO) run ./scripts/sign_release.go -verify dist/SHA256SUMS dist/SHA256SUMS.sig
 
 publish: ## Dispatch GitHub mirror publish workflow from Forgejo
 	@echo "==> Dispatching publish-github workflow on Forgejo"

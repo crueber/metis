@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verifies Go dependencies against the Metis approved permissive-license allow-list.
+# Verifies Go and npm dependencies against the Metis approved permissive-license allow-list.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -170,6 +170,85 @@ if errors:
     sys.exit(1)
 
 print(f"Verified {len(direct_mods)} direct and {len(indirect_mods)} indirect Go modules against permissive license allow-list.")
+PY
+
+# npm dependency license scan (e2e Playwright harness)
+if [ ! -s "e2e/package-lock.json" ]; then
+  echo "ERROR: e2e/package-lock.json is required for the npm license scan." >&2
+  exit 1
+fi
+
+python3 - e2e/package-lock.json <<'PY'
+import json
+import re
+import sys
+
+path = sys.argv[1]
+
+# Permissive SPDX licenses approved for the npm tree.
+ALLOWED_LICENSES = {
+    "MIT", "ISC", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause",
+    "0BSD", "CC0-1.0", "Unlicense", "Python-2.0",
+}
+
+def license_tokens(value):
+    if not isinstance(value, str):
+        return []
+    tokens = re.split(r"\s+(?:OR|AND)\s+", value.strip().strip("()"))
+    return [token.strip() for token in tokens if token.strip()]
+
+
+with open(path, encoding="utf-8") as fh:
+    lock = json.load(fh)
+
+packages = lock.get("packages")
+if not isinstance(packages, dict) or not packages:
+    print(f"ERROR: {path} has no packages mapping", file=sys.stderr)
+    sys.exit(1)
+
+errors = []
+counts = {"prod": {}, "dev": {}}
+count = 0
+
+for pkg_path, meta in sorted(packages.items()):
+    if not pkg_path:
+        continue  # root project entry has no license of its own
+    count += 1
+    name = pkg_path.rsplit("node_modules/", 1)[-1]
+    if not isinstance(meta, dict):
+        errors.append(f"{name}: lockfile entry is not an object")
+        continue
+
+    version = meta.get("version", "?")
+    is_dev = bool(meta.get("dev"))
+    tokens = license_tokens(meta.get("license"))
+    if not tokens:
+        errors.append(f"{name}@{version}: missing license field in {path}")
+        continue
+
+    unapproved = [token for token in tokens if token not in ALLOWED_LICENSES]
+    if unapproved:
+        errors.append(
+            f"{name}@{version}: license '{meta.get('license')}' is not on the allow-list"
+        )
+        continue
+
+    bucket = counts["dev" if is_dev else "prod"]
+    for token in tokens:
+        bucket[token] = bucket.get(token, 0) + 1
+
+if errors:
+    for err in errors:
+        print(f"ERROR: {err}", file=sys.stderr)
+    sys.exit(1)
+
+summary = []
+for bucket_name in ("prod", "dev"):
+    bucket = counts[bucket_name]
+    if bucket:
+        detail = ", ".join(f"{lic} x{n}" for lic, n in sorted(bucket.items()))
+        summary.append(f"{bucket_name}: {detail}")
+print(f"Verified {count} npm packages against permissive license allow-list ({'; '.join(summary)}).")
 PY
 
 echo "Licenses check: ok"

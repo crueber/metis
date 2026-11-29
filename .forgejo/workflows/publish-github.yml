@@ -41,6 +41,10 @@ jobs:
 
       - name: Push public mirror to GitHub
         env:
+          # GITHUB_MIRROR_TOKEN must be a GitHub fine-grained PAT scoped to the public mirror
+          # (github.com/crueber/metis) with Repository permissions -> Contents: Read and write.
+          # It must not be a personal OAuth/classic token: those grant account-wide repository
+          # access, while the fine-grained PAT can only touch the one mirror repository.
           GITHUB_MIRROR_TOKEN: ${{ secrets.GITHUB_MIRROR_TOKEN }}
         run: |
           if [ -z "$GITHUB_MIRROR_TOKEN" ]; then

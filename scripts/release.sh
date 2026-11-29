@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds reproducible release binaries, server/desktop tarballs, Linux packages, SBOM, optional signatures, and dist/SHA256SUMS.
+# Builds reproducible release binaries, server/desktop tarballs, Linux packages, SBOM, and
+# dist/SHA256SUMS, plus an optional ed25519 signature (dist/SHA256SUMS.sig) when
+# RELEASE_SIGNING_KEY is set. Without that key the release is published UNSIGNED with a warning.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -8,7 +10,6 @@ COMMIT="${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 CLEAN_VERSION="${VERSION#v}"
 LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
 REQUIRE_NFPM="${REQUIRE_NFPM:-0}"
-COSIGN_SIGN="${COSIGN_SIGN:-0}"
 
 echo "Building Metis release artifacts (${VERSION})..."
 rm -rf dist
@@ -140,17 +141,16 @@ fi
   sha256_verify SHA256SUMS
 )
 
-if [ "$COSIGN_SIGN" = "1" ] || [ -n "${COSIGN_KEY:-}" ]; then
-  if ! command -v cosign >/dev/null 2>&1; then
-    echo "ERROR: cosign signing requested but cosign is not installed." >&2
-    exit 1
-  fi
-  echo "  -> signing dist/SHA256SUMS with cosign"
-  if [ -n "${COSIGN_KEY:-}" ]; then
-    cosign sign-blob --yes --key "$COSIGN_KEY" --output-signature dist/SHA256SUMS.sig dist/SHA256SUMS
-  else
-    cosign sign-blob --yes --bundle dist/SHA256SUMS.bundle dist/SHA256SUMS
-  fi
+if [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
+  echo "  -> signing dist/SHA256SUMS with ed25519 (RELEASE_SIGNING_KEY)"
+  go run ./scripts/sign_release.go -sign dist/SHA256SUMS
+  go run ./scripts/sign_release.go -verify dist/SHA256SUMS dist/SHA256SUMS.sig
+else
+  echo "WARNING: release is UNSIGNED (RELEASE_SIGNING_KEY is not set)" >&2
 fi
 
-echo "Release packaging complete: dist/SHA256SUMS verified."
+if [ -f dist/SHA256SUMS.sig ]; then
+  echo "Release packaging complete: dist/SHA256SUMS verified and signed (dist/SHA256SUMS.sig)."
+else
+  echo "Release packaging complete: dist/SHA256SUMS verified (UNSIGNED)."
+fi
