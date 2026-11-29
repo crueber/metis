@@ -36,21 +36,33 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 
 func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	if len(args) == 0 {
-		printUsage(stderr)
-		return 2
+		printUsage(stdout)
+		return 0
 	}
 
 	sub := args[0]
 	rest := args[1:]
 
 	switch sub {
-	case "-h", "--help", "help":
+	case "-h", "--help", "-help":
+		printUsage(stdout)
+		return 0
+	case "help":
+		if len(rest) > 0 && rest[0] != "help" && !isHelpArg(rest[0]) {
+			return runWithIO(append(append([]string{}, rest...), "--help"), stdin, stdout, stderr, getenv)
+		}
 		printUsage(stdout)
 		return 0
 	case "--skill", "-skill", "skill":
 		printSkill(stdout)
 		return 0
 	case "version":
+		if wantsHelp(rest) {
+			fmt.Fprintln(stdout, "Usage: metis version")
+			fmt.Fprintln(stdout, "")
+			fmt.Fprintln(stdout, "Print the build version and commit.")
+			return 0
+		}
 		fmt.Fprintf(stdout, "metis %s (%s)\n", version, commit)
 		return 0
 	case "auth":
@@ -105,6 +117,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  user       Manage local users (user create)")
 	fmt.Fprintln(w, "  doctor     Print redacted config and optionally verify database health")
 	fmt.Fprintln(w, "  version    Print build version")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Run 'metis <command> --help' for command flags.")
 }
 
 func loadServerConfig(args []string, getenv func(string) string, defaultMode config.Mode) (config.Config, error) {
@@ -135,6 +149,16 @@ func stripFlag(args []string, name string) (bool, []string) {
 }
 
 func runServe(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := newServeFlagSet(stderr)
+	if helpRequested(args, fs, stdout) || helpWordRequested(args, fs, stdout) {
+		return 0
+	}
+	if err := checkKnownFlags(fs, args); err != nil {
+		fmt.Fprintf(stderr, "serve: %v\n\n", err)
+		printFlagUsage(stderr, fs)
+		return 2
+	}
+
 	noMigrate, cleanArgs := stripFlag(args, "no-migrate")
 	cfg, err := loadServerConfig(cleanArgs, getenv, config.ModeServer)
 	if err != nil {
@@ -180,6 +204,16 @@ func runServe(args []string, stdout, stderr io.Writer, getenv func(string) strin
 }
 
 func runMigrate(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := newMigrateFlagSet(stderr)
+	if helpRequested(args, fs, stdout) || helpWordRequested(args, fs, stdout) {
+		return 0
+	}
+	if err := checkKnownFlags(fs, args); err != nil {
+		fmt.Fprintf(stderr, "migrate: %v\n\n", err)
+		printFlagUsage(stderr, fs)
+		return 2
+	}
+
 	cfg, err := loadServerConfig(args, getenv, config.ModeStandalone)
 	if err != nil {
 		fmt.Fprintf(stderr, "config error: %v\n", err)
@@ -204,6 +238,16 @@ func runMigrate(args []string, stdout, stderr io.Writer, getenv func(string) str
 }
 
 func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := newBackupFlagSet(stderr)
+	if helpRequested(args, fs, stdout) || helpWordRequested(args, fs, stdout) {
+		return 0
+	}
+	if err := checkKnownFlags(fs, args); err != nil {
+		fmt.Fprintf(stderr, "backup: %v\n\n", err)
+		printFlagUsage(stderr, fs)
+		return 2
+	}
+
 	// Extract --dest and --encrypt before passing remaining args to config.Load
 	var destVal string
 	var encryptFlag bool
@@ -289,9 +333,16 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 	keyVal := fs.String("key", "", "decryption key for XChaCha20-Poly1305 (.db.enc) backups (or use --key-file / METIS_BACKUP_ENCRYPTION_KEY)")
 	keyFile := fs.String("key-file", "", "path to file containing decryption key for .db.enc backups")
 	ageIdentity := fs.String("age-identity", "", "path to age identity file for .db.age backups")
+	fs.Usage = func() {
+		printCommandUsage(fs.Output(), fs, "metis restore --db <file> [--blobs <dir>] --target <dir> [flags]",
+			"Restore a database snapshot (optionally encrypted) and blobs, then verify the restored database.")
+	}
 
+	if helpRequested(args, fs, stdout) || helpWordRequested(args, fs, stdout) {
+		return 0
+	}
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return parseExit(err)
 	}
 	if *dbFile == "" || *targetDir == "" {
 		fmt.Fprintln(stderr, "usage: metis restore --db <file> [--blobs <dir>] --target <dir> [--decrypt] [--key <key>|--key-file <path>] [--age-identity <path>]")
@@ -352,8 +403,17 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 }
 
 func runUser(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	if len(args) == 0 || args[0] != "create" {
-		fmt.Fprintln(stderr, "usage: metis user create --email <email> --name <name> --password <password> [--admin] [--data-dir <dir>] [--db-url <url>]")
+	const userUsage = "usage: metis user create --email <email> --name <name> --password <password> [--admin] [--data-dir <dir>] [--db-url <url>]"
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, userUsage)
+		return 2
+	}
+	if isHelpArg(args[0]) || (len(args) == 1 && args[0] == "help") {
+		printUserUsage(stdout)
+		return 0
+	}
+	if args[0] != "create" {
+		fmt.Fprintln(stderr, userUsage)
 		return 2
 	}
 
@@ -366,9 +426,16 @@ func runUser(args []string, stdout, stderr io.Writer, getenv func(string) string
 	dataDir := fs.String("data-dir", "", "data directory")
 	dbURL := fs.String("db-url", "", "database path/url")
 	wsSlug := fs.String("workspace", "", "optional workspace slug to create for this user")
+	fs.Usage = func() {
+		printCommandUsage(fs.Output(), fs, "metis user create --email <email> --name <name> --password <password> [flags]",
+			"Create a verified local user and optionally their first workspace.")
+	}
 
+	if helpRequested(args[1:], fs, stdout) || helpWordRequested(args[1:], fs, stdout) {
+		return 0
+	}
 	if err := fs.Parse(args[1:]); err != nil {
-		return 2
+		return parseExit(err)
 	}
 	if *email == "" || *name == "" || *password == "" {
 		fmt.Fprintln(stderr, "--email, --name, and --password are required")
@@ -423,6 +490,16 @@ func runUser(args []string, stdout, stderr io.Writer, getenv func(string) string
 }
 
 func runDoctor(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := newDoctorFlagSet(stderr)
+	if helpRequested(args, fs, stdout) || helpWordRequested(args, fs, stdout) {
+		return 0
+	}
+	if err := checkKnownFlags(fs, args); err != nil {
+		fmt.Fprintf(stderr, "doctor: %v\n\n", err)
+		printFlagUsage(stderr, fs)
+		return 2
+	}
+
 	verify, cleanArgs := stripFlag(args, "verify")
 	cfg, err := loadServerConfig(cleanArgs, getenv, config.ModeStandalone)
 	if err != nil {

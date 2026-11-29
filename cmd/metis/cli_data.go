@@ -71,6 +71,10 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 		fmt.Fprintln(stderr, "usage: metis auth <login|status|logout> [flags]")
 		return 2
 	}
+	if isHelpArg(args[0]) || (len(args) == 1 && args[0] == "help") {
+		printAuthUsage(stdout)
+		return 0
+	}
 	sub := args[0]
 	rest := args[1:]
 
@@ -87,8 +91,15 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 		fs.StringVar(&ws, "workspace", "", "default workspace slug or ID")
 		fs.StringVar(&ws, "w", "", "default workspace slug or ID")
 		fs.BoolVar(&asJSON, "json", false, "output JSON")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis auth login [flags]",
+				"Sign in to a remote Metis server and save the session profile.")
+		}
+		if helpRequested(rest, fs, stdout) || helpWordRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"password-stdin": true, "json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if urlStr == "" && getenv != nil {
 			urlStr = strings.TrimSpace(getenv("METIS_URL"))
@@ -134,8 +145,15 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 		fs.SetOutput(stderr)
 		var opts cliOptions
 		bindCommonFlags(fs, &opts)
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis auth status [flags]",
+				"Show the active mode, target, actor, and workspaces.")
+		}
+		if helpRequested(rest, fs, stdout) || helpWordRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		ctx := context.Background()
 		be, err := openCLIBackend(ctx, opts, getenv)
@@ -180,8 +198,15 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 		fs.SetOutput(stderr)
 		var asJSON bool
 		fs.BoolVar(&asJSON, "json", false, "output JSON")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis auth logout [flags]",
+				"Revoke the saved remote session and remove the CLI profile.")
+		}
+		if helpRequested(rest, fs, stdout) || helpWordRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		revokedRemote := false
 		if prof, _, perr := loadCLIProfile(getenv); perr == nil && prof != nil && prof.URL != "" && prof.SessionCookie != "" {
@@ -213,8 +238,15 @@ func runWorkspaces(args []string, stdout, stderr io.Writer, getenv func(string) 
 	fs.SetOutput(stderr)
 	var opts cliOptions
 	bindCommonFlags(fs, &opts)
+	fs.Usage = func() {
+		printCommandUsage(fs.Output(), fs, "metis workspaces [flags]",
+			"List workspaces accessible to the active user.")
+	}
+	if helpRequested(args, fs, stdout) || helpWordRequested(args, fs, stdout) {
+		return 0
+	}
 	if err := fs.Parse(reorderFlags(args, map[string]bool{"json": true})); err != nil {
-		return 2
+		return parseExit(err)
 	}
 	ctx := context.Background()
 	be, err := openCLIBackend(ctx, opts, getenv)
@@ -243,6 +275,10 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		fmt.Fprintln(stderr, "usage: metis pages <ls|get|create|append|update|delete> [flags]")
 		return 2
 	}
+	if isHelpArg(args[0]) || (len(args) == 1 && args[0] == "help") {
+		printPagesUsage(stdout)
+		return 0
+	}
 	sub := args[0]
 	rest := args[1:]
 	ctx := context.Background()
@@ -256,8 +292,15 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		bindCommonFlags(fs, &opts)
 		fs.StringVar(&teamspace, "teamspace", "", "filter by teamspace slug, ID, or 'private'")
 		fs.StringVar(&kind, "kind", "", "filter by kind (doc, collection)")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis pages ls [flags]",
+				"List pages visible to the active user.")
+		}
+		if helpRequested(rest, fs, stdout) || helpWordRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		be, err := openCLIBackend(ctx, opts, getenv)
 		if err != nil {
@@ -284,8 +327,15 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		fs.SetOutput(stderr)
 		var opts cliOptions
 		bindCommonFlags(fs, &opts)
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis pages get <page-id-or-slug> [flags]",
+				"Print a page as Markdown or JSON.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if fs.NArg() < 1 {
 			fmt.Fprintln(stderr, "usage: metis pages get <page-id-or-slug> [--json]")
@@ -325,8 +375,15 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		fs.StringVar(&in.Icon, "icon", "", "optional emoji icon")
 		fs.StringVar(&in.BodyMD, "body", "", "initial Markdown body")
 		fs.BoolVar(&bodyStdin, "body-stdin", false, "read initial Markdown body from stdin")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis pages create [flags]",
+				"Create a page, optionally from a template or with a Markdown body.")
+		}
+		if helpRequested(rest, fs, stdout) || helpWordRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true, "body-stdin": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if bodyStdin {
 			b, err := io.ReadAll(io.LimitReader(stdin, 2<<20))
@@ -362,8 +419,15 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		bindCommonFlags(fs, &opts)
 		fs.StringVar(&bodyMD, "body", "", "Markdown content to append")
 		fs.BoolVar(&bodyStdin, "body-stdin", false, "read Markdown content from stdin")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis pages append <page-id-or-slug> [flags]",
+				"Append Markdown blocks to an existing page.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true, "body-stdin": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if fs.NArg() < 1 {
 			fmt.Fprintln(stderr, "usage: metis pages append <page-id-or-slug> (--body <md> | --body-stdin) [--json]")
@@ -407,8 +471,15 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		fs.StringVar(&title, "title", "", "new page title")
 		fs.StringVar(&icon, "icon", "", "new page icon")
 		fs.StringVar(&parent, "parent", "", "new parent page ID or slug")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis pages update <page-id-or-slug> [flags]",
+				"Update a page title, icon, or parent.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if fs.NArg() < 1 {
 			fmt.Fprintln(stderr, "usage: metis pages update <page-id-or-slug> [--title <t>] [--icon <e>] [--parent <id>] [--json]")
@@ -452,8 +523,15 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		fs.SetOutput(stderr)
 		var opts cliOptions
 		bindCommonFlags(fs, &opts)
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis pages delete <page-id-or-slug> [flags]",
+				"Move a page to the trash.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if fs.NArg() < 1 {
 			fmt.Fprintln(stderr, "usage: metis pages delete <page-id-or-slug> [--json]")
@@ -491,8 +569,15 @@ func runSearch(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	fs.StringVar(&in.Teamspace, "in", "", "filter by teamspace slug")
 	fs.StringVar(&in.Type, "type", "", "filter by type: page, database, row")
 	fs.IntVar(&in.Limit, "limit", 20, "maximum results (1..20)")
+	fs.Usage = func() {
+		printCommandUsage(fs.Output(), fs, "metis search <query> [flags]",
+			"Full-text search across pages, databases, and rows.")
+	}
+	if helpRequested(args, fs, stdout) {
+		return 0
+	}
 	if err := fs.Parse(reorderFlags(args, map[string]bool{"json": true})); err != nil {
-		return 2
+		return parseExit(err)
 	}
 	in.Query = strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if in.Query == "" {
@@ -525,6 +610,10 @@ func runDB(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 		fmt.Fprintln(stderr, "usage: metis db <ls|rows|add-row> [flags]")
 		return 2
 	}
+	if isHelpArg(args[0]) || (len(args) == 1 && args[0] == "help") {
+		printDBUsage(stdout)
+		return 0
+	}
 	sub := args[0]
 	rest := args[1:]
 	ctx := context.Background()
@@ -535,8 +624,15 @@ func runDB(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 		fs.SetOutput(stderr)
 		var opts cliOptions
 		bindCommonFlags(fs, &opts)
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis db ls [flags]",
+				"List databases visible to the active user.")
+		}
+		if helpRequested(rest, fs, stdout) || helpWordRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		be, err := openCLIBackend(ctx, opts, getenv)
 		if err != nil {
@@ -568,8 +664,15 @@ func runDB(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 		fs.StringVar(&sortBy, "sort", "", "property name or ID to sort by")
 		fs.StringVar(&sortDir, "dir", "asc", "sort direction (asc|desc)")
 		fs.IntVar(&limit, "limit", 100, "maximum rows")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis db rows <collection-id-or-slug> [flags]",
+				"List rows in a database collection.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if fs.NArg() < 1 {
 			fmt.Fprintln(stderr, "usage: metis db rows <collection-id-or-slug> [--filter <text>] [--sort <prop>] [--dir asc|desc] [--limit N] [--json]")
@@ -612,8 +715,15 @@ func runDB(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 		bindCommonFlags(fs, &opts)
 		fs.StringVar(&title, "title", "", "row title")
 		fs.Var(&rawProps, "prop", "property assignment Name=Value (repeatable)")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis db add-row <collection-id-or-slug> [flags]",
+				"Add a row to a database collection.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if fs.NArg() < 1 {
 			fmt.Fprintln(stderr, "usage: metis db add-row <collection-id-or-slug> --title <title> [--prop Name=Value]... [--json]")
@@ -656,6 +766,10 @@ func runComment(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv
 		fmt.Fprintln(stderr, "usage: metis comment <ls|add> <page-id-or-slug> [flags]")
 		return 2
 	}
+	if isHelpArg(args[0]) || (len(args) == 1 && args[0] == "help") {
+		printCommentUsage(stdout)
+		return 0
+	}
 	sub := args[0]
 	rest := args[1:]
 	ctx := context.Background()
@@ -666,8 +780,15 @@ func runComment(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv
 		fs.SetOutput(stderr)
 		var opts cliOptions
 		bindCommonFlags(fs, &opts)
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis comment ls <page-id-or-slug> [flags]",
+				"List comment threads on a page.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if fs.NArg() < 1 {
 			fmt.Fprintln(stderr, "usage: metis comment ls <page-id-or-slug> [--json]")
@@ -706,8 +827,15 @@ func runComment(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv
 		fs.StringVar(&body, "body", "", "comment text")
 		fs.BoolVar(&bodyStdin, "body-stdin", false, "read comment text from stdin")
 		fs.StringVar(&blockID, "block-id", "", "optional block ID to anchor comment")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis comment add <page-id-or-slug> [flags]",
+				"Add a comment thread, optionally anchored to a block.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
 		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true, "body-stdin": true})); err != nil {
-			return 2
+			return parseExit(err)
 		}
 		if fs.NArg() < 1 {
 			fmt.Fprintln(stderr, "usage: metis comment add <page-id-or-slug> --body <text> [--block-id <id>] [--json]")
