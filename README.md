@@ -55,5 +55,6 @@ build/                Wails v3 desktop build configuration and macOS app bundle 
 deploy/               systemd unit, nfpm (.deb/.rpm) packaging, Caddy & nginx reverse-proxy configs
 scripts/              Repository compliance, coverage ratchet, JS minifier, license verification, install-smoke, and release scripts
 .semgrep/             Vendored offline Semgrep rules used by CI
+.gitleaks.toml        Secret-scan allowlist for deterministic test/E2E fixtures
 docs/                 Architecture, operations, restore runbooks, audit reports, ADRs, and full engineering plan
 ```
