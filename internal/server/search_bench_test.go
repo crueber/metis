@@ -118,27 +118,37 @@ func BenchmarkHTTPWorkspaceSearch100kACL(b *testing.B) {
 		b.Fatalf("commit 100k ACL seed: %v", err)
 	}
 
-	doSearch := func(q string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, base+"/api/v1/search?workspace_id="+ws.ID+"&q="+q, nil)
-		for _, c := range bobCookies {
-			req.AddCookie(c)
+	// doSearch issues one HTTP search and returns the recorded response plus
+	// the request duration. A 429 means the per-session search bucket is empty
+	// (PolicySearch: 60/min); refill the injectable clock and retry so the
+	// benchmark measures search latency rather than the rate limiter. The
+	// throttled attempt's own duration is discarded.
+	doSearch := func(q string) (*httptest.ResponseRecorder, time.Duration) {
+		for {
+			req := httptest.NewRequest(http.MethodGet, base+"/api/v1/search?workspace_id="+ws.ID+"&q="+q, nil)
+			for _, c := range bobCookies {
+				req.AddCookie(c)
+			}
+			rec := httptest.NewRecorder()
+			t0 := time.Now()
+			env.server.Handler().ServeHTTP(rec, req)
+			elapsed := time.Since(t0)
+			if rec.Code != http.StatusTooManyRequests {
+				return rec, elapsed
+			}
+			env.advance(time.Minute)
 		}
-		rec := httptest.NewRecorder()
-		env.server.Handler().ServeHTTP(rec, req)
-		return rec
 	}
 
 	// Warm SQLite + ACL cache
-	if rec := doSearch("Architecture"); rec.Code != http.StatusOK {
+	if rec, _ := doSearch("Architecture"); rec.Code != http.StatusOK {
 		b.Fatalf("warm HTTP ACL search failed: %d %s", rec.Code, rec.Body.String())
 	}
 
 	durations := make([]time.Duration, 0, b.N)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		t0 := time.Now()
-		rec := doSearch(words[i%len(words)])
-		elapsed := time.Since(t0)
+		rec, elapsed := doSearch(words[i%len(words)])
 		if rec.Code != http.StatusOK {
 			b.Fatalf("HTTP ACL search failed: %d", rec.Code)
 		}
