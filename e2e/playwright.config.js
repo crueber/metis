@@ -23,7 +23,14 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1280, height: 800 },
+        // Containerized CI runners cap /dev/shm at 64 MiB, which wedges
+        // Chromium (context.close() hangs and every later test times out).
+        // Route shared memory through /tmp instead.
+        launchOptions: { args: ['--disable-dev-shm-usage'] },
+      },
     },
     {
       name: 'firefox',

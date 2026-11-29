@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+- **CI Reliability (Forgejo Actions, GitHub parity)**:
+  - Made the shared CI matrix runnable on the self-hosted Forgejo runners' unprivileged `node:20-bookworm` job containers (uid 0, no `sudo`, no Docker daemon): each job that compiles the Wails desktop package installs the GTK3/WebKitGTK 4.1 and `x11` headers as root and builds with `-tags gtk3` (bookworm ships GTK 4.8, below the GTK 4.14 minimum required by Wails v3.1.0), restoring `check`, `race`, `security`, `nightly`, and the desktop build.
+  - Refreshed the CI toolchain for Go 1.27 (`staticcheck v0.8.2`, `govulncheck v1.10.0`, `gosec v2.30.0`), fixed the gitleaks module path, and added `python3-pip` for Semgrep; removed the dead code staticcheck flagged, fixed the integer-narrowing sites it exposed, and triaged the newly running gosec gate to zero findings (10 code fixes, 72 rule-scoped `#nosec` justifications for verified-safe constant-built SQL, operator-configured paths, same-origin redirects, and per-request cookie flags).
+  - Removed the unreachable `make docker-build` step from push CI; the container image is still built on tag by `.github/workflows/docker-image.yml` and locally via `make docker-build`.
+  - Fixed the tag `release` workflow: GTK4 desktop build in `node:24-trixie`, `nfpm`/`cosign`/`tea` (`gitea.dev/tea`) installation, Forgejo API login for release publishing, and cosign signing only when `COSIGN_KEY` is configured.
+  - Routed Chromium shared memory through `/tmp` (`--disable-dev-shm-usage`) in the Playwright E2E project so the runner's 64 MiB `/dev/shm` no longer wedges browser contexts.
 - **Security & Supply-Chain Hardening (F1–F4, F6–F14, U4, CLI)**:
   - Blocked duplicating restricted pages without `share` capability and atomically cloned page restriction/ACL grants (`copyPageACLTx`); preserved ancestor restriction/ACL grants when restoring a page whose parent is trashed or moving a page out of a restricted ancestor (requiring admin or `confirm_restricted_move: true`) + bumped `acl_epoch` and broadcast `acl.changed` (F1, F2, F11).
   - Enforced bounded `1..2160` hour expiry on `/api/v1/pages/{id}/share/links` (default 7d) and removed the "Never expires" option from the Share modal (F3).

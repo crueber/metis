@@ -21,6 +21,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      GOFLAGS: "-tags=gtk3"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -30,8 +32,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install Linux desktop build dependencies
+        run: |
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config
+
       - name: Install staticcheck
-        run: go install honnef.co/go/tools/cmd/staticcheck@2025.1.1
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 
       - name: Check formatting and JS asset freshness
         run: make fmt-check assets-check
@@ -55,6 +65,8 @@ jobs:
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      GOFLAGS: "-tags=gtk3"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -63,6 +75,14 @@ jobs:
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.3.0
         with:
           go-version-file: go.mod
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config
 
       - name: Run race-enabled tests
         run: make test-slow
@@ -70,6 +90,8 @@ jobs:
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      GOFLAGS: "-tags=gtk3"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -79,12 +101,20 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install Linux desktop build dependencies
+        run: |
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config python3-pip
+
       - name: Install security scanners (govulncheck, gosec, gitleaks, trivy, semgrep)
         run: |
           set -euo pipefail
-          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
-          go install github.com/securego/gosec/v2/cmd/gosec@v2.22.2
-          go install github.com/gitleaks/gitleaks/v8@v8.24.2
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          go install github.com/zricethezav/gitleaks/v8@v8.24.2
           TRIVY_VER="0.76.2"
           TRIVY_TGZ="trivy_${TRIVY_VER}_Linux-64bit.tar.gz"
           TRIVY_SHA256="bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
@@ -109,9 +139,13 @@ jobs:
       - name: Run SAST scan (semgrep)
         run: semgrep scan --config .semgrep/rules.yml --metrics=off --error --quiet
 
-  build-desktop-docker:
+  # The container image is built by .github/workflows/docker-image.yml on tags and
+  # locally via `make docker-build`; Forgejo job containers have no Docker daemon.
+  build-desktop:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      GOFLAGS: "-tags=gtk3"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -123,11 +157,12 @@ jobs:
 
       - name: Build desktop binary (required)
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config
           make build-desktop
-
-      - name: Build container image (required)
-        run: make docker-build
 
       - name: Run clean-install server smoke test
         run: |
