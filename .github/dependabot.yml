@@ -1,14 +1,31 @@
+# Action pins are bumped manually in both .github/workflows and .forgejo/workflows:
+# make repo-check enforces Forgejo/GitHub workflow parity. GitHub Actions bumps are
+# intentionally not automated because Dependabot cannot edit the Forgejo copies.
 version: 2
 updates:
   - package-ecosystem: "gomod"
     directory: "/"
     schedule:
       interval: "weekly"
-  - package-ecosystem: "github-actions"
-    directory: "/"
-    schedule:
-      interval: "weekly"
+    groups:
+      go-dependencies:
+        patterns:
+          - "*"
+
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      docker-images:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "npm"
+    directory: "/e2e"
+    schedule:
+      interval: "weekly"
+    groups:
+      e2e-dependencies:
+        patterns:
+          - "*"

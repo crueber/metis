@@ -5,21 +5,24 @@ Thank you for contributing to Metis! Please follow these guidelines so changes s
 ## Prerequisites
 - Go 1.27+ (pinned in [go.mod](go.mod))
 - Wails v3 CLI (for desktop builds in `cmd/metis-desktop`)
+- Node 20 (pinned in `.nvmrc`) for the Playwright suite in `e2e/`
 - Docker & Docker Compose (for containerized sharing-server verification)
 
 ## Setup & Local Gate
 1. Copy `.env.example` to `metis.env` (or `.env` for Docker Compose) when running locally.
-2. Run `make check` before opening or updating a pull request. It runs `fmt-check`, `lint`, `test`, and `repo-check` in order — the same gate CI runs.
-3. All standardized actions must be invoked through `Makefile` targets (`make help` lists every target).
+2. Run `make check` before opening or updating a pull request. It is the gate: `fmt-check`, `assets-check`, `lint`, `cover-check`, and `repo-check`, in that order.
+3. CI also runs `make cover-check` (tests plus the ADR-029 coverage floors) along with `build-server`, `build-desktop`, `install-smoke`, `e2e`, and `security`. Run `make cover-check` yourself when changing Go packages.
+4. All standardized actions must be invoked through `Makefile` targets (`make help` lists every target).
 
 ## Commit & Merge Rules
 - Branch per phase or vertical slice from `main`; merge `main` in rather than rebasing shared history.
-- Use clear, changelog-style commit subjects (no WIP, fixup, type prefixes, or attribution trailers).
-- Pull requests use **merge commits** to preserve history-as-changelog.
+- Conventional-commit prefixes are allowed (`feat:`, `fix:`, `docs:`, …), with a changelog-style subject and no WIP, fixup, or attribution trailers.
+- The sole maintainer may commit directly to `main`. Other contributors use pull requests, and pull requests use **merge commits** to preserve history-as-changelog — no squash or rebase merges.
+- Branch protection requires the five CI jobs: `check`, `race`, `security`, `build-desktop`, and `e2e`.
 - Update relevant documentation and ADRs in the same change as code or configuration updates.
 
 ## Review Expectations
-- All CI checks (`make check` and `make build-server`) must pass before merge.
+- All five CI jobs must pass before merge.
 - Changes to ACLs, authentication, routes, or migrations require an explicit security review.
 - Keep diffs focused on the task; avoid drive-by refactors.
 

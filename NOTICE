@@ -3,7 +3,7 @@ NOTICE
 Metis
 Copyright (c) 2026 Christopher Rueber
 
-This product includes software and typefaces developed by third parties:
+This product includes software developed by third parties:
 
 1. modernc.org/sqlite (v1.63.0)
    License: BSD-3-Clause
@@ -25,6 +25,10 @@ This product includes software and typefaces developed by third parties:
    License: MIT
    URL: https://github.com/wailsapp/wails
 
-6. Self-hosted fonts (Inter, Newsreader, JetBrains Mono)
-   License: SIL Open Font License 1.1 (OFL-1.1)
-   URLs: https://rsms.me/inter/ , https://github.com/productiontype/Newsreader , https://www.jetbrains.com/lp/mono/
+Typefaces: Inter, Newsreader, and JetBrains Mono are referenced by name in the
+CSS font stacks. They are not redistributed with this product and no font files
+are bundled in the binary or the web assets. Each is available separately under
+the SIL Open Font License 1.1 (OFL-1.1):
+   https://rsms.me/inter/
+   https://github.com/productiontype/Newsreader
+   https://www.jetbrains.com/lp/mono/

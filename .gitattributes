@@ -1,5 +1,8 @@
 * text=auto eol=lf
 
+# Generated minified assets: keep them diffable but out of language stats.
+web/static/** linguist-generated=true
+
 *.png binary
 *.jpg binary
 *.jpeg binary
