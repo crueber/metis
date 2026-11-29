@@ -41,7 +41,7 @@ export function highlightCodeEl(codeEl) {
   codeEl.append(frag);
 }
 
-export function formatByteSize(n) {
+function formatByteSize(n) {
   let v = Number(n) || 0, u = 0;
   while (v >= 1024 && u < 3) { v /= 1024; u++; }
   return `${u ? v.toFixed(1) : v} ${'B,KB,MB,GB'.split(',')[u]}`;
@@ -58,7 +58,7 @@ export async function uploadEditorFile(file, pageId) {
 function buildTableCell(tag, rowIdx, colIdx, spans, canEdit, isHeader) {
   const cell = el(tag, {
     ...(isHeader ? { scope: 'col' } : {}),
-    ...(canEdit ? { className: 'table-cell-editable', ...edAttrs(true, isHeader ? 'Table header cell' : 'Table cell'), 'aria-multiline': 'false', dataset: { cellRow: String(rowIdx), cellCol: String(colIdx) } } : {}),
+    ...(canEdit ? { className: 'table-cell-editable', ...edAttrs(true, isHeader ? 'Table header cell' : 'Table cell'), 'aria-multiline': 'false', dataset: { cellRow: rowIdx, cellCol: colIdx } } : {}),
   });
   renderSpansToElement(cell, spans || []);
   return cell;
@@ -78,7 +78,7 @@ export const DEFAULT_BLOCK_PROPS = {
   table: ['table', () => ({ header: true, rows: JSON.parse(JSON.stringify(DEFAULT_TABLE_ROWS)) })],
 };
 
-export function buildStaticTableWrap(props, canEdit) {
+function buildStaticTableWrap(props, canEdit) {
   const rows = Array.isArray(props?.rows) && props.rows.length ? props.rows : DEFAULT_TABLE_ROWS;
   const hasHeader = props?.header !== false;
   const table = el('table', 'db-table doc-static-table',
@@ -91,7 +91,7 @@ export function buildStaticTableWrap(props, canEdit) {
   }
   const tbody = el('tbody');
   for (let ri = hasHeader ? 1 : 0; ri < rows.length; ri++) {
-    tbody.append(el('tr', { dataset: { rowIndex: String(ri) } },
+    tbody.append(el('tr', { dataset: { rowIndex: ri } },
       rows[ri].map((c, ci) => buildTableCell('td', ri, ci, c, canEdit, false))
     ));
   }
@@ -118,7 +118,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     className: 'block',
     id: `b-${id}`,
     draggable: canEdit ? 'true' : null,
-    dataset: { blockId: id, blockType: type, blockVersion: '1', depth: String(depth), editorState: 'warm' },
+    dataset: { blockId: id, blockType: type, blockVersion: 1, depth: depth, editorState: 'warm' },
   });
   if (canEdit) {
     node.append(el('button', { className: 'block-handle', type: 'button', 'aria-label': 'Block menu', dataset: { blockMenuTrigger: id }, textContent: '⋮⋮' }));
@@ -128,7 +128,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     content.append(el('hr', { className: 'doc-divider', role: 'separator' }));
   } else if (type === 'todo') {
     const tid = `todo-txt-${id}`;
-    const cb = el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-labelledby': tid, checked: Boolean(props.checked), disabled: !canEdit });
+    const cb = el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-labelledby': tid, checked: !!props.checked, disabled: !canEdit });
     const span = el('span', { id: tid, className: 'todo-text block-editable', ...edAttrs(canEdit, 'To-do item') });
     renderSpansToElement(span, props.text || []);
     content.append(el('ul', { className: 'todo-list', role: 'list' }, el('li', `todo-item${props.checked ? ' done' : ''}`, cb, span)));
@@ -162,7 +162,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
         fig.append(el('div', 'doc-image-meta',
           el('input', { className: 'input-compact doc-image-alt', value: props.alt || '', placeholder: 'Alt text...', 'aria-label': 'Image alt text', dataset: { imageAlt: '' } }),
           el('span', { className: 'img-size-group', role: 'group', 'aria-label': 'Image width' },
-            [['S', 240], ['M', 420], ['L', 580], ['Full', 720]].map(([l, w]) => btn('btn-ghost btn-xs', l, { dataset: { imageWidth: String(w) } })))));
+            [['S', 240], ['M', 420], ['L', 580], ['Full', 720]].map(([l, w]) => btn('btn-ghost btn-xs', l, { dataset: { imageWidth: w } })))));
       } else {
         fig.append(img);
         if (props.caption) fig.append(el('figcaption', 'doc-figcaption', props.caption));
@@ -204,8 +204,8 @@ export function readTablePropsFromDOM(blockEl, prevProps = {}, bumpRowIdx = -1) 
     if (rowCells.length > 0) rows.push(rowCells);
   }
   const prevVers = Array.isArray(prevProps?.row_versions) ? prevProps.row_versions : [];
-  const row_versions = rows.map((_, i) => (Number(prevVers[i]) || 1) + (i === bumpRowIdx ? 1 : 0));
-  return { header: prevProps?.header !== false, rows, row_versions };
+  const rv = rows.map((_, i) => (Number(prevVers[i]) || 1) + (i === bumpRowIdx ? 1 : 0));
+  return { header: prevProps?.header !== false, rows: rows, row_versions: rv };
 }
 
 export function mutateTableStructure(blockEl, mod, kind, canEdit) {
@@ -436,15 +436,15 @@ export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit
     blockMap.set(b.id, { ...b, props });
     const ex = byId(b.id);
     if (ex) {
-      ex.dataset.blockVersion = String(b.version || 1);
-      ex.dataset.depth = String(b.depth || 0);
+      ex.dataset.blockVersion = b.version || 1;
+      ex.dataset.depth = b.depth || 0;
       if (ex.dataset.blockType !== b.type) ex.replaceWith(createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit));
       else {
         const ed = $('.block-editable', ex);
         if (ed && b.type === 'code') ed.textContent = props.code || '';
         else if (ed) renderSpansToElement(ed, props.text || []);
         const cb = $('.todo-checkbox', ex);
-        if (cb) { cb.checked = Boolean(props.checked); cb.closest('.todo-item')?.classList.toggle('done', Boolean(props.checked)); }
+        if (cb) { cb.checked = !!props.checked; cb.closest('.todo-item')?.classList.toggle('done', !!props.checked); }
       }
     } else {
       $('#page-empty-hint', blocksContainer)?.remove();
@@ -454,7 +454,7 @@ export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit
   const leaseMap = new Map((snap.leases || []).filter((l) => l.block_id && l.holder_id !== userId).map((l) => [l.block_id, l]));
   for (const bEl of $$('.block[data-block-id]', blocksContainer)) {
     const l = leaseMap.get(bEl.dataset.blockId);
-    renderLease(bEl.dataset.blockId, l ? { id: l.holder_id, name: l.holder_name } : null, Boolean(l));
+    renderLease(bEl.dataset.blockId, l ? { id: l.holder_id, name: l.holder_name } : null, !!l);
   }
 }
 

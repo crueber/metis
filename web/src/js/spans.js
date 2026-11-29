@@ -2,7 +2,7 @@
 import { $$, clearChildren, el, focusElement } from './dom.js';
 import { showToast } from './toast.js';
 
-export const ALLOWED_SCHEMES = /^(https:\/\/|mailto:|\/w\/)/i;
+const ALLOWED_SCHEMES = /^(https:\/\/|mailto:|\/w\/)/i;
 const MAX_PASTE_BYTES = 256 * 1024;
 const graphemeSeg = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 
@@ -158,7 +158,7 @@ export const sliceSpans = (spans, start, end) => {
   return [before, mid, after];
 };
 
-export function applyMarkToRange(spans, start, end, mark) {
+function applyMarkToRange(spans, start, end, mark) {
   if (end <= start) return spans;
   const [before, mid, after] = sliceSpans(spans, start, end);
   const allHave = mid.length > 0 && mid.every((s) => (s.t === 'text' || s.t === 'link') && (s.m || []).includes(mark));
@@ -171,12 +171,12 @@ export function applyMarkToRange(spans, start, end, mark) {
   }), ...after];
 }
 
-export function normalizePasteText(raw) {
+function normalizePasteText(raw) {
   if (raw.length > MAX_PASTE_BYTES) showToast('Pasted content truncated to 256 KB');
   return raw.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/[\u200b-\u200d\ufeff]/g, '').slice(0, MAX_PASTE_BYTES);
 }
 
-export function parseHTMLToSpans(html) {
+function parseHTMLToSpans(html) {
   const doc = new DOMParser().parseFromString(html.slice(0, MAX_PASTE_BYTES), 'text/html');
   $$('script,style,iframe,object,embed,img,svg,link,meta', doc.body).forEach((b) => b.remove());
   return readSpansFromDOM(doc.body);

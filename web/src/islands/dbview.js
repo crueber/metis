@@ -225,7 +225,7 @@ function initDatabaseIsland(section) {
       return canEdit && members.length ? mkSel({ rowSel: r.page_id, propId: p.id, propType: 'person', prevVal: cur }, [['', '—'], ...members.map((m) => [m.id, m.name])], cur) : (renderMetaNode(r, p) || el('span', 'task-due-cell', '—'));
     }
     if (p.type === 'checkbox') {
-      const chk = Boolean(cell?.checked || raw === 'true');
+      const chk = !!(cell?.checked || raw === 'true');
       return canEdit ? el('input', { className: 'db-cell-check', type: 'checkbox', checked: chk, 'aria-label': lbl, dataset: { rowPropCheck: r.page_id, propId: p.id } }) : el('span', null, chk ? 'Yes' : 'No');
     }
     const val = p.type === 'date' ? dateOnly(raw || (p.name.toLowerCase() === 'due' ? r.due_label : '')) : raw;
@@ -552,20 +552,20 @@ function initRowPropertiesIsland(sec) {
   if (!sec || sec.dataset.canEdit !== 'true' || !sec.dataset.rowPageId) return;
   const rowPageId = sec.dataset.rowPageId;
   const snapVal = (c) => (c.type === 'checkbox' ? c.checked : c.value);
-  for (const c of $$('input,select', sec)) c.dataset.prevVal = String(snapVal(c));
+  for (const c of $$('input,select', sec)) c.dataset.prevVal = snapVal(c);
   async function commitWrap(wrap, ctrl) {
-    const { propId, propType } = wrap.dataset, ver = Number(wrap.dataset.propVersion || 0);
+    const pid = wrap.dataset.propId, pt = wrap.dataset.propType, ver = Number(wrap.dataset.propVersion || 0);
     const prev = ctrl.dataset.prevVal ?? '', cur = String(snapVal(ctrl));
     if (cur === prev) return;
-    const val = propType === 'checkbox' ? ctrl.checked : propType === 'number' ? (ctrl.value === '' ? null : Number(ctrl.value)) : (ctrl.value || null);
+    const val = pt === 'checkbox' ? ctrl.checked : pt === 'number' ? (ctrl.value === '' ? null : Number(ctrl.value)) : (ctrl.value || null);
     try {
-      const res = await patch(`/api/v1/rows/${enc(rowPageId)}/values`, { values: [{ property_id: propId, value: val, expected_version: ver || undefined }] });
-      wrap.dataset.propVersion = String(res?.row?.values?.[propId]?.version ?? ver + 1);
+      const res = await patch(`/api/v1/rows/${enc(rowPageId)}/values`, { values: [{ property_id: pid, value: val, expected_version: ver || undefined }] });
+      wrap.dataset.propVersion = res?.row?.values?.[pid]?.version ?? ver + 1;
       ctrl.dataset.prevVal = cur;
       $('.row-conflict-banner', sec)?.remove();
       showToast('Saved property');
     } catch (err) {
-      if (propType === 'checkbox') ctrl.checked = prev === 'true';
+      if (pt === 'checkbox') ctrl.checked = prev === 'true';
       else ctrl.value = prev;
       if (err?.status === 409) {
         let b = $('.row-conflict-banner', sec);

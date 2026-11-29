@@ -35,7 +35,7 @@ function initCommentsDrawer() {
       const wrap = el('div', { className: 'history-list', id: 'page-history-list' });
       for (const s of list) {
         const edits = `${s.op_count} ${s.op_count === 1 ? 'edit' : 'edits'} · ${s.block_count} ${s.block_count === 1 ? 'block' : 'blocks'}`;
-        wrap.append(el('article', { className: 'history-card', dataset: { historyVersion: String(s.end_page_version) } },
+        wrap.append(el('article', { className: 'history-card', dataset: { historyVersion: s.end_page_version } },
           el('div', 'history-head',
             el('span', 'history-ver', `v${s.version}`),
             s.is_current ? el('span', 'meta-pill sync-synced', 'Current') : null,
@@ -49,8 +49,8 @@ function initCommentsDrawer() {
             el('span', 'history-summary', edits)
           ),
           el('div', 'history-actions',
-            btn('btn-ghost btn-xs', 'Preview', { dataset: { historyPreview: String(s.end_page_version) } }),
-            res.can_edit && !s.is_current ? btn('btn-xs', 'Restore', { dataset: { historyRestore: String(s.end_page_version) } }) : null
+            btn('btn-ghost btn-xs', 'Preview', { dataset: { historyPreview: s.end_page_version } }),
+            res.can_edit && !s.is_current ? btn('btn-xs', 'Restore', { dataset: { historyRestore: s.end_page_version } }) : null
           )
         ));
       }
@@ -80,7 +80,7 @@ function initCommentsDrawer() {
   document.addEventListener('metis:open-history', () => { setDrawerOpen(true); selectTab('history'); });
 
   const updateOpenCount = (delta) => {
-    for (const c of [$('#topbar-comment-count'), $('#drawer-open-count')]) if (c) c.textContent = String(Math.max(0, Number(c.textContent || 0) + delta));
+    for (const c of [$('#topbar-comment-count'), $('#drawer-open-count')]) if (c) c.textContent = Math.max(0, Number(c.textContent || 0) + delta);
   };
   const syncSendDisabled = () => {
     const inp = $('#comment-reply-input', drawer), sub = $('#comment-reply-submit', drawer);

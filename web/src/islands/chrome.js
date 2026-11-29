@@ -7,7 +7,7 @@ import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
 const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m));
-const pageHref = (slug, id) => `/w/${enc(slug)}/p/${enc(id)}`, pg = (id, s = '') => `/api/v1/pages/${enc(id)}${s}`, isOn = (b, a = 'aria-pressed') => b?.getAttribute(a) === 'true', patchPref = (p) => patch('/api/v1/me/preferences', p);
+const pageHref = (slug, id) => `/w/${enc(slug)}/p/${enc(id)}`, goHome = (s) => location.assign(`/w/${enc(s || '')}/home`), pg = (id, s = '') => `/api/v1/pages/${enc(id)}${s}`, pageSel = (id) => `.nav-item[data-page-id="${CSS.escape(id)}"]`, isOn = (b, a = 'aria-pressed') => b?.getAttribute(a) === 'true', patchPref = (p) => patch('/api/v1/me/preferences', p);
 const goPage = (p) => p.then((r) => { const id = r?.page?.id || r?.id; if (id && bootstrap.workspace_slug) location.assign(pageHref(bootstrap.workspace_slug, id)); else showToast('Created'); }).catch(fail);
 const mkPage = (extra = {}, btnEl = null) => {
   if (btnEl) btnEl.disabled = true;
@@ -97,22 +97,28 @@ function boot() {
   // Favorite page toggle
   const favBtn = $('#btn-favorite-page');
   favBtn?.addEventListener('click', () => {
-    const pageId = favBtn.dataset.pageId || bootstrap.page_id;
-    if (!pageId) return;
-    const prev = isOn(favBtn), next = !prev;
-    const setFav = (v) => { aria(favBtn, 'pressed', v); favBtn.classList.toggle('is-favorited', v); };
+    const id = favBtn.dataset.pageId || bootstrap.page_id;
+    if (!id) return;
+    const prev = isOn(favBtn), next = !prev, sel = pageSel(id);
+    const setFav = (v) => {
+      aria(favBtn, 'pressed', v);
+      favBtn.classList.toggle('is-favorited', v);
+      const list = $('#nav-favorites'), item = $(sel, list);
+      if (v && !item) list?.append(el('a', { className: 'nav-item active', href: pageHref(bootstrap.workspace_slug, id), dataset: { pageId: id } }, $(`.sidebar ${sel} .nav-item-left`)?.cloneNode(true) || el('span', 'nav-label', $('#page-title-h1')?.textContent.trim() || 'Untitled')));
+      else if (!v) item?.remove();
+    };
     setFav(next);
-    withRetry(() => patch(pg(pageId, '/state'), { favorited: next })).then(() => showToast(next ? 'Added to favorites' : 'Removed from favorites')).catch((err) => { setFav(prev); fail(err); });
+    withRetry(() => patch(pg(id, '/state'), { favorited: next })).then(() => showToast(next ? 'Added to favorites' : 'Removed from favorites')).catch((err) => { setFav(prev); fail(err); });
   });
 
   // Tablist arrow navigation
   on(document, 'keydown', '[role="tablist"] [role="tab"]', (e, tab) => {
-    const keys = { ArrowRight: 1, ArrowLeft: -1, Home: -99, End: 99 };
-    if (!(e.key in keys)) return;
-    const list = tab.closest('[role="tablist"]'), tabs = list ? $$('[role="tab"]:not([disabled])', list) : [], idx = tabs.indexOf(tab);
+    const d = { ArrowRight: 1, ArrowLeft: -1, Home: -99, End: 99 }[e.key];
+    if (!d) return;
+    const tabs = $$('[role="tab"]:not([disabled])', tab.closest('[role="tablist"]')), idx = tabs.indexOf(tab);
     if (idx < 0 || tabs.length < 2) return;
     e.preventDefault();
-    const d = keys[e.key], next = tabs[d === -99 ? 0 : d === 99 ? tabs.length - 1 : (idx + d + tabs.length) % tabs.length];
+    const next = tabs[d === -99 ? 0 : d === 99 ? tabs.length - 1 : (idx + d + tabs.length) % tabs.length];
     if (next) { focusElement(next); next.click(); }
   });
 
@@ -144,7 +150,7 @@ function initWorkspaceSwitcher() {
     const { switchWsId: id, switchWsSlug: slug } = btn.dataset;
     if (!id || !slug) return;
     if (id === bootstrap.workspace_id) return setOpen(false);
-    post('/api/v1/session/workspace', { workspace_id: id }).then(() => location.assign(`/w/${enc(slug)}/home`)).catch(fail);
+    post('/api/v1/session/workspace', { workspace_id: id }).then(() => goHome(slug)).catch(fail);
   });
   const wsModal = $('#new-ws-modal'), wsForm = $('#new-ws-form');
   $('#btn-new-workspace', menu)?.addEventListener('click', () => { setOpen(false); wsModal?.showModal?.(); focusElement($('#new-ws-name', wsModal)); });
@@ -152,7 +158,7 @@ function initWorkspaceSwitcher() {
   wsForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const name = ($('#new-ws-name', wsForm)?.value || '').trim();
-    if (name) post('/api/v1/workspaces', { name }).then((r) => { if (r?.workspace?.slug) location.assign(`/w/${enc(r.workspace.slug)}/home`); }).catch(fail);
+    if (name) post('/api/v1/workspaces', { name }).then((r) => { if (r?.workspace?.slug) goHome(r.workspace.slug); }).catch(fail);
   });
 }
 
@@ -183,14 +189,14 @@ function initInlineTitleRename() {
       committedTitle = h1.dataset.initialTitle = h1.textContent = saved;
       const crumb = $('#breadcrumbs .crumb-current');
       if (crumb) crumb.textContent = saved;
-      for (const lbl of $$(`.sidebar .nav-item[data-page-id="${CSS.escape(pageId)}"] .nav-label`)) lbl.textContent = saved;
+      for (const lbl of $$(`.sidebar ${pageSel(pageId)} .nav-label`)) lbl.textContent = saved;
       document.title = `${saved} — Metis`;
       if (res?.page?.version) {
         const pill = $('#page-version-pill');
         if (pill) {
           pill.textContent = 'Saved';
           pill.className = 'meta-pill sync-synced';
-          pill.dataset.pageVersion = String(res.page.version);
+          pill.dataset.pageVersion = res.page.version;
           pill.dataset.syncState = 'synced';
         }
         emit('metis:page-version', { pageId, version: res.page.version });
@@ -365,8 +371,8 @@ function initRealtimeChrome() {
           const r = await get('/api/v1/notifications?limit=1&filter=all');
           if (typeof r?.unread === 'number') {
             const n = Math.max(0, r.unread), b = $('#sidebar-inbox-badge'), t = $('#inbox-tab-unread-count');
-            if (b) { b.textContent = String(n); b.classList.toggle('hidden', !n); }
-            if (t) t.textContent = String(n);
+            if (b) { b.textContent = n; b.classList.toggle('hidden', !n); }
+            if (t) t.textContent = n;
           }
         } catch {}
       }, 200);
@@ -400,7 +406,7 @@ function initPageMenu() {
       }
       if (act === 'duplicate' && pid) goPage(post(pg(pid, '/duplicate'), {}));
       else if (act === 'subpage' && pid) mkPage({ parent_page_id: pid });
-      else if (act === 'delete' && pid && await ask('Move this page to trash?')) del(pg(pid)).then(() => location.assign(`/w/${enc(slug || '')}/home`)).catch(fail);
+      else if (act === 'delete' && pid && await ask('Move this page to trash?')) del(pg(pid)).then(() => goHome(slug)).catch(fail);
     });
   }
   const movePage = (pid, payload) => patch(pg(pid), payload).then(() => { moveModal?.close?.(); location.reload(); }).catch(fail);

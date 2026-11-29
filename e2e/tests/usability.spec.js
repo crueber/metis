@@ -185,6 +185,25 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
           page.click('#btn-favorite-page'),
         ]);
         await expect(page.locator('#btn-favorite-page')).toHaveAttribute('aria-pressed', 'true');
+        // Sidebar Favorites list updates immediately without navigating away
+        const sidebarFavItem = page.locator(`[data-collapsible="favorites"] .nav-item[data-page-id="${welcomePageId}"]`);
+        await expect(sidebarFavItem).toBeVisible();
+
+        // Unfavorite and verify it disappears from sidebar Favorites immediately without navigating
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes(`/api/v1/pages/${welcomePageId}/state`) && r.request().method() === 'PATCH'),
+          page.click('#btn-favorite-page'),
+        ]);
+        await expect(page.locator('#btn-favorite-page')).toHaveAttribute('aria-pressed', 'false');
+        await expect(sidebarFavItem).toHaveCount(0);
+        await expect(page.locator('[data-collapsible="favorites"] .nav-empty')).toBeVisible();
+
+        // Re-favorite for the Home Recents & Favorites cards check below
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes(`/api/v1/pages/${welcomePageId}/state`) && r.request().method() === 'PATCH'),
+          page.click('#btn-favorite-page'),
+        ]);
+        await expect(sidebarFavItem).toBeVisible();
 
         await page.goto(`${server.baseURL}/w/${wsSlug}/home`, { waitUntil: 'networkidle' });
         await expect(page.locator(`.recent-card[href="/w/${wsSlug}/p/${welcomePageId}"]`)).toBeVisible();

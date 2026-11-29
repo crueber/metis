@@ -843,6 +843,10 @@ code {
   color: var(--ink-secondary);
 }
 
+#nav-favorites:has(.nav-item) .nav-empty {
+  display: none;
+}
+
 .nav-nested {
   padding-left: 14px;
   display: flex;

@@ -9,9 +9,9 @@ function initInbox() {
   if (!root) return;
   const updateBadge = (c) => {
     const n = Math.max(0, Number(c) || 0);
-    if (badge) { badge.textContent = String(n); badge.classList.toggle('hidden', n === 0); }
+    if (badge) { badge.textContent = n; badge.classList.toggle('hidden', !n); }
     const t = $('#inbox-tab-unread-count');
-    if (t) t.textContent = String(n);
+    if (t) t.textContent = n;
   };
   const setUnread = (r, fb) => updateBadge(typeof r?.unread === 'number' ? r.unread : fb);
   const fetchNotifs = (q) => get(`/api/v1/notifications?${q}`);
@@ -51,7 +51,7 @@ function initInbox() {
       el('div', 'preview-toolbar',
         el('div', 'breadcrumbs', btn('btn-ghost btn-xs inbox-back-btn', '← Back', { id: 'inbox-back-btn' }), el('span', null, it.breadcrumb || '')),
         el('div', 'settings-inline-row',
-          btn('btn-xs', it.unread ? 'Mark as read' : 'Mark unread', { id: 'preview-toggle-read', dataset: { notifId: it.id, unread: String(Boolean(it.unread)) } }),
+          btn('btn-xs', it.unread ? 'Mark as read' : 'Mark unread', { id: 'preview-toggle-read', dataset: { notifId: it.id, unread: !!it.unread } }),
           it.page_href ? el('a', { className: 'btn btn-accent btn-xs', href: it.page_href, textContent: 'Open page ↗' }) : null)),
       el('div', 'preview-card',
         el('div', 'section-kicker', 'Referenced block'),
@@ -136,7 +136,7 @@ function initInbox() {
         const res = await patch(`/api/v1/notifications/${enc(id)}`, { read: nextRead });
         const row = $(`.notif-item[data-notif-id="${CSS.escape(id)}"]`, listEl);
         syncRowUnread(row, nextRead);
-        readBtn.dataset.unread = String(!nextRead);
+        readBtn.dataset.unread = !nextRead;
         readBtn.textContent = nextRead ? 'Mark unread' : 'Mark as read';
         setUnread(res, Number(badge?.textContent || 0) + (nextRead ? -1 : 1));
         if (activeFilter === 'unread' && nextRead && row) { row.remove(); clearPreview(); }

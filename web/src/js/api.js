@@ -4,7 +4,7 @@ const RETRY = new Set([408, 425, 429, 500, 502, 503, 504]);
 export class ApiError extends Error {
   constructor(o) {
     super(o.detail || o.title || `HTTP ${o.status}`);
-    Object.assign(this, { name: 'ApiError', detail: '', retryAfter: 0 }, o, { retryable: Boolean(o.retryable) });
+    Object.assign(this, { name: 'ApiError', detail: '', retryAfter: 0 }, o, { retryable: !!o.retryable });
   }
 }
 
@@ -16,17 +16,17 @@ export function getCSRFToken() {
 }
 
 export async function request(method, url, body, opts = {}) {
-  const m = String(method || 'GET').toUpperCase(), headers = new Headers(opts.headers || {});
-  headers.set('Accept', 'application/json');
-  if (!/^(GET|HEAD|OPTIONS)$/.test(m) && !headers.has('X-CSRF-Token')) { const c = getCSRFToken(); if (c) headers.set('X-CSRF-Token', c); }
+  const m = String(method || 'GET').toUpperCase(), hdrs = new Headers(opts.headers || {});
+  hdrs.set('Accept', 'application/json');
+  if (!/^(GET|HEAD|OPTIONS)$/.test(m) && !hdrs.has('X-CSRF-Token')) { const c = getCSRFToken(); if (c) hdrs.set('X-CSRF-Token', c); }
   let fetchBody = body;
-  if (body != null && !(body instanceof FormData) && typeof body !== 'string') { if (!headers.has('Content-Type')) headers.set('Content-Type', 'application/json'); fetchBody = JSON.stringify(body); }
-  const resp = await fetch(url, { method: m, headers, body: fetchBody, credentials: 'same-origin', signal: opts.signal });
+  if (body != null && !(body instanceof FormData) && typeof body !== 'string') { if (!hdrs.has('Content-Type')) hdrs.set('Content-Type', 'application/json'); fetchBody = JSON.stringify(body); }
+  const resp = await fetch(url, { method: m, headers: hdrs, body: fetchBody, credentials: 'same-origin', signal: opts.signal });
   if (resp.status === 204) return null;
   const p = ((resp.headers.get('Content-Type') || '').toLowerCase().includes('json') ? await resp.json().catch(() => null) : null) || {};
   if (!resp.ok) {
-    const ra = resp.headers.get('Retry-After'), n = Number(ra), retryAfter = !ra ? 0 : n > 0 ? n * 1000 : Math.max(0, (Date.parse(ra) || 0) - Date.now());
-    throw new ApiError({ status: resp.status, title: p.title || resp.statusText, detail: p.detail || '', retryable: p.retryable ?? RETRY.has(resp.status), retryAfter, body: p });
+    const ra = resp.headers.get('Retry-After'), n = Number(ra), retryMs = !ra ? 0 : n > 0 ? n * 1000 : Math.max(0, (Date.parse(ra) || 0) - Date.now());
+    throw new ApiError({ status: resp.status, title: p.title || resp.statusText, detail: p.detail || '', retryable: p.retryable ?? RETRY.has(resp.status), retryAfter: retryMs, body: p });
   }
   return p;
 }

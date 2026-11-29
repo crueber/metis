@@ -99,7 +99,7 @@
         <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
         <span>Favorites</span>
       </button>
-      <div class="nav-list">
+      <div class="nav-list" id="nav-favorites">
         {{range .Favorites}}
           <a class="nav-item{{if .IsActive}} active{{end}}" href="/w/{{$.Workspace.Slug}}/p/{{.ID}}" data-page-id="{{.ID}}">
             <span class="nav-item-left">
@@ -107,9 +107,8 @@
               <span class="nav-label">{{.Title}}</span>
             </span>
           </a>
-        {{else}}
-          <div class="nav-empty">No favorites yet</div>
         {{end}}
+        <div class="nav-empty">No favorites yet</div>
       </div>
     </div>
 

@@ -114,9 +114,9 @@ function initEditor() {
     if (!versionPill) return;
     versionPill.textContent = SYNC_LABELS[state] || state;
     versionPill.className = `meta-pill sync-${state}`;
-    versionPill.dataset.pageVersion = String(pageVersion);
+    versionPill.dataset.pageVersion = pageVersion;
     versionPill.dataset.syncState = state;
-    if (blocksContainer) blocksContainer.dataset.pageVersion = String(pageVersion);
+    if (blocksContainer) blocksContainer.dataset.pageVersion = pageVersion;
   }
 
   function applyEditableControls(editable) {
@@ -298,7 +298,7 @@ function initEditor() {
             mod.version = pendingOps.some((o) => o.block_id === ap.block_id || o.into_id === ap.block_id) ? Math.max(mod.version || 1, ap.block_version) : ap.block_version;
           }
           const bEl = blockElById(ap.block_id);
-          if (bEl && typeof ap.block_version === 'number') bEl.dataset.blockVersion = String(ap.block_version);
+          if (bEl && typeof ap.block_version === 'number') bEl.dataset.blockVersion = ap.block_version;
         }
         offlineSince = 0;
         hideStatusBanner();
@@ -368,7 +368,7 @@ function initEditor() {
         leaseHeartbeat = setInterval(() => { if (leasedBlockId) leasePost(leasedBlockId).catch(() => {}); }, 5000);
         resetLeaseIdle();
         if (pendingOps.length && !flushing && !flushTimer) flushTimer = setTimeout(flushOps, 1500);
-        return Boolean(res);
+        return !!res;
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           setCE(editableEl(blockElById(blockId)), false);
@@ -543,7 +543,7 @@ function initEditor() {
     };
 
     if (isMedia) {
-      pendingMedia = { type: kind, afterId, replaceId: canReplace ? targetId : null };
+      pendingMedia = { type: kind, afterId: afterId, replaceId: canReplace ? targetId : null };
       const inp = $(kind === 'image' ? '#editor-image-input' : '#editor-file-input', root);
       if (inp) { inp.value = ''; inp.click(); }
       return;
@@ -635,7 +635,7 @@ function initEditor() {
       if (!parentBlock?.parentElement) return false;
       parentBlock.parentElement.insertBefore(blockEl, parentBlock.nextSibling);
     }
-    blockEl.dataset.depth = String(next);
+    blockEl.dataset.depth = next;
     const id = bid(blockEl), mod = blockMap.get(id);
     if (mod) mod.depth = next;
     if (recordUndo) pushUndo({ kind: 'indent', blockId: id, delta });
@@ -690,10 +690,10 @@ function initEditor() {
   function syncImageMeta(blockEl) {
     const id = bid(blockEl), mod = blockMap.get(id);
     if (!id || !mod) return;
-    const caption = $('[data-image-caption]', blockEl)?.textContent || '', alt = $('[data-image-alt]', blockEl)?.value || '';
-    $('img.doc-image', blockEl)?.setAttribute('alt', alt);
-    if ((mod.props?.caption || '') === caption && (mod.props?.alt || '') === alt) return;
-    patchBlock(id, { caption, alt });
+    const cap = $('[data-image-caption]', blockEl)?.textContent || '', altTxt = $('[data-image-alt]', blockEl)?.value || '';
+    $('img.doc-image', blockEl)?.setAttribute('alt', altTxt);
+    if ((mod.props?.caption || '') === cap && (mod.props?.alt || '') === altTxt) return;
+    patchBlock(id, { caption: cap, alt: altTxt });
   }
 
   const onRoot = (ev, fn) => root.addEventListener(ev, fn), onDoc = (ev, fn) => document.addEventListener(ev, fn), clrDrop = () => $$('.is-drop-before,.is-drop-after', root).forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after'));
@@ -1022,7 +1022,7 @@ function initEditor() {
     if (imgWBtn && canEdit) {
       const bEl = imgWBtn.closest('[data-block-id]'), w = Number(imgWBtn.dataset.imageWidth || 0), id = bid(bEl);
       if (id && blockMap.has(id) && w > 0) {
-        $('img.doc-image', bEl)?.setAttribute('width', String(w));
+        $('img.doc-image', bEl)?.setAttribute('width', w);
         patchBlock(id, { width: w });
       }
       return;
@@ -1165,7 +1165,7 @@ function initEditor() {
     if (afterEl?.parentElement === container) container.insertBefore(bEl, afterEl.nextSibling);
     else container.prepend(bEl);
     const depth = loc.parentId ? Number(blockElById(loc.parentId)?.dataset.depth || 0) + 1 : 0, id = bid(bEl);
-    bEl.dataset.depth = String(depth);
+    bEl.dataset.depth = depth;
     const mod = blockMap.get(id);
     if (mod) mod.depth = depth;
     queueOp({ op: 'move', block_id: id, parent_id: loc.parentId, after_id: loc.afterId });
@@ -1239,8 +1239,8 @@ function initEditor() {
   onDoc('metis:page-version', (e) => {
     if (e.detail?.pageId === pageId && typeof e.detail?.version === 'number') {
       pageVersion = Math.max(pageVersion, e.detail.version);
-      if (versionPill) versionPill.dataset.pageVersion = String(pageVersion);
-      if (blocksContainer) blocksContainer.dataset.pageVersion = String(pageVersion);
+      if (versionPill) versionPill.dataset.pageVersion = pageVersion;
+      if (blocksContainer) blocksContainer.dataset.pageVersion = pageVersion;
     }
   });
   onDoc('metis:db-view-change', (e) => {
@@ -1258,7 +1258,7 @@ function initEditor() {
   window.addEventListener('online', () => { offlineSince = 0; hideStatusBanner(); applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); flushOps(); });
   onDoc('metis:acl-changed', (e) => {
     const f = e.detail;
-    if (f?.revoked || f?.page_id === pageId) { revokedReadOnly = Boolean(f?.revoked); applyEditableControls(isEditableNow()); showReloadBanner('Permissions updated.'); }
+    if (f?.revoked || f?.page_id === pageId) { revokedReadOnly = !!f?.revoked; applyEditableControls(isEditableNow()); showReloadBanner('Permissions updated.'); }
   });
   subscribeRealtime([`page:${pageId}`], async (frame) => {
     if (frame.type === 'lease' && frame.block_id && frame.holder?.id !== bootstrap.user_id) { renderRemoteLease(frame.block_id, frame.holder, frame.state === 'granted'); return; }
