@@ -67,8 +67,8 @@ fuzz: ## Run all 4 Go fuzz targets (FUZZTIME=60s in nightly CI)
 
 bench: ## Run benchmarks
 	@echo "==> Running benchmarks"
-	mkdir -p reports
-	$(GO) test -run=^$$ -bench=. -benchmem ./...
+	@mkdir -p reports
+	@set -o pipefail; $(GO) test -run=^$$ -bench=. -benchmem ./... | tee reports/bench.txt
 
 e2e: ## Run portable Playwright E2E smoke suite (12 journeys)
 	@echo "==> Running Playwright E2E smoke suite"
