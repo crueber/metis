@@ -137,7 +137,7 @@ A new member can complete this path on day one without documentation:
 | SC-3 | Two editors on one paragraph produce **zero silent overwrites** across 200 forced overlaps | Automated two-client lease test; every conflict surfaces a toast |
 | SC-4 | A revoked permission blocks the next request within **5s** | Integration test: revoke → request → 403 |
 | SC-5 | Restore from backup meets **RPO ≤15 min / RTO ≤60 min** | Quarterly restore drill with DB + blobs |
-| SC-6 | Every v1 flow is operable **keyboard-only** and passes WCAG 2.2 AA | Axe + manual audit, zero criticals, documented exceptions |
+| SC-6 | Every v1 flow is operable **keyboard-only** and passes WCAG 2.2 AA | Alfa + manual audit, zero WCAG 2.2 A/AA failures, documented exceptions |
 | SC-7 | Page first paint **p95 ≤1.2s** on a 4G/4× CPU throttle; keystroke paint **≤50ms** | Lighthouse CI + interaction benchmark |
 | SC-8 | **≥70%** of weekly active members use ⌘K or `/` at least once per week | Product telemetry, 4-week window |
 | SC-9 | Share and publish never leak unshared content: **0** unauthorized fetches in a 500-case permission matrix | Automated authorization suite |

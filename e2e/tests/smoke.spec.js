@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import {
   attachStrictMonitors,
-  runAxeAudit,
+  expectNoA11yViolations,
   startMetisServer,
 } from './helpers.mjs';
 
@@ -90,7 +90,7 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       expect(layout.accent).toBe('#C25934');
       expect(layout.sidebarWidth).toBe(224);
       expect(layout.topbarHeight).toBe(38);
-      await runAxeAudit(page, 'S01-Home');
+      await expectNoA11yViolations(page, 'S01-Home');
       await monitor.assertClean('S01');
     } finally {
       await context.close();
@@ -180,7 +180,7 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await expect(page.locator('#page-history-list .history-card').first()).toContainText('v1', { timeout: 5000 });
       await page.click('#page-history-list [data-history-preview]');
       await expect(page.locator('#page-history-list .history-preview')).toContainText('Section One', { timeout: 5000 });
-      await runAxeAudit(page, 'S04-Editor');
+      await expectNoA11yViolations(page, 'S04-Editor');
       await page.click('#close-drawer');
       await monitor.assertClean('S04');
     } finally {
@@ -323,7 +323,7 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await allTab.focus();
       await page.keyboard.press('ArrowRight');
       await expect(page.locator('.inbox-tab[data-inbox-filter="unread"]')).toHaveAttribute('aria-selected', 'true');
-      await runAxeAudit(page, 'S11-Inbox');
+      await expectNoA11yViolations(page, 'S11-Inbox');
       await monitor.assertClean('S11');
     } finally {
       await context.close();
@@ -339,7 +339,7 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
         page.click('button:has-text("Save appearance")'),
       ]);
       await expect(page.locator('#pref_theme')).toHaveValue('system');
-      await runAxeAudit(page, 'S12-Settings');
+      await expectNoA11yViolations(page, 'S12-Settings');
       await monitor.assertClean('S12');
     } finally {
       await context.close();

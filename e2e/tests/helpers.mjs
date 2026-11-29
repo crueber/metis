@@ -4,7 +4,9 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import AxeBuilder from '@axe-core/playwright';
+import { Audit, Outcome } from '@siteimprove/alfa-act';
+import { Rules } from '@siteimprove/alfa-rules';
+import { Playwright } from '@siteimprove/alfa-playwright';
 import { expect } from '@playwright/test';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -222,27 +224,68 @@ export async function attachStrictMonitors(page) {
   };
 }
 
-export async function runAxeAudit(page, label) {
-  const results = await new AxeBuilder({ page })
-    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
-    .analyze();
+// WCAG 2.2 level A/AA rules from Alfa's stable rule set. A rule is included when at
+// least one of its WCAG criteria is level A or AA in WCAG 2.2; rules tied only to AAA
+// criteria (or to non-WCAG requirements such as ACT techniques) are excluded.
+const WCAG_22_AA_RULES = [...Rules.values()].filter((rule) =>
+  rule.requirements.some(
+    (requirement) =>
+      requirement.type === 'criterion' &&
+      requirement.level
+        .toArray()
+        .some(
+          ([level, versions]) =>
+            (level === 'A' || level === 'AA') && versions.includes('2.2')
+        )
+  )
+);
 
-  const severe = results.violations.filter(
-    (v) => v.impact === 'critical' || v.impact === 'serious'
-  );
-  if (severe.length > 0) {
-    const summary = severe.map((v) => ({
-      id: v.id,
-      impact: v.impact,
-      description: v.description,
-      helpUrl: v.helpUrl,
-      nodes: v.nodes.map((n) => ({
-        target: n.target,
-        failureSummary: n.failureSummary,
-      })),
-    }));
-    expect(severe, `[axe ${label}] Critical/serious WCAG 2.2 AA violations:\n${JSON.stringify(summary, null, 2)}`).toEqual([]);
+/**
+ * Audits the current page against WCAG 2.2 A/AA with Siteimprove Alfa (MIT) and fails
+ * the test with a readable summary when any rule fails.
+ */
+export async function expectNoA11yViolations(page, label) {
+  if (WCAG_22_AA_RULES.length === 0) {
+    throw new Error(
+      'No WCAG 2.2 A/AA rules resolved from @siteimprove/alfa-rules; refusing to run an empty audit'
+    );
   }
+  const root = await page.evaluateHandle(() => document);
+  let alfaPage;
+  try {
+    alfaPage = await Playwright.toPage(root);
+  } finally {
+    await root.dispose();
+  }
+  const outcomes = await Audit.of(alfaPage, WCAG_22_AA_RULES).evaluate();
+
+  const violations = [];
+  for (const outcome of outcomes) {
+    if (!Outcome.isFailed(outcome)) continue;
+    const messages = [];
+    for (const [, expectation] of outcome.expectations) {
+      if (expectation.isErr()) messages.push(expectation.getErr().message);
+    }
+    const criteria = [
+      ...new Set(
+        outcome.rule.requirements
+          .filter((requirement) => requirement.type === 'criterion')
+          .map((criterion) => criterion.chapter)
+      ),
+    ];
+    violations.push({
+      rule: outcome.rule.uri.split('/').pop(),
+      ruleUri: outcome.rule.uri,
+      wcag: criteria,
+      target: outcome.target ? outcome.target.path() : '(document)',
+      messages,
+    });
+  }
+
+  expect(
+    violations,
+    `[alfa ${label}] WCAG 2.2 AA violations:\n${JSON.stringify(violations, null, 2)}`
+  ).toEqual([]);
 }
 
 export async function captureScreenshot(page, filename, description) {

@@ -274,7 +274,7 @@ Two weeks of contingency bring the calendar to the **20 weeks** in §1. If D2 ov
 |---|---|
 | Acceptance gate | Every phase criterion green on the exact commit |
 | Test layers | Unit/golden/HTTP/authz/protocol coverage at 10 §2 thresholds; 100% branch in `internal/acl` |
-| Accessibility | Zero axe critical/serious on touched routes; keyboard path for each new flow |
+| Accessibility | Zero Alfa WCAG 2.2 A/AA failures on touched routes; keyboard path for each new flow |
 | Performance | No p95 regression >10% against the 14-day baseline |
 | Operability | Metrics/logs added; runbook delta; backup unaffected or re-verified |
 | Data safety | Migration tested on a production-shaped snapshot; N−1 binary boots against it |
@@ -286,7 +286,7 @@ Runs at D5 exit and again before GA. Checklist: OWASP ASVS L2; 546-cell permissi
 
 ### 5.4 Accessibility audit
 
-WCAG 2.2 AA. Automated: axe on 12 routes × 3 states, zero critical/serious. Manual: the 10 keyboard-only paths in 10 §5.1; 200% zoom and 320px reflow; forced-colors; reduced-motion. Screen readers: NVDA+Firefox, VoiceOver+Safari, TalkBack+Chrome. Token remediation from 04 §5 must be merged: `--accent-ink`, `--on-accent`, `--ink-muted` restricted, 24px hit areas. Sign-off by design and QA; any P1 issue blocks release.
+WCAG 2.2 AA. Automated: Alfa on 12 routes × 3 states, zero critical/serious. Manual: the 10 keyboard-only paths in 10 §5.1; 200% zoom and 320px reflow; forced-colors; reduced-motion. Screen readers: NVDA+Firefox, VoiceOver+Safari, TalkBack+Chrome. Token remediation from 04 §5 must be merged: `--accent-ink`, `--on-accent`, `--ink-muted` restricted, 24px hit areas. Sign-off by design and QA; any P1 issue blocks release.
 
 ### 5.5 Performance budgets (release gate)
 
@@ -313,7 +313,7 @@ Quarterly drill with formal sign-off. Procedure: pick the newest off-host snapsh
 |---|---|---|---|
 | Acceptance per phase | Eng manager | Test report + demo recording | Phase exit |
 | Security review | Security lead | ASVS checklist + matrix reports | D5 exit, GA |
-| Accessibility audit | Design lead + QA | Axe report + manual checklist | GA |
+| Accessibility audit | Design lead + QA | Alfa report + manual checklist | GA |
 | Performance | Backend lead | k6 + benchmark report | GA |
 | Backup/restore | Ops lead | Drill record with timings | GA |
 | Migration safety | Backend lead | Snapshot replay + N−1 boot | Every deploy |
@@ -327,7 +327,7 @@ Quarterly drill with formal sign-off. Procedure: pick the newest off-host snapsh
 | R3 | Scope drifts into CRDT/co-editing | H | H | ADR-004 is the v1 contract; change board approval; v2 gated on conflict telemetry | Product lead |
 | R4 | Publish or share leaks content/metadata | L | Severe | Separate public renderer, allowlist, no member data, 500-case matrix, immediate unpublish | Security lead |
 | R5 | Block schema changes break old pages | M | M | Registry + `props_schema_version`, goldens, unknown-type read-only fallback | Editor lead |
-| R6 | Compact UI fails WCAG | M | M | Token remediation before D2 exit, axe in CI, manual audit, rem scale | Design lead |
+| R6 | Compact UI fails WCAG | M | M | Token remediation before D2 exit, Alfa in CI, manual audit, rem scale | Design lead |
 | R7 | Single node is an availability/scale ceiling | M | M | Documented ceiling, 99.5% SLO, RTO 60, rehearsed Postgres path | Ops lead |
 | R8 | Editor estimate slips | H | M | D2 timeboxed at 8 pw; cut static table and multi-block selection first; protect protocol | Eng manager |
 | R9 | Search misses 30 ms at 100k benchmark or the 1M design target | M | M | Benchmark at 100k early; generated 1M fixture nightly; FTS optimize; reindex job; Postgres trigger | Backend lead |

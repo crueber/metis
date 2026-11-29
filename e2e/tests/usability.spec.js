@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import {
   attachStrictMonitors,
   captureScreenshot,
-  runAxeAudit,
+  expectNoA11yViolations,
   startMetisServer,
 } from './helpers.mjs';
 
@@ -133,7 +133,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         expect(layout.h1Font).toMatch(/Newsreader|Georgia|serif/i);
 
         await captureScreenshot(page, '01-home-light.png', 'Home screen (Editorial Paper Light)');
-        await runAxeAudit(page, 'Home');
+        await expectNoA11yViolations(page, 'Home');
         await monitor.assertClean('J1');
       });
 
@@ -306,7 +306,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10000 });
 
         await captureScreenshot(page, '02-editor-light.png', 'Page Editor (Light)');
-        await runAxeAudit(page, 'Page Editor');
+        await expectNoA11yViolations(page, 'Page Editor');
 
         // Also capture Warm Dark editor screenshot
         await Promise.all([
@@ -315,7 +315,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         ]);
         await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
         await captureScreenshot(page, '03-editor-dark.png', 'Page Editor (Warm Dark)');
-        await runAxeAudit(page, 'Page Editor (Warm Dark)');
+        await expectNoA11yViolations(page, 'Page Editor (Warm Dark)');
         await Promise.all([
           page.waitForResponse((r) => r.url().includes('/api/v1/me/preferences') && r.request().method() === 'PATCH'),
           page.click('#toggle-theme'),
@@ -477,9 +477,9 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
           page.keyboard.press('Enter'),
         ]);
 
-        // Also scan /w/<ws>/search with axe-core
+        // Also scan /w/<ws>/search with Alfa
         await page.goto(`${server.baseURL}/w/${wsSlug}/search?q=FTS5`, { waitUntil: 'networkidle' });
-        await runAxeAudit(page, 'Search');
+        await expectNoA11yViolations(page, 'Search');
         await monitor.assertClean('J7');
       });
 
@@ -518,7 +518,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
           await expect(pubPage.locator('script[src*="editor.js"]')).toHaveCount(0);
           await expect(pubPage.locator('script[src*="chrome.js"]')).toHaveCount(0);
 
-          await runAxeAudit(pubPage, 'Public Page');
+          await expectNoA11yViolations(pubPage, 'Public Page');
           await pubMonitor.assertClean('J8-public');
 
           // Unpublish
@@ -619,7 +619,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         await bobContext.close();
       }
 
-      // 3) Alice opens Inbox and tests filter tabs, select item, mark read/unread, mark all read + axe
+      // 3) Alice opens Inbox and tests filter tabs, select item, mark read/unread, mark all read + Alfa
       await page.goto(`${server.baseURL}/w/${wsSlug}/inbox`, { waitUntil: 'networkidle' });
       await expect(page.locator('[data-inbox-filter="all"]')).toBeVisible();
       await expect(page.locator('[data-inbox-filter="unread"]')).toBeVisible();
@@ -648,7 +648,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
       await page.click('[data-inbox-filter="all"]');
 
       await captureScreenshot(page, '05-inbox.png', 'Inbox two-pane view');
-      await runAxeAudit(page, 'Inbox');
+      await expectNoA11yViolations(page, 'Inbox');
 
       await Promise.all([
         page.waitForResponse((r) => r.url().includes('/api/v1/notifications/read-all') && r.request().method() === 'POST'),
@@ -681,19 +681,19 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
 
       await page.goto(`${server.baseURL}/w/${wsSlug}/settings`, { waitUntil: 'networkidle' });
       await expect(page).toHaveURL(new RegExp(`/w/${wsSlug}/settings/account`));
-      await runAxeAudit(page, 'Settings Account');
+      await expectNoA11yViolations(page, 'Settings Account');
 
       await page.click(`a[href="/w/${wsSlug}/settings/workspace"]`);
       await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/workspace`));
-      await runAxeAudit(page, 'Settings Workspace');
+      await expectNoA11yViolations(page, 'Settings Workspace');
 
       await page.click(`a[href="/w/${wsSlug}/settings/members"]`);
       await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/members`));
-      await runAxeAudit(page, 'Settings Members');
+      await expectNoA11yViolations(page, 'Settings Members');
 
       await page.click(`a[href="/w/${wsSlug}/settings/teamspaces"]`);
       await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/teamspaces`));
-      await runAxeAudit(page, 'Settings Teamspaces');
+      await expectNoA11yViolations(page, 'Settings Teamspaces');
 
       // Responsive <= 1024px (900x720)
       await page.setViewportSize({ width: 900, height: 720 });

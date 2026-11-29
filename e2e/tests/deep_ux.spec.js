@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 import {
   attachStrictMonitors,
   captureScreenshot,
-  runAxeAudit,
+  expectNoA11yViolations,
   startMetisServer,
 } from './helpers.mjs';
 
@@ -845,7 +845,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         // 7. Light & Warm Dark screenshots + WCAG 2.2 AA audit on the full rich doc page
         // =========================================================================
         await captureScreenshot(page, '06-deep-ux-light.png', 'Rich Doc Page (Light: Text+Table+Image+File+Embedded DB)');
-        await runAxeAudit(page, 'Rich Doc Page (Light)');
+        await expectNoA11yViolations(page, 'Rich Doc Page (Light)');
 
         await Promise.all([
           page.waitForResponse((r) => r.url().includes('/api/v1/me/preferences') && r.request().method() === 'PATCH'),
@@ -853,7 +853,7 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         ]);
         await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
         await captureScreenshot(page, '07-deep-ux-dark.png', 'Rich Doc Page (Warm Dark: Text+Table+Image+File+Embedded DB)');
-        await runAxeAudit(page, 'Rich Doc Page (Warm Dark)');
+        await expectNoA11yViolations(page, 'Rich Doc Page (Warm Dark)');
 
         // Scroll down to capture Table + Image + File + Embedded Database clearly too
         await reloadedDb2.scrollIntoViewIfNeeded();

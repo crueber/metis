@@ -58,7 +58,15 @@ export async function uploadEditorFile(file, pageId) {
 function buildTableCell(tag, rowIdx, colIdx, spans, canEdit, isHeader) {
   const cell = el(tag, {
     ...(isHeader ? { scope: 'col' } : {}),
-    ...(canEdit ? { className: 'table-cell-editable', ...edAttrs(true, isHeader ? 'Table header cell' : 'Table cell'), 'aria-multiline': 'false', dataset: { cellRow: rowIdx, cellCol: colIdx } } : {}),
+    // Keep the native cell/columnheader semantics: a role="textbox" here breaks
+    // table structure for assistive tech (WCAG 1.3.1). contenteditable alone
+    // exposes the editable text without overriding the cell role.
+    ...(canEdit ? {
+      className: 'table-cell-editable',
+      contenteditable: 'plaintext-only',
+      spellcheck: 'false',
+      dataset: { cellRow: rowIdx, cellCol: colIdx },
+    } : {}),
   });
   renderSpansToElement(cell, spans || []);
   return cell;

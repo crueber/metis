@@ -103,7 +103,7 @@ All local and CI gates invoke standardized `Makefile` targets (`make fmt-check`,
 | 5 Integration HTTP | Temp SQLite, migrations, route suite, in-process zero-port standalone handler + server mode smoke | 6 min | All pass; headers exact; zero ports opened in standalone |
 | 6 Permission matrix | Generated 546-cell suite + properties | 3 min | 100% branch in `internal/acl`, zero mismatch |
 | 7 Protocol/replay | WS, lease, idempotency, migration replay | 5 min | All fixtures pass |
-| 8 E2E smoke | 12 Chromium journeys + axe on 6 routes | 10 min | Zero critical/serious axe |
+| 8 E2E smoke | 12 Chromium journeys + Alfa WCAG 2.2 A/AA on 6 routes | 10 min | Zero WCAG 2.2 A/AA failures |
 | 9 Security | `govulncheck`, `gosec`, `semgrep`, `gitleaks`, `trivy fs` | 6 min | Zero critical/high; no secrets |
 | 10 Load smoke | `make bench` / k6 5 min at 50 rps + 50 editors | 8 min | Budgets in §4; no >10% regression |
 | 11 Package | `make release` (standalone + server `.tar.gz`, `.deb`/`.rpm` via `nfpm`, `SHA256SUMS`, SBOM, OCI image) | 5 min | Checksums & signatures verify |
@@ -143,7 +143,7 @@ Target: **WCAG 2.2 Level AA** for all authenticated and public routes. Conforman
 
 | Area | Requirement | Verification |
 |---|---|---|
-| Automated | Zero axe-core critical/serious on 12 routes × 3 states (6 routes in PR smoke) | Stage 8; nightly full; fails PR |
+| Automated | Zero Alfa WCAG 2.2 A/AA failures on 12 routes × 3 states (6 routes in PR smoke) | Stage 8; nightly full; fails PR |
 | Contrast | 4.5:1 text, 3:1 large text and UI boundaries | Token test computes ratios; manual spot check |
 | Keyboard | Every action reachable without a pointer; visible focus | 10 keyboard-only scripts (§5.1) |
 | Focus | 2 px visible ring, offset 2 px; not obscured by the 38 px top bar | Manual + `scroll-padding-top` test |

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import {
   attachStrictMonitors,
-  runAxeAudit,
+  expectNoA11yViolations,
   startMetisServer,
 } from './helpers.mjs';
 
@@ -168,7 +168,7 @@ test.describe('S1 Audit Verification Suite', () => {
       await ctx2.close();
       await expect(page1.locator('#topbar-presence-stack .avatar-dot[title="Bob Realtime"]')).toHaveCount(0, { timeout: 10000 });
 
-      await runAxeAudit(page1, 'S1 Audit Page');
+      await expectNoA11yViolations(page1, 'S1 Audit Page');
       await mon1.assertClean('S1 Alice');
       await ctx1.close();
       void inviteLogsBefore;
