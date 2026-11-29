@@ -11,6 +11,8 @@ permissions:
 jobs:
   release:
     runs-on: docker
+    container:
+      image: node:24-trixie
     timeout-minutes: 60
     env:
       GITEA_TOKEN: ${{ github.token }}
@@ -26,17 +28,26 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install Linux desktop build dependencies
+        run: |
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libx11-dev pkg-config
+
       - name: Gate release on full make check
         run: make check
 
-      - name: Install nfpm and cosign
+      - name: Install nfpm, cosign, and tea
         run: |
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
           go install github.com/sigstore/cosign/v2/cmd/cosign@v2.4.1
+          go install gitea.dev/tea@v0.16.0
+          if [ -n "${GITHUB_PATH:-}" ]; then echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"; fi
 
       - name: Build release artifacts, Linux packages, SBOM, and cosign signature
         env:
-          COSIGN_SIGN: "1"
           COSIGN_KEY: ${{ secrets.COSIGN_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
         run: make release
@@ -49,10 +60,18 @@ jobs:
       - name: Verify checksums
         run: cd dist && sha256sum -c SHA256SUMS
 
+      - name: Authenticate tea CLI
+        run: |
+          tea login add --name ci --url "${GITHUB_SERVER_URL}" --token "${GITHUB_TOKEN}" --no-version-check
+          tea login default ci
+
       - name: Create draft release
         run: |
           args=()
-          for f in dist/*; do args+=(--asset "$f"); done
+          for f in dist/*; do
+            [ -f "$f" ] || continue
+            args+=(--asset "$f")
+          done
           tea releases create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \
