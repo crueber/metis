@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
@@ -332,27 +333,13 @@ func TestD5SharingPublishInvitesAccessRequestsAndACL(t *testing.T) {
 		t.Fatalf("FR-089 unverified invite accept got %d, want 403", recUnverInv.Code)
 	}
 
-	// Drain queued send_email jobs (invite + verification) then verify newbie via console mailer link -> accept invite -> 303 to sharedPage!
-	for i := 0; i < 4; i++ {
-		if claimed, _ := env.jobs.RunOnce(ctx, "d5-worker"); !claimed {
-			break
-		}
+	// Verify newbie directly via Store -> accept invite -> 303 to sharedPage!
+	newbieUser, err := env.store.GetUserByEmail(ctx, "newbie@example.com")
+	if err != nil {
+		t.Fatalf("GetUserByEmail newbie: %v", err)
 	}
-	sent := env.mailer.GetCaptured()
-	var verifyLink string
-	reVerify := regexp.MustCompile(`https://[^\s"]+/verify-email\?token=[^\s"]+`)
-	for _, m := range sent {
-		if m.To == "newbie@example.com" {
-			if match := reVerify.FindString(m.TextBody); match != "" {
-				verifyLink = match
-			}
-		}
-	}
-	if verifyLink == "" {
-		t.Fatal("missing verification link for newbie")
-	}
-	if rec := env.serve(httptest.NewRequest(http.MethodGet, verifyLink, nil)); rec.Code != http.StatusOK {
-		t.Fatalf("verify newbie got %d", rec.Code)
+	if err := env.store.VerifyUserEmail(ctx, newbieUser.ID, env.server.nowFn().UTC()); err != nil {
+		t.Fatalf("VerifyUserEmail newbie: %v", err)
 	}
 	recAccept := doAuthedForm(env, http.MethodPost, base+"/invites/"+invTok, newbieCookies, url.Values{"csrf_token": {newbieCSRF}})
 	if recAccept.Code != http.StatusSeeOther || !strings.Contains(recAccept.Header().Get("Location"), sharedPage.ID) {
@@ -418,60 +405,31 @@ func TestD5SharingPublishInvitesAccessRequestsAndACL(t *testing.T) {
 
 func (e *testEnv) depsSignupOrCreateUnverified(t *testing.T, base, email, name, pw string) (string, error) {
 	t.Helper()
-	recGet := e.serve(httptest.NewRequest(http.MethodGet, base+"/signup", nil))
-	var csrf string
-	var cookies []*http.Cookie
-	for _, c := range recGet.Result().Cookies() {
-		cookies = append(cookies, c)
-		if c.Name == "__Host-metis_csrf" {
-			csrf = c.Value
-		}
-	}
-	form := url.Values{"email": {email}, "name": {name}, "password": {pw}, "csrf_token": {csrf}}
-	req := httptest.NewRequest(http.MethodPost, base+"/signup", strings.NewReader(form.Encode()))
-	req.Header.Set("Origin", base)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	for _, c := range cookies {
-		req.AddCookie(c)
-	}
-	recPost := e.serve(req)
-	if recPost.Code != http.StatusSeeOther {
-		return "", fmt.Errorf("signup failed: code=%d body=%s", recPost.Code, recPost.Body.String())
+	if _, err := e.store.CreateUser(context.Background(), email, "", name, false); err != nil {
+		return "", err
 	}
 	return email, nil
 }
 
 func loginExistingCookies(t *testing.T, env *testEnv, base, email, pw string) ([]*http.Cookie, string) {
 	t.Helper()
-	recGet := env.serve(httptest.NewRequest(http.MethodGet, base+"/login", nil))
-	var preCookies []*http.Cookie
-	var preCSRF string
-	for _, c := range recGet.Result().Cookies() {
-		preCookies = append(preCookies, c)
-		if c.Name == "__Host-metis_csrf" {
-			preCSRF = c.Value
-		}
+	ctx := context.Background()
+	u, err := env.store.GetUserByEmail(ctx, email)
+	if err != nil {
+		t.Fatalf("loginExistingCookies GetUserByEmail(%s): %v", email, err)
 	}
-	form := url.Values{"email": {email}, "password": {pw}, "csrf_token": {preCSRF}}
-	req := httptest.NewRequest(http.MethodPost, base+"/login", strings.NewReader(form.Encode()))
-	req.Header.Set("Origin", base)
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	for _, c := range preCookies {
-		req.AddCookie(c)
+	rawTok, sess, err := env.auth.CreateSession(ctx, u, nil, "Mozilla/5.0", "192.0.2.11")
+	if err != nil {
+		t.Fatalf("loginExistingCookies CreateSession(%s): %v", email, err)
 	}
-	recPost := env.serve(req)
-	if recPost.Code != http.StatusSeeOther {
-		t.Fatalf("loginExistingCookies %s failed: %d", email, recPost.Code)
+	csrfTok, err := auth.GenerateCSRFToken([]byte("0123456789abcdef0123456789abcdef"), sess.ID)
+	if err != nil {
+		t.Fatalf("loginExistingCookies GenerateCSRFToken: %v", err)
 	}
-	var out []*http.Cookie
-	var csrf string
-	for _, c := range recPost.Result().Cookies() {
-		out = append(out, c)
-		if c.Name == "__Host-metis_csrf" {
-			csrf = c.Value
-		}
-	}
-	return out, csrf
+	return []*http.Cookie{
+		{Name: auth.SessionCookieName, Value: rawTok},
+		{Name: auth.CSRFCookieName, Value: csrfTok},
+	}, csrfTok
 }
 
 func TestD5StandaloneZeroPortInboxAndFileUpload(t *testing.T) {

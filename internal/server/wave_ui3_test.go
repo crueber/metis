@@ -112,24 +112,12 @@ func TestUIWave3SettingsAuthHomeAndCollections(t *testing.T) {
 		t.Fatalf("expected 0 pending invites after revoke, got %d", len(invites3))
 	}
 
-	// 3. U8: Resend Email Verification on /login & POST /verify-email/resend
+	// 3. U8: OIDC Sign-In entry on /login
 	reqLogin := httptest.NewRequest(http.MethodGet, base+"/login", nil)
 	recLogin := httptest.NewRecorder()
 	env.server.Handler().ServeHTTP(recLogin, reqLogin)
-	if !strings.Contains(recLogin.Body.String(), `/verify-email/resend`) {
-		t.Fatalf("/login missing resend verification form")
-	}
-	var anonCSRF string
-	var anonCookies []*http.Cookie
-	for _, c := range recLogin.Result().Cookies() {
-		anonCookies = append(anonCookies, c)
-		if c.Name == "metis_csrf" || c.Name == "__Host-metis_csrf" {
-			anonCSRF = c.Value
-		}
-	}
-	recVerifyResend := postForm("/verify-email/resend", url.Values{"csrf_token": {anonCSRF}, "email": {"nobody@acme.test"}}, anonCookies)
-	if recVerifyResend.Code != http.StatusSeeOther || !strings.Contains(recVerifyResend.Header().Get("Location"), "verify=resent") {
-		t.Fatalf("expected non-enumerating redirect to verify=resent, got %d loc=%s", recVerifyResend.Code, recVerifyResend.Header().Get("Location"))
+	if !strings.Contains(recLogin.Body.String(), `/auth/oidc/login`) {
+		t.Fatalf("/login missing OIDC login link")
 	}
 
 	// 4. U8: Home Pinned Pages + Interactive Checklist

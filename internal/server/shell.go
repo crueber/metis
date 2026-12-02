@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/audit"
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/store"
@@ -148,6 +149,7 @@ func (s *Server) buildShellData(
 			Slug:     ws.Slug,
 			Name:     ws.Name,
 			Plan:     ws.Plan,
+			Kind:     ws.Kind,
 			Initials: initialsOf(ws.Name),
 			Role:     role,
 			IsActive: ws.ID == wctx.ws.ID,
@@ -211,13 +213,19 @@ func (s *Server) buildShellData(
 	isPageFavorited := false
 	canShare := false
 	canEdit := false
+	pageEditProtected := false
+	pageProtectManagers := false
 	if pageDetail != nil && !pageDetail.AccessDenied {
 		showPageControls = true
 		pageVersion = pageDetail.Version
 		isPageFavorited = pageDetail.IsFavorited
 		canShare = pageDetail.CanShare
 		canEdit = pageDetail.CanEdit
+		pageEditProtected = pageDetail.EditProtected
+		pageProtectManagers = pageDetail.ProtectManagers
 	}
+	canToggleProtection := acl.CanTogglePageProtection(acl.Role(wctx.mem.Role))
+	canToggleProtectManagers := acl.CanToggleProtectManagers(acl.Role(wctx.mem.Role))
 
 	userSummary := view.UserSummary{
 		ID:            wctx.principal.UserID,
@@ -262,15 +270,19 @@ func (s *Server) buildShellData(
 		qfTeamspaceSlug = teamspaces[0].Slug
 	}
 
+	pinnedIDs := workspacePinnedPageIDs(wctx.ws.Settings)
 	isPagePinned := false
 	if activePageID != "" {
-		for _, pid := range workspacePinnedPageIDs(wctx.ws.Settings) {
+		for _, pid := range pinnedIDs {
 			if pid == activePageID {
 				isPagePinned = true
 				break
 			}
 		}
 	}
+
+	canCreatePages := wctx.mem.Role == "owner" || wctx.mem.Role == "admin" || wctx.mem.Role == "member"
+	canPin := isWorkspaceAdmin(wctx.mem.Role)
 
 	return view.ShellData{
 		Title:                    title,
@@ -293,6 +305,7 @@ func (s *Server) buildShellData(
 		QuickFindTeamspaceActive: qfTeamspaceActive,
 		Breadcrumbs:              crumbs,
 		Favorites:                favNav,
+		Pages:                    buildWorkspacePageTree(visibleSidebar, favSet, activePageID),
 		Teamspaces:               navTeamspaces,
 		PrivatePages:             privateNav,
 		SidebarCollapsed:         collapsed,
@@ -302,6 +315,10 @@ func (s *Server) buildShellData(
 		PageID:                   activePageID,
 		CanShare:                 canShare,
 		CanEdit:                  canEdit,
+		CanToggleProtection:      canToggleProtection,
+		CanToggleProtectManagers: canToggleProtectManagers,
+		PageEditProtected:        pageEditProtected,
+		PageProtectManagers:      pageProtectManagers,
 		Bootstrap: view.BootstrapData{
 			WorkspaceID:        wctx.ws.ID,
 			WorkspaceSlug:      wctx.ws.Slug,
@@ -316,6 +333,9 @@ func (s *Server) buildShellData(
 			Width:              width,
 			SidebarCollapsed:   collapsed,
 			IsStandalone:       wctx.principal.IsStandalone,
+			CanCreatePages:     canCreatePages,
+			CanPin:             canPin,
+			PinnedPageIDs:      pinnedIDs,
 		},
 	}
 }
@@ -395,6 +415,43 @@ func buildSidebarTrees(teamspaces []store.Teamspace, pages []store.Page, favSet 
 		navPriv = append(navPriv, buildBranch(p, ""))
 	}
 	return navTS, navPriv
+}
+
+func buildWorkspacePageTree(pages []store.Page, favSet map[string]bool, activePageID string) []view.NavPage {
+	byParent := make(map[string][]store.Page)
+	pageExists := make(map[string]bool, len(pages))
+	for _, p := range pages {
+		pageExists[p.ID] = true
+	}
+	var roots []store.Page
+	for _, p := range pages {
+		if p.ParentPageID != nil && *p.ParentPageID != "" && pageExists[*p.ParentPageID] {
+			byParent[*p.ParentPageID] = append(byParent[*p.ParentPageID], p)
+			continue
+		}
+		roots = append(roots, p)
+	}
+	var buildBranch func(p store.Page) view.NavPage
+	buildBranch = func(p store.Page) view.NavPage {
+		np := view.NavPage{
+			ID:           p.ID,
+			Title:        fallbackTitle(p.Title),
+			Slug:         p.Slug,
+			Icon:         ptrString(p.Icon),
+			ParentPageID: ptrString(p.ParentPageID),
+			IsFavorited:  favSet[p.ID],
+			IsActive:     p.ID == activePageID,
+		}
+		for _, child := range byParent[p.ID] {
+			np.Children = append(np.Children, buildBranch(child))
+		}
+		return np
+	}
+	out := make([]view.NavPage, 0, len(roots))
+	for _, r := range roots {
+		out = append(out, buildBranch(r))
+	}
+	return out
 }
 
 func branchContainsActive(np view.NavPage) bool {

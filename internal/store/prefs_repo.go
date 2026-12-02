@@ -216,7 +216,7 @@ func (s *Store) PatchUserPreferences(ctx context.Context, userID string, patch m
 func (s *Store) UpdateUserProfile(ctx context.Context, userID, displayName, timezone, avatarColor string) (User, error) {
 	var updated User
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, last_seen_at, created_at, deactivated_at
+		cur, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+userColumns+`
 			FROM app_user WHERE id = ?;`, userID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound

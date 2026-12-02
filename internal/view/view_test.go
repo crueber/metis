@@ -57,6 +57,18 @@ func sampleShell(screen string, showPageControls bool) ShellData {
 		Favorites: []NavPage{
 			{ID: "pg_1", Title: "Architecture Spec", Slug: "architecture-spec", IsFavorited: true, IsActive: true},
 		},
+		Pages: []NavPage{
+			{
+				ID:       "pg_1",
+				Title:    "Architecture Spec",
+				Slug:     "architecture-spec",
+				IsActive: true,
+				Children: []NavPage{
+					{ID: "pg_2", Title: "WAL Notes", Slug: "wal-notes"},
+				},
+			},
+			{ID: "pg_priv", Title: "Scratchpad", Slug: "scratchpad"},
+		},
 		Teamspaces: []NavTeamspace{
 			{
 				ID:    "ts_1",
@@ -225,8 +237,8 @@ func TestNewRendererD1Screens(t *testing.T) {
 				},
 				MFAEnabledFlag: false,
 			},
-			wantText:  []string{"Profile", "Appearance", "Password", "Sign out all devices", "This device"},
-			avoidText: []string{"Two-factor authentication"},
+			wantText:  []string{"Profile", "Appearance", "Sessions", "Sign out all devices", "This device"},
+			avoidText: []string{"Change password", "Two-factor authentication"},
 		},
 		{
 			name: "settings_members",
@@ -250,6 +262,15 @@ func TestNewRendererD1Screens(t *testing.T) {
 			},
 			wantText:  []string{"You don't have access to workspace settings"},
 			avoidText: []string{"Invite member", "data-member-role-select"},
+		},
+		{
+			name: "settings_servers",
+			data: SettingsData{
+				Shell:              sampleShell("settings_servers", false),
+				ActiveSection:      "servers",
+				CanManageWorkspace: true,
+			},
+			wantText: []string{"Hosted Servers", "Connect a hosted server", "Create a workspace"},
 		},
 		{
 			name: "settings_workspace",
@@ -321,11 +342,12 @@ func TestXSSEscaping(t *testing.T) {
 	malicious := `<script>alert('xss')</script>`
 	breakout := `</script><script>alert(1)</script>`
 
-	// D0 login screen
+	// D0 OIDC login screen
 	rec := httptest.NewRecorder()
 	if err := renderer.Render(rec, http.StatusOK, "login", map[string]any{
-		"CSRFToken": malicious,
-		"Email":     malicious,
+		"Error":  malicious,
+		"Notice": malicious,
+		"Next":   malicious,
 	}); err != nil {
 		t.Fatalf("Render login failed: %v", err)
 	}
@@ -579,18 +601,18 @@ func TestRendererErrorsAndEdgeStates(t *testing.T) {
 		t.Error("expected BuildBlockTree error on malformed JSON")
 	}
 
-	shell.Teamspaces = append(shell.Teamspaces,
-		NavTeamspace{ID: "t2", Name: "Design", Color: "sage"},
-		NavTeamspace{ID: "t3", Name: "Ops", Color: "slate"},
-		NavTeamspace{ID: "t4", Name: "Docs", Color: "amber"},
-		NavTeamspace{ID: "t5", Name: "Product", Color: "plum"},
-	)
 	shell.User.AvatarColor = "av-e"
 	homeColorsRec := httptest.NewRecorder()
 	if err := renderer2.Render(homeColorsRec, http.StatusOK, "home", HomeData{
 		Shell:     shell,
 		Greeting:  "Hi",
 		DateLabel: "Today",
+		Favorites: []FavoriteRowItem{
+			{Title: "Design", Href: "/w/acme/home", Kind: "teamspace", Color: "sage"},
+			{Title: "Ops", Href: "/w/acme/home", Kind: "teamspace", Color: "slate"},
+			{Title: "Docs", Href: "/w/acme/home", Kind: "teamspace", Color: "amber"},
+			{Title: "Product", Href: "/w/acme/home", Kind: "teamspace", Color: "plum"},
+		},
 	}); err != nil {
 		t.Fatalf("Render home colors failed: %v", err)
 	}
@@ -822,8 +844,8 @@ func TestD5ScreensAndPublicIsolation(t *testing.T) {
 		t.Fatalf("Render page with share_modal failed: %v", err)
 	}
 	assertNoInlineExecutableScriptOrStyle(t, "page_share_modal", pageRec.Body.String())
-	if !strings.Contains(pageRec.Body.String(), `id="share-modal"`) || !strings.Contains(pageRec.Body.String(), "Engineering · Inherited") {
-		t.Error("page missing share_modal or inherited row")
+	if !strings.Contains(pageRec.Body.String(), `id="share-modal"`) || !strings.Contains(pageRec.Body.String(), "Maya") {
+		t.Error("page missing share_modal or grant row")
 	}
 
 	// Inbox screen (S5)
@@ -997,5 +1019,293 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 	if rp := recDev.Header().Get("Referrer-Policy"); rp != "strict-origin-when-cross-origin" {
 		t.Errorf("unexpected Referrer-Policy for non-public: %s", rp)
+	}
+}
+
+func TestWorkspaceMenuItemInsetFocusStyle(t *testing.T) {
+	cssData, err := web.FS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatalf("read static/app.css: %v", err)
+	}
+	css := string(cssData)
+	if !strings.Contains(css, ".ws-menu-item:focus-visible") || !strings.Contains(css, "outline-offset: -2px;") {
+		t.Fatalf("expected .ws-menu-item:focus-visible inset focus outline in static/app.css")
+	}
+}
+
+func TestStandaloneNewWorkspaceModalAndChromeJS(t *testing.T) {
+	r, err := NewRenderer("test-v1")
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+
+	shStandalone := sampleShell("page", false)
+	shStandalone.User.IsStandalone = true
+	recStandalone := httptest.NewRecorder()
+	if err := r.Render(recStandalone, http.StatusOK, "page", PageData{Shell: shStandalone}); err != nil {
+		t.Fatalf("Render standalone: %v", err)
+	}
+	htmlStandalone := recStandalone.Body.String()
+	if !strings.Contains(htmlStandalone, `<form id="new-ws-form" data-standalone="1">`) ||
+		!strings.Contains(htmlStandalone, `id="new-ws-kind-field" hidden`) ||
+		!strings.Contains(htmlStandalone, `<option value="shared" disabled>Shared workspace</option>`) {
+		t.Fatalf("standalone shell should hide/disable shared workspace creation")
+	}
+
+	shHosted := sampleShell("page", false)
+	shHosted.User.IsStandalone = false
+	recHosted := httptest.NewRecorder()
+	if err := r.Render(recHosted, http.StatusOK, "page", PageData{Shell: shHosted}); err != nil {
+		t.Fatalf("Render hosted: %v", err)
+	}
+	htmlHosted := recHosted.Body.String()
+	if !strings.Contains(htmlHosted, `<form id="new-ws-form" data-standalone="0">`) ||
+		!strings.Contains(htmlHosted, `<option value="shared">Shared workspace</option>`) {
+		t.Fatalf("hosted shell should enable shared workspace option")
+	}
+
+	chromeJS, err := web.FS.ReadFile("static/islands/chrome.js")
+	if err != nil {
+		t.Fatalf("read static/islands/chrome.js: %v", err)
+	}
+	if strings.Contains(string(chromeJS), "apiGet") {
+		t.Fatalf("static/islands/chrome.js must not reference undefined apiGet")
+	}
+
+	cssData, err := web.FS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatalf("read static/app.css: %v", err)
+	}
+	css := string(cssData)
+	if !strings.Contains(css, "dialog.modal-sm .form-field") || !strings.Contains(css, "margin-bottom: 14px;") {
+		t.Fatalf("expected 14px spacing between modal form fields in app.css")
+	}
+	if !strings.Contains(htmlStandalone, `<span>Pages</span>`) || strings.Contains(htmlStandalone, `<span>Teamspaces</span>`) {
+		t.Fatalf("expected unified Pages sidebar tree without Teamspaces section")
+	}
+
+	recSettingsStandalone := httptest.NewRecorder()
+	if err := r.Render(recSettingsStandalone, http.StatusOK, "settings_account", SettingsData{
+		Shell:              shStandalone,
+		ActiveSection:      "account",
+		CanManageWorkspace: true,
+	}); err != nil {
+		t.Fatalf("Render settings standalone: %v", err)
+	}
+	settingsStandaloneHTML := recSettingsStandalone.Body.String()
+	if strings.Contains(settingsStandaloneHTML, `/settings/members`) || strings.Contains(settingsStandaloneHTML, `/settings/teamspaces`) || !strings.Contains(settingsStandaloneHTML, `/settings/servers`) {
+		t.Fatalf("expected settings_nav on standalone workspace to include Hosted Servers and omit Members/Teamspaces")
+	}
+
+	shHosted.Workspace.Kind = "shared"
+	recSettingsHostedShared := httptest.NewRecorder()
+	if err := r.Render(recSettingsHostedShared, http.StatusOK, "settings_account", SettingsData{
+		Shell:              shHosted,
+		ActiveSection:      "account",
+		CanManageWorkspace: true,
+	}); err != nil {
+		t.Fatalf("Render settings hosted shared: %v", err)
+	}
+	settingsHostedSharedHTML := recSettingsHostedShared.Body.String()
+	if !strings.Contains(settingsHostedSharedHTML, `/settings/members`) || strings.Contains(settingsHostedSharedHTML, `/settings/teamspaces`) || !strings.Contains(settingsHostedSharedHTML, `/settings/servers`) {
+		t.Fatalf("expected settings_nav on hosted shared workspace to include Hosted Servers and Members and omit Teamspaces")
+	}
+}
+
+func TestSettingsWorkspaceLayoutAndFilePicker(t *testing.T) {
+	cssData, err := web.FS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatalf("read static/app.css: %v", err)
+	}
+	css := string(cssData)
+	for _, want := range []string{
+		"flex-shrink: 0;",
+		".danger-row .settings-inline-row .input-compact",
+		".file-picker-btn",
+		".file-picker-input",
+		".danger-desc code",
+	} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("static/app.css missing expected rule %q", want)
+		}
+	}
+
+	r, err := NewRenderer("")
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	if err := r.Render(rec, http.StatusOK, "settings_workspace", SettingsData{
+		Shell:              sampleShell("settings_workspace", false),
+		ActiveSection:      "workspace",
+		CanManageWorkspace: true,
+		WorkspaceName:      "Personal",
+		WorkspaceSlug:      "local",
+		WorkspaceTimezone:  "UTC",
+		IsOwner:            true,
+		IsSoleOwner:        true,
+	}); err != nil {
+		t.Fatalf("Render settings_workspace: %v", err)
+	}
+	html := rec.Body.String()
+	if !strings.Contains(html, `class="btn btn-secondary file-picker-btn"`) ||
+		!strings.Contains(html, `class="file-picker-input"`) ||
+		strings.Contains(html, `class="input-compact" id="import-workspace-file"`) {
+		t.Fatalf("expected settings_workspace to use custom .file-picker-btn/.file-picker-input instead of .input-compact file input")
+	}
+	if !strings.Contains(html, `Export workspace (.zip)`) || !strings.Contains(html, `Import workspace (.zip)`) {
+		t.Fatalf("expected consistent Export/Import workspace (.zip) titles")
+	}
+}
+
+func TestSettingsFormsAlignmentAndAccountCopy(t *testing.T) {
+	cssData, err := web.FS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatalf("read static/app.css: %v", err)
+	}
+	css := string(cssData)
+	for _, want := range []string{
+		".form-field > .input-compact,\n.form-field > .select-compact",
+		"repeat(auto-fit, minmax(200px, 1fr))",
+		".settings-card > form",
+		".settings-card > .settings-section-desc:last-child",
+		"-webkit-appearance: none;",
+	} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("static/app.css missing unified settings rule %q", want)
+		}
+	}
+
+	r, err := NewRenderer("")
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+
+	shStandalone := sampleShell("settings_account", false)
+	shStandalone.User.IsStandalone = true
+	recAcc := httptest.NewRecorder()
+	if err := r.Render(recAcc, http.StatusOK, "settings_account", SettingsData{
+		Shell:         shStandalone,
+		ActiveSection: "account",
+		DisplayName:   "crueber",
+		Email:         "local@metis.local",
+		EmailVerified: true,
+	}); err != nil {
+		t.Fatalf("Render standalone settings_account: %v", err)
+	}
+	accHTML := recAcc.Body.String()
+	if !strings.Contains(accHTML, `<h1 class="settings-title">Account</h1>`) ||
+		strings.Contains(accHTML, `sec-password`) ||
+		strings.Contains(accHTML, `local@metis.local`) ||
+		!strings.Contains(accHTML, `<span class="badge-neutral">Local</span>`) {
+		t.Fatalf("unexpected standalone settings_account HTML copy/badge")
+	}
+
+	recSrv := httptest.NewRecorder()
+	if err := r.Render(recSrv, http.StatusOK, "settings_servers", SettingsData{
+		Shell:         shStandalone,
+		ActiveSection: "servers",
+	}); err != nil {
+		t.Fatalf("Render settings_servers: %v", err)
+	}
+	srvHTML := recSrv.Body.String()
+	if !strings.Contains(srvHTML, `<h1 class="settings-title">Hosted Servers</h1>`) ||
+		!strings.Contains(srvHTML, `<button class="btn btn-primary" type="submit">Create workspace</button>`) {
+		t.Fatalf("unexpected settings_servers title or Create workspace button class")
+	}
+}
+
+func TestPageMenuOrderAndContextMenuHooks(t *testing.T) {
+	r, err := NewRenderer("")
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+
+	renderPageMenu := func(standalone bool) string {
+		sh := sampleShell("page", false)
+		sh.User.IsStandalone = standalone
+		sh.ShowPageControls = true
+		sh.CanEdit = true
+		sh.CanShare = true
+		sh.CanToggleProtection = true
+		sh.CanToggleProtectManagers = true
+		rec := httptest.NewRecorder()
+		if err := r.Render(rec, http.StatusOK, "page", PageData{
+			Shell: sh,
+			Page: PageDetail{
+				ID:    "pg_1",
+				Title: "Spec",
+			},
+		}); err != nil {
+			t.Fatalf("Render page standalone=%v: %v", standalone, err)
+		}
+		return rec.Body.String()
+	}
+
+	hostedHTML := renderPageMenu(false)
+	standaloneHTML := renderPageMenu(true)
+
+	startIdx := strings.Index(hostedHTML, `id="page-menu"`)
+	endIdx := strings.Index(hostedHTML[startIdx:], `</header>`)
+	menuHTML := hostedHTML[startIdx : startIdx+endIdx]
+
+	// Remaining page-view options must appear BEFORE all right-click context menu entries.
+	idxMove := strings.Index(menuHTML, `data-paction="move"`)
+	idxWidth := strings.Index(menuHTML, `data-paction="width"`)
+	idxHist := strings.Index(menuHTML, `data-paction="history"`)
+	idxPrint := strings.Index(menuHTML, `data-paction="print"`)
+	idxSub := strings.Index(menuHTML, `data-paction="subpage"`)
+	idxDup := strings.Index(menuHTML, `data-paction="duplicate"`)
+	idxPin := strings.Index(menuHTML, `data-paction-pin`)
+	idxCopy := strings.Index(menuHTML, `data-paction="copy-link"`)
+	idxPNG := strings.Index(menuHTML, `data-paction="export-png"`)
+	idxDel := strings.Index(menuHTML, `data-paction="delete"`)
+
+	ordered := []int{idxMove, idxWidth, idxHist, idxPrint, idxSub, idxDup, idxPin, idxCopy, idxPNG, idxDel}
+	for i, pos := range ordered {
+		if pos < 0 {
+			t.Fatalf("missing expected page-menu item at index %d", i)
+		}
+		if i > 0 && pos <= ordered[i-1] {
+			t.Fatalf("page-menu order mismatch at index %d (%d <= %d)", i, pos, ordered[i-1])
+		}
+	}
+	if strings.Contains(standaloneHTML, `data-paction="copy-link"`) {
+		t.Fatalf("standalone page menu must omit Copy page link")
+	}
+
+	// Home page cards must carry data-page-id so right-click works everywhere.
+	shHome := sampleShell("home", false)
+	recHome := httptest.NewRecorder()
+	if err := r.Render(recHome, http.StatusOK, "home", HomeData{
+		Shell: shHome,
+		RecentPages: []RecentPageItem{
+			{ID: "pg_recent_1", Title: "Recent Doc", Href: "/w/acme/p/pg_recent_1"},
+		},
+		PinnedPages: []FavoriteRowItem{
+			{ID: "pg_pin_1", Title: "Pinned Doc", Href: "/w/acme/p/pg_pin_1"},
+		},
+	}); err != nil {
+		t.Fatalf("Render home: %v", err)
+	}
+	homeHTML := recHome.Body.String()
+	if !strings.Contains(homeHTML, `class="recent-card" href="/w/acme/p/pg_recent_1" data-page-id="pg_recent_1"`) ||
+		!strings.Contains(homeHTML, `class="fav-link-left" href="/w/acme/p/pg_pin_1" data-page-id="pg_pin_1"`) {
+		t.Fatalf("home recent/pinned cards missing data-page-id hooks")
+	}
+
+	fedJS, err := web.FS.ReadFile("static/blocks/federation/index.js")
+	if err != nil {
+		t.Fatalf("read static/blocks/federation/index.js: %v", err)
+	}
+	if !strings.Contains(string(fedJS), "openPageContextMenu") {
+		t.Fatalf("static/blocks/federation/index.js missing openPageContextMenu")
+	}
+	cssData, err := web.FS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatalf("read static/app.css: %v", err)
+	}
+	if !strings.Contains(string(cssData), ".page-ctx-menu") {
+		t.Fatalf("static/app.css missing .page-ctx-menu")
 	}
 }

@@ -25,14 +25,6 @@
           <input type="checkbox" name="since" value="30d"{{if eq .Since "30d"}} checked{{end}}>
           <span>Last 30 days</span>
         </label>
-        {{if .Shell.Teamspaces}}
-        <select class="select-compact" name="in" aria-label="Filter by teamspace">
-          <option value="">All teamspaces</option>
-          {{range .Shell.Teamspaces}}
-          <option value="{{.Slug}}"{{if eq .Slug $.Teamspace}} selected{{end}}>In: {{.Name}}</option>
-          {{end}}
-        </select>
-        {{end}}
         <select class="select-compact" name="type" aria-label="Filter by type">
           <option value="">All types</option>
           <option value="page"{{if eq .Type "page"}} selected{{end}}>Pages</option>

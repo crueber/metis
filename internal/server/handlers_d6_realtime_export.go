@@ -481,13 +481,14 @@ func (s *Server) handleAPIWorkspaceExportCreate(w http.ResponseWriter, r *http.R
 	s.exportsMu.Unlock()
 
 	downloadURL := fmt.Sprintf("/api/v1/exports/%s", exportID)
-	// #nosec G124 -- Secure unless dev mode; HttpOnly and SameSite=Strict set explicitly
+	secureCookie := auth.ShouldUseSecureCookie(r, s.deps.Config.BaseURL, s.deps.Config.Dev)
+	// #nosec G124 -- Secure computed via ShouldUseSecureCookie; HttpOnly and SameSite=Strict set explicitly
 	http.SetCookie(w, &http.Cookie{
 		Name:     "metis_export_tok",
 		Value:    tok,
 		Path:     downloadURL,
 		HttpOnly: true,
-		Secure:   !s.deps.Config.Dev,
+		Secure:   secureCookie,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   int(exportDownloadTTL.Seconds()),
 	})
@@ -508,40 +509,78 @@ func (s *Server) handleAPIWorkspaceExportDownload(w http.ResponseWriter, r *http
 		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Export tokens must not be passed in the URL query string.", false, nil)
 		return
 	}
-	var tok string
-	if c, err := r.Cookie("metis_export_tok"); err == nil {
-		tok = strings.TrimSpace(c.Value)
-	}
-	claims, ok := s.verifyExportToken(tok)
-	if !ok || claims.ExportID != exportID {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Invalid or expired export token.", false, nil)
-		return
-	}
-	if claims.UserID != p.UserID {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Export token belongs to another user.", false, nil)
-		return
+
+	var item storedExport
+	var exists bool
+	if p.IsStandalone {
+		// In zero-port standalone desktop mode, internal /_desktop/open-file sub-requests run in-process
+		// without path-scoped Secure cookies; bind authorization directly to the standalone local owner.
+		s.exportsMu.Lock()
+		peek, ok := s.exports[exportID]
+		s.exportsMu.Unlock()
+		if !ok || !s.nowFn().UTC().Before(peek.ExpiresAt) || peek.FilePath == "" {
+			if ok && peek.FilePath != "" {
+				s.exportsMu.Lock()
+				delete(s.exports, exportID)
+				s.exportsMu.Unlock()
+				_ = os.Remove(peek.FilePath)
+			}
+			writeProblem(w, r, http.StatusGone, "export_expired", "Gone", "Export archive is no longer available.", false, nil)
+			return
+		}
+		if peek.UserID != p.UserID {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Export token belongs to another user.", false, nil)
+			return
+		}
+		mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), peek.WorkspaceID, p.UserID)
+		if err != nil || !isWorkspaceAdmin(mem.Role) {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace owner or admin access required.", false, nil)
+			return
+		}
+		s.exportsMu.Lock()
+		item, exists = s.exports[exportID]
+		if exists {
+			delete(s.exports, exportID)
+		}
+		s.exportsMu.Unlock()
+	} else {
+		var tok string
+		if c, err := r.Cookie("metis_export_tok"); err == nil {
+			tok = strings.TrimSpace(c.Value)
+		}
+		claims, ok := s.verifyExportToken(tok)
+		if !ok || claims.ExportID != exportID {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Invalid or expired export token.", false, nil)
+			return
+		}
+		if claims.UserID != p.UserID {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Export token belongs to another user.", false, nil)
+			return
+		}
+
+		mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), claims.WorkspaceID, p.UserID)
+		if err != nil || !isWorkspaceAdmin(mem.Role) {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace owner or admin access required.", false, nil)
+			return
+		}
+
+		// Consume the export one-time atomically to prevent token replay (F13).
+		s.exportsMu.Lock()
+		item, exists = s.exports[exportID]
+		if exists {
+			delete(s.exports, exportID)
+		}
+		s.exportsMu.Unlock()
 	}
 
-	mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), claims.WorkspaceID, p.UserID)
-	if err != nil || !isWorkspaceAdmin(mem.Role) {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace owner or admin access required.", false, nil)
-		return
-	}
-
-	// Consume the export one-time atomically to prevent token replay (F13).
-	s.exportsMu.Lock()
-	item, exists := s.exports[exportID]
-	if exists {
-		delete(s.exports, exportID)
-	}
-	s.exportsMu.Unlock()
-	// #nosec G124 -- Secure unless dev mode; HttpOnly and SameSite=Strict set explicitly
+	secureCookie := auth.ShouldUseSecureCookie(r, s.deps.Config.BaseURL, s.deps.Config.Dev)
+	// #nosec G124 -- Secure computed via ShouldUseSecureCookie; HttpOnly and SameSite=Strict set explicitly
 	http.SetCookie(w, &http.Cookie{
 		Name:     "metis_export_tok",
 		Value:    "",
 		Path:     fmt.Sprintf("/api/v1/exports/%s", exportID),
 		HttpOnly: true,
-		Secure:   !s.deps.Config.Dev,
+		Secure:   secureCookie,
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   -1,
 	})

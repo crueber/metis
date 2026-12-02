@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,11 +29,13 @@ import (
 )
 
 type Options struct {
-	Build     string
-	Commit    string
-	NoMigrate bool
-	Logger    *slog.Logger
-	Mailer    mailer.Mailer // Optional override (primarily for tests)
+	Build       string
+	Commit      string
+	NoMigrate   bool
+	NoLock      bool
+	NoScheduler bool
+	Logger      *slog.Logger
+	Mailer      mailer.Mailer // Optional override (primarily for tests)
 }
 
 // App owns the initialized runtime services for either standalone desktop or sharing server mode.
@@ -57,10 +62,54 @@ type App struct {
 // the local Owner + workspace and exposing an http.Handler without opening any TCP ports.
 func NewStandaloneApp(ctx context.Context, cfg config.Config, opts Options) (*App, error) {
 	cfg.Mode = config.ModeStandalone
+	if cfg.SecretKey == "" && cfg.DataDir != "" {
+		k, err := ensureLocalSecretKey(cfg.DataDir)
+		if err != nil {
+			return nil, fmt.Errorf("local secret key: %w", err)
+		}
+		cfg.SecretKey = k
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid standalone config: %w", err)
 	}
 	return newApp(ctx, cfg, opts, true)
+}
+
+func ensureLocalSecretKey(dataDir string) (string, error) {
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dataDir, "secret.key")
+	if b, err := os.ReadFile(path); err == nil {
+		if key := strings.TrimSpace(string(b)); len(key) >= 32 {
+			return key, nil
+		}
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	key := hex.EncodeToString(buf)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if b, rerr := os.ReadFile(path); rerr == nil {
+				if existing := strings.TrimSpace(string(b)); len(existing) >= 32 {
+					return existing, nil
+				}
+			}
+		}
+		return "", err
+	}
+	_, werr := f.WriteString(key + "\n")
+	cerr := f.Close()
+	if werr != nil {
+		return "", werr
+	}
+	if cerr != nil {
+		return "", cerr
+	}
+	return key, nil
 }
 
 // NewServerApp boots Metis in multi-user sharing server mode.
@@ -99,7 +148,7 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 	reg := metrics.DefaultRegistry
 	reg.SetGaugeWithLabels("metis_build_info", metrics.Labels{"version": build, "commit": commit}, 1)
 
-	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{NoMigrate: opts.NoMigrate})
+	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{NoMigrate: opts.NoMigrate, NoLock: opts.NoLock})
 	if err != nil {
 		return nil, fmt.Errorf("store open: %w", err)
 	}
@@ -154,7 +203,7 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		ExportDir:          filepath.Join(cfg.DataDir, "exports"),
 		SessionIdleTTL:     cfg.SessionIdle,
 		Blobs:              blobSvc,
-		EnableScheduler:    true,
+		EnableScheduler:    !opts.NoScheduler,
 	})
 
 	renderer, err := view.NewRenderer(build)
@@ -196,20 +245,24 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		return nil, fmt.Errorf("server init: %w", err)
 	}
 
-	jobsCtx, jobsCancel := context.WithCancel(context.Background())
-	runner.Start(jobsCtx)
-	go func() {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-jobsCtx.Done():
-				return
-			case <-ticker.C:
-				srv.SweepRealtime(jobsCtx)
+	var jobsCancel context.CancelFunc
+	if !opts.NoScheduler {
+		var jobsCtx context.Context
+		jobsCtx, jobsCancel = context.WithCancel(context.Background())
+		runner.Start(jobsCtx)
+		go func() {
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-jobsCtx.Done():
+					return
+				case <-ticker.C:
+					srv.SweepRealtime(jobsCtx)
+				}
 			}
-		}
-	}()
+		}()
+	}
 
 	cleanup = false
 	return &App{
@@ -239,6 +292,7 @@ func (a *App) Mailer() mailer.Mailer            { return a.mailer }
 func (a *App) Metrics() *metrics.Registry       { return a.metrics }
 func (a *App) Handler() http.Handler            { return a.server.Handler() }
 func (a *App) AdminHandler() http.Handler       { return a.server.AdminHandler() }
+func (a *App) Server() *server.Server           { return a.server }
 func (a *App) Hub() *realtime.Hub               { return a.server.Hub() }
 func (a *App) OwnerPrincipal() *auth.Principal  { return a.ownerPrincipal }
 func (a *App) OwnerWorkspace() *store.Workspace { return a.ownerWorkspace }

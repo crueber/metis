@@ -82,42 +82,41 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 	case "login":
 		fs := flag.NewFlagSet("auth login", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		var urlStr, email, password, ws string
-		var pwStdin, asJSON bool
+		var urlStr, token, ws string
+		var tokStdin, asJSON bool
 		fs.StringVar(&urlStr, "url", "", "Metis web server URL (e.g. https://notes.example.com)")
-		fs.StringVar(&email, "email", "", "account email")
-		fs.StringVar(&password, "password", "", "account password (prefer --password-stdin)")
-		fs.BoolVar(&pwStdin, "password-stdin", false, "read password from stdin")
+		fs.StringVar(&token, "token", "", "OAuth Bearer access token (prefer --token-stdin)")
+		fs.BoolVar(&tokStdin, "token-stdin", false, "read Bearer access token from stdin")
 		fs.StringVar(&ws, "workspace", "", "default workspace slug or ID")
 		fs.StringVar(&ws, "w", "", "default workspace slug or ID")
 		fs.BoolVar(&asJSON, "json", false, "output JSON")
 		fs.Usage = func() {
 			printCommandUsage(fs.Output(), fs, "metis auth login [flags]",
-				"Sign in to a remote Metis server and save the session profile.")
+				"Sign in to a remote Metis server using an OAuth Bearer token and save the profile.")
 		}
 		if helpRequested(rest, fs, stdout) || helpWordRequested(rest, fs, stdout) {
 			return 0
 		}
-		if err := fs.Parse(reorderFlags(rest, map[string]bool{"password-stdin": true, "json": true})); err != nil {
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"token-stdin": true, "json": true})); err != nil {
 			return parseExit(err)
 		}
 		if urlStr == "" && getenv != nil {
 			urlStr = strings.TrimSpace(getenv("METIS_URL"))
 		}
-		if pwStdin {
+		if tokStdin {
 			b, err := io.ReadAll(io.LimitReader(stdin, 4096))
 			if err != nil {
-				fmt.Fprintf(stderr, "read password: %v\n", err)
+				fmt.Fprintf(stderr, "read token: %v\n", err)
 				return 1
 			}
-			password = strings.TrimRight(string(b), "\r\n")
+			token = strings.TrimRight(string(b), "\r\n")
 		}
-		if urlStr == "" || email == "" || password == "" {
-			fmt.Fprintln(stderr, "usage: metis auth login --url <url> --email <email> (--password <pw> | --password-stdin) [--workspace <slug>]")
+		if urlStr == "" || token == "" {
+			fmt.Fprintln(stderr, "usage: metis auth login --url <url> (--token <tok> | --token-stdin) [--workspace <slug>]")
 			return 2
 		}
 		ctx := context.Background()
-		prof, err := loginRemote(ctx, urlStr, email, password, ws)
+		prof, err := loginRemoteWithToken(ctx, urlStr, token, ws)
 		if err != nil {
 			fmt.Fprintf(stderr, "auth login error: %v\n", err)
 			return 1
@@ -132,12 +131,12 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 				"authenticated": true,
 				"mode":          "remote",
 				"url":           prof.URL,
-				"email":         prof.Email,
+				"actor":         prof.Email,
 				"workspace":     prof.Workspace,
 				"profile_path":  path,
 			})
 		}
-		fmt.Fprintf(stdout, "Signed in to %s as %s (profile saved to %s)\n", prof.URL, prof.Email, path)
+		fmt.Fprintf(stdout, "Signed in to %s (profile saved to %s)\n", prof.URL, path)
 		return 0
 
 	case "status":
@@ -209,7 +208,7 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 			return parseExit(err)
 		}
 		revokedRemote := false
-		if prof, _, perr := loadCLIProfile(getenv); perr == nil && prof != nil && prof.URL != "" && prof.SessionCookie != "" {
+		if prof, _, perr := loadCLIProfile(getenv); perr == nil && prof != nil && prof.URL != "" && (prof.AccessToken != "" || prof.SessionCookie != "") {
 			if rerr := logoutRemote(context.Background(), *prof); rerr != nil {
 				fmt.Fprintf(stderr, "warning: could not revoke remote session on %s: %v\n", prof.URL, rerr)
 			} else {

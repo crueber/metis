@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -158,18 +157,6 @@ func (e *testEnv) serve(req *http.Request) *httptest.ResponseRecorder {
 	return rec
 }
 
-var csrfInputRe = regexp.MustCompile(`name="csrf_token"\s+value="([^"]+)"`)
-var linkURLRe = regexp.MustCompile(`https?://[^\s<"]+`)
-
-func extractCSRFInput(t *testing.T, body string) string {
-	t.Helper()
-	m := csrfInputRe.FindStringSubmatch(body)
-	if len(m) < 2 {
-		t.Fatalf("missing hidden csrf_token in HTML:\n%s", body)
-	}
-	return m[1]
-}
-
 func cookieByName(cookies []*http.Cookie, name string) *http.Cookie {
 	for _, c := range cookies {
 		if c.Name == name {
@@ -268,111 +255,66 @@ func TestDenyByDefaultCapabilityGuard(t *testing.T) {
 func TestServerAuthLifecycleAndRateLimits(t *testing.T) {
 	env := newTestEnv(t, false, false)
 	base := "https://metis.example.com"
-	email := "alice@example.com"
-	pw1 := "correct-horse-battery-99"
-	pw2 := "newer-strong-passphrase-42"
+	ctx := context.Background()
 
-	// 1. GET /signup -> obtain pre-auth CSRF cookie + hidden token
-	recSignupGet := env.serve(httptest.NewRequest(http.MethodGet, base+"/signup", nil))
-	if recSignupGet.Code != http.StatusOK {
-		t.Fatalf("GET /signup: got %d", recSignupGet.Code)
-	}
-	if rp := recSignupGet.Header().Get("Referrer-Policy"); rp != "strict-origin-when-cross-origin" {
-		t.Fatalf("GET /signup Referrer-Policy = %q, want strict-origin-when-cross-origin", rp)
-	}
-	preCSRFCookie := cookieByName(recSignupGet.Result().Cookies(), auth.CSRFCookieName)
-	if preCSRFCookie == nil || preCSRFCookie.Value == "" {
-		t.Fatal("expected __Host-metis_csrf cookie on GET /signup")
-	}
-	signupCSRF := extractCSRFInput(t, recSignupGet.Body.String())
-
-	// 2. POST /signup -> 303 /login?verify=sent
-	signupForm := url.Values{
-		"csrf_token": {signupCSRF},
-		"name":       {"Alice Writer"},
-		"email":      {email},
-		"password":   {pw1},
-	}
-	reqSignupPost := httptest.NewRequest(http.MethodPost, base+"/signup", strings.NewReader(signupForm.Encode()))
-	reqSignupPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqSignupPost.Header.Set("Origin", base)
-	reqSignupPost.AddCookie(preCSRFCookie)
-	recSignupPost := env.serve(reqSignupPost)
-	if recSignupPost.Code != http.StatusSeeOther || recSignupPost.Header().Get("Location") != "/login?verify=sent" {
-		t.Fatalf("POST /signup: got %d loc=%q, want 303 /login?verify=sent", recSignupPost.Code, recSignupPost.Header().Get("Location"))
-	}
-
-	// Run queued send_email job and verify email delivered via ConsoleMailer
-	claimed, err := env.jobs.RunOnce(context.Background(), "test-worker")
-	if err != nil || !claimed {
-		t.Fatalf("expected verification send_email job: claimed=%v err=%v", claimed, err)
-	}
-	captured := env.mailer.GetCaptured()
-	if len(captured) != 1 || captured[0].To != email {
-		t.Fatalf("expected 1 verification email to %s, got %+v", email, captured)
-	}
-	verifyURL := linkURLRe.FindString(captured[0].TextBody)
-	if !strings.Contains(verifyURL, "/verify-email?token=") {
-		t.Fatalf("unexpected verification link in email: %q", captured[0].TextBody)
-	}
-
-	// 3. GET /verify-email?token=... -> 200 OK, marks email verified
-	recVerify := env.serve(httptest.NewRequest(http.MethodGet, verifyURL, nil))
-	if recVerify.Code != http.StatusOK {
-		t.Fatalf("GET %s: got %d", verifyURL, recVerify.Code)
-	}
-	u, err := env.store.GetUserByEmail(context.Background(), email)
-	if err != nil || u.EmailVerifiedAt == nil {
-		t.Fatalf("expected user email verified in store: user=%+v err=%v", u, err)
-	}
-
-	// Reusing verification token returns 410 Gone
-	recVerifyReuse := env.serve(httptest.NewRequest(http.MethodGet, verifyURL, nil))
-	if recVerifyReuse.Code != http.StatusGone {
-		t.Fatalf("reused verification token: got %d, want 410", recVerifyReuse.Code)
-	}
-
-	// 4. GET /login -> POST /login (also test open-redirect next sanitization)
-	recLoginGet := env.serve(httptest.NewRequest(http.MethodGet, base+"/login?verify=sent&next=//evil.example/steal", nil))
+	// 1. GET /login renders OIDC sign-in screen (no password inputs) + sets pre-auth CSRF cookie + Referrer-Policy
+	recLoginGet := env.serve(httptest.NewRequest(http.MethodGet, base+"/login?error=access_denied&next=//evil.example/steal", nil))
 	if recLoginGet.Code != http.StatusOK {
 		t.Fatalf("GET /login: got %d", recLoginGet.Code)
 	}
-	if !strings.Contains(recLoginGet.Body.String(), "Verification email sent") {
-		t.Fatalf("expected verify_sent notice on login page")
+	if rp := recLoginGet.Header().Get("Referrer-Policy"); rp != "strict-origin-when-cross-origin" {
+		t.Fatalf("GET /login Referrer-Policy = %q, want strict-origin-when-cross-origin", rp)
 	}
-	loginCSRFCookie := cookieByName(recLoginGet.Result().Cookies(), auth.CSRFCookieName)
-	loginCSRF := extractCSRFInput(t, recLoginGet.Body.String())
-
-	loginForm := url.Values{
-		"csrf_token": {loginCSRF},
-		"email":      {email},
-		"password":   {pw1},
-		"next":       {"https://evil.example/phish"},
+	if !strings.Contains(recLoginGet.Body.String(), "/auth/oidc/login") || strings.Contains(recLoginGet.Body.String(), `type="password"`) {
+		t.Fatalf("expected OIDC-only sign-in page on /login:\n%s", recLoginGet.Body.String())
 	}
-	reqLoginPost := httptest.NewRequest(http.MethodPost, base+"/login", strings.NewReader(loginForm.Encode()))
-	reqLoginPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqLoginPost.Header.Set("Origin", base)
-	reqLoginPost.RemoteAddr = "198.51.100.10:12345"
-	reqLoginPost.AddCookie(loginCSRFCookie)
-	recLoginPost := env.serve(reqLoginPost)
-	if recLoginPost.Code != http.StatusSeeOther || recLoginPost.Header().Get("Location") != "/" {
-		t.Fatalf("POST /login: got %d loc=%q, want 303 /", recLoginPost.Code, recLoginPost.Header().Get("Location"))
+	preCSRFCookie := cookieByName(recLoginGet.Result().Cookies(), auth.CSRFCookieName)
+	if preCSRFCookie == nil || preCSRFCookie.Value == "" {
+		t.Fatal("expected __Host-metis_csrf cookie on GET /login")
 	}
 
-	// Verify __Host-metis_session and __Host-metis_csrf attributes
-	sessCookie := cookieByName(recLoginPost.Result().Cookies(), auth.SessionCookieName)
-	csrfCookie := cookieByName(recLoginPost.Result().Cookies(), auth.CSRFCookieName)
-	if sessCookie == nil || sessCookie.Value == "" {
-		t.Fatal("missing __Host-metis_session cookie on login")
+	// 2. Removed password endpoints return 404/405
+	for _, rmPath := range []string{"/signup", "/password-reset", "/verify-email"} {
+		rec := env.serve(httptest.NewRequest(http.MethodGet, base+rmPath, nil))
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET %s expected 404/405 after OIDC-only migration, got %d", rmPath, rec.Code)
+		}
 	}
-	if !sessCookie.Secure || !sessCookie.HttpOnly || sessCookie.SameSite != http.SameSiteLaxMode || sessCookie.Path != "/" || sessCookie.Domain != "" {
+
+	// 3. Provision OIDC user & session -> verify __Host-metis_session / __Host-metis_csrf cookies + GET / -> home
+	u, err := env.store.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
+		Issuer:      "https://passage.example.com",
+		Subject:     "alice-oidc-1",
+		Email:       "alice@example.com",
+		DisplayName: "Alice Writer",
+		Tier:        "metis_user",
+	})
+	if err != nil {
+		t.Fatalf("UpsertOIDCUser: %v", err)
+	}
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "personal-alice", "Personal", u.ID, "private")
+	if err != nil {
+		t.Fatalf("CreateWorkspaceWithKind: %v", err)
+	}
+	rawTok, sess, err := env.auth.CreateSession(ctx, u, &ws.ID, "Mozilla/5.0", "198.51.100.10")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	recCookieProbe := httptest.NewRecorder()
+	reqCookieProbe := httptest.NewRequest(http.MethodGet, base+"/", nil)
+	if err := env.auth.SetSessionCookies(recCookieProbe, reqCookieProbe, rawTok, sess.ID); err != nil {
+		t.Fatalf("SetSessionCookies: %v", err)
+	}
+	sessCookie := cookieByName(recCookieProbe.Result().Cookies(), auth.SessionCookieName)
+	csrfCookie := cookieByName(recCookieProbe.Result().Cookies(), auth.CSRFCookieName)
+	if sessCookie == nil || !sessCookie.Secure || !sessCookie.HttpOnly || sessCookie.SameSite != http.SameSiteLaxMode || sessCookie.Path != "/" || sessCookie.Domain != "" {
 		t.Fatalf("unexpected __Host-metis_session attributes: %+v", sessCookie)
 	}
 	if csrfCookie == nil || csrfCookie.HttpOnly || !csrfCookie.Secure || csrfCookie.SameSite != http.SameSiteLaxMode || csrfCookie.Path != "/" {
 		t.Fatalf("unexpected __Host-metis_csrf attributes: %+v", csrfCookie)
 	}
 
-	// 5. Authenticated GET / redirects 303 to default workspace /w/{ws}/home -> 200 OK
+	// 4. Authenticated GET / redirects 303 to default workspace /w/{ws}/home -> 200 OK
 	reqHome := httptest.NewRequest(http.MethodGet, base+"/", nil)
 	reqHome.AddCookie(sessCookie)
 	recHomeRedirect := env.serve(reqHome)
@@ -382,22 +324,18 @@ func TestServerAuthLifecycleAndRateLimits(t *testing.T) {
 	reqHomePage := httptest.NewRequest(http.MethodGet, base+recHomeRedirect.Header().Get("Location"), nil)
 	reqHomePage.AddCookie(sessCookie)
 	recHome := env.serve(reqHomePage)
-	if recHome.Code != http.StatusOK {
+	if recHome.Code != http.StatusOK || !strings.Contains(recHome.Body.String(), "Alice") {
 		t.Fatalf("authenticated GET %s: got %d", reqHomePage.URL.Path, recHome.Code)
-	}
-	if !strings.Contains(recHome.Body.String(), "Alice") {
-		t.Fatalf("expected user greeting on authenticated workspace home")
 	}
 	if cc := recHome.Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("expected Cache-Control: no-store on workspace home, got %q", cc)
 	}
 
-	// 6. POST /logout without CSRF fails 403; with CSRF revokes session + Clear-Site-Data
+	// 5. POST /logout without CSRF fails 403; with CSRF revokes session + Clear-Site-Data
 	reqLogoutBad := httptest.NewRequest(http.MethodPost, base+"/logout", nil)
 	reqLogoutBad.AddCookie(sessCookie)
-	recLogoutBad := env.serve(reqLogoutBad)
-	if recLogoutBad.Code != http.StatusForbidden {
-		t.Fatalf("POST /logout without CSRF: got %d, want 403", recLogoutBad.Code)
+	if rec := env.serve(reqLogoutBad); rec.Code != http.StatusForbidden {
+		t.Fatalf("POST /logout without CSRF: got %d, want 403", rec.Code)
 	}
 
 	logoutForm := url.Values{"csrf_token": {csrfCookie.Value}}
@@ -407,163 +345,22 @@ func TestServerAuthLifecycleAndRateLimits(t *testing.T) {
 	reqLogout.AddCookie(sessCookie)
 	reqLogout.AddCookie(csrfCookie)
 	recLogout := env.serve(reqLogout)
-	if recLogout.Code != http.StatusSeeOther || recLogout.Header().Get("Location") != "/login" {
+	if recLogout.Code != http.StatusSeeOther || !strings.HasPrefix(recLogout.Header().Get("Location"), "/login") {
 		t.Fatalf("POST /logout: got %d loc=%q, want 303 /login", recLogout.Code, recLogout.Header().Get("Location"))
 	}
 	if csd := recLogout.Header().Get("Clear-Site-Data"); csd != `"cache", "cookies", "storage"` {
 		t.Fatalf("unexpected Clear-Site-Data: %q", csd)
 	}
 
-	// Old session cookie is now revoked
 	reqHomeAfterLogout := httptest.NewRequest(http.MethodGet, base+"/", nil)
 	reqHomeAfterLogout.AddCookie(sessCookie)
-	recHomeAfterLogout := env.serve(reqHomeAfterLogout)
-	if recHomeAfterLogout.Code != http.StatusSeeOther || recHomeAfterLogout.Header().Get("Location") != "/login" {
-		t.Fatalf("GET / after logout: got %d loc=%q, want 303 /login", recHomeAfterLogout.Code, recHomeAfterLogout.Header().Get("Location"))
+	if rec := env.serve(reqHomeAfterLogout); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Fatalf("GET / after logout: got %d loc=%q, want 303 /login", rec.Code, rec.Header().Get("Location"))
 	}
 
-	// 7. Password reset flow -> expired & reuse token -> 410
-	recResetGet := env.serve(httptest.NewRequest(http.MethodGet, base+"/password-reset", nil))
-	resetCSRFCookie := cookieByName(recResetGet.Result().Cookies(), auth.CSRFCookieName)
-	resetCSRF := extractCSRFInput(t, recResetGet.Body.String())
-
-	// Create one reset request that we'll let expire
-	resetForm := url.Values{"csrf_token": {resetCSRF}, "email": {email}}
-	reqReset1 := httptest.NewRequest(http.MethodPost, base+"/password-reset", strings.NewReader(resetForm.Encode()))
-	reqReset1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqReset1.Header.Set("Origin", base)
-	reqReset1.RemoteAddr = "198.51.100.20:1111"
-	reqReset1.AddCookie(resetCSRFCookie)
-	recReset1 := env.serve(reqReset1)
-	if recReset1.Code != http.StatusSeeOther || recReset1.Header().Get("Location") != "/login?reset=sent" {
-		t.Fatalf("POST /password-reset: got %d loc=%q", recReset1.Code, recReset1.Header().Get("Location"))
-	}
-	if claimed, err := env.jobs.RunOnce(context.Background(), "test-worker"); err != nil || !claimed {
-		t.Fatalf("expected expired reset send_email job: claimed=%v err=%v", claimed, err)
-	}
-	captured = env.mailer.GetCaptured()
-	expiredResetURL := linkURLRe.FindString(captured[len(captured)-1].TextBody)
-
-	// Advance 31m -> expired token returns 410
-	env.advance(31 * time.Minute)
-	parsedExpired, _ := url.Parse(expiredResetURL)
-	expiredTok := parsedExpired.Query().Get("token")
-	confirmExpForm := url.Values{"csrf_token": {resetCSRF}, "token": {expiredTok}, "password": {pw2}}
-	reqConfirmExp := httptest.NewRequest(http.MethodPost, base+"/password-reset/confirm", strings.NewReader(confirmExpForm.Encode()))
-	reqConfirmExp.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqConfirmExp.Header.Set("Origin", base)
-	reqConfirmExp.AddCookie(resetCSRFCookie)
-	recConfirmExp := env.serve(reqConfirmExp)
-	if recConfirmExp.Code != http.StatusGone {
-		t.Fatalf("expired reset token: got %d, want 410", recConfirmExp.Code)
-	}
-
-	// Request a fresh reset token and use it validly
-	reqReset2 := httptest.NewRequest(http.MethodPost, base+"/password-reset", strings.NewReader(resetForm.Encode()))
-	reqReset2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqReset2.Header.Set("Origin", base)
-	reqReset2.RemoteAddr = "198.51.100.20:1111"
-	reqReset2.AddCookie(resetCSRFCookie)
-	env.serve(reqReset2)
-	if claimed, err := env.jobs.RunOnce(context.Background(), "test-worker"); err != nil || !claimed {
-		t.Fatalf("expected valid reset send_email job: claimed=%v err=%v", claimed, err)
-	}
-	captured = env.mailer.GetCaptured()
-	validResetURL := linkURLRe.FindString(captured[len(captured)-1].TextBody)
-
-	recConfirmGet := env.serve(httptest.NewRequest(http.MethodGet, validResetURL, nil))
-	if recConfirmGet.Code != http.StatusOK {
-		t.Fatalf("GET %s: got %d", validResetURL, recConfirmGet.Code)
-	}
-	confirmCSRFCookie := cookieByName(recConfirmGet.Result().Cookies(), auth.CSRFCookieName)
-	confirmCSRF := extractCSRFInput(t, recConfirmGet.Body.String())
-	parsedValid, _ := url.Parse(validResetURL)
-	validTok := parsedValid.Query().Get("token")
-
-	confirmForm := url.Values{"csrf_token": {confirmCSRF}, "token": {validTok}, "password": {pw2}}
-	reqConfirmPost := httptest.NewRequest(http.MethodPost, base+"/password-reset/confirm", strings.NewReader(confirmForm.Encode()))
-	reqConfirmPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqConfirmPost.Header.Set("Origin", base)
-	reqConfirmPost.AddCookie(confirmCSRFCookie)
-	recConfirmPost := env.serve(reqConfirmPost)
-	if recConfirmPost.Code != http.StatusSeeOther || recConfirmPost.Header().Get("Location") != "/login?reset=done" {
-		t.Fatalf("POST /password-reset/confirm: got %d loc=%q", recConfirmPost.Code, recConfirmPost.Header().Get("Location"))
-	}
-
-	// Reusing the reset token returns 410 Gone
-	reqConfirmReuse := httptest.NewRequest(http.MethodPost, base+"/password-reset/confirm", strings.NewReader(confirmForm.Encode()))
-	reqConfirmReuse.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqConfirmReuse.Header.Set("Origin", base)
-	reqConfirmReuse.AddCookie(confirmCSRFCookie)
-	recConfirmReuse := env.serve(reqConfirmReuse)
-	if recConfirmReuse.Code != http.StatusGone {
-		t.Fatalf("reused reset token: got %d, want 410", recConfirmReuse.Code)
-	}
-
-	// Password reset rate limit (3/h, burst 3): at t=31m, reqReset2 consumed 1 token,
-	// so 2 more succeed and the 3rd immediate request returns 429 + Retry-After.
-	for i := 0; i < 3; i++ {
-		reqR := httptest.NewRequest(http.MethodPost, base+"/password-reset", strings.NewReader(resetForm.Encode()))
-		reqR.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		reqR.Header.Set("Origin", base)
-		reqR.RemoteAddr = "198.51.100.20:1111"
-		reqR.AddCookie(resetCSRFCookie)
-		recR := env.serve(reqR)
-		if i < 2 && recR.Code != http.StatusSeeOther {
-			t.Fatalf("password reset %d within burst should succeed, got %d", i+2, recR.Code)
-		}
-		if i == 2 {
-			if recR.Code != http.StatusTooManyRequests || recR.Header().Get("Retry-After") == "" {
-				t.Fatalf("4th password reset within burst: got %d Retry-After=%q, want 429", recR.Code, recR.Header().Get("Retry-After"))
-			}
-		}
-	}
-
-	// 8. 11th failed login from IP returns 429 + Retry-After (5 burst + 5 spaced by 6s = 10/min)
-	attackerIP := "203.0.113.55:4444"
-	for attempt := 1; attempt <= 10; attempt++ {
-		if attempt > 5 {
-			env.advance(6 * time.Second)
-		}
-		badLoginForm := url.Values{
-			"csrf_token": {loginCSRF},
-			"email":      {email},
-			"password":   {"wrong-password-attempt-99"},
-		}
-		reqFail := httptest.NewRequest(http.MethodPost, base+"/login", strings.NewReader(badLoginForm.Encode()))
-		reqFail.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		reqFail.Header.Set("Origin", base)
-		reqFail.RemoteAddr = attackerIP
-		reqFail.AddCookie(loginCSRFCookie)
-		recFail := env.serve(reqFail)
-		if attempt < 10 && recFail.Code != http.StatusUnauthorized {
-			t.Fatalf("failed login attempt %d: got %d, want 401", attempt, recFail.Code)
-		}
-		if attempt == 10 && recFail.Code != http.StatusLocked {
-			t.Fatalf("10th failed login attempt (account lockout): got %d, want 423", recFail.Code)
-		}
-	}
-	badLoginForm := url.Values{
-		"csrf_token": {loginCSRF},
-		"email":      {email},
-		"password":   {"wrong-password-attempt-99"},
-	}
-	req11 := httptest.NewRequest(http.MethodPost, base+"/login", strings.NewReader(badLoginForm.Encode()))
-	req11.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req11.Header.Set("Origin", base)
-	req11.RemoteAddr = attackerIP
-	req11.AddCookie(loginCSRFCookie)
-	rec11 := env.serve(req11)
-	if rec11.Code != http.StatusTooManyRequests {
-		t.Fatalf("11th login attempt: got %d, want 429", rec11.Code)
-	}
-	if rec11.Header().Get("Retry-After") == "" {
-		t.Fatal("11th login 429 response missing Retry-After header")
-	}
-
-	// Verify logs never leaked passwords, cookies, or query tokens
+	// Verify logs never leaked session cookies or csrf_token=
 	logs := env.logBuf.String()
-	for _, secret := range []string{pw1, pw2, sessCookie.Value, validTok, expiredTok, "csrf_token="} {
+	for _, secret := range []string{sessCookie.Value, "csrf_token="} {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("structured log leaked sensitive value %q", secret)
 		}
@@ -613,7 +410,7 @@ func TestMiddlewareStaticHealthReadyzMetrics(t *testing.T) {
 	if rp := recHealth.Header().Get("Referrer-Policy"); rp != "no-referrer" {
 		t.Fatalf("expected no-referrer on public route, got %q", rp)
 	}
-	for _, formPath := range []string{"/login", "/signup", "/password-reset", "/password-reset/confirm", "/invites/tok123"} {
+	for _, formPath := range []string{"/login", "/invites/tok123"} {
 		recForm := env.serve(httptest.NewRequest(http.MethodGet, "https://metis.example.com"+formPath, nil))
 		if rp := recForm.Header().Get("Referrer-Policy"); rp != "strict-origin-when-cross-origin" {
 			t.Fatalf("GET %s Referrer-Policy = %q, want strict-origin-when-cross-origin", formPath, rp)

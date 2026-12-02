@@ -11,6 +11,11 @@ import (
 
 const maxConcurrentSessions = 10
 
+const (
+	userColumns      = `id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, last_seen_at, created_at, deactivated_at, oidc_issuer, oidc_subject, oidc_tier`
+	workspaceColumns = `id, slug, name, plan, acl_epoch, tree_version, settings, created_at, updated_at, deleted_at, kind, owner_user_id`
+)
+
 type User struct {
 	ID              string
 	Email           string
@@ -25,6 +30,9 @@ type User struct {
 	LastSeenAt      *time.Time
 	CreatedAt       time.Time
 	DeactivatedAt   *time.Time
+	OIDCIssuer      *string
+	OIDCSubject     *string
+	OIDCTier        string
 }
 
 type Session struct {
@@ -52,6 +60,8 @@ type Workspace struct {
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
 	DeletedAt   *time.Time
+	Kind        string
+	OwnerUserID *string
 }
 
 type Membership struct {
@@ -79,6 +89,10 @@ func (s *Store) CreateUser(ctx context.Context, email, passwordHash, displayName
 		IsInstanceAdmin: isInstanceAdmin,
 		SessionVersion:  1,
 		CreatedAt:       now,
+		OIDCTier:        "metis_user",
+	}
+	if isInstanceAdmin {
+		u.OIDCTier = "metis_admin"
 	}
 
 	adminInt := 0
@@ -86,23 +100,21 @@ func (s *Store) CreateUser(ctx context.Context, email, passwordHash, displayName
 		adminInt = 1
 	}
 
-	query := `INSERT INTO app_user (id, email, password_hash, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
-	if _, err := s.writer.ExecContext(ctx, query, u.ID, u.Email, nullString(u.PasswordHash), u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, adminInt, u.SessionVersion, nowStr); err != nil {
+	query := `INSERT INTO app_user (id, email, password_hash, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, created_at, oidc_tier)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
+	if _, err := s.writer.ExecContext(ctx, query, u.ID, u.Email, nullString(u.PasswordHash), u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, adminInt, u.SessionVersion, nowStr, u.OIDCTier); err != nil {
 		return User{}, err
 	}
 	return u, nil
 }
 
 func (s *Store) GetUserByEmail(ctx context.Context, email string) (User, error) {
-	query := `SELECT id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, last_seen_at, created_at, deactivated_at
-		FROM app_user WHERE lower(email) = lower(?);`
+	query := `SELECT ` + userColumns + ` FROM app_user WHERE lower(email) = lower(?);`
 	return scanUser(s.reader.QueryRowContext(ctx, query, email))
 }
 
 func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
-	query := `SELECT id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, last_seen_at, created_at, deactivated_at
-		FROM app_user WHERE id = ?;`
+	query := `SELECT ` + userColumns + ` FROM app_user WHERE id = ?;`
 	return scanUser(s.reader.QueryRowContext(ctx, query, id))
 }
 
@@ -110,7 +122,7 @@ func (s *Store) ListUsers(ctx context.Context, limit int) ([]User, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.reader.QueryContext(ctx, `SELECT id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, last_seen_at, created_at, deactivated_at
+	rows, err := s.reader.QueryContext(ctx, `SELECT `+userColumns+`
 		FROM app_user WHERE deactivated_at IS NULL ORDER BY created_at ASC LIMIT ?;`, limit)
 	if err != nil {
 		return nil, err
@@ -171,7 +183,7 @@ func (s *Store) EnsureStandaloneOwner(ctx context.Context, email, passwordHash, 
 		now := time.Now().UTC()
 		nowStr := formatTime(now)
 
-		row := tx.QueryRowContext(ctx, `SELECT id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, last_seen_at, created_at, deactivated_at
+		row := tx.QueryRowContext(ctx, `SELECT `+userColumns+`
 			FROM app_user WHERE lower(email) = lower(?);`, email)
 		u, err := scanUser(row)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -187,10 +199,11 @@ func (s *Store) EnsureStandaloneOwner(ctx context.Context, email, passwordHash, 
 				IsInstanceAdmin: true,
 				SessionVersion:  1,
 				CreatedAt:       now,
+				OIDCTier:        "metis_admin",
 			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO app_user (id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?);`,
-				u.ID, u.Email, nullString(u.PasswordHash), nowStr, u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, nowStr)
+			_, err = tx.ExecContext(ctx, `INSERT INTO app_user (id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, created_at, oidc_tier)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?);`,
+				u.ID, u.Email, nullString(u.PasswordHash), nowStr, u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, nowStr, u.OIDCTier)
 			if err != nil {
 				return err
 			}
@@ -200,14 +213,14 @@ func (s *Store) EnsureStandaloneOwner(ctx context.Context, email, passwordHash, 
 		user = u
 
 		// Ensure at least one workspace exists for this owner
-		wsRow := tx.QueryRowContext(ctx, `SELECT w.id, w.slug, w.name, w.plan, w.acl_epoch, w.tree_version, w.settings, w.created_at, w.updated_at, w.deleted_at
+		wsRow := tx.QueryRowContext(ctx, `SELECT w.id, w.slug, w.name, w.plan, w.acl_epoch, w.tree_version, w.settings, w.created_at, w.updated_at, w.deleted_at, w.kind, w.owner_user_id
 			FROM workspace w
 			JOIN membership m ON m.workspace_id = w.id
 			WHERE m.user_id = ? AND m.teamspace_id IS NULL AND w.deleted_at IS NULL
 			ORDER BY w.created_at ASC LIMIT 1;`, user.ID)
 		existingWS, err := scanWorkspace(wsRow)
 		if errors.Is(err, sql.ErrNoRows) {
-			existingWS, err = createWorkspaceTx(ctx, tx, "local", "Personal", user.ID, now)
+			existingWS, err = createWorkspaceWithKindTx(ctx, tx, "local", "Personal", user.ID, "local", now)
 			if err != nil {
 				return err
 			}
@@ -526,15 +539,27 @@ type rowScanner interface {
 
 func scanUser(row rowScanner) (User, error) {
 	var u User
-	var passHash, verifiedAt, lastSeen, deactivated sql.NullString
+	var passHash, verifiedAt, lastSeen, deactivated, oidcIssuer, oidcSubject sql.NullString
 	var createdStr string
 	var adminInt int
 
-	if err := row.Scan(&u.ID, &u.Email, &passHash, &verifiedAt, &u.DisplayName, &u.AvatarColor, &u.Timezone, &u.Preferences, &adminInt, &u.SessionVersion, &lastSeen, &createdStr, &deactivated); err != nil {
+	if err := row.Scan(
+		&u.ID, &u.Email, &passHash, &verifiedAt, &u.DisplayName, &u.AvatarColor,
+		&u.Timezone, &u.Preferences, &adminInt, &u.SessionVersion, &lastSeen,
+		&createdStr, &deactivated, &oidcIssuer, &oidcSubject, &u.OIDCTier,
+	); err != nil {
 		return User{}, err
 	}
 	u.PasswordHash = passHash.String
 	u.IsInstanceAdmin = adminInt == 1
+	if oidcIssuer.Valid {
+		v := oidcIssuer.String
+		u.OIDCIssuer = &v
+	}
+	if oidcSubject.Valid {
+		v := oidcSubject.String
+		u.OIDCSubject = &v
+	}
 	if verifiedAt.Valid {
 		if t, err := parseTime(verifiedAt.String); err == nil {
 			u.EmailVerifiedAt = &t
@@ -596,10 +621,14 @@ func scanSession(row rowScanner) (Session, error) {
 func scanWorkspace(row rowScanner) (Workspace, error) {
 	var ws Workspace
 	var createdStr, updatedStr string
-	var deleted sql.NullString
+	var deleted, ownerUserID sql.NullString
 
-	if err := row.Scan(&ws.ID, &ws.Slug, &ws.Name, &ws.Plan, &ws.ACLEpoch, &ws.TreeVersion, &ws.Settings, &createdStr, &updatedStr, &deleted); err != nil {
+	if err := row.Scan(&ws.ID, &ws.Slug, &ws.Name, &ws.Plan, &ws.ACLEpoch, &ws.TreeVersion, &ws.Settings, &createdStr, &updatedStr, &deleted, &ws.Kind, &ownerUserID); err != nil {
 		return Workspace{}, err
+	}
+	if ownerUserID.Valid {
+		v := ownerUserID.String
+		ws.OwnerUserID = &v
 	}
 	if t, err := parseTime(createdStr); err == nil {
 		ws.CreatedAt = t

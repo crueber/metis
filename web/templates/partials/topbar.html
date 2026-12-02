@@ -56,20 +56,23 @@
       <div class="page-menu-wrap">
         <button class="btn btn-ghost btn-xs icon-btn" id="page-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="page-menu" aria-label="Page actions" title="Page actions">⋯</button>
         <div class="ws-menu page-actions-menu" id="page-menu" role="menu" aria-label="Page actions" hidden>
-          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="subpage">New subpage</button>{{end}}
-          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="duplicate">Duplicate page</button>{{end}}
           {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="move">Move page…</button>{{end}}
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="width">{{if eq .Width "fluid"}}Fixed width{{else}}Full width{{end}}</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="history">Version history</button>
+          <button class="ws-menu-item" role="menuitem" type="button" data-paction="print">Print / Save PDF</button>
+          {{if .CanToggleProtection}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="toggle-edit-protect" data-protected="{{if .PageEditProtected}}true{{else}}false{{end}}">{{if .PageEditProtected}}Unlock user edits{{else}}Protect page from user edits{{end}}</button>{{end}}
+          {{if .CanToggleProtectManagers}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="toggle-protect-managers" data-protect-managers="{{if .PageProtectManagers}}true{{else}}false{{end}}">{{if .PageProtectManagers}}Allow manager edits{{else}}Also lock manager edits{{end}}</button>{{end}}
+          <div class="ws-menu-sep" role="separator"></div>
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="subpage">New subpage</button>{{end}}
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="duplicate">Duplicate page</button>{{end}}
           <form method="POST" action="/w/{{.Workspace.Slug}}/home/pin">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             <input type="hidden" name="page_id" value="{{.PageID}}">
             <input type="hidden" name="action" value="{{if .IsPagePinned}}unpin{{else}}pin{{end}}">
             <input type="hidden" name="next" value="/w/{{.Workspace.Slug}}/p/{{.PageID}}">
-            <button class="ws-menu-item" role="menuitem" type="submit">{{if .IsPagePinned}}Unpin from Home{{else}}Pin to Home{{end}}</button>
+            <button class="ws-menu-item" role="menuitem" type="submit" data-paction-pin>{{if .IsPagePinned}}Unpin from Home{{else}}Pin to Home{{end}}</button>
           </form>
-          <button class="ws-menu-item" role="menuitem" type="button" data-paction="copy-link">Copy page link</button>
-          <button class="ws-menu-item" role="menuitem" type="button" data-paction="print">Print / Save PDF</button>
+          {{if not .User.IsStandalone}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="copy-link">Copy page link</button>{{end}}
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="export-png">Export as PNG</button>
           {{if .CanEdit}}<div class="ws-menu-sep" role="separator"></div><button class="ws-menu-item danger" role="menuitem" type="button" data-paction="delete">Delete page</button>{{end}}
         </div>

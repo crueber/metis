@@ -421,6 +421,7 @@ func (s *Service) SessionMiddleware(next http.Handler) http.Handler {
 			Email:          user.Email,
 			DisplayName:    user.DisplayName,
 			Role:           role,
+			OIDCTier:       user.OIDCTier,
 			SessionID:      sess.ID,
 			SessionVersion: user.SessionVersion,
 			WorkspaceID:    wsID,

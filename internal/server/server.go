@@ -19,8 +19,10 @@ import (
 	"git.packden.us/crueber/metis/internal/dbview"
 	"git.packden.us/crueber/metis/internal/jobs"
 	"git.packden.us/crueber/metis/internal/mailer"
+	"git.packden.us/crueber/metis/internal/mcpserver"
 	"git.packden.us/crueber/metis/internal/metrics"
 	"git.packden.us/crueber/metis/internal/notify"
+	"git.packden.us/crueber/metis/internal/oidc"
 	"git.packden.us/crueber/metis/internal/page"
 	"git.packden.us/crueber/metis/internal/realtime"
 	"git.packden.us/crueber/metis/internal/search"
@@ -49,6 +51,7 @@ type Deps struct {
 	Notify   *notify.Service
 	ACLCache *acl.Cache
 	Hub      *realtime.Hub
+	OIDC     *oidc.Provider
 	// StandaloneOwner is non-nil ONLY when constructed by cmd/metis-desktop (zero-port Wails v3 in-process mode).
 	StandaloneOwner *auth.Principal
 }
@@ -77,6 +80,10 @@ type Server struct {
 	notifySvc      *notify.Service
 	aclCache       *acl.Cache
 	hub            *realtime.Hub
+	mcpSrv         *mcpserver.Server
+	mcpHTTP        http.Handler
+	oidcMu         sync.Mutex
+	oidcProv       *oidc.Provider
 	exportsMu      sync.Mutex
 	exports        map[string]storedExport
 	maxExportBytes int64
@@ -186,6 +193,7 @@ func New(deps Deps) (*Server, error) {
 		blobSvc:       blobSvc,
 		notifySvc:     notifySvc,
 		aclCache:      aclCache,
+		oidcProv:      deps.OIDC,
 		exports:       make(map[string]storedExport),
 		renderRev:     make(map[string]uint64),
 	}
@@ -222,6 +230,13 @@ func New(deps Deps) (*Server, error) {
 
 	reg.SetGaugeWithLabels("metis_build_info", metrics.Labels{"version": build}, 1)
 
+	mcpSrv, err := mcpserver.New(&serverMCPBackend{s: s}, mcpserver.Config{Version: build})
+	if err != nil {
+		return nil, err
+	}
+	s.mcpSrv = mcpSrv
+	s.mcpHTTP = mcpSrv.StreamableHTTPHandler()
+
 	if err := s.registerRoutes(); err != nil {
 		return nil, err
 	}
@@ -230,11 +245,16 @@ func New(deps Deps) (*Server, error) {
 	if deps.StandaloneOwner != nil {
 		core = auth.StandaloneMiddleware(*deps.StandaloneOwner)(core)
 	} else {
-		core = deps.Auth.SessionMiddleware(core)
+		core = deps.Auth.SessionMiddleware(s.bearerAuthMiddleware(core))
 	}
 	s.handler = s.withMiddleware(core)
 	s.adminHandler = s.buildAdminHandler()
 	return s, nil
+}
+
+// MCPServer exposes the configured ACL-enforced MCP server for stdio or custom transports.
+func (s *Server) MCPServer() *mcpserver.Server {
+	return s.mcpSrv
 }
 
 // invalidatePageRender bumps a page's ETag render generation without altering block OCC page.version.

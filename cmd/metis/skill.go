@@ -40,13 +40,12 @@ Check current mode and connection status first:
 metis auth status --json
 ` + "```" + `
 
-Sign in to a web Metis server (prefer ` + "`--password-stdin`" + ` so passwords never appear in shell history):
+Sign in to a web Metis server (prefer ` + "`--token-stdin`" + ` so tokens never appear in shell history):
 
 ` + "```sh" + `
-printf '%s' "$METIS_PASSWORD" | metis auth login \
+printf '%s' "$METIS_TOKEN" | metis auth login \
   --url https://notes.example.com \
-  --email agent@example.com \
-  --password-stdin \
+  --token-stdin \
   --workspace personal
 ` + "```" + `
 
@@ -168,7 +167,8 @@ metis comment add <page-id> --block-id <block-id> --body "Should we clarify this
 3. Use ` + "`--body-stdin`" + ` when writing multi-paragraph Markdown so shell escaping never corrupts content.
 4. For ` + "`db add-row`" + `, inspect ` + "`metis db rows <collection-id> --json`" + ` first to see exact property names and allowed select/status options.
 5. Prefer ` + "`pages append`" + ` over overwriting content when adding notes to an existing page.
-6. Never log or echo credentials; pass remote passwords via ` + "`--password-stdin`" + `.
+6. Never log or echo credentials; pass remote OAuth tokens via ` + "`--token-stdin`" + `.
+7. For MCP clients on a local workstation, configure ` + "`metis mcp`" + ` over stdio (zero listening ports; transparently reaches local workspaces and connected remote hosts).
 `
 
 func printSkill(w io.Writer) {

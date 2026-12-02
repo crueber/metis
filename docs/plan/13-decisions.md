@@ -284,6 +284,30 @@ A standalone `data/` directory is directly compatible with server mode. `github.
 **Consequences:** New blocks (`Whiteboard`, `Diagram`, `PDF`, etc.) ship without modifying Go code or Go templates, while preserving FTS5 search, export, ACL/GC, undo/redo, first-class external paste (Slack/Word/Markdown/files), multi-section copy/paste, CSP, and zero-JS `/pub/{slug}` guarantees.
 **Refs:** 05 §7, 08 §5, 09 §2, ADR-001, ADR-006.
 
+### ADR-031 — Passage-first OIDC-only hosted authentication, shared workspace roles, and page edit protection
+
+**Status:** Accepted
+**Context:** Metis separates offline standalone desktop usage (zero configuration, local auto-bootstrapped owner) from hosted multi-user servers deployed in Docker on arbitrary domains or IPs. Rather than maintaining hybrid email/password auth alongside an external identity provider, hosted Metis must delegate identity exclusively to OIDC (primarily `github.com/crueber/passage`, with Authentik/Keycloak compatibility) and govern shared workspaces cleanly.
+**Options:** Keep hybrid password + OIDC login; enforce OIDC-only in hosted `ModeServer` using standard discovery, PKCE `S256`, `/oauth/userinfo` claim fallback, and group-mapped instance tiers (`metis_admin`, `metis_user`, `metis_guest`).
+**Decision:**
+1. **OIDC-only hosted identity (`internal/oidc`):** Hosted `ModeServer` authenticates users exclusively via OIDC (no email/password login or registration), while standalone Wails desktop launches require zero OIDC setup for local workspaces. Group claims default to `groups` (configurable via `METIS_OIDC_GROUPS_CLAIM`) mapping onto three instance tiers (`metis_admin`, `metis_user`, `metis_guest`) with fail-closed rejection when none matches.
+2. **Tier & workspace creation semantics:** `metis_admin` and `metis_user` receive a default `private` workspace and may create `shared` workspaces; `metis_guest` receives no private workspace, cannot create shared workspaces, and is view-only in shared workspaces.
+3. **Shared workspace roles & protection:** Shared workspaces expose four roles (`owner`, `manager` stored as `admin`, `user` stored as `member`, `guest`). `owner` can never be booted or restricted from editing. `manager` can boot `manager`/`user`/`guest` (never `owner`) and edits protected pages by default unless the `owner` explicitly enables `protect_managers` on an `edit_protected` page. `user` has default read/write access on shared workspace pages except on `edit_protected` pages.
+**Consequences:** Single-source-of-truth identity and RBAC with 100% unit-verified decision rules in `internal/acl`, backed by additive schema Migration `0005`.
+**Refs:** 06 §3, 08 §2–§3, ADR-005, ADR-025.
+
+### ADR-032 — Cross-host federation and built-in MCP via local stdio and hosted OAuth 2.1 Streamable HTTP
+
+**Status:** Accepted
+**Context:** Both local desktop and hosted web/desktop users need seamless switching across local workspaces, their primary hosted server, and shared workspaces on remote Metis instances, plus native AI-agent access via MCP (without allowing agents to manage workspaces or memberships).
+**Options:** Direct unproxied cross-origin browser calls; separate MCP daemons with static API keys; unified `/r/{connID}/...` federation plus dual-transport built-in MCP (`metis mcp` stdio locally, OAuth 2.1 + Streamable HTTP `/mcp` on hosted servers).
+**Decision:**
+1. **Cross-host federation:** Users store authenticated remote server links in `remote_connection` (encrypted tokens) and access remote workspaces seamlessly alongside local/private/shared workspaces, subject to explicit SSRF rules (`METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=0` by default in production).
+2. **Hosted OAuth 2.1 + MCP:** Hosted Metis acts as an OAuth 2.1 Authorization Server (RFC 9728 protected-resource metadata, RFC 8414 server metadata, DCR, PKCE `S256` delegating login to OIDC) guarding Streamable HTTP `/mcp` (`github.com/modelcontextprotocol/go-sdk/mcp`).
+3. **Local stdio MCP (`metis mcp`):** Local installs expose `metis mcp` over stdin/stdout (zero loopback HTTP listener), enforcing full ACLs across local workspaces and forwarding federated operations via the local user's authenticated remote OAuth tokens. MCP intentionally excludes workspace creation/deletion and member management.
+**Consequences:** Agents reuse one shared ACL-enforced `internal/mcpserver` surface across local and hosted deployments without bypassing workspace/page/OIDC controls.
+**Refs:** 05 §6–§7, 07 §4, ADR-011, ADR-031.
+
 ## 2. Supersessions and conflict resolutions
 
 | # | Conflict | Resolution | Reference |

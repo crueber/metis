@@ -22,6 +22,34 @@
       <div class="form-error" role="alert">{{.Error}}</div>
       {{end}}
 
+      <section class="settings-section" aria-labelledby="sec-oidc-directory">
+        <h2 class="settings-section-title" id="sec-oidc-directory">Grant access from OIDC users</h2>
+        <p class="settings-section-desc">Assign roles to users who have signed in via OIDC on this host.</p>
+        <div class="settings-card" id="oidc-directory-panel" data-workspace-id="{{.Shell.Workspace.ID}}" data-is-owner="{{.IsOwner}}">
+          <form id="oidc-grant-form">
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="oidc-dir-user">User</label>
+                <select class="select-compact" id="oidc-dir-user" name="user_id" required>
+                  <option value="">Loading OIDC users…</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="oidc-dir-role">Role</label>
+                <select class="select-compact" id="oidc-dir-role" name="role">
+                  <option value="user" selected>User (read/write)</option>
+                  <option value="manager">Manager</option>
+                  <option value="guest">Guest (view-only)</option>
+                </select>
+              </div>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Grant access</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
       <section class="settings-section" aria-labelledby="sec-invite-member">
         <h2 class="settings-section-title" id="sec-invite-member">Invite member</h2>
         <p class="settings-section-desc">Add a teammate to {{.Shell.Workspace.Name}} by email.</p>
@@ -79,8 +107,9 @@
                     <input type="hidden" name="membership_id" value="{{.MembershipID}}">
                     <select class="select-compact" name="role" aria-label="Role for {{.DisplayName}}" data-member-role-select data-membership-id="{{.MembershipID}}" data-current-role="{{.Role}}"{{if .IsSoleOwner}} disabled{{end}}>
                       <option value="owner"{{if eq .Role "owner"}} selected{{end}}>Owner</option>
-                      <option value="admin"{{if eq .Role "admin"}} selected{{end}}>Admin</option>
-                      <option value="member"{{if eq .Role "member"}} selected{{end}}>Member</option>
+                      <option value="admin"{{if eq .Role "admin"}} selected{{end}}>Manager</option>
+                      <option value="member"{{if eq .Role "member"}} selected{{end}}>User</option>
+                      <option value="guest"{{if eq .Role "guest"}} selected{{end}}>Guest</option>
                     </select>
                     {{if not .IsSoleOwner}}
                     <button class="btn btn-xs" type="submit">Update</button>

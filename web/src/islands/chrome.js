@@ -1,7 +1,7 @@
 // D1 Chrome island: theme, density, sidebar collapse, workspace switcher,
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
-import { del, errMsg, get, patch, post, withRetry } from '../js/api.js';
+import { del, errMsg, get, getCSRFToken, patch, post, withRetry } from '../js/api.js';
 import { $, $$, aria, ask, btn, clearChildren, copyText, el, emit, enc, focusElement, getFocusable, hit, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
@@ -16,12 +16,12 @@ const mkPage = (extra = {}, btnEl = null) => {
 let lastMobileTrigger = null;
 
 function bindMenuToggle(trigger, menu, focusFirst = false) {
-  const setOpen = (open) => {
+  const setOpen = (open, focusItem = focusFirst) => {
     menu.hidden = !open;
     aria(trigger, 'expanded', open);
-    if (open && focusFirst) focusElement(getFocusable(menu)[0]);
+    if (open && focusItem) focusElement(getFocusable(menu)[0]);
   };
-  trigger.addEventListener('click', (e) => { e.stopPropagation(); setOpen(menu.hidden); });
+  trigger.addEventListener('click', (e) => { e.stopPropagation(); setOpen(menu.hidden, focusFirst && e.detail === 0); });
   document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target) && !trigger.contains(e.target)) setOpen(false); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { setOpen(false); focusElement(trigger); } });
   return setOpen;
@@ -146,20 +146,45 @@ function initWorkspaceSwitcher() {
   const trigger = $('#ws-switcher'), menu = $('#ws-menu');
   if (!trigger || !menu) return;
   const setOpen = bindMenuToggle(trigger, menu, true);
+  const wsModal = $('#new-ws-modal'), wsForm = $('#new-ws-form');
+  const connModal = $('#connect-remote-modal');
+  let fedPromise = null;
+  const loadFed = () => (fedPromise ??= import('/static/blocks/federation/index.js')
+    .then((m) => m.default.initSwitcher({ get, post, del, fail, goHome, showToast, menu, wsModal, wsForm }))
+    .catch((err) => { fedPromise = null; fail(err); }));
+
+  trigger.addEventListener('click', loadFed);
   on(menu, 'click', '[data-switch-ws-id]', (_e, btn) => {
     const { switchWsId: id, switchWsSlug: slug } = btn.dataset;
     if (!id || !slug) return;
     if (id === bootstrap.workspace_id) return setOpen(false);
     post('/api/v1/session/workspace', { workspace_id: id }).then(() => goHome(slug)).catch(fail);
   });
-  const wsModal = $('#new-ws-modal'), wsForm = $('#new-ws-form');
-  $('#btn-new-workspace', menu)?.addEventListener('click', () => { setOpen(false); wsModal?.showModal?.(); focusElement($('#new-ws-name', wsModal)); });
+  $('#btn-new-workspace', menu)?.addEventListener('click', () => {
+    setOpen(false);
+    wsModal?.showModal?.();
+    focusElement($('#new-ws-name', wsModal));
+    loadFed();
+  });
+  $('#btn-connect-remote', menu)?.addEventListener('click', () => {
+    setOpen(false);
+    connModal?.showModal?.();
+    focusElement($('#remote-server-url', connModal));
+    loadFed();
+  });
   if (wsModal) on(wsModal, 'click', '#close-new-ws,#cancel-new-ws', () => wsModal.close());
+  if (connModal) on(connModal, 'click', '#close-connect-remote,#cancel-connect-remote', () => connModal.close());
   wsForm?.addEventListener('submit', (e) => {
+    if ($('#new-ws-host', wsForm)?.value) return;
     e.preventDefault();
     const name = ($('#new-ws-name', wsForm)?.value || '').trim();
-    if (name) post('/api/v1/workspaces', { name }).then((r) => { if (r?.workspace?.slug) goHome(r.workspace.slug); }).catch(fail);
+    const kind = wsForm.dataset.standalone === '1' ? 'private' : ($('#new-ws-kind', wsForm)?.value || 'private').trim();
+    if (name) post('/api/v1/workspaces', { name, kind }).then((r) => { if (r?.workspace?.slug) goHome(r.workspace.slug); }).catch(fail);
   });
+  const dirPanel = $('#oidc-directory-panel');
+  if (dirPanel) import('/static/blocks/federation/index.js').then((m) => m.default.initDirectory(dirPanel, { get, post, fail, showToast })).catch(fail);
+  const srvPanel = $('#settings-remotes-panel');
+  if (srvPanel) import('/static/blocks/federation/index.js').then((m) => m.default.initServersSettings({ get, post, del, fail, goHome, showToast })).catch(fail);
 }
 
 function initInlineTitleRename() {
@@ -245,12 +270,14 @@ function initSettingsEnhancements() {
       if (!dl) throw new Error('Missing export URL');
       if (isDesk) {
         const u = new URL(dl, location.href);
-        await post('/_desktop/open-file', { path: u.pathname + u.search, filename: `metis-export-${bootstrap.workspace_slug || 'workspace'}.zip` });
-        showToast('Export ready');
+        const out = await post('/_desktop/open-file', { path: u.pathname + u.search, filename: `metis-export-${bootstrap.workspace_slug || 'workspace'}.zip`, save: true });
+        showToast(out?.cancelled ? 'Export cancelled' : 'Export saved');
       } else location.assign(dl);
     } catch (err) { fail(err); }
     finally { btn.disabled = false; }
   });
+  const importForm = $('#form-import-workspace');
+  if (importForm) import('/static/blocks/federation/index.js').then((m) => m.default.initWorkspaceImport(importForm, { post, fail, showToast })).catch(fail);
 }
 
 function initShareModal() {
@@ -397,6 +424,7 @@ function initPageMenu() {
       if (act === 'history') return emit('metis:open-history');
       if (act === 'print') return window.print();
       if (act === 'export-png') return import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
+      if (act === 'toggle-edit-protect' || act === 'toggle-protect-managers') return import('/static/blocks/federation/index.js').then((m) => m.default.togglePageProtection(act, it, { patch, fail, showToast, pageId: pid })).catch(fail);
       if (act === 'copy-link') return copyText(location.href).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed'));
       if (act === 'move') {
         const ms = $('#move-page-search', moveModal);
@@ -409,6 +437,21 @@ function initPageMenu() {
       else if (act === 'subpage' && pid) mkPage({ parent_page_id: pid });
       else if (act === 'delete' && pid && await ask('Move this page to trash?')) del(pg(pid)).then(() => goHome(slug)).catch(fail);
     });
+  }
+  document.addEventListener('contextmenu', (e) => {
+    const link = hit(e, 'a[data-page-id]') || hit(e, '.nav-row-wrap')?.querySelector('a[data-page-id]');
+    let pid = link?.dataset?.pageId || '';
+    const href = link?.getAttribute('href') || '';
+    if (!pid && bootstrap.page_id && hit(e, '.page-canvas,.page-header,.breadcrumbs') && !hit(e, '[contenteditable="true"],input,textarea,select,pre,code,canvas,.block-plugin-body,a,button') && !String(window.getSelection?.() || '').trim()) {
+      pid = bootstrap.page_id;
+    }
+    if (!pid) return;
+    e.preventDefault();
+    import('/static/blocks/federation/index.js').then((m) => m.default.openPageContextMenu(e, { pid, href }, { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken })).catch(fail);
+  });
+  if (bootstrap.page_id && new URLSearchParams(location.search).get('export') === 'png') {
+    history.replaceState(null, '', location.pathname + location.hash);
+    setTimeout(() => import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail), 450);
   }
   const movePage = (pid, payload) => patch(pg(pid), payload).then(() => { moveModal?.close?.(); location.reload(); }).catch(fail);
   if (moveModal) on(moveModal, 'click', '#close-move-page,#cancel-move-page', () => moveModal.close());

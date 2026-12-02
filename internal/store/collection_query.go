@@ -511,66 +511,12 @@ func (s *Store) scanAndHydrateCollectionQuery(
 	}
 	var entries []scannedEntry
 	for rows.Next() {
-		var p Page
-		var teamspaceID, parentID, collID, ownerMemID, genRole, icon, archivedStr, deletedStr sql.NullString
-		var rowNum sql.NullInt64
-		var restricted int
-		var createdStr, updatedStr string
 		var skNull int
 		var skNum float64
 		var skStr string
-		if err := rows.Scan(
-			&p.ID, &p.WorkspaceID, &teamspaceID, &parentID, &collID, &ownerMemID, &genRole,
-			&p.Kind, &p.Title, &icon, &p.Slug, &p.Depth, &restricted, &rowNum, &p.OrderKey,
-			&p.Version, &p.ACLEpoch, &p.CreatedBy, &p.UpdatedBy, &createdStr, &updatedStr, &archivedStr, &deletedStr,
-			&skNull, &skNum, &skStr,
-		); err != nil {
+		p, err := scanPageWithExtras(rows, &skNull, &skNum, &skStr)
+		if err != nil {
 			return QueryCollectionRowsResult{}, err
-		}
-		if teamspaceID.Valid {
-			v := teamspaceID.String
-			p.TeamspaceID = &v
-		}
-		if parentID.Valid {
-			v := parentID.String
-			p.ParentPageID = &v
-		}
-		if collID.Valid {
-			v := collID.String
-			p.CollectionID = &v
-		}
-		if ownerMemID.Valid {
-			v := ownerMemID.String
-			p.OwnerMemberID = &v
-		}
-		if genRole.Valid {
-			v := genRole.String
-			p.GeneralRole = &v
-		}
-		if icon.Valid {
-			v := icon.String
-			p.Icon = &v
-		}
-		p.Restricted = restricted == 1
-		if rowNum.Valid {
-			v := int(rowNum.Int64)
-			p.RowNumber = &v
-		}
-		if t, perr := parseTime(createdStr); perr == nil {
-			p.CreatedAt = t
-		}
-		if t, perr := parseTime(updatedStr); perr == nil {
-			p.UpdatedAt = t
-		}
-		if archivedStr.Valid {
-			if t, perr := parseTime(archivedStr.String); perr == nil {
-				p.ArchivedAt = &t
-			}
-		}
-		if deletedStr.Valid {
-			if t, perr := parseTime(deletedStr.String); perr == nil {
-				p.DeletedAt = &t
-			}
 		}
 		entries = append(entries, scannedEntry{
 			page:   p,

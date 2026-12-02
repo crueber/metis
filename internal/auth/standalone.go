@@ -20,12 +20,14 @@ type Principal struct {
 	Email             string
 	DisplayName       string
 	Role              string // global app_user role ('admin' or 'user')
+	OIDCTier          string // OIDC instance tier ('metis_admin', 'metis_user', 'metis_guest')
 	SessionID         string
 	SessionVersion    int
 	WorkspaceID       string
 	WorkspaceRole     string // 'owner', 'admin', 'member', 'viewer'
 	IsWorkspaceMember bool
 	IsStandalone      bool
+	IsBearer          bool
 }
 
 type principalCtxKey struct{}
@@ -56,6 +58,7 @@ func StandalonePrincipal(userID, email, displayName, workspaceID string) Princip
 		Email:             email,
 		DisplayName:       displayName,
 		Role:              "admin",
+		OIDCTier:          "metis_admin",
 		WorkspaceID:       workspaceID,
 		WorkspaceRole:     "owner",
 		IsWorkspaceMember: true,
@@ -68,6 +71,7 @@ func StandalonePrincipal(userID, email, displayName, workspaceID string) Princip
 func StandaloneMiddleware(localOwner Principal) func(http.Handler) http.Handler {
 	localOwner.Kind = PrincipalUser
 	localOwner.Role = "admin"
+	localOwner.OIDCTier = "metis_admin"
 	localOwner.WorkspaceRole = "owner"
 	localOwner.IsWorkspaceMember = true
 	localOwner.IsStandalone = true

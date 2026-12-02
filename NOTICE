@@ -25,6 +25,18 @@ This product includes software developed by third parties:
    License: MIT
    URL: https://github.com/wailsapp/wails
 
+6. github.com/coreos/go-oidc/v3 (v3.21.0)
+   License: Apache-2.0
+   URL: https://github.com/coreos/go-oidc
+
+7. golang.org/x/oauth2 (v0.38.0)
+   License: BSD-3-Clause
+   URL: https://cs.opensource.google/go/x/oauth2
+
+8. github.com/modelcontextprotocol/go-sdk (v1.9.0)
+   License: Apache-2.0
+   URL: https://github.com/modelcontextprotocol/go-sdk
+
 Typefaces: Inter, Newsreader, and JetBrains Mono are referenced by name in the
 CSS font stacks. They are not redistributed with this product and no font files
 are bundled in the binary or the web assets. Each is available separately under

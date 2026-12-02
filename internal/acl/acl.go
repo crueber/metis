@@ -1,5 +1,7 @@
 package acl
 
+import "strings"
+
 // Capability represents one of the seven v1 authorization actions.
 type Capability uint8
 
@@ -59,7 +61,10 @@ const (
 	RoleNone             Role = "none"
 	RoleOwner            Role = "owner"
 	RoleAdmin            Role = "admin"
+	RoleManager          Role = RoleAdmin
 	RoleMember           Role = "member"
+	RoleUser             Role = RoleMember
+	RoleGuest            Role = "guest"
 	RoleTeamspaceAdmin   Role = "teamspace_admin"
 	RoleTeamspaceEditor  Role = "teamspace_editor"
 	RoleTeamspaceComment Role = "teamspace_commenter"
@@ -73,6 +78,23 @@ const (
 	RoleGuestView        Role = "guest_view"
 	RoleGuestComment     Role = "guest_comment"
 )
+
+// NormalizeWorkspaceRole maps user-facing or stored workspace role names
+// (owner, manager/admin, user/member, guest) onto canonical Role constants.
+func NormalizeWorkspaceRole(raw string) (Role, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "owner":
+		return RoleOwner, true
+	case "manager", "admin":
+		return RoleManager, true
+	case "user", "member":
+		return RoleUser, true
+	case "guest":
+		return RoleGuest, true
+	default:
+		return RoleNone, false
+	}
+}
 
 // AllV1Actions lists the seven canonical capabilities in matrix order.
 var AllV1Actions = []Capability{
@@ -108,7 +130,7 @@ func ExpandRole(role Role) CapabilitySet {
 		return CapabilitySet(CapView | CapComment | CapEditContent | CapCreate)
 	case RolePageComment, RoleShareLinkComment, RoleGuestComment:
 		return CapabilitySet(CapView | CapComment)
-	case RolePageView, RoleShareLinkView, RoleGuestView:
+	case RolePageView, RoleShareLinkView, RoleGuestView, RoleGuest:
 		return CapabilitySet(CapView)
 	default:
 		return 0
@@ -162,6 +184,12 @@ type EvalInput struct {
 
 	// Feature flag (08 §2, 13 §4)
 	GuestAccessEnabled bool
+
+	// Hosted OIDC instance admin, shared workspace baseline, and page edit protection
+	IsInstanceAdmin bool
+	SharedWorkspace bool
+	EditProtected   bool
+	ProtectManagers bool
 }
 
 // Decision captures the authorization result, winning layer, and expanded capabilities.
@@ -245,8 +273,21 @@ func Authorize(in EvalInput, action Capability) Decision {
 		return decide(caps, action, source, false)
 	}
 
-	// R7: Workspace owner/admin bypass (explicit and audited).
-	if in.IsWorkspaceMember && (in.WorkspaceRole == RoleOwner || in.WorkspaceRole == RoleAdmin) {
+	// Instance admin override (OIDC metis_admin tier).
+	if in.IsInstanceAdmin {
+		return decide(AllCapabilities, action, "instance_admin_override", true)
+	}
+
+	// R7: Workspace owner/manager overrides (Owner is never edit-restricted;
+	// Manager can be restricted only if Owner enabled ProtectManagers on an EditProtected page).
+	if in.IsWorkspaceMember && in.WorkspaceRole == RoleOwner {
+		return decide(AllCapabilities, action, "admin_override", true)
+	}
+	if in.IsWorkspaceMember && in.WorkspaceRole == RoleManager {
+		if in.EditProtected && in.ProtectManagers {
+			caps := AllCapabilities &^ CapabilitySet(CapEditContent|CapCreate|CapDelete)
+			return decide(caps, action, "edit_protected_manager", true)
+		}
 		return decide(AllCapabilities, action, "admin_override", true)
 	}
 
@@ -254,16 +295,33 @@ func Authorize(in EvalInput, action Capability) Decision {
 		return deny("workspace", "not_member")
 	}
 
-	// R2–R4: Exact 5-layer most-specific-wins evaluation.
-	role, source, found := resolveLayer(in)
-	if !found {
-		return deny("workspace", "no_grant")
+	// Workspace guest role is strictly view-only regardless of shared defaults.
+	if in.WorkspaceRole == RoleGuest {
+		caps := CapabilitySet(CapView)
+		if in.PageRestricted {
+			caps = applyRestricted(caps, in.HasRestrictedGrant, in.RestrictedGrantRole)
+		}
+		if caps == 0 {
+			return deny("workspace_guest", "denied")
+		}
+		return decide(caps, action, "workspace_guest", false)
 	}
 
+	// R2–R4: Exact 5-layer most-specific-wins evaluation + shared-workspace default RW.
+	role, source, found := resolveLayer(in)
 	var caps CapabilitySet
-	if source == "workspace" && in.IsOwnPrivatePage {
+	if !found {
+		if in.SharedWorkspace && in.WorkspaceRole == RoleUser {
+			source = "shared_workspace"
+			caps = CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapDelete)
+		} else {
+			return deny("workspace", "no_grant")
+		}
+	} else if source == "workspace" && in.IsOwnPrivatePage {
 		// Member owns their private page: full page capabilities without workspace administration.
 		caps = CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapShare | CapDelete)
+	} else if in.SharedWorkspace && source == "workspace" && in.WorkspaceRole == RoleUser {
+		caps = CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapDelete)
 	} else {
 		caps = ExpandRole(role)
 	}
@@ -275,6 +333,10 @@ func Authorize(in EvalInput, action Capability) Decision {
 	// R8: Comment-only cap.
 	if in.CommentOnly {
 		caps = caps.Intersect(CapabilitySet(CapView | CapComment))
+	}
+	// Individual page edit protection blocks content writes for User role.
+	if in.EditProtected {
+		caps &^= CapabilitySet(CapEditContent | CapCreate | CapDelete)
 	}
 	if caps == 0 {
 		return deny(source, "denied")
@@ -395,9 +457,36 @@ func CanTransferOwnership(g GrantorInfo) bool {
 	return !g.UserDisabled && !g.WorkspaceSuspended && g.IsWorkspaceMember && g.WorkspaceRole == RoleOwner
 }
 
+// CanCreateSharedWorkspace reports whether an OIDC tier may create shared workspaces.
+func CanCreateSharedWorkspace(oidcTier string, isInstanceAdmin bool) bool {
+	return isInstanceAdmin || oidcTier == "metis_admin" || oidcTier == "metis_user"
+}
+
+// CanBootMember reports whether actorRole may remove/boot targetRole from a shared workspace.
+// Owners can never be booted.
+func CanBootMember(actorRole, targetRole Role) (bool, string) {
+	if targetRole == RoleOwner {
+		return false, "cannot_boot_owner"
+	}
+	if actorRole != RoleOwner && actorRole != RoleManager {
+		return false, "manager_required"
+	}
+	return true, "allowed"
+}
+
+// CanTogglePageProtection reports whether actorRole may change page EditProtected state.
+func CanTogglePageProtection(actorRole Role) bool {
+	return actorRole == RoleOwner || actorRole == RoleManager
+}
+
+// CanToggleProtectManagers reports whether actorRole may restrict Managers on a protected page.
+func CanToggleProtectManagers(actorRole Role) bool {
+	return actorRole == RoleOwner
+}
+
 func isWorkspaceGrantable(r Role) bool {
 	switch r {
-	case RoleAdmin, RoleMember, RoleGuestView, RoleGuestComment:
+	case RoleAdmin, RoleMember, RoleGuest, RoleGuestView, RoleGuestComment:
 		return true
 	default:
 		return false

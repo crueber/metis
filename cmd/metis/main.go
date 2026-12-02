@@ -77,6 +77,8 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 		return runDB(rest, stdout, stderr, getenv)
 	case "comment", "comments":
 		return runComment(rest, stdin, stdout, stderr, getenv)
+	case "mcp":
+		return runMCP(rest, stdin, stdout, stderr, getenv)
 	case "serve":
 		return runServe(rest, stdout, stderr, getenv)
 	case "migrate":
@@ -108,6 +110,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  search     Full-text search across pages and blocks (FTS5)")
 	fmt.Fprintln(w, "  db         List databases, query rows, and add rows")
 	fmt.Fprintln(w, "  comment    List or add comments on a page")
+	fmt.Fprintln(w, "  mcp        Run local stdio MCP server (local + connected remote workspaces)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Server & Operations Commands:")
 	fmt.Fprintln(w, "  serve      Start the sharing server and admin listener")

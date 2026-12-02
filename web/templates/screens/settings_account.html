@@ -5,8 +5,8 @@
   <div class="settings-content-wrap">
     <div class="settings-content">
       <div class="settings-header">
-        <h1 class="settings-title">Settings</h1>
-        <p class="settings-subtitle">Manage your profile, appearance, password, and active sessions.</p>
+        <h1 class="settings-title">Account</h1>
+        <p class="settings-subtitle">{{if .Shell.User.IsStandalone}}Manage your profile and appearance preferences.{{else}}Manage your profile, appearance, and active sessions.{{end}}</p>
       </div>
 
       {{if .Notice}}
@@ -27,11 +27,16 @@
             <div class="form-field">
               <div class="settings-inline-row">
                 <span class="avatar-pill {{avatarClass .Shell.User.AvatarColor}}" aria-hidden="true">{{if .Shell.User.Initials}}{{.Shell.User.Initials}}{{else}}U{{end}}</span>
+                {{if .Shell.User.IsStandalone}}
+                <span>{{if .DisplayName}}{{.DisplayName}}{{else}}Local Owner{{end}}</span>
+                <span class="badge-neutral">Local</span>
+                {{else}}
                 <span>{{.Email}}</span>
                 {{if .EmailVerified}}
                 <span class="badge-verified">Verified</span>
                 {{else}}
                 <span class="badge-neutral">Unverified</span>
+                {{end}}
                 {{end}}
               </div>
             </div>
@@ -100,34 +105,6 @@
       </section>
 
       {{if not .Shell.User.IsStandalone}}
-      <section class="settings-section" aria-labelledby="sec-password">
-        <h2 class="settings-section-title" id="sec-password">Password</h2>
-        <p class="settings-section-desc">Use a passphrase of 12 to 128 characters. No composition rules apply.</p>
-        <div class="settings-card">
-          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/account">
-            <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
-            <input type="hidden" name="action" value="password">
-            <div class="form-field">
-              <label for="current_password">Current password</label>
-              <input class="input-compact" id="current_password" name="current_password" type="password" required autocomplete="current-password">
-            </div>
-            <div class="settings-form-row">
-              <div class="form-field">
-                <label for="new_password">New password</label>
-                <input class="input-compact" id="new_password" name="new_password" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
-              </div>
-              <div class="form-field">
-                <label for="confirm_password">Confirm new password</label>
-                <input class="input-compact" id="confirm_password" name="confirm_password" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
-              </div>
-            </div>
-            <div class="settings-actions">
-              <button class="btn btn-primary" type="submit">Change password</button>
-            </div>
-          </form>
-        </div>
-      </section>
-
       <section class="settings-section" aria-labelledby="sec-sessions">
         <h2 class="settings-section-title" id="sec-sessions">Sessions</h2>
         <p class="settings-section-desc">Active browser sessions signed into your account.</p>

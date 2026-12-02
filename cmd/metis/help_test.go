@@ -81,6 +81,7 @@ func TestCLICommandHelpMatrix(t *testing.T) {
 		{name: "comment", call: withStdin(runComment), helpWord: true},
 		{name: "comment ls", prefix: []string{"ls"}, call: withStdin(runComment)},
 		{name: "comment add", prefix: []string{"add"}, call: withStdin(runComment)},
+		{name: "mcp", call: withStdin(runMCP), helpWord: true},
 	}
 
 	for _, tc := range cases {

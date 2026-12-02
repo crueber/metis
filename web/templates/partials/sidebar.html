@@ -112,60 +112,20 @@
       </div>
     </div>
 
-    <div class="nav-group{{if .SidebarCollapsed.Teamspaces}} collapsed{{end}}" data-collapsible="teamspaces">
-      <button class="nav-section-header" type="button" aria-expanded="{{if .SidebarCollapsed.Teamspaces}}false{{else}}true{{end}}">
-        <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
-        <span>Teamspaces</span>
-      </button>
-      <div class="nav-list">
-        {{range .Teamspaces}}
-          <div class="nav-row-wrap">
-            <button class="nav-item{{if .IsCollapsed}} is-collapsed{{end}}" data-tree-toggle="tree-ts-{{.ID}}" data-drop-ts="{{.ID}}" type="button" aria-expanded="{{if .IsCollapsed}}false{{else}}true{{end}}">
-              <span class="nav-item-left">
-                <span class="nav-caret" aria-hidden="true"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
-                <span class="team-dot {{teamDotClass .Color}}" aria-hidden="true"></span>
-                <span class="nav-label">{{.Name}}</span>
-              </span>
-            </button>
-            <button class="nav-quick-add nav-ts-fav{{if .IsFavorited}} is-fav{{end}}" type="button" data-fav-teamspace="{{.ID}}" aria-pressed="{{if .IsFavorited}}true{{else}}false{{end}}" aria-label="{{if .IsFavorited}}Unfavorite{{else}}Favorite{{end}} {{.Name}}" title="Favorite {{.Name}}">{{if .IsFavorited}}★{{else}}☆{{end}}</button>
-            <button class="nav-quick-add" type="button" data-quick-new-ts="{{.ID}}" aria-label="New page in {{.Name}}" title="New page in {{.Name}}">+</button>
-          </div>
-          <div class="nav-nested{{if .IsCollapsed}} collapsed{{end}}" id="tree-ts-{{.ID}}">
-            {{range .Pages}}
-              {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}
-            {{else}}
-              <div class="nav-empty">No pages</div>
-            {{end}}
-          </div>
-        {{else}}
-          <div class="nav-empty">No teamspaces</div>
-        {{end}}
-      </div>
-    </div>
-
     <div class="nav-group{{if .SidebarCollapsed.Private}} collapsed{{end}}" data-collapsible="private">
-      <button class="nav-section-header" type="button" aria-expanded="{{if .SidebarCollapsed.Private}}false{{else}}true{{end}}">
-        <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
-        <span>Private</span>
-      </button>
-      <div class="nav-list">
-        <div class="nav-row-wrap">
-          <button class="nav-item" data-tree-toggle="tree-private" data-drop-ts="" type="button" aria-expanded="true">
-            <span class="nav-item-left">
-              <span class="nav-caret" aria-hidden="true"><svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m3 4.5 3 3 3-3"/></svg></span>
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M2.5 4.5h4l1.5 1.5h5.5v6.5h-11z"/></svg>
-              <span class="nav-label">My Docs</span>
-            </span>
-          </button>
-          <button class="nav-quick-add" type="button" data-quick-new-ts="" aria-label="New private page" title="New private page">+</button>
-        </div>
-        <div class="nav-nested" id="tree-private">
-          {{range .PrivatePages}}
-            {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}
-          {{else}}
-            <div class="nav-empty">No private docs</div>
-          {{end}}
-        </div>
+      <div class="nav-section-row">
+        <button class="nav-section-header" type="button" aria-expanded="{{if .SidebarCollapsed.Private}}false{{else}}true{{end}}">
+          <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
+          <span>Pages</span>
+        </button>
+        <button class="nav-quick-add" type="button" data-quick-new-ts="" aria-label="New page" title="New page">+</button>
+      </div>
+      <div class="nav-list" id="tree-pages" data-drop-ts="">
+        {{range .Pages}}
+          {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}
+        {{else}}
+          <div class="nav-empty">No pages yet</div>
+        {{end}}
       </div>
     </div>
   </nav>
@@ -186,12 +146,14 @@
       <div class="ws-menu" id="ws-menu" role="menu" hidden>
         {{range .Workspaces}}
           <button class="ws-menu-item{{if .IsActive}} active{{end}}" role="menuitem" type="button" data-switch-ws-id="{{.ID}}" data-switch-ws-slug="{{.Slug}}">
-            <span>{{.Name}}</span>
+            <span>{{.Name}}{{if .Kind}} <span class="badge-neutral">{{.Kind}}</span>{{end}}</span>
             {{if .IsActive}}<span aria-hidden="true">✓</span>{{end}}
           </button>
         {{end}}
+        <div id="remote-ws-list"></div>
         <div class="ws-menu-sep" role="separator"></div>
         <button class="ws-menu-item" role="menuitem" type="button" id="btn-new-workspace">+ New workspace</button>
+        <button class="ws-menu-item" role="menuitem" type="button" id="btn-connect-remote">+ Connect remote server</button>
         <a class="ws-menu-item" role="menuitem" href="/w/{{.Workspace.Slug}}/settings/account">Settings</a>
         {{if not .User.IsStandalone}}
         <form method="POST" action="/logout">
@@ -224,16 +186,59 @@
       </button>
     </div>
   </div>
-  <form id="new-ws-form">
+  <form id="new-ws-form" data-standalone="{{if .User.IsStandalone}}1{{else}}0{{end}}">
     <div class="modal-content">
       <div class="form-field">
         <label for="new-ws-name">Workspace name</label>
         <input class="input-compact" id="new-ws-name" name="name" type="text" required placeholder="Studio Notes" autocomplete="off" autofocus>
       </div>
+      <div class="form-field" id="new-ws-kind-field"{{if .User.IsStandalone}} hidden{{end}}>
+        <label for="new-ws-kind">Visibility</label>
+        <select class="select-compact" id="new-ws-kind" name="kind">
+          <option value="private">Private</option>
+          <option value="shared"{{if .User.IsStandalone}} disabled{{end}}>Shared workspace</option>
+        </select>
+      </div>
+      <div class="form-field" id="new-ws-host-field"{{if .User.IsStandalone}} hidden{{end}}>
+        <label for="new-ws-host">Host</label>
+        <select class="select-compact" id="new-ws-host" name="host">
+          <option value="">This Metis instance</option>
+        </select>
+      </div>
     </div>
     <div class="modal-footer modal-footer-end">
       <button class="btn" id="cancel-new-ws" type="button">Cancel</button>
       <button class="btn btn-accent" type="submit">Create</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="modal modal-sm" id="connect-remote-modal" aria-label="Connect remote Metis server">
+  <div class="modal-head modal-head-simple">
+    <div class="modal-head-top">
+      <span class="modal-title">Connect hosted server</span>
+      <button class="btn btn-ghost btn-xs icon-btn" id="close-connect-remote" aria-label="Close dialog" type="button">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+  </div>
+  <form id="connect-remote-form">
+    <div class="modal-content">
+      <div class="form-field">
+        <label for="remote-server-url">Server URL</label>
+        <input class="input-compact" id="remote-server-url" name="server_url" type="url" required placeholder="https://notes.example.com" autocomplete="off">
+      </div>
+      <div class="form-field">
+        <label for="remote-server-name">Label (optional)</label>
+        <input class="input-compact" id="remote-server-name" name="name" type="text" placeholder="Team Host" autocomplete="off">
+      </div>
+      <div class="form-field">
+        <label for="remote-access-token">OAuth token (optional; leave blank for OIDC sign-in)</label>
+        <input class="input-compact" id="remote-access-token" name="access_token" type="password" placeholder="mts_at_..." autocomplete="off">
+      </div>
+    </div>
+    <div class="modal-footer modal-footer-end">
+      <button class="btn" id="cancel-connect-remote" type="button">Cancel</button>
+      <button class="btn btn-accent" type="submit">Connect</button>
     </div>
   </form>
 </dialog>

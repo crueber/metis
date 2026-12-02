@@ -17,7 +17,7 @@
     {{if .RecentPages}}
     <div class="recent-grid">
       {{range .RecentPages}}
-      <a class="recent-card" href="{{.Href}}">
+      <a class="recent-card" href="{{.Href}}" data-page-id="{{.ID}}">
         <div class="recent-card-top">
           <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/></svg>
           <span class="recent-card-title">{{.Title}}</span>
@@ -98,7 +98,7 @@
         <div class="fav-links-card">
           {{range .PinnedPages}}
           <div class="fav-link-row">
-            <a class="fav-link-left" href="{{.Href}}">
+            <a class="fav-link-left" href="{{.Href}}" data-page-id="{{.ID}}">
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
               <span class="nav-label">{{.Title}}</span>
             </a>

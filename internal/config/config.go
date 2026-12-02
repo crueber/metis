@@ -22,31 +22,40 @@ const (
 )
 
 type Config struct {
-	Mode                Mode          `json:"mode"`
-	BaseURL             string        `json:"base_url"`
-	DataDir             string        `json:"data_dir"`
-	DBURL               string        `json:"db_url"`
-	DBKey               string        `json:"db_key"`
-	Addr                string        `json:"addr"`
-	AdminAddr           string        `json:"admin_addr"`
-	TrustProxy          bool          `json:"trust_proxy"`
-	TrustedProxyCIDRs   string        `json:"trusted_proxy_cidrs"`
-	LogLevel            string        `json:"log_level"`
-	MaxUploadBytes      int64         `json:"max_upload_bytes"`
-	WorkspaceQuotaBytes int64         `json:"workspace_quota_bytes"`
-	SessionIdle         time.Duration `json:"session_idle"`
-	SessionAbsolute     time.Duration `json:"session_absolute"`
-	SecretKey           string        `json:"secret_key"`
-	SMTPAddr            string        `json:"smtp_addr"`
-	SMTPFrom            string        `json:"smtp_from"`
-	SMTPUsername        string        `json:"smtp_username"`
-	SMTPPassword        string        `json:"smtp_password"`
-	Mailer              string        `json:"mailer"` // smtp, console, noop
-	ClamAVAddr          string        `json:"clamav_addr"`
-	BackupTarget        string        `json:"backup_target"`
-	BackupEncryptionKey string        `json:"-"`
-	BackupAgeRecipient  string        `json:"backup_age_recipient"`
-	Dev                 bool          `json:"dev"`
+	Mode                          Mode          `json:"mode"`
+	BaseURL                       string        `json:"base_url"`
+	DataDir                       string        `json:"data_dir"`
+	DBURL                         string        `json:"db_url"`
+	DBKey                         string        `json:"db_key"`
+	Addr                          string        `json:"addr"`
+	AdminAddr                     string        `json:"admin_addr"`
+	TrustProxy                    bool          `json:"trust_proxy"`
+	TrustedProxyCIDRs             string        `json:"trusted_proxy_cidrs"`
+	LogLevel                      string        `json:"log_level"`
+	MaxUploadBytes                int64         `json:"max_upload_bytes"`
+	WorkspaceQuotaBytes           int64         `json:"workspace_quota_bytes"`
+	SessionIdle                   time.Duration `json:"session_idle"`
+	SessionAbsolute               time.Duration `json:"session_absolute"`
+	SecretKey                     string        `json:"secret_key"`
+	SMTPAddr                      string        `json:"smtp_addr"`
+	SMTPFrom                      string        `json:"smtp_from"`
+	SMTPUsername                  string        `json:"smtp_username"`
+	SMTPPassword                  string        `json:"smtp_password"`
+	Mailer                        string        `json:"mailer"` // smtp, console, noop
+	ClamAVAddr                    string        `json:"clamav_addr"`
+	BackupTarget                  string        `json:"backup_target"`
+	BackupEncryptionKey           string        `json:"-"`
+	BackupAgeRecipient            string        `json:"backup_age_recipient"`
+	OIDCIssuer                    string        `json:"oidc_issuer"`
+	OIDCClientID                  string        `json:"oidc_client_id"`
+	OIDCClientSecret              string        `json:"-"`
+	OIDCScopes                    string        `json:"oidc_scopes"`
+	OIDCGroupsClaim               string        `json:"oidc_groups_claim"`
+	OIDCGroupAdmin                string        `json:"oidc_group_admin"`
+	OIDCGroupUser                 string        `json:"oidc_group_user"`
+	OIDCGroupGuest                string        `json:"oidc_group_guest"`
+	FederationAllowPrivateNetwork bool          `json:"federation_allow_private_network"`
+	Dev                           bool          `json:"dev"`
 }
 
 // DefaultConfig returns baseline default configuration.
@@ -57,49 +66,64 @@ func DefaultConfig() Config {
 	}
 	defaultDataDir := filepath.Join(home, ".metis")
 	return Config{
-		Mode:                ModeStandalone,
-		DataDir:             defaultDataDir,
-		DBURL:               filepath.Join(defaultDataDir, "metis.db"),
-		Addr:                "127.0.0.1:8080",
-		AdminAddr:           "127.0.0.1:9090",
-		TrustProxy:          false,
-		TrustedProxyCIDRs:   "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
-		LogLevel:            "info",
-		MaxUploadBytes:      25 * 1024 * 1024,        // 25 MiB
-		WorkspaceQuotaBytes: 10 * 1024 * 1024 * 1024, // 10 GiB
-		SessionIdle:         168 * time.Hour,         // 7 days
-		SessionAbsolute:     720 * time.Hour,         // 30 days
-		Mailer:              "",
-		Dev:                 false,
+		Mode:                          ModeStandalone,
+		DataDir:                       defaultDataDir,
+		DBURL:                         filepath.Join(defaultDataDir, "metis.db"),
+		Addr:                          "127.0.0.1:8080",
+		AdminAddr:                     "127.0.0.1:9090",
+		TrustProxy:                    false,
+		TrustedProxyCIDRs:             "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
+		LogLevel:                      "info",
+		MaxUploadBytes:                25 * 1024 * 1024,        // 25 MiB
+		WorkspaceQuotaBytes:           10 * 1024 * 1024 * 1024, // 10 GiB
+		SessionIdle:                   168 * time.Hour,         // 7 days
+		SessionAbsolute:               720 * time.Hour,         // 30 days
+		Mailer:                        "",
+		OIDCScopes:                    "openid profile email",
+		OIDCGroupsClaim:               "groups",
+		OIDCGroupAdmin:                "metis_admin",
+		OIDCGroupUser:                 "metis_user",
+		OIDCGroupGuest:                "metis_guest",
+		FederationAllowPrivateNetwork: false,
+		Dev:                           false,
 	}
 }
 
 var validEnvKeys = map[string]bool{
-	"METIS_MODE":                  true,
-	"METIS_BASE_URL":              true,
-	"METIS_DATA_DIR":              true,
-	"METIS_DB_URL":                true,
-	"METIS_DB_KEY":                true,
-	"METIS_ADDR":                  true,
-	"METIS_ADMIN_ADDR":            true,
-	"METIS_TRUST_PROXY":           true,
-	"METIS_TRUSTED_PROXY_CIDRS":   true,
-	"METIS_LOG_LEVEL":             true,
-	"METIS_MAX_UPLOAD_BYTES":      true,
-	"METIS_WORKSPACE_QUOTA_BYTES": true,
-	"METIS_SESSION_IDLE":          true,
-	"METIS_SESSION_ABSOLUTE":      true,
-	"METIS_SECRET_KEY":            true,
-	"METIS_SMTP_ADDR":             true,
-	"METIS_SMTP_FROM":             true,
-	"METIS_SMTP_USERNAME":         true,
-	"METIS_SMTP_PASSWORD":         true,
-	"METIS_MAILER":                true,
-	"METIS_CLAMAV_ADDR":           true,
-	"METIS_BACKUP_TARGET":         true,
-	"METIS_BACKUP_ENCRYPTION_KEY": true,
-	"METIS_BACKUP_AGE_RECIPIENT":  true,
-	"METIS_DEV":                   true,
+	"METIS_MODE":                             true,
+	"METIS_BASE_URL":                         true,
+	"METIS_DATA_DIR":                         true,
+	"METIS_DB_URL":                           true,
+	"METIS_DB_KEY":                           true,
+	"METIS_ADDR":                             true,
+	"METIS_ADMIN_ADDR":                       true,
+	"METIS_TRUST_PROXY":                      true,
+	"METIS_TRUSTED_PROXY_CIDRS":              true,
+	"METIS_LOG_LEVEL":                        true,
+	"METIS_MAX_UPLOAD_BYTES":                 true,
+	"METIS_WORKSPACE_QUOTA_BYTES":            true,
+	"METIS_SESSION_IDLE":                     true,
+	"METIS_SESSION_ABSOLUTE":                 true,
+	"METIS_SECRET_KEY":                       true,
+	"METIS_SMTP_ADDR":                        true,
+	"METIS_SMTP_FROM":                        true,
+	"METIS_SMTP_USERNAME":                    true,
+	"METIS_SMTP_PASSWORD":                    true,
+	"METIS_MAILER":                           true,
+	"METIS_CLAMAV_ADDR":                      true,
+	"METIS_BACKUP_TARGET":                    true,
+	"METIS_BACKUP_ENCRYPTION_KEY":            true,
+	"METIS_BACKUP_AGE_RECIPIENT":             true,
+	"METIS_OIDC_ISSUER":                      true,
+	"METIS_OIDC_CLIENT_ID":                   true,
+	"METIS_OIDC_CLIENT_SECRET":               true,
+	"METIS_OIDC_SCOPES":                      true,
+	"METIS_OIDC_GROUPS_CLAIM":                true,
+	"METIS_OIDC_GROUP_ADMIN":                 true,
+	"METIS_OIDC_GROUP_USER":                  true,
+	"METIS_OIDC_GROUP_GUEST":                 true,
+	"METIS_FEDERATION_ALLOW_PRIVATE_NETWORK": true,
+	"METIS_DEV":                              true,
 }
 
 // Load loads configuration enforcing precedence: flag > env > metis.env > default.
@@ -259,6 +283,17 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 	resolveString("backup-target", &cfg.BackupTarget, "METIS_BACKUP_TARGET")
 	resolveString("backup-encryption-key", &cfg.BackupEncryptionKey, "METIS_BACKUP_ENCRYPTION_KEY")
 	resolveString("backup-age-recipient", &cfg.BackupAgeRecipient, "METIS_BACKUP_AGE_RECIPIENT")
+	resolveString("oidc-issuer", &cfg.OIDCIssuer, "METIS_OIDC_ISSUER")
+	resolveString("oidc-client-id", &cfg.OIDCClientID, "METIS_OIDC_CLIENT_ID")
+	resolveString("oidc-client-secret", &cfg.OIDCClientSecret, "METIS_OIDC_CLIENT_SECRET")
+	resolveString("oidc-scopes", &cfg.OIDCScopes, "METIS_OIDC_SCOPES")
+	resolveString("oidc-groups-claim", &cfg.OIDCGroupsClaim, "METIS_OIDC_GROUPS_CLAIM")
+	resolveString("oidc-group-admin", &cfg.OIDCGroupAdmin, "METIS_OIDC_GROUP_ADMIN")
+	resolveString("oidc-group-user", &cfg.OIDCGroupUser, "METIS_OIDC_GROUP_USER")
+	resolveString("oidc-group-guest", &cfg.OIDCGroupGuest, "METIS_OIDC_GROUP_GUEST")
+	if err := resolveBool("federation-allow-private-network", &cfg.FederationAllowPrivateNetwork, "METIS_FEDERATION_ALLOW_PRIVATE_NETWORK"); err != nil {
+		return cfg, err
+	}
 	if err := resolveBool("dev", &cfg.Dev, "METIS_DEV"); err != nil {
 		return cfg, err
 	}
@@ -352,6 +387,13 @@ func (c *Config) Validate() error {
 		if c.SMTPAddr == "" || c.SMTPFrom == "" {
 			return errors.New("smtp_addr and smtp_from are required when mailer is smtp")
 		}
+		if strings.TrimSpace(c.OIDCIssuer) == "" || strings.TrimSpace(c.OIDCClientID) == "" {
+			return errors.New("oidc_issuer and oidc_client_id are required in production server mode")
+		}
+		ou, err := url.Parse(strings.TrimSpace(c.OIDCIssuer))
+		if err != nil || (ou.Scheme != "http" && ou.Scheme != "https") || ou.Host == "" {
+			return fmt.Errorf("invalid oidc_issuer: %q", c.OIDCIssuer)
+		}
 	} else {
 		if c.SecretKey == "" {
 			b := make([]byte, 32)
@@ -393,32 +435,45 @@ func (c Config) Redacted() map[string]string {
 	if c.BackupEncryptionKey != "" {
 		backupEncKeyMask = "[REDACTED]"
 	}
+	oidcSecretMask := ""
+	if c.OIDCClientSecret != "" {
+		oidcSecretMask = "[REDACTED]"
+	}
 
 	return map[string]string{
-		"mode":                  string(c.Mode),
-		"base_url":              c.BaseURL,
-		"data_dir":              c.DataDir,
-		"db_url":                dbURLRedacted,
-		"db_key":                dbKeyMask,
-		"addr":                  c.Addr,
-		"admin_addr":            c.AdminAddr,
-		"trust_proxy":           fmt.Sprintf("%t", c.TrustProxy),
-		"log_level":             c.LogLevel,
-		"max_upload_bytes":      fmt.Sprintf("%d", c.MaxUploadBytes),
-		"workspace_quota_bytes": fmt.Sprintf("%d", c.WorkspaceQuotaBytes),
-		"session_idle":          c.SessionIdle.String(),
-		"session_absolute":      c.SessionAbsolute.String(),
-		"secret_key":            secretMask,
-		"smtp_addr":             c.SMTPAddr,
-		"smtp_from":             c.SMTPFrom,
-		"smtp_username":         c.SMTPUsername,
-		"smtp_password":         smtpPassMask,
-		"mailer":                c.Mailer,
-		"clamav_addr":           c.ClamAVAddr,
-		"backup_target":         c.BackupTarget,
-		"backup_encryption_key": backupEncKeyMask,
-		"backup_age_recipient":  c.BackupAgeRecipient,
-		"dev":                   fmt.Sprintf("%t", c.Dev),
+		"mode":                             string(c.Mode),
+		"base_url":                         c.BaseURL,
+		"data_dir":                         c.DataDir,
+		"db_url":                           dbURLRedacted,
+		"db_key":                           dbKeyMask,
+		"addr":                             c.Addr,
+		"admin_addr":                       c.AdminAddr,
+		"trust_proxy":                      fmt.Sprintf("%t", c.TrustProxy),
+		"log_level":                        c.LogLevel,
+		"max_upload_bytes":                 fmt.Sprintf("%d", c.MaxUploadBytes),
+		"workspace_quota_bytes":            fmt.Sprintf("%d", c.WorkspaceQuotaBytes),
+		"session_idle":                     c.SessionIdle.String(),
+		"session_absolute":                 c.SessionAbsolute.String(),
+		"secret_key":                       secretMask,
+		"smtp_addr":                        c.SMTPAddr,
+		"smtp_from":                        c.SMTPFrom,
+		"smtp_username":                    c.SMTPUsername,
+		"smtp_password":                    smtpPassMask,
+		"mailer":                           c.Mailer,
+		"clamav_addr":                      c.ClamAVAddr,
+		"backup_target":                    c.BackupTarget,
+		"backup_encryption_key":            backupEncKeyMask,
+		"backup_age_recipient":             c.BackupAgeRecipient,
+		"oidc_issuer":                      c.OIDCIssuer,
+		"oidc_client_id":                   c.OIDCClientID,
+		"oidc_client_secret":               oidcSecretMask,
+		"oidc_scopes":                      c.OIDCScopes,
+		"oidc_groups_claim":                c.OIDCGroupsClaim,
+		"oidc_group_admin":                 c.OIDCGroupAdmin,
+		"oidc_group_user":                  c.OIDCGroupUser,
+		"oidc_group_guest":                 c.OIDCGroupGuest,
+		"federation_allow_private_network": fmt.Sprintf("%t", c.FederationAllowPrivateNetwork),
+		"dev":                              fmt.Sprintf("%t", c.Dev),
 	}
 }
 

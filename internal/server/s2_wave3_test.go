@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -38,15 +37,15 @@ func TestS2Wave3RateLimiterBoundedAndMissingSurfaces(t *testing.T) {
 	ctx := context.Background()
 	base := "https://metis.example.com"
 
-	// Password reset without CSRF returns 403 and must NOT consume a rate-limit bucket.
+	// Mutating /invites/{token} without CSRF returns 403 and must NOT consume a rate-limit bucket.
 	beforeBuckets := env.auth.Limiter().BucketCount()
-	reqResetNoCSRF := httptest.NewRequest(http.MethodPost, base+"/password-reset", strings.NewReader(url.Values{"email": {"victim@example.com"}}.Encode()))
-	reqResetNoCSRF.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if rec := env.serve(reqResetNoCSRF); rec.Code != http.StatusForbidden {
-		t.Fatalf("password-reset without CSRF expected 403, got %d", rec.Code)
+	reqNoCSRF := httptest.NewRequest(http.MethodPost, base+"/api/v1/workspaces/nonexistent/invites", strings.NewReader(`{"email":"victim@example.com","role":"member"}`))
+	reqNoCSRF.Header.Set("Content-Type", "application/json")
+	if rec := env.serve(reqNoCSRF); rec.Code != http.StatusForbidden && rec.Code != http.StatusSeeOther && rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated request got %d", rec.Code)
 	}
 	if env.auth.Limiter().BucketCount() != beforeBuckets {
-		t.Fatalf("password-reset rejected by CSRF should not allocate rate-limit bucket")
+		t.Fatalf("rejected request should not allocate rate-limit bucket")
 	}
 
 	// Workspace invite rate limit returns 429 after burst (10).

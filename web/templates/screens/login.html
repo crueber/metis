@@ -3,52 +3,18 @@
 <div class="auth-shell">
   <div class="auth-card">
     <h1 class="auth-brand"><img class="auth-brand-icon" src="{{asset "favicon.svg"}}" width="28" height="28" alt="" aria-hidden="true"><span>Metis</span></h1>
-    
+
     {{if .Error}}
     <div class="form-error" role="alert">{{.Error}}</div>
     {{end}}
 
-    {{if eq .Notice "verify_sent"}}
-    <div class="form-notice" role="status">Verification email sent. Please check your inbox.</div>
-    {{else if eq .Notice "verify_resent"}}
-    <div class="form-notice" role="status">If an unverified account exists for that email, a new verification link has been sent.</div>
-    {{else if eq .Notice "reset_sent"}}
-    <div class="form-notice" role="status">Password reset instructions sent if email exists.</div>
-    {{else if eq .Notice "reset_success"}}
-    <div class="form-notice" role="status">Password successfully reset. Please sign in.</div>
+    {{if .Notice}}
+    <div class="form-notice" role="status">{{.Notice}}</div>
     {{end}}
 
-    <form method="POST" action="/login">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
+    <p class="auth-subtitle">Sign in with your identity provider to access shared and personal workspaces.</p>
 
-      <div class="form-field">
-        <label for="email">Email</label>
-        <input type="email" id="email" name="email" class="input-compact" required autocomplete="email" value="{{.Email}}">
-      </div>
-
-      <div class="form-field">
-        <label for="password">Password</label>
-        <input type="password" id="password" name="password" class="input-compact" required autocomplete="current-password">
-      </div>
-
-      <button type="submit" class="btn btn-primary btn-submit-full">Sign In</button>
-    </form>
-
-    <div class="auth-links">
-      <p>Don't have an account? <a href="/signup">Sign up</a></p>
-      <p><a href="/password-reset">Forgot password?</a></p>
-      <details class="auth-resend-details">
-        <summary>Resend verification email</summary>
-        <form method="POST" action="/verify-email/resend" class="auth-resend-form">
-          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-          {{if .Next}}<input type="hidden" name="next" value="{{.Next}}">{{end}}
-          <label class="sr-only" for="resend-email">Email for verification</label>
-          <input type="email" id="resend-email" name="email" class="input-compact" required placeholder="you@example.com" value="{{.Email}}">
-          <button type="submit" class="btn btn-secondary btn-xs">Resend</button>
-        </form>
-      </details>
-    </div>
+    <a href="/auth/oidc/login{{if .Next}}?next={{urlquery .Next}}{{end}}" class="btn btn-primary btn-submit-full">Sign in with OIDC</a>
   </div>
 </div>
 {{end}}

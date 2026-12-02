@@ -282,3 +282,239 @@ func TestD6WorkspaceZIPExportAndSecretExclusion(t *testing.T) {
 		t.Fatalf("export ZIP missing expected contents: workspace.json=%v page.md=%v blob=%v", sawWorkspaceJSON, sawPageMD, sawBlob)
 	}
 }
+
+func TestD6StandaloneWorkspaceExportWithoutCookie(t *testing.T) {
+	env := newTestEnv(t, false, true)
+	ctx := context.Background()
+
+	ws, err := env.store.GetWorkspaceBySlug(ctx, "local")
+	if err != nil {
+		t.Fatalf("GetWorkspaceBySlug(local): %v", err)
+	}
+
+	// Standalone desktop exports must succeed without requiring WKWebView path-scoped cookies.
+	reqCreate := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/api/v1/workspaces/"+ws.ID+"/export", strings.NewReader("{}"))
+	reqCreate.Header.Set("Content-Type", "application/json")
+	recCreate := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recCreate, reqCreate)
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("standalone export create status = %d: %s", recCreate.Code, recCreate.Body.String())
+	}
+	var expResp struct {
+		DownloadURL string `json:"download_url"`
+	}
+	if err := json.Unmarshal(recCreate.Body.Bytes(), &expResp); err != nil || expResp.DownloadURL == "" {
+		t.Fatalf("decode export create response: err=%v body=%s", err, recCreate.Body.String())
+	}
+
+	reqDL := httptest.NewRequest(http.MethodGet, "wails://wails.localhost"+expResp.DownloadURL, nil)
+	recDL := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recDL, reqDL)
+	if recDL.Code != http.StatusOK || recDL.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("standalone cookie-less export download = %d ct=%q body=%s", recDL.Code, recDL.Header().Get("Content-Type"), recDL.Body.String())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(recDL.Body.Bytes()), int64(recDL.Body.Len()))
+	if err != nil {
+		t.Fatalf("standalone ZIP invalid: %v", err)
+	}
+	var hasJSON bool
+	for _, f := range zr.File {
+		if f.Name == "workspace.json" {
+			hasJSON = true
+			break
+		}
+	}
+	if !hasJSON {
+		t.Fatalf("standalone ZIP missing workspace.json")
+	}
+
+	// One-time export cannot be replayed.
+	reqReplay := httptest.NewRequest(http.MethodGet, "wails://wails.localhost"+expResp.DownloadURL, nil)
+	recReplay := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recReplay, reqReplay)
+	if recReplay.Code != http.StatusGone {
+		t.Fatalf("standalone export replay status = %d, want 410", recReplay.Code)
+	}
+}
+
+func TestD6WorkspaceZIPImportRoundTrip(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	base := "https://metis.example.com"
+	ctx := context.Background()
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "d6-imp-owner@example.com", "Import Owner", "strong-d6-imp-owner-123")
+	member, memberCookies, memberCSRF := loginTestUser(t, env, "d6-imp-member@example.com", "Import Member", "strong-d6-imp-member-123")
+
+	srcWS, err := env.store.CreateWorkspace(ctx, "d6-src", "Source WS", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstWS, err := env.store.CreateWorkspace(ctx, "d6-dst", "Dest WS", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Writer().ExecContext(ctx,
+		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		ids.New(), dstWS.ID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	srcTss, _ := env.store.ListTeamspaces(ctx, srcWS.ID, false)
+	parentPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: srcWS.ID,
+		TeamspaceID: &srcTss[0].ID,
+		Title:       "Roadmap Root",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	childPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID:  srcWS.ID,
+		ParentPageID: &parentPage.ID,
+		Title:        "Milestone Details",
+		CreatedBy:    owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pngRaw := makeValidPNGBytes(t)
+	upRec := doMultipartUpload(env, base+"/api/v1/files", ownerCookies, ownerCSRF, "file", "diagram.png", "image/png", pngRaw, map[string]string{"page_id": parentPage.ID})
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("upload PNG failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp struct {
+		File struct {
+			ID string `json:"id"`
+		} `json:"file"`
+	}
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+
+	opBody, _ := json.Marshal(map[string]any{
+		"base_version": parentPage.Version,
+		"atomic":       true,
+		"client_id":    "imp-c1",
+		"ops": []map[string]any{
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": ids.New(), "type": "paragraph", "props": map[string]any{"text": []map[string]any{{"t": "text", "v": "Imported roadmap summary"}}}},
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": ids.New(), "type": "image", "props": map[string]any{"file_id": upResp.File.ID, "caption": "Arch PNG"}},
+		},
+	})
+	if rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+parentPage.ID+"/ops", ownerCookies, ownerCSRF, map[string]string{"Idempotency-Key": ids.New()}, opBody); rec.Code != http.StatusOK {
+		t.Fatalf("insert blocks for import: %d %s", rec.Code, rec.Body.String())
+	}
+
+	childOpBody, _ := json.Marshal(map[string]any{
+		"base_version": childPage.Version,
+		"atomic":       true,
+		"client_id":    "imp-c2",
+		"ops": []map[string]any{
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": ids.New(), "type": "paragraph", "props": map[string]any{"text": []map[string]any{{"t": "text", "v": "Child milestone note"}}}},
+		},
+	})
+	if rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+childPage.ID+"/ops", ownerCookies, ownerCSRF, map[string]string{"Idempotency-Key": ids.New()}, childOpBody); rec.Code != http.StatusOK {
+		t.Fatalf("insert child block for import: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Export source workspace ZIP.
+	recExp := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/workspaces/"+srcWS.ID+"/export", ownerCookies, ownerCSRF, nil, nil)
+	if recExp.Code != http.StatusCreated {
+		t.Fatalf("source export failed: %d %s", recExp.Code, recExp.Body.String())
+	}
+	var expResp struct {
+		DownloadURL string `json:"download_url"`
+	}
+	_ = json.Unmarshal(recExp.Body.Bytes(), &expResp)
+	dlCookies := append(append([]*http.Cookie{}, ownerCookies...), recExp.Result().Cookies()...)
+	recDL := doAuthedForm(env, http.MethodGet, base+expResp.DownloadURL, dlCookies, nil)
+	if recDL.Code != http.StatusOK {
+		t.Fatalf("source download failed: %d", recDL.Code)
+	}
+	zipBytes := recDL.Body.Bytes()
+
+	// Non-admin member MUST NOT import -> 403.
+	if recForbid := doMultipartUpload(env, base+"/api/v1/workspaces/"+dstWS.ID+"/import", memberCookies, memberCSRF, "file", "export.zip", "application/zip", zipBytes, nil); recForbid.Code != http.StatusForbidden {
+		t.Fatalf("non-admin import got %d, want 403", recForbid.Code)
+	}
+
+	// Invalid / non-ZIP archive -> 422.
+	if recBadZip := doMultipartUpload(env, base+"/api/v1/workspaces/"+dstWS.ID+"/import", ownerCookies, ownerCSRF, "file", "broken.zip", "application/zip", []byte("not-a-zip"), nil); recBadZip.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid zip import got %d, want 422", recBadZip.Code)
+	}
+
+	// ZIP missing workspace.json -> 422.
+	var noJSONBuf bytes.Buffer
+	zwMissing := zip.NewWriter(&noJSONBuf)
+	fwMissing, _ := zwMissing.Create("readme.txt")
+	_, _ = fwMissing.Write([]byte("hello"))
+	_ = zwMissing.Close()
+	if recMissing := doMultipartUpload(env, base+"/api/v1/workspaces/"+dstWS.ID+"/import", ownerCookies, ownerCSRF, "file", "missing.zip", "application/zip", noJSONBuf.Bytes(), nil); recMissing.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing workspace.json import got %d, want 422", recMissing.Code)
+	}
+
+	srcSnap, err := env.store.ExportWorkspaceSnapshot(ctx, srcWS.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPages := 0
+	for _, p := range srcSnap.Pages {
+		if p.Kind != "row" {
+			wantPages++
+		}
+	}
+
+	// Owner imports valid ZIP into dstWS -> 200 OK with preserved hierarchy, blocks, and remapped blob.
+	recImp := doMultipartUpload(env, base+"/api/v1/workspaces/"+dstWS.ID+"/import", ownerCookies, ownerCSRF, "file", "export.zip", "application/zip", zipBytes, nil)
+	if recImp.Code != http.StatusOK {
+		t.Fatalf("owner import got %d: %s", recImp.Code, recImp.Body.String())
+	}
+	var impResp struct {
+		ImportedPages  int    `json:"imported_pages"`
+		ImportedBlocks int    `json:"imported_blocks"`
+		ImportedFiles  int    `json:"imported_files"`
+		FirstPageID    string `json:"first_page_id"`
+	}
+	if err := json.Unmarshal(recImp.Body.Bytes(), &impResp); err != nil {
+		t.Fatalf("decode import response: %v", err)
+	}
+	if impResp.ImportedPages != wantPages || impResp.ImportedBlocks != len(srcSnap.Blocks) || impResp.ImportedFiles != 1 || impResp.FirstPageID == "" {
+		t.Fatalf("unexpected import counts: %+v (want pages=%d blocks=%d files=1)", impResp, wantPages, len(srcSnap.Blocks))
+	}
+
+	dstPages, err := env.store.ListSidebarPages(ctx, dstWS.ID, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var impRoot, impChild store.Page
+	for _, pg := range dstPages {
+		if pg.Title == "Roadmap Root" {
+			impRoot = pg
+		} else if pg.Title == "Milestone Details" {
+			impChild = pg
+		}
+	}
+	if impRoot.ID == "" || impChild.ID == "" {
+		t.Fatalf("imported pages missing in dstWS: root=%+v child=%+v", impRoot, impChild)
+	}
+	if impChild.ParentPageID == nil || *impChild.ParentPageID != impRoot.ID {
+		t.Fatalf("child parent mismatch: got %v, want %s", impChild.ParentPageID, impRoot.ID)
+	}
+
+	rootBlocks, err := env.store.ListLiveBlocksByPage(ctx, impRoot.ID)
+	if err != nil || len(rootBlocks) != 2 {
+		t.Fatalf("imported root blocks = %d err=%v", len(rootBlocks), err)
+	}
+	if !strings.Contains(rootBlocks[0].PlainText, "Imported roadmap summary") {
+		t.Fatalf("imported paragraph text = %q", rootBlocks[0].PlainText)
+	}
+	var imgProps struct {
+		FileID string `json:"file_id"`
+	}
+	if err := json.Unmarshal([]byte(rootBlocks[1].Props), &imgProps); err != nil || imgProps.FileID == "" || imgProps.FileID == upResp.File.ID {
+		t.Fatalf("expected remapped file_id in image block props, got %s (src=%s)", rootBlocks[1].Props, upResp.File.ID)
+	}
+	recFile := doAuthedForm(env, http.MethodGet, base+"/f/"+imgProps.FileID, ownerCookies, nil)
+	if recFile.Code != http.StatusOK || !bytes.Equal(recFile.Body.Bytes(), pngRaw) {
+		t.Fatalf("remapped imported file fetch code=%d len=%d", recFile.Code, recFile.Body.Len())
+	}
+}

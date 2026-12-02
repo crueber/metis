@@ -1,0 +1,491 @@
+function syncWSFormState(hostSelect, hostField, kindField, kindSelect, isStandalone, remoteCount) {
+  const hasHost = Boolean((hostSelect?.value || '').trim());
+  const allowShared = !isStandalone || hasHost;
+  if (hostField && remoteCount !== null) hostField.hidden = isStandalone && remoteCount === 0;
+  if (kindField) kindField.hidden = !allowShared;
+  if (kindSelect) {
+    const sharedOpt = kindSelect.querySelector('option[value="shared"]');
+    if (sharedOpt) sharedOpt.disabled = !allowShared;
+    if (!allowShared) kindSelect.value = 'private';
+  }
+}
+
+function populateHostSelect(hostSelect, remotes, isStandalone) {
+  if (!hostSelect) return;
+  hostSelect.innerHTML = `<option value="">${isStandalone ? 'This Metis instance (local)' : 'This Metis instance'}</option>`;
+  for (const rm of remotes) {
+    const opt = document.createElement('option');
+    opt.value = rm.id;
+    opt.textContent = `${rm.name} (${rm.server_url})`;
+    hostSelect.appendChild(opt);
+  }
+}
+
+function bindConnectForm(form, urlEl, nameEl, tokEl, { post, fail, showToast }, onDone) {
+  if (!form || form.dataset.federatedBound) return;
+  form.dataset.federatedBound = '1';
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const server_url = (urlEl?.value || '').trim();
+    const name = (nameEl?.value || '').trim();
+    const access_token = (tokEl?.value || '').trim();
+    if (!server_url) return;
+    try {
+      if (access_token) {
+        await post('/api/v1/remotes', { name, server_url, access_token });
+        form.reset();
+        showToast('Remote server connected');
+        onDone?.();
+      } else {
+        const out = await post('/api/v1/remotes/oauth/start', { name, server_url });
+        if (out?.authorize_url) location.assign(out.authorize_url);
+      }
+    } catch (err) { fail(err); }
+  });
+}
+
+async function submitWorkspaceCreate(target, name, kind, { post, goHome, fail }, onBeforeRedirect) {
+  try {
+    const r = await post(target, { name, kind });
+    onBeforeRedirect?.();
+    if (target.startsWith('/r/') && r?.workspace?.slug) {
+      const hostPrefix = target.slice(0, target.indexOf('/api/'));
+      location.assign(`${hostPrefix}/w/${encodeURIComponent(r.workspace.slug)}/home`);
+    } else if (r?.workspace?.slug) {
+      goHome(r.workspace.slug);
+    }
+  } catch (err) { fail(err); }
+}
+
+let ctxMenuEl = null;
+let ctxCloseCleanup = null;
+let ctxPinnedSet = null;
+
+function closePageContextMenu() {
+  if (ctxCloseCleanup) {
+    ctxCloseCleanup();
+    ctxCloseCleanup = null;
+  }
+  if (ctxMenuEl) ctxMenuEl.hidden = true;
+}
+
+export default {
+  initSwitcher({ get, post, del, fail, goHome, showToast, menu, wsModal, wsForm }) {
+    const remoteList = document.getElementById('remote-ws-list');
+    const hostSelect = document.getElementById('new-ws-host');
+    const hostField = document.getElementById('new-ws-host-field');
+    const kindField = document.getElementById('new-ws-kind-field');
+    const kindSelect = document.getElementById('new-ws-kind');
+    const connModal = document.getElementById('connect-remote-modal');
+    const connForm = document.getElementById('connect-remote-form');
+    const isStandalone = wsForm?.dataset.standalone === '1';
+
+    const sync = (cnt = null) => syncWSFormState(hostSelect, hostField, kindField, kindSelect, isStandalone, cnt);
+    sync(0);
+    hostSelect?.addEventListener('change', () => sync());
+    document.getElementById('btn-new-workspace')?.addEventListener('click', () => sync());
+
+    const loadRemotes = async () => {
+      try {
+        const res = await get('/api/v1/remotes?probe=1');
+        const remotes = res?.remotes || [];
+        populateHostSelect(hostSelect, remotes, isStandalone);
+        sync(remotes.length);
+        if (remoteList) {
+          remoteList.innerHTML = '';
+          for (const rm of remotes) {
+            const sep = document.createElement('div');
+            sep.className = 'ws-menu-sep';
+            remoteList.appendChild(sep);
+            const hdr = document.createElement('div');
+            hdr.className = 'new-menu-label';
+            hdr.textContent = `${rm.name} · ${rm.server_url}`;
+            remoteList.appendChild(hdr);
+            if (rm.error) {
+              const errEl = document.createElement('div');
+              errEl.className = 'ws-menu-item';
+              errEl.textContent = `Offline (${rm.error})`;
+              remoteList.appendChild(errEl);
+            } else {
+              for (const ws of rm.workspaces || []) {
+                const a = document.createElement('a');
+                a.className = 'ws-menu-item';
+                a.href = `/r/${encodeURIComponent(rm.id)}/w/${encodeURIComponent(ws.slug)}/home`;
+                a.textContent = `${ws.name} (${ws.kind || 'remote'})`;
+                remoteList.appendChild(a);
+              }
+            }
+            const rmBtn = document.createElement('button');
+            rmBtn.className = 'ws-menu-item danger';
+            rmBtn.type = 'button';
+            rmBtn.textContent = `Disconnect ${rm.name}`;
+            rmBtn.addEventListener('click', () => {
+              del(`/api/v1/remotes/${encodeURIComponent(rm.id)}`).then(() => {
+                showToast(`Disconnected ${rm.name}`);
+                loadRemotes();
+              }).catch(fail);
+            });
+            remoteList.appendChild(rmBtn);
+          }
+        }
+      } catch (e) { fail(e); }
+    };
+
+    loadRemotes();
+
+    bindConnectForm(
+      connForm,
+      document.getElementById('remote-server-url'),
+      document.getElementById('remote-server-name'),
+      document.getElementById('remote-access-token'),
+      { post, fail, showToast },
+      () => { connModal?.close?.(); loadRemotes(); }
+    );
+
+    if (wsForm && !wsForm.dataset.federatedBound) {
+      wsForm.dataset.federatedBound = '1';
+      wsForm.addEventListener('submit', async (e) => {
+        const hostId = (hostSelect?.value || '').trim();
+        const kind = (kindSelect?.value || 'private').trim();
+        if (!hostId && kind === 'private') return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const name = (document.getElementById('new-ws-name')?.value || '').trim();
+        if (!name) return;
+        const target = hostId ? `/r/${encodeURIComponent(hostId)}/api/v1/workspaces` : '/api/v1/workspaces';
+        await submitWorkspaceCreate(target, name, kind, { post, goHome, fail }, () => wsModal?.close?.());
+      }, true);
+    }
+    return menu;
+  },
+
+  async initServersSettings({ get, post, del, fail, goHome, showToast }) {
+    const panel = document.getElementById('settings-remotes-panel');
+    const hostSelect = document.getElementById('settings-ws-host');
+    const hostField = document.getElementById('settings-ws-host-field');
+    const kindField = document.getElementById('settings-ws-kind-field');
+    const kindSelect = document.getElementById('settings-ws-kind');
+    const wsForm = document.getElementById('settings-create-ws-form');
+    const isStandalone = wsForm?.dataset.standalone === '1';
+
+    const sync = (cnt = null) => syncWSFormState(hostSelect, hostField, kindField, kindSelect, isStandalone, cnt);
+    sync(0);
+    hostSelect?.addEventListener('change', () => sync());
+
+    const refresh = async () => {
+      try {
+        const res = await get('/api/v1/remotes?probe=1');
+        const remotes = res?.remotes || [];
+        populateHostSelect(hostSelect, remotes, isStandalone);
+        sync(remotes.length);
+        if (!panel) return;
+        panel.innerHTML = '';
+        if (!remotes.length) {
+          const empty = document.createElement('p');
+          empty.className = 'settings-section-desc';
+          empty.textContent = 'No hosted servers connected yet. Add one above to access shared workspaces.';
+          panel.appendChild(empty);
+          return;
+        }
+        for (const rm of remotes) {
+          const row = document.createElement('div');
+          row.className = 'danger-row';
+          const info = document.createElement('div');
+          const title = document.createElement('div');
+          title.className = 'danger-title';
+          title.textContent = `${rm.name} (${rm.server_url})`;
+          info.appendChild(title);
+          const desc = document.createElement('div');
+          desc.className = 'danger-desc';
+          if (rm.error) {
+            desc.textContent = `Offline: ${rm.error}`;
+          } else if (!(rm.workspaces || []).length) {
+            desc.textContent = 'Connected — no workspaces available yet.';
+          } else {
+            rm.workspaces.forEach((ws, idx) => {
+              if (idx > 0) desc.appendChild(document.createTextNode(' · '));
+              const a = document.createElement('a');
+              a.className = 'text-link';
+              a.href = `/r/${encodeURIComponent(rm.id)}/w/${encodeURIComponent(ws.slug)}/home`;
+              a.textContent = `${ws.name} (${ws.kind || 'remote'})`;
+              desc.appendChild(a);
+            });
+          }
+          info.appendChild(desc);
+          row.appendChild(info);
+          const btn = document.createElement('button');
+          btn.className = 'btn btn-danger btn-xs';
+          btn.type = 'button';
+          btn.textContent = 'Disconnect';
+          btn.addEventListener('click', () => {
+            del(`/api/v1/remotes/${encodeURIComponent(rm.id)}`).then(() => {
+              showToast(`Disconnected ${rm.name}`);
+              refresh();
+            }).catch(fail);
+          });
+          row.appendChild(btn);
+          panel.appendChild(row);
+        }
+      } catch (e) { fail(e); }
+    };
+
+    await refresh();
+
+    bindConnectForm(
+      document.getElementById('settings-connect-remote-form'),
+      document.getElementById('settings-remote-url'),
+      document.getElementById('settings-remote-name'),
+      document.getElementById('settings-remote-token'),
+      { post, fail, showToast },
+      refresh
+    );
+
+    if (wsForm && !wsForm.dataset.federatedBound) {
+      wsForm.dataset.federatedBound = '1';
+      wsForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = (document.getElementById('settings-ws-name')?.value || '').trim();
+        if (!name) return;
+        const hostId = (hostSelect?.value || '').trim();
+        const kind = isStandalone && !hostId ? 'private' : (kindSelect?.value || 'private').trim();
+        const target = hostId ? `/r/${encodeURIComponent(hostId)}/api/v1/workspaces` : '/api/v1/workspaces';
+        await submitWorkspaceCreate(target, name, kind, { post, goHome, fail });
+      });
+    }
+  },
+
+  async initDirectory(panel, { get, post, fail, showToast }) {
+    const wsId = panel.dataset.workspaceId;
+    const sel = document.getElementById('oidc-dir-user');
+    const form = document.getElementById('oidc-grant-form');
+    if (!wsId || !sel || !form) return;
+    try {
+      const res = await get('/api/v1/users/directory');
+      sel.innerHTML = '';
+      for (const u of res?.users || []) {
+        const opt = document.createElement('option');
+        opt.value = u.id;
+        opt.textContent = `${u.display_name} (${u.email}) — ${u.oidc_tier}`;
+        sel.appendChild(opt);
+      }
+      if (!sel.options.length) sel.innerHTML = '<option value="">No OIDC users yet</option>';
+    } catch {
+      sel.innerHTML = '<option value="">Unavailable for current tier</option>';
+    }
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const user_id = (sel.value || '').trim();
+      const role = (document.getElementById('oidc-dir-role')?.value || 'user').trim();
+      if (!user_id) return;
+      try {
+        await post(`/api/v1/workspaces/${encodeURIComponent(wsId)}/members`, { user_id, role });
+        showToast('Member role updated');
+        location.reload();
+      } catch (err) { fail(err); }
+    });
+  },
+
+  async togglePageProtection(act, btn, { patch, fail, showToast, pageId }) {
+    if (!pageId) return;
+    try {
+      if (act === 'toggle-edit-protect') {
+        const next = btn.dataset.protected !== 'true';
+        await patch(`/api/v1/pages/${encodeURIComponent(pageId)}/protection`, { edit_protected: next });
+        btn.dataset.protected = String(next);
+        btn.textContent = next ? 'Unlock user edits' : 'Protect page from user edits';
+        showToast(next ? 'Page protected from User edits' : 'User edits allowed');
+      } else if (act === 'toggle-protect-managers') {
+        const next = btn.dataset.protectManagers !== 'true';
+        await patch(`/api/v1/pages/${encodeURIComponent(pageId)}/protection`, { protect_managers: next });
+        btn.dataset.protectManagers = String(next);
+        btn.textContent = next ? 'Allow manager edits' : 'Also lock manager edits';
+        showToast(next ? 'Managers restricted on this page' : 'Managers may edit');
+      }
+    } catch (err) { fail(err); }
+  },
+
+  initWorkspaceImport(form, { post, fail, showToast }) {
+    if (!form || form.dataset.importBound) return;
+    form.dataset.importBound = '1';
+    const fileInput = document.getElementById('import-workspace-file');
+    const fileLabel = document.getElementById('import-workspace-filename');
+    const submitBtn = document.getElementById('btn-import-workspace');
+    const statusEl = document.getElementById('import-workspace-status');
+    const syncFile = () => {
+      const f = fileInput?.files?.[0];
+      if (fileLabel) {
+        fileLabel.textContent = f ? f.name : 'Choose .zip…';
+        if (fileLabel.parentElement) fileLabel.parentElement.title = f ? f.name : '';
+      }
+      if (submitBtn) submitBtn.disabled = !f;
+    };
+    syncFile();
+    fileInput?.addEventListener('change', syncFile);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const wsId = (form.dataset.workspaceId || '').trim();
+      const slug = (form.dataset.workspaceSlug || '').trim();
+      const file = fileInput?.files?.[0];
+      if (!wsId || !file) return;
+      if (submitBtn) submitBtn.disabled = true;
+      if (fileInput) fileInput.disabled = true;
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = 'Importing archive…';
+      }
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await post(`/api/v1/workspaces/${encodeURIComponent(wsId)}/import`, fd);
+        const summary = `Imported ${res?.imported_pages || 0} page(s), ${res?.imported_blocks || 0} block(s), ${res?.imported_files || 0} file(s).`;
+        if (statusEl) statusEl.textContent = summary;
+        showToast(summary);
+        form.reset();
+        syncFile();
+        setTimeout(() => {
+          if (res?.first_page_id && slug) {
+            location.assign(`/w/${encodeURIComponent(slug)}/p/${encodeURIComponent(res.first_page_id)}`);
+          } else {
+            location.reload();
+          }
+        }, 500);
+      } catch (err) {
+        if (statusEl) statusEl.textContent = '';
+        if (statusEl) statusEl.hidden = true;
+        fail(err);
+      } finally {
+        if (fileInput) fileInput.disabled = false;
+        syncFile();
+      }
+    });
+  },
+
+  openPageContextMenu(event, target, h) {
+    const { pid, href } = target || {};
+    const { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken } = h || {};
+    const slug = bootstrap?.workspace_slug || '';
+    if (!pid || !slug) return;
+
+    closePageContextMenu();
+    if (!ctxPinnedSet) ctxPinnedSet = new Set(bootstrap?.pinned_page_ids || []);
+    const topbarPinInput = pid === bootstrap?.page_id ? document.querySelector('#page-menu input[name="action"]') : null;
+    if (topbarPinInput) {
+      if (topbarPinInput.value === 'unpin') ctxPinnedSet.add(pid);
+      else ctxPinnedSet.delete(pid);
+    }
+
+    if (!ctxMenuEl) {
+      ctxMenuEl = document.createElement('div');
+      ctxMenuEl.id = 'page-ctx-menu';
+      ctxMenuEl.className = 'ws-menu page-ctx-menu';
+      ctxMenuEl.setAttribute('role', 'menu');
+      ctxMenuEl.setAttribute('aria-label', 'Page actions');
+      ctxMenuEl.tabIndex = -1;
+      document.body.appendChild(ctxMenuEl);
+    }
+
+    const canCreate = Boolean(bootstrap?.can_create_pages ?? (pid === bootstrap?.page_id && bootstrap?.can_edit));
+    const canEdit = pid === bootstrap?.page_id ? Boolean(bootstrap?.can_edit) : canCreate;
+    const canPin = Boolean(bootstrap?.can_pin);
+    const isHosted = !bootstrap?.is_standalone;
+    const isPinned = ctxPinnedSet.has(pid);
+
+    ctxMenuEl.innerHTML = '';
+    const addItem = (label, onClick, cls = '') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `ws-menu-item${cls ? ` ${cls}` : ''}`;
+      b.setAttribute('role', 'menuitem');
+      b.textContent = label;
+      b.addEventListener('click', () => {
+        closePageContextMenu();
+        onClick();
+      });
+      ctxMenuEl.appendChild(b);
+    };
+
+    if (canCreate) addItem('New subpage', () => mkPage({ parent_page_id: pid }));
+    if (canEdit) addItem('Duplicate page', () => goPage(post(pg(pid, '/duplicate'), {})));
+    if (canPin) {
+      addItem(isPinned ? 'Unpin from Home' : 'Pin to Home', async () => {
+        const nextAction = isPinned ? 'unpin' : 'pin';
+        const csrf = getCSRFToken();
+        try {
+          const body = new URLSearchParams({ csrf_token: csrf, page_id: pid, action: nextAction, next: location.pathname });
+          const resp = await fetch(`/w/${enc(slug)}/home/pin`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': csrf },
+            body,
+            credentials: 'same-origin',
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          if (nextAction === 'pin') ctxPinnedSet.add(pid);
+          else ctxPinnedSet.delete(pid);
+          if (topbarPinInput) {
+            topbarPinInput.value = nextAction === 'pin' ? 'unpin' : 'pin';
+            const topbarBtn = topbarPinInput.form?.querySelector('[data-paction-pin]');
+            if (topbarBtn) topbarBtn.textContent = nextAction === 'pin' ? 'Unpin from Home' : 'Pin to Home';
+          }
+          showToast(nextAction === 'pin' ? 'Pinned to Home' : 'Unpinned from Home');
+          if (bootstrap?.screen === 'home') location.reload();
+        } catch (err) { fail(err); }
+      });
+    }
+    if (isHosted) {
+      addItem('Copy page link', () => {
+        const url = new URL(href || pageHref(slug, pid), location.href).href;
+        copyText(url).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed'));
+      });
+    }
+    addItem('Export as PNG', () => {
+      if (pid === bootstrap?.page_id) {
+        import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
+      } else {
+        location.assign(`${pageHref(slug, pid)}?export=png`);
+      }
+    });
+    if (canEdit) {
+      const sep = document.createElement('div');
+      sep.className = 'ws-menu-sep';
+      sep.setAttribute('role', 'separator');
+      ctxMenuEl.appendChild(sep);
+      addItem('Delete page', async () => {
+        if (await ask('Move this page to trash?')) {
+          del(pg(pid)).then(() => (pid === bootstrap?.page_id ? goHome(slug) : location.reload())).catch(fail);
+        }
+      }, 'danger');
+    }
+
+    ctxMenuEl.hidden = false;
+    const rect = ctxMenuEl.getBoundingClientRect();
+    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - rect.width - 8));
+    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - rect.height - 8));
+    ctxMenuEl.style.left = `${x}px`;
+    ctxMenuEl.style.top = `${y}px`;
+    ctxMenuEl.focus?.({ preventScroll: true });
+
+    const onDown = (ev) => { if (!ctxMenuEl.contains(ev.target)) closePageContextMenu(); };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); closePageContextMenu(); return; }
+      if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+      const items = [...ctxMenuEl.querySelectorAll('[role="menuitem"]')];
+      if (!items.length) return;
+      ev.preventDefault();
+      const idx = items.indexOf(document.activeElement);
+      const nextIdx = idx < 0 ? 0 : (idx + (ev.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[nextIdx]?.focus();
+    };
+    const onScroll = () => closePageContextMenu();
+    const onResize = () => closePageContextMenu();
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    ctxCloseCleanup = () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+    };
+  },
+};

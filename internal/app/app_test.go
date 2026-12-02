@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -167,5 +168,57 @@ func TestServerAppLifecycleAndShutdown(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for graceful server shutdown")
+	}
+}
+
+func TestStandaloneSecretKeyPersistenceAndConcurrentNoLock(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx := context.Background()
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeStandalone
+	cfg.DataDir = tmpDir
+	cfg.DBURL = filepath.Join(tmpDir, "metis.db")
+	cfg.Mailer = "noop"
+
+	app1, err := NewStandaloneApp(ctx, cfg, Options{
+		Build:  "test-1",
+		Mailer: mailer.NewNoopMailer(),
+	})
+	if err != nil {
+		t.Fatalf("app1 NewStandaloneApp: %v", err)
+	}
+	defer app1.Close(context.Background())
+
+	key1 := app1.Config().SecretKey
+	if len(key1) < 32 {
+		t.Fatalf("expected persisted local secret key, got len=%d", len(key1))
+	}
+	keyPath := filepath.Join(tmpDir, "secret.key")
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("stat secret.key: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("secret.key permissions = %o, want 0600", perm)
+	}
+
+	// Open second concurrent standalone instance (as used by `metis mcp`) while app1 holds lock.
+	app2, err := NewStandaloneApp(ctx, cfg, Options{
+		Build:       "test-2",
+		NoLock:      true,
+		NoScheduler: true,
+		Mailer:      mailer.NewNoopMailer(),
+	})
+	if err != nil {
+		t.Fatalf("app2 NewStandaloneApp with NoLock/NoScheduler: %v", err)
+	}
+	defer app2.Close(context.Background())
+
+	if got := app2.Config().SecretKey; got != key1 {
+		t.Fatalf("app2 secret key mismatch: got %q, want %q", got, key1)
+	}
+	if app2.Server() == nil {
+		t.Fatal("expected non-nil Server() on app2")
 	}
 }

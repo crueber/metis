@@ -123,9 +123,12 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 		PageTrashed:        pg.DeletedAt != nil,
 		IsWorkspaceMember:  mem.ID != "" && mem.UserID != "",
 		WorkspaceRole:      acl.Role(mem.Role),
+		SharedWorkspace:    ws.Kind == "shared",
+		EditProtected:      pg.EditProtected,
+		ProtectManagers:    pg.ProtectManagers,
 		GuestAccessEnabled: false,
 	}
-	if mem.Role == "guest" {
+	if mem.Role == "guest" && ws.Kind != "shared" {
 		in.PrincipalKind = acl.PrincipalGuest
 	}
 
@@ -137,8 +140,14 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 
 	if snap != nil {
 		in.UserDisabled = snap.UserDisabled
-	} else if u, err := s.deps.Store.GetUserByID(ctx, mem.UserID); err == nil && u.DeactivatedAt != nil {
-		in.UserDisabled = true
+		in.IsInstanceAdmin = snap.UserIsInstanceAdmin
+	} else if u, err := s.deps.Store.GetUserByID(ctx, mem.UserID); err == nil {
+		if u.DeactivatedAt != nil {
+			in.UserDisabled = true
+		}
+		if u.OIDCIssuer != nil && u.OIDCTier == "metis_admin" && u.IsInstanceAdmin {
+			in.IsInstanceAdmin = true
+		}
 	}
 
 	// Layer 1: Direct page grant (page_acl)

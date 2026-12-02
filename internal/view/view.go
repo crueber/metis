@@ -183,6 +183,7 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"inbox",
 		"access_denied",
 		"settings_account",
+		"settings_servers",
 		"settings_members",
 		"settings_workspace",
 		"settings_teamspaces",

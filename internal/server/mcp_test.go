@@ -1,0 +1,446 @@
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/store"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func connectMCPHTTPClient(t *testing.T, ctx context.Context, endpoint, bearerTok string) *mcp.ClientSession {
+	t.Helper()
+	httpClient := &http.Client{
+		Transport: bearerRoundTripper{token: bearerTok},
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: "metis-test-agent", Version: "1.0"}, nil)
+	sess, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:             endpoint,
+		HTTPClient:           httpClient,
+		DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("mcp connect %s: %v", endpoint, err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	return sess
+}
+
+func decodeStructured[T any](t *testing.T, res *mcp.CallToolResult) T {
+	t.Helper()
+	if res == nil {
+		t.Fatal("nil CallToolResult")
+	}
+	if res.IsError {
+		cb, _ := json.Marshal(res.Content)
+		t.Fatalf("unexpected tool error: content=%s", string(cb))
+	}
+	b, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	var out T
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatalf("unmarshal structured content: %v (%s)", err, string(b))
+	}
+	return out
+}
+
+func TestMCPAuthAndFullToolsetWithACLAndFederation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Start Primary Server A
+	env := newTestEnv(t, true, false)
+	env.server.deps.Config.FederationAllowPrivateNetwork = true
+	srv := httptest.NewServer(env.server.Handler())
+	t.Cleanup(srv.Close)
+	env.server.deps.Config.BaseURL = srv.URL
+
+	// 1. Unauthenticated request -> 401 + RFC 9728 WWW-Authenticate
+	reqUnauth, _ := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	reqUnauth.Header.Set("Content-Type", "application/json")
+	respUnauth, err := http.DefaultClient.Do(reqUnauth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized || !strings.Contains(respUnauth.Header.Get("WWW-Authenticate"), "/.well-known/oauth-protected-resource") {
+		t.Fatalf("expected 401 + WWW-Authenticate on /mcp, got %d hdr=%q", respUnauth.StatusCode, respUnauth.Header.Get("WWW-Authenticate"))
+	}
+
+	// Provision Owner, Manager, User, Guest users + OAuth Bearer tokens
+	idp := newMockPassageDynamic(t)
+	idp.configureEnv(t, env, srv.URL)
+
+	mkBearer := func(sub, email, name string, groups []string) (*http.Cookie, string, string, store.User) {
+		idp.sub, idp.email, idp.name, idp.groups = sub, email, name, groups
+		rec := oidcRoundTrip(t, env, idp, srv.URL, "/")
+		cookies, csrf := sessionCookiesWithCSRF(t, env, rec)
+		toks := issueOAuthTokensForUser(t, env, srv.URL, cookies[0], "http://127.0.0.1:41000/cb")
+		u, uerr := env.store.GetUserByEmail(ctx, email)
+		if uerr != nil {
+			t.Fatal(uerr)
+		}
+		return cookies[0], csrf, toks.AccessToken, u
+	}
+
+	ownCookie, ownCSRF, ownBearer, ownUser := mkBearer("sub-mcp-own", "mcp-own@example.org", "MCP Owner", []string{"metis_user"})
+	mgrCookie, _, mgrBearer, mgrUser := mkBearer("sub-mcp-mgr", "mcp-mgr@example.org", "MCP Manager", []string{"metis_user"})
+	_, _, usrBearer, usrUser := mkBearer("sub-mcp-usr", "mcp-usr@example.org", "MCP User", []string{"metis_user"})
+	_, _, gstBearer, gstUser := mkBearer("sub-mcp-gst", "mcp-gst@example.org", "MCP Guest", []string{"metis_guest"})
+	_ = ownUser
+
+	ownCookies := []*http.Cookie{ownCookie, {Name: auth.DevCSRFCookieName, Value: ownCSRF}}
+	ownCookies[1].Value = ownCSRF
+	// Create CSRF cookie bound to own session
+	ownSess, _, _ := env.auth.ValidateSession(ctx, ownCookie.Value)
+	ownCSRFTok, _ := auth.GenerateCSRFToken(env.server.secretKey, ownSess.ID)
+	ownCookies = []*http.Cookie{
+		ownCookie,
+		{Name: auth.CSRFCookieName, Value: ownCSRFTok},
+		{Name: auth.DevCSRFCookieName, Value: ownCSRFTok},
+	}
+
+	// Owner creates a shared workspace and assigns Manager, User, Guest
+	createWS := httptest.NewRequest(http.MethodPost, srv.URL+"/api/v1/workspaces", strings.NewReader(`{"name":"MCP Shared Space","kind":"shared"}`))
+	addCookies(createWS, ownCookies)
+	createWS.Header.Set("Content-Type", "application/json")
+	createWS.Header.Set("X-CSRF-Token", ownCSRFTok)
+	recWS := env.serve(createWS)
+	if recWS.Code != http.StatusCreated {
+		t.Fatalf("create shared workspace failed: %d (%s)", recWS.Code, recWS.Body.String())
+	}
+	var wsResp struct {
+		Workspace struct {
+			ID string `json:"id"`
+		} `json:"workspace"`
+	}
+	_ = json.Unmarshal(recWS.Body.Bytes(), &wsResp)
+	wsID := wsResp.Workspace.ID
+
+	for _, grant := range []struct {
+		uid  string
+		role string
+	}{
+		{mgrUser.ID, "manager"},
+		{usrUser.ID, "user"},
+		{gstUser.ID, "guest"},
+	} {
+		b, _ := json.Marshal(map[string]string{"user_id": grant.uid, "role": grant.role})
+		reqGrant := httptest.NewRequest(http.MethodPost, srv.URL+"/api/v1/workspaces/"+wsID+"/members", strings.NewReader(string(b)))
+		addCookies(reqGrant, ownCookies)
+		reqGrant.Header.Set("Content-Type", "application/json")
+		reqGrant.Header.Set("X-CSRF-Token", ownCSRFTok)
+		if rec := env.serve(reqGrant); rec.Code != http.StatusOK {
+			t.Fatalf("grant %s failed: %d (%s)", grant.role, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Also create a database collection inside shared workspace for DB tool tests
+	coll, _, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
+		WorkspaceID: wsID,
+		Name:        "Roadmap Tasks",
+		CreatedBy:   ownUser.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateCollection: %v", err)
+	}
+
+	// 2. Owner MCP client exercises all 17 content tools
+	ownMCP := connectMCPHTTPClient(t, ctx, srv.URL+"/mcp", ownBearer)
+
+	// Confirm zero workspace-management or member-management tools are registered
+	toolsList, err := ownMCP.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range toolsList.Tools {
+		if strings.Contains(tl.Name, "member") || (strings.Contains(tl.Name, "workspace") && tl.Name != "metis_list_workspaces") {
+			t.Fatalf("unexpected management tool exposed via MCP: %s", tl.Name)
+		}
+	}
+
+	// Create page via MCP
+	resCreatePg, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_create_page",
+		Arguments: map[string]any{"workspace_id": wsID, "title": "MCP Architecture"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgOut := decodeStructured[struct {
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}](t, resCreatePg)
+	if pgOut.ID == "" || pgOut.Title != "MCP Architecture" {
+		t.Fatalf("unexpected create_page output: %+v", pgOut)
+	}
+
+	// Update + Get + List pages
+	if _, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_update_page",
+		Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "title": "MCP Architecture v2", "icon": "📐"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resGetPg, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_get_page",
+		Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID},
+	})
+	if err != nil || resGetPg.IsError {
+		t.Fatalf("get_page failed: %v", err)
+	}
+	resListPg, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_list_pages",
+		Arguments: map[string]any{"workspace_id": wsID},
+	})
+	if err != nil || resListPg.IsError {
+		t.Fatalf("list_pages failed: %v", err)
+	}
+
+	// Upload attachment
+	resUp, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name: "metis_upload_attachment",
+		Arguments: map[string]any{
+			"workspace_id":   wsID,
+			"page_id":        pgOut.ID,
+			"filename":       "diagram-spec.txt",
+			"mime_type":      "text/plain",
+			"content_base64": base64.StdEncoding.EncodeToString([]byte("mermaid source spec")),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upOut := decodeStructured[struct {
+		FileID string `json:"file_id"`
+		URL    string `json:"url"`
+	}](t, resUp)
+	if upOut.FileID == "" {
+		t.Fatalf("missing file_id from attachment upload")
+	}
+
+	// Create paragraph, diagram, whiteboard, and file blocks
+	createBlk := func(typ string, props map[string]any) string {
+		res, cerr := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "metis_create_block",
+			Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "type": typ, "props": props},
+		})
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		out := decodeStructured[struct {
+			Block struct {
+				ID string `json:"id"`
+			} `json:"block"`
+		}](t, res)
+		return out.Block.ID
+	}
+	paraID := createBlk("paragraph", map[string]any{"text": []map[string]any{{"t": "text", "v": "Agent architecture overview"}}})
+	diaID := createBlk("diagram", map[string]any{"source": "flowchart LR\nA-->B", "_search_text": "flowchart diagram"})
+	wbID := createBlk("whiteboard", map[string]any{"scene": map[string]any{"strokes": []any{}}, "_search_text": "whiteboard sketch"})
+	_ = createBlk("file", map[string]any{"file_id": upOut.FileID, "name": "diagram-spec.txt"})
+
+	// Update block, List blocks, Search
+	resUpdBlk, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_update_block",
+		Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "block_id": diaID, "props": map[string]any{"source": "flowchart LR\nA-->C"}},
+	})
+	if err != nil || resUpdBlk.IsError {
+		t.Fatalf("update_block failed: %v err=%v", resUpdBlk, err)
+	}
+	resListBlks, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_list_blocks",
+		Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID},
+	})
+	if err != nil || resListBlks.IsError {
+		t.Fatalf("list_blocks failed: %v", err)
+	}
+	resSearch, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_search",
+		Arguments: map[string]any{"workspace_id": wsID, "query": "Architecture"},
+	})
+	if err != nil || resSearch.IsError {
+		t.Fatalf("search failed: %v", err)
+	}
+
+	// Comments + Databases
+	resAddCmt, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_add_comment",
+		Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "block_id": paraID, "body": "Looks solid"},
+	})
+	if err != nil || resAddCmt.IsError {
+		t.Fatalf("add_comment failed: %v", err)
+	}
+	resListCmts, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_list_comments",
+		Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID},
+	})
+	if err != nil || resListCmts.IsError {
+		t.Fatalf("list_comments failed: %v", err)
+	}
+	resListDBs, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_list_databases",
+		Arguments: map[string]any{"workspace_id": wsID},
+	})
+	if err != nil || resListDBs.IsError {
+		t.Fatalf("list_databases failed: %v", err)
+	}
+	resAddRow, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_add_database_row",
+		Arguments: map[string]any{"workspace_id": wsID, "collection_id": coll.ID, "title": "Verify OAuth MCP"},
+	})
+	if err != nil || resAddRow.IsError {
+		t.Fatalf("add_database_row failed: %v", err)
+	}
+	resQueryDB, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_query_database",
+		Arguments: map[string]any{"workspace_id": wsID, "collection_id": coll.ID},
+	})
+	if err != nil || resQueryDB.IsError {
+		t.Fatalf("query_database failed: %v", err)
+	}
+
+	// 3. Enforce ACL & page edit protection across Guest, User, Manager, Owner
+	gstMCP := connectMCPHTTPClient(t, ctx, srv.URL+"/mcp", gstBearer)
+	usrMCP := connectMCPHTTPClient(t, ctx, srv.URL+"/mcp", usrBearer)
+	mgrMCP := connectMCPHTTPClient(t, ctx, srv.URL+"/mcp", mgrBearer)
+
+	// Guest: can read, CANNOT write or comment
+	if res, err := gstMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_list_blocks", Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID}}); err != nil || res.IsError {
+		t.Fatalf("guest list_blocks expected allowed, got res=%+v err=%v", res, err)
+	}
+	if res, err := gstMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_create_block", Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "type": "paragraph", "props": map[string]any{}}}); err != nil || !res.IsError {
+		t.Fatalf("guest create_block expected IsError denial, got res=%+v err=%v", res, err)
+	}
+	if res, err := gstMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_add_comment", Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "block_id": paraID, "body": "no"}}); err != nil || !res.IsError {
+		t.Fatalf("guest add_comment expected IsError denial, got res=%+v err=%v", res, err)
+	}
+
+	// Owner enables edit_protected=true, protect_managers=false -> User denied, Manager allowed
+	reqProt1 := httptest.NewRequest(http.MethodPatch, srv.URL+"/api/v1/pages/"+pgOut.ID+"/protection", strings.NewReader(`{"edit_protected":true,"protect_managers":false}`))
+	addCookies(reqProt1, ownCookies)
+	reqProt1.Header.Set("Content-Type", "application/json")
+	reqProt1.Header.Set("X-CSRF-Token", ownCSRFTok)
+	if rec := env.serve(reqProt1); rec.Code != http.StatusOK {
+		t.Fatalf("protection patch 1 failed: %d (%s)", rec.Code, rec.Body.String())
+	}
+	if res, err := usrMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_create_block", Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "type": "paragraph", "props": map[string]any{}}}); err != nil || !res.IsError {
+		t.Fatalf("user create_block on edit_protected page expected IsError, got res=%+v err=%v", res, err)
+	}
+	if res, err := mgrMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_create_block", Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "type": "paragraph", "props": map[string]any{}}}); err != nil || res.IsError {
+		t.Fatalf("manager create_block with protect_managers=false expected allowed, got res=%+v err=%v", res, err)
+	}
+
+	// Owner enables protect_managers=true -> Manager denied too, Owner still succeeds
+	_ = mgrCookie
+	reqProt2 := httptest.NewRequest(http.MethodPatch, srv.URL+"/api/v1/pages/"+pgOut.ID+"/protection", strings.NewReader(`{"edit_protected":true,"protect_managers":true}`))
+	addCookies(reqProt2, ownCookies)
+	reqProt2.Header.Set("Content-Type", "application/json")
+	reqProt2.Header.Set("X-CSRF-Token", ownCSRFTok)
+	if rec := env.serve(reqProt2); rec.Code != http.StatusOK {
+		t.Fatalf("protection patch 2 failed: %d (%s)", rec.Code, rec.Body.String())
+	}
+	if res, err := mgrMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_create_block", Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "type": "paragraph", "props": map[string]any{}}}); err != nil || !res.IsError {
+		t.Fatalf("manager create_block with protect_managers=true expected IsError, got res=%+v err=%v", res, err)
+	}
+
+	// Owner delete_block + delete_page
+	if res, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_delete_block", Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "block_id": wbID}}); err != nil || res.IsError {
+		t.Fatalf("owner delete_block failed: res=%+v err=%v", res, err)
+	}
+	if res, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_delete_page", Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID}}); err != nil || res.IsError {
+		t.Fatalf("owner delete_page failed: res=%+v err=%v", res, err)
+	}
+
+	// 4. Cross-host MCP forwarding: Server B connected from Server A under Owner
+	remoteEnv := newTestEnv(t, true, false)
+	remoteSrv := httptest.NewServer(remoteEnv.server.Handler())
+	t.Cleanup(remoteSrv.Close)
+	remoteEnv.server.deps.Config.BaseURL = remoteSrv.URL
+	idpRem := newMockPassageDynamic(t)
+	idpRem.sub, idpRem.email, idpRem.name, idpRem.groups = "sub-rem-mcp", "rem-mcp@example.org", "Remote MCP", []string{"metis_user"}
+	idpRem.configureEnv(t, remoteEnv, remoteSrv.URL)
+	remRec := oidcRoundTrip(t, remoteEnv, idpRem, remoteSrv.URL, "/")
+	remCookies, _ := sessionCookiesWithCSRF(t, remoteEnv, remRec)
+	remToks := issueOAuthTokensForUser(t, remoteEnv, remoteSrv.URL, remCookies[0], "http://127.0.0.1:41001/cb")
+
+	connPayload, _ := json.Marshal(map[string]any{
+		"name":          "Remote Docs",
+		"server_url":    remoteSrv.URL,
+		"access_token":  remToks.AccessToken,
+		"refresh_token": remToks.RefreshToken,
+		"client_id":     remToks.ClientID,
+		"expires_in":    3600,
+	})
+	reqConnect := httptest.NewRequest(http.MethodPost, srv.URL+"/api/v1/remotes", strings.NewReader(string(connPayload)))
+	addCookies(reqConnect, ownCookies)
+	reqConnect.Header.Set("Content-Type", "application/json")
+	reqConnect.Header.Set("X-CSRF-Token", ownCSRFTok)
+	if rec := env.serve(reqConnect); rec.Code != http.StatusCreated {
+		t.Fatalf("connect remote failed: %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Owner lists workspaces on Server A -> sees local + remote:<connID>:<remWSID>
+	resListWS, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_list_workspaces"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsListOut := decodeStructured[struct {
+		Workspaces []struct {
+			ID       string `json:"id"`
+			RemoteID string `json:"remote_id"`
+		} `json:"workspaces"`
+	}](t, resListWS)
+	remotePrefixedWSID := ""
+	for _, w := range wsListOut.Workspaces {
+		if strings.HasPrefix(w.ID, "remote:") && w.RemoteID != "" {
+			remotePrefixedWSID = w.ID
+			break
+		}
+	}
+	if remotePrefixedWSID == "" {
+		t.Fatalf("expected remote:<connID>:<wsID> workspace in %+v", wsListOut.Workspaces)
+	}
+
+	// Create a page on remote Server B transparently through Server A's /mcp!
+	resRemCreate, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_create_page",
+		Arguments: map[string]any{"workspace_id": remotePrefixedWSID, "title": "Federated via MCP"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remPgOut := decodeStructured[struct {
+		ID string `json:"id"`
+	}](t, resRemCreate)
+	resRemBlk, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_create_block",
+		Arguments: map[string]any{"workspace_id": remotePrefixedWSID, "page_id": remPgOut.ID, "type": "diagram", "props": map[string]any{"source": "sequenceDiagram\nA->>B: Hi"}},
+	})
+	if err != nil || resRemBlk.IsError {
+		t.Fatalf("remote create_block failed: res=%+v err=%v", resRemBlk, err)
+	}
+	resRemList, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_list_blocks",
+		Arguments: map[string]any{"workspace_id": remotePrefixedWSID, "page_id": remPgOut.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	remBlksOut := decodeStructured[struct {
+		Blocks []struct {
+			Type string `json:"type"`
+		} `json:"blocks"`
+	}](t, resRemList)
+	if len(remBlksOut.Blocks) != 1 || remBlksOut.Blocks[0].Type != "diagram" {
+		t.Fatalf("expected remote diagram block persisted on Server B, got %+v", remBlksOut.Blocks)
+	}
+}

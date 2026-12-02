@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/metrics"
 	"git.packden.us/crueber/metis/internal/store"
@@ -28,6 +29,30 @@ func (s *Server) handleSettingsAccountGet(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.renderSettingsAccount(w, r, wctx, http.StatusOK, "account", settingsNoticeFromQuery(r), "")
+}
+
+func (s *Server) handleSettingsServersGet(w http.ResponseWriter, r *http.Request) {
+	wctx, ok := s.resolveWorkspace(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
+	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
+
+	crumbs := []view.Breadcrumb{
+		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
+		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
+		{Label: "Hosted Servers", IsCurrent: true},
+	}
+	shell := s.buildShellData(ctx, w, r, wctx, "settings_servers", "Hosted Servers", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	s.renderHTML(w, http.StatusOK, "settings_servers", view.SettingsData{
+		Shell:              shell,
+		ActiveSection:      "servers",
+		CanManageWorkspace: isWorkspaceAdmin(wctx.mem.Role),
+		Notice:             settingsNoticeFromQuery(r),
+	})
 }
 
 func (s *Server) handleSettingsAppearanceGet(w http.ResponseWriter, r *http.Request) {
@@ -918,9 +943,15 @@ func (s *Server) handleAPIMembershipPatch(w http.ResponseWriter, r *http.Request
 	}
 
 	now := s.nowFn().UTC()
-	if callerMem.Role != "owner" && s.isTargetMembershipOwner(r.Context(), ws.ID, membershipID) {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only an Owner can modify or remove an Owner membership.", false, nil)
-		return
+	if s.isTargetMembershipOwner(r.Context(), ws.ID, membershipID) {
+		if body.Role == nil {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace owner can never be removed.", false, nil)
+			return
+		}
+		if callerMem.Role != "owner" {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only an Owner can modify an Owner membership.", false, nil)
+			return
+		}
 	}
 	if body.Role == nil {
 		if err := s.deps.Store.RemoveMembership(r.Context(), ws.ID, membershipID, now); err != nil {
@@ -937,11 +968,12 @@ func (s *Server) handleAPIMembershipPatch(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	newRole := strings.TrimSpace(*body.Role)
-	if newRole != "owner" && newRole != "admin" && newRole != "member" {
+	normRole, validRole := acl.NormalizeWorkspaceRole(*body.Role)
+	if !validRole {
 		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid role.", false, []FieldError{{Field: "role", Code: "invalid"}})
 		return
 	}
+	newRole := string(normRole)
 	if newRole == "owner" && callerMem.Role != "owner" {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only an Owner can assign the Owner role.", false, nil)
 		return

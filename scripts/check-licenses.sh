@@ -35,6 +35,9 @@ APPROVED_DIRECT = {
     "golang.org/x/crypto": "BSD-3-Clause",
     "github.com/google/uuid": "BSD-3-Clause",
     "github.com/wailsapp/wails/v3": "MIT",
+    "github.com/coreos/go-oidc/v3": "Apache-2.0",
+    "golang.org/x/oauth2": "BSD-3-Clause",
+    "github.com/modelcontextprotocol/go-sdk": "Apache-2.0",
 }
 
 # Known transitive dependencies with verified permissive licenses.

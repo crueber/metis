@@ -27,7 +27,7 @@ async function runObscuraCheck() {
   const report = {
     obscuraVersion: null,
     cliFetchLogin: null,
-    cliFetchSignup: null,
+    cliFetchOAuthMeta: null,
     cdpConnect: null,
   };
 
@@ -39,7 +39,7 @@ async function runObscuraCheck() {
   let obscuraServeProc = null;
 
   try {
-    // 1) Obscura CLI fetch + screenshot against /login
+    // 1) Obscura CLI fetch + screenshot against /login (OIDC sign-in page)
     const loginShot = path.join(SCREENSHOT_DIR, 'obscura-login.png');
     const loginRes = await execFileAsync(OBSCURA_BIN, [
       '--allow-private-network',
@@ -48,30 +48,43 @@ async function runObscuraCheck() {
       '--dump',
       'text',
       '--eval',
-      'JSON.stringify({title: document.title, theme: document.documentElement.dataset.theme, hasForm: !!document.querySelector("form")})',
+      'JSON.stringify({title: document.title, theme: document.documentElement.dataset.theme, hasOIDCLogin: !!document.querySelector("a[href*=\\"/auth/oidc/login\\"]")})',
       '--screenshot',
       loginShot,
     ], { timeout: 25_000 });
     const loginStat = fs.existsSync(loginShot) ? fs.statSync(loginShot) : null;
+    let loginEval = {};
+    try {
+      const parsed = JSON.parse(loginRes.stdout);
+      loginEval = typeof parsed.evaluation === 'string' ? JSON.parse(parsed.evaluation) : (parsed.evaluation || {});
+    } catch {
+      loginEval = {};
+    }
     report.cliFetchLogin = {
-      ok: Boolean(loginStat && loginStat.size > 1000),
+      ok: Boolean(loginStat && loginStat.size > 1000 && loginEval.hasOIDCLogin === true),
       screenshotPath: loginShot,
       screenshotBytes: loginStat ? loginStat.size : 0,
       stdoutSnippet: loginRes.stdout.trim().slice(0, 300),
     };
     console.log(`Screenshot: ${loginShot} | Obscura CLI render of /login`);
 
-    // 2) Obscura CLI fetch against /signup
-    const signupRes = await execFileAsync(OBSCURA_BIN, [
+    // 2) Obscura CLI fetch against /.well-known/oauth-authorization-server
+    const oauthMetaRes = await execFileAsync(OBSCURA_BIN, [
       '--allow-private-network',
       'fetch',
-      `${server.baseURL}/signup`,
-      '--eval',
-      'document.title',
+      `${server.baseURL}/.well-known/oauth-authorization-server`,
+      '--dump',
+      'original',
     ], { timeout: 25_000 });
-    report.cliFetchSignup = {
-      ok: signupRes.stdout.includes('Metis'),
-      stdout: signupRes.stdout.trim(),
+    let oauthMeta = null;
+    try {
+      oauthMeta = JSON.parse(oauthMetaRes.stdout.trim());
+    } catch {
+      oauthMeta = null;
+    }
+    report.cliFetchOAuthMeta = {
+      ok: Boolean(oauthMeta && oauthMeta.authorization_endpoint && oauthMeta.token_endpoint && oauthMeta.registration_endpoint),
+      issuer: oauthMeta ? oauthMeta.issuer : null,
     };
 
     // 3) Obscura CDP server (`obscura serve --allow-private-network`) + Playwright `connectOverCDP`
@@ -116,7 +129,7 @@ async function runObscuraCheck() {
           title: document.title,
           theme: document.documentElement.dataset.theme,
           bgCanvas: getComputedStyle(document.documentElement).getPropertyValue('--bg-canvas').trim(),
-          inputs: document.querySelectorAll('input').length,
+          oidcLinks: document.querySelectorAll('a[href*="/auth/oidc/login"]').length,
         }));
         const cdpShot = path.join(SCREENSHOT_DIR, 'obscura-cdp-login.png');
         await page.screenshot({ path: cdpShot });
@@ -148,7 +161,7 @@ async function runObscuraCheck() {
   }
 
   console.log('OBSCURA_REPORT=' + JSON.stringify(report, null, 2));
-  if (!report.cliFetchLogin?.ok || !report.cliFetchSignup?.ok) {
+  if (!report.cliFetchLogin?.ok || !report.cliFetchOAuthMeta?.ok) {
     process.exitCode = 1;
   }
 }

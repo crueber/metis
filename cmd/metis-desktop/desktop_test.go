@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -90,7 +91,7 @@ func TestDesktopZeroPortInProcessAssetHandler(t *testing.T) {
 		t.Fatal("expected standalone App.Run to refuse binding TCP listeners")
 	}
 
-	opts := newWailsOptions(standaloneApp, func(string) error { return nil }, func(string) error { return nil }, func() error { return nil })
+	opts := newWailsOptions(standaloneApp, func(string) error { return nil }, func(string) error { return nil }, func() error { return nil }, nil)
 	if opts.Assets.Handler == nil {
 		t.Fatal("expected Wails AssetOptions.Handler to be wired")
 	}
@@ -210,7 +211,7 @@ func TestWailsRedirectHandlerFollowsRedirectsAndPreservesCookies(t *testing.T) {
 		}
 	}()
 
-	h := newDesktopHandler(standaloneApp, func(string) error { return nil }, func(string) error { return nil }, func() error { return nil }, nil)
+	h := newDesktopHandler(standaloneApp, func(string) error { return nil }, func(string) error { return nil }, func() error { return nil }, nil, nil)
 	ws := standaloneApp.OwnerWorkspace()
 	owner := standaloneApp.OwnerPrincipal()
 	pages, err := standaloneApp.Store().ListSidebarPages(ctx, ws.ID, owner.UserID)
@@ -364,7 +365,7 @@ func TestDesktopOpenFileHandler(t *testing.T) {
 	h := newDesktopHandler(standaloneApp, func(p string) error {
 		openedPath = p
 		return nil
-	}, func(string) error { return nil }, func() error { return nil }, func(d string) {
+	}, func(string) error { return nil }, func() error { return nil }, nil, func(d string) {
 		tempDirs = append(tempDirs, d)
 	})
 
@@ -528,7 +529,7 @@ func TestDesktopPrintHandler(t *testing.T) {
 	h := desktopFileOpenHandler(base, nil, nil, func() error {
 		called++
 		return nil
-	}, nil)
+	}, nil, nil)
 
 	const deskCSRF = "desktop-print-csrf"
 	newPrintReq := func(withCSRF bool, origin string) *http.Request {
@@ -568,17 +569,114 @@ func TestDesktopPrintHandler(t *testing.T) {
 		t.Fatalf("POST /_desktop/print status=%d called=%d body=%s", postRec.Code, called, postRec.Body.String())
 	}
 
-	hNil := desktopFileOpenHandler(base, nil, nil, nil, nil)
+	hNil := desktopFileOpenHandler(base, nil, nil, nil, nil, nil)
 	nilRec := httptest.NewRecorder()
 	hNil.ServeHTTP(nilRec, newPrintReq(true, "wails://wails.localhost"))
 	if nilRec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("nil print handler status = %d, want 503", nilRec.Code)
 	}
 
-	hErr := desktopFileOpenHandler(base, nil, nil, func() error { return errors.New("boom") }, nil)
+	hErr := desktopFileOpenHandler(base, nil, nil, func() error { return errors.New("boom") }, nil, nil)
 	errRec := httptest.NewRecorder()
 	hErr.ServeHTTP(errRec, newPrintReq(true, "wails://wails.localhost"))
 	if errRec.Code != http.StatusInternalServerError {
 		t.Fatalf("error print handler status = %d, want 500", errRec.Code)
+	}
+}
+
+func TestDesktopWorkspaceExportSaveDialog(t *testing.T) {
+	ctx := context.Background()
+	standaloneApp, err := newDesktopStandaloneApp(ctx, t.TempDir(), "test-ver", "test-sha")
+	if err != nil {
+		t.Fatalf("newDesktopStandaloneApp: %v", err)
+	}
+	defer func() { _ = standaloneApp.Close(ctx) }()
+
+	saveDir := t.TempDir()
+	var nextSavePath string
+	var suggested []string
+	h := newDesktopHandler(
+		standaloneApp,
+		func(string) error { return nil },
+		func(string) error { return nil },
+		func() error { return nil },
+		func(name string) (string, error) {
+			suggested = append(suggested, name)
+			return nextSavePath, nil
+		},
+		nil,
+	)
+
+	ws := standaloneApp.OwnerWorkspace()
+	homeReq := httptest.NewRequest(http.MethodGet, "wails://wails.localhost"+standaloneApp.DefaultHomePath(), nil)
+	homeRec := httptest.NewRecorder()
+	h.ServeHTTP(homeRec, homeReq)
+	if homeRec.Code != http.StatusOK {
+		t.Fatalf("GET home status = %d", homeRec.Code)
+	}
+	const metaPrefix = `<meta name="csrf-token" content="`
+	htmlBody := homeRec.Body.String()
+	mi := strings.Index(htmlBody, metaPrefix)
+	if mi < 0 {
+		t.Fatalf("missing csrf-token meta tag")
+	}
+	rest := htmlBody[mi+len(metaPrefix):]
+	metaTok := rest[:strings.IndexByte(rest, '"')]
+
+	createExport := func() string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/api/v1/workspaces/"+ws.ID+"/export", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "wails://wails.localhost")
+		req.Header.Set("X-CSRF-Token", metaTok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("export create status = %d: %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			DownloadURL string `json:"download_url"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.DownloadURL == "" {
+			t.Fatalf("decode export create: err=%v body=%s", err, rec.Body.String())
+		}
+		return out.DownloadURL
+	}
+
+	// 1. Save accepted -> writes valid ZIP to chosen path
+	dl1 := createExport()
+	targetZip := filepath.Join(saveDir, "my-export.zip")
+	nextSavePath = targetZip
+	body1, _ := json.Marshal(map[string]any{"path": dl1, "filename": "fallback.zip", "save": true})
+	req1 := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-file", bytes.NewReader(body1))
+	req1.Header.Set("Content-Type", "application/json")
+	req1.Header.Set("Origin", "wails://wails.localhost")
+	req1.Header.Set("X-CSRF-Token", metaTok)
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("save export status = %d: %s", rec1.Code, rec1.Body.String())
+	}
+	rawZip, err := os.ReadFile(targetZip)
+	if err != nil {
+		t.Fatalf("read saved export zip: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rawZip), int64(len(rawZip)))
+	if err != nil || len(zr.File) == 0 {
+		t.Fatalf("saved file is not a valid ZIP: err=%v entries=%d", err, len(zr.File))
+	}
+
+	// 2. Cancelled save dialog -> returns 200 {"saved":false,"cancelled":true}
+	dl2 := createExport()
+	nextSavePath = ""
+	body2, _ := json.Marshal(map[string]any{"path": dl2, "filename": "fallback.zip", "save": true})
+	req2 := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-file", bytes.NewReader(body2))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set("Origin", "wails://wails.localhost")
+	req2.Header.Set("X-CSRF-Token", metaTok)
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), `"cancelled":true`) {
+		t.Fatalf("cancelled save export status=%d body=%s", rec2.Code, rec2.Body.String())
 	}
 }

@@ -55,12 +55,12 @@ func newDesktopStandaloneApp(ctx context.Context, dataDir, buildVersion, buildCo
 	})
 }
 
-func newDesktopHandler(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, onTempDir func(string)) http.Handler {
+func newDesktopHandler(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string)) http.Handler {
 	var verifyCSRF func(string) bool
 	if standaloneApp != nil {
 		verifyCSRF = standaloneApp.VerifyStandaloneCSRFToken
 	}
-	return desktopFileOpenHandlerWithCSRF(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, onTempDir, verifyCSRF)
+	return desktopFileOpenHandlerWithCSRF(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, saveFile, onTempDir, verifyCSRF)
 }
 
 func verifyDesktopSameOriginAndCSRF(r *http.Request, verifyStandalone func(string) bool) bool {
@@ -95,11 +95,11 @@ func verifyDesktopSameOriginAndCSRF(r *http.Request, verifyStandalone func(strin
 	return cookieTok != "" && subtle.ConstantTimeCompare([]byte(hdrTok), []byte(cookieTok)) == 1
 }
 
-func desktopFileOpenHandler(next http.Handler, openFile func(string) error, openURL func(string) error, printPage func() error, onTempDir func(string)) http.Handler {
-	return desktopFileOpenHandlerWithCSRF(next, openFile, openURL, printPage, onTempDir, nil)
+func desktopFileOpenHandler(next http.Handler, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string)) http.Handler {
+	return desktopFileOpenHandlerWithCSRF(next, openFile, openURL, printPage, saveFile, onTempDir, nil)
 }
 
-func desktopFileOpenHandlerWithCSRF(next http.Handler, openFile func(string) error, openURL func(string) error, printPage func() error, onTempDir func(string), verifyStandalone func(string) bool) http.Handler {
+func desktopFileOpenHandlerWithCSRF(next http.Handler, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string), verifyStandalone func(string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/_desktop/print" {
 			if r.Method != http.MethodPost {
@@ -239,6 +239,7 @@ func desktopFileOpenHandlerWithCSRF(next http.Handler, openFile func(string) err
 		var body struct {
 			Path     string `json:"path"`
 			Filename string `json:"filename"`
+			Save     bool   `json:"save"`
 		}
 		if err := json.Unmarshal(raw, &body); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -274,6 +275,29 @@ func desktopFileOpenHandlerWithCSRF(next http.Handler, openFile func(string) err
 		}
 
 		name := resolveSafeDesktopFilename(rec.header.Get("Content-Disposition"), body.Filename)
+		if body.Save && saveFile != nil {
+			destPath, serr := saveFile(name)
+			if serr != nil {
+				http.Error(w, "unable to save file", http.StatusInternalServerError)
+				return
+			}
+			destPath = strings.TrimSpace(destPath)
+			if destPath == "" {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]any{"saved": false, "cancelled": true})
+				return
+			}
+			// #nosec G304 -- destPath is explicitly chosen by the user via the native Save dialog
+			if err := os.WriteFile(destPath, rec.body.Bytes(), 0o600); err != nil {
+				http.Error(w, "unable to write saved file", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"saved": true, "path": destPath, "name": filepath.Base(destPath)})
+			return
+		}
 		tmpDir, err := os.MkdirTemp("", "metis-open-*")
 		if err != nil {
 			http.Error(w, "unable to prepare temp file", http.StatusInternalServerError)
@@ -541,7 +565,7 @@ func writeBufferedResponse(w http.ResponseWriter, priorSetCookies []string, rec 
 	}
 }
 
-func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error) application.Options {
+func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error)) application.Options {
 	var tempMu sync.Mutex
 	var tempDirs []string
 	trackTempDir := func(dir string) {
@@ -558,7 +582,7 @@ func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openUR
 			ProgramName:   "metis-desktop",
 		},
 		Assets: application.AssetOptions{
-			Handler: newDesktopHandler(standaloneApp, openFile, openURL, printPage, trackTempDir),
+			Handler: newDesktopHandler(standaloneApp, openFile, openURL, printPage, saveFile, trackTempDir),
 		},
 		OnShutdown: func() {
 			tempMu.Lock()
@@ -632,7 +656,28 @@ func main() {
 		}()
 		return nil
 	}
-	wailsApp = application.New(newWailsOptions(standaloneApp, openFile, openURL, printPage))
+	saveFile := func(suggestedName string) (string, error) {
+		if wailsApp == nil {
+			return "", fmt.Errorf("desktop app not initialized")
+		}
+		dlg := wailsApp.Dialog.SaveFile().
+			SetFilename(suggestedName).
+			CanCreateDirectories(true)
+		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+			dlDir := filepath.Join(home, "Downloads")
+			if st, serr := os.Stat(dlDir); serr == nil && st.IsDir() {
+				dlg.SetDirectory(dlDir)
+			}
+		}
+		if strings.HasSuffix(strings.ToLower(suggestedName), ".zip") {
+			dlg.AddFilter("ZIP archives", "*.zip")
+		}
+		if mainWin != nil {
+			dlg.AttachToWindow(mainWin)
+		}
+		return dlg.PromptForSingleSelection()
+	}
+	wailsApp = application.New(newWailsOptions(standaloneApp, openFile, openURL, printPage, saveFile))
 	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		if len(appIcon) > 0 {
 			wailsApp.SetIcon(appIcon)

@@ -13,6 +13,7 @@ type WorkspaceSummary struct {
 	Slug     string `json:"slug"`
 	Name     string `json:"name"`
 	Plan     string `json:"plan"`
+	Kind     string `json:"kind"`
 	Initials string `json:"initials"`
 	Role     string `json:"role"`
 	IsActive bool   `json:"is_active"`
@@ -89,6 +90,9 @@ type BootstrapData struct {
 	SidebarCollapsed   SidebarCollapseState   `json:"sidebar_collapsed"`
 	IsStandalone       bool                   `json:"is_standalone"`
 	CanEdit            bool                   `json:"can_edit,omitempty"`
+	CanCreatePages     bool                   `json:"can_create_pages,omitempty"`
+	CanPin             bool                   `json:"can_pin,omitempty"`
+	PinnedPageIDs      []string               `json:"pinned_page_ids,omitempty"`
 	BlockVersions      map[string]int64       `json:"block_versions,omitempty"`
 	Blocks             []BootstrapBlock       `json:"blocks,omitempty"`
 	Leases             []ActiveLease          `json:"leases,omitempty"`
@@ -120,6 +124,7 @@ type ShellData struct {
 	NewPageParentPageID      string
 	Breadcrumbs              []Breadcrumb
 	Favorites                []NavPage
+	Pages                    []NavPage
 	Teamspaces               []NavTeamspace
 	PrivatePages             []NavPage
 	SidebarCollapsed         SidebarCollapseState
@@ -130,6 +135,10 @@ type ShellData struct {
 	PageCommentCount         int
 	CanShare                 bool
 	CanEdit                  bool
+	CanToggleProtection      bool
+	CanToggleProtectManagers bool
+	PageEditProtected        bool
+	PageProtectManagers      bool
 	IsOffline                bool
 	QuickFindTeamspace       string
 	QuickFindTeamspaceSlug   string
@@ -203,22 +212,24 @@ type HomeData struct {
 
 // PageDetail describes the active page metadata rendered by screens/page.html.
 type PageDetail struct {
-	ID            string
-	Title         string
-	Slug          string
-	Icon          string
-	Kind          string // "doc" | "collection" | "row"
-	TeamspaceID   string
-	TeamspaceName string
-	Version       int
-	SyncState     string // "synced" | "offline"
-	UpdatedLabel  string
-	IsArchived    bool
-	IsFavorited   bool
-	CanEdit       bool
-	CanComment    bool
-	CanShare      bool
-	AccessDenied  bool
+	ID              string
+	Title           string
+	Slug            string
+	Icon            string
+	Kind            string // "doc" | "collection" | "row"
+	TeamspaceID     string
+	TeamspaceName   string
+	Version         int
+	SyncState       string // "synced" | "offline"
+	UpdatedLabel    string
+	IsArchived      bool
+	IsFavorited     bool
+	CanEdit         bool
+	CanComment      bool
+	CanShare        bool
+	EditProtected   bool
+	ProtectManagers bool
+	AccessDenied    bool
 }
 
 // PageBlockPreview represents a read-only or placeholder block in the D1 page shell.

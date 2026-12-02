@@ -257,9 +257,13 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 			continue
 		}
 		var req *http.Request
-		if rt.pattern == "POST /api/v1/files" {
+		if rt.pattern == "POST /api/v1/files" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/import" {
 			req = httptest.NewRequest(method, base+path, strings.NewReader("x"))
-			req.ContentLength = blob.DefaultMaxFileBytes + 512*1024
+			if rt.pattern == "POST /api/v1/workspaces/{workspaceID}/import" {
+				req.ContentLength = maxImportArchiveBytes + 512*1024
+			} else {
+				req.ContentLength = blob.DefaultMaxFileBytes + 512*1024
+			}
 			req.Header.Set("Content-Type", "multipart/form-data; boundary=metis413")
 		} else {
 			req = httptest.NewRequest(method, base+path, bytes.NewReader(oversizedJSON))
@@ -309,16 +313,6 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 	}
 
 	// 6) Exhaustive 429 Too Many Requests + Retry-After checks across EVERY rate-limited endpoint family.
-	// Fetch fresh public CSRF cookies for unauthenticated form endpoints.
-	pubGet := env.serve(httptest.NewRequest(http.MethodGet, base+"/login", nil))
-	var pubCSRF string
-	pubCookies := pubGet.Result().Cookies()
-	for _, c := range pubCookies {
-		if strings.HasSuffix(c.Name, "metis_csrf") {
-			pubCSRF = c.Value
-		}
-	}
-
 	type rlCase struct {
 		name      string
 		maxReqs   int
@@ -326,58 +320,31 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 	}
 	rlCases := []rlCase{
 		{
-			name:    "POST /login (PolicyLogin)",
+			name:    "GET /auth/oidc/login (PolicyLogin)",
 			maxReqs: 15,
 			makeReqFn: func(i int) *http.Request {
-				req := httptest.NewRequest(http.MethodPost, base+"/login", strings.NewReader("email=nobody@acme.test&password=WrongPassword123!&csrf_token="+pubCSRF))
+				req := httptest.NewRequest(http.MethodGet, base+"/auth/oidc/login", nil)
 				req.RemoteAddr = "203.0.113.10:54321"
-				req.Header.Set("Origin", base)
-				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				for _, c := range pubCookies {
-					req.AddCookie(c)
-				}
 				return req
 			},
 		},
 		{
-			name:    "POST /signup (PolicySignup)",
+			name:    "POST /oauth/register (PolicyLogin)",
 			maxReqs: 15,
 			makeReqFn: func(i int) *http.Request {
-				req := httptest.NewRequest(http.MethodPost, base+"/signup", strings.NewReader("email=rl-signup@acme.test&name=Test&password=short&csrf_token="+pubCSRF))
+				req := httptest.NewRequest(http.MethodPost, base+"/oauth/register", strings.NewReader(`{"client_name":"rl","redirect_uris":["http://127.0.0.1/cb"]}`))
 				req.RemoteAddr = "203.0.113.11:54321"
-				req.Header.Set("Origin", base)
-				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				for _, c := range pubCookies {
-					req.AddCookie(c)
-				}
+				req.Header.Set("Content-Type", "application/json")
 				return req
 			},
 		},
 		{
-			name:    "POST /password-reset (PolicyReset)",
-			maxReqs: 10,
+			name:    "POST /oauth/token (PolicyLogin)",
+			maxReqs: 15,
 			makeReqFn: func(i int) *http.Request {
-				req := httptest.NewRequest(http.MethodPost, base+"/password-reset", strings.NewReader("email=rl-reset@acme.test&csrf_token="+pubCSRF))
+				req := httptest.NewRequest(http.MethodPost, base+"/oauth/token", strings.NewReader("grant_type=authorization_code"))
 				req.RemoteAddr = "203.0.113.12:54321"
-				req.Header.Set("Origin", base)
 				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				for _, c := range pubCookies {
-					req.AddCookie(c)
-				}
-				return req
-			},
-		},
-		{
-			name:    "POST /verify-email/resend (PolicyReset)",
-			maxReqs: 10,
-			makeReqFn: func(i int) *http.Request {
-				req := httptest.NewRequest(http.MethodPost, base+"/verify-email/resend", strings.NewReader("email=rl-verify@acme.test&csrf_token="+pubCSRF))
-				req.RemoteAddr = "203.0.113.13:54321"
-				req.Header.Set("Origin", base)
-				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-				for _, c := range pubCookies {
-					req.AddCookie(c)
-				}
 				return req
 			},
 		},

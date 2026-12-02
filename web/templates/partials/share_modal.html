@@ -36,19 +36,6 @@
 
     <div class="access-section-label">People with access</div>
     <div class="access-list" id="share-access-list">
-      {{range .Inherited}}
-      <div class="access-row">
-        <div class="access-person">
-          <span class="ws-avatar" aria-hidden="true">{{.Initials}}</span>
-          <div>
-            <div class="access-name">{{.TeamspaceName}} · Inherited</div>
-            <div class="access-sub inherited"><a class="text-link" href="{{.SettingsHref}}">Inherited from {{.TeamspaceName}}</a></div>
-          </div>
-        </div>
-        <span class="badge-neutral">{{.Role}}</span>
-      </div>
-      {{end}}
-
       {{range .Grants}}
       <div class="access-row" data-grant-id="{{.GrantID}}">
         <div class="access-person">

@@ -83,13 +83,12 @@ func TestS1QuickFindTeamspaceSlugAndNoJSReadOnly(t *testing.T) {
 		t.Fatalf("FE-02: missing data-editable-title hook for JS progressive enhancement")
 	}
 
-	// FE-03: Quick Find In: chip must emit teamspace slug and default active on teamspace page
-	wantChip := `class="filter-chip active" data-chip="in" data-chip-value="engineering-ops" aria-pressed="true"`
-	if !strings.Contains(html, wantChip) {
-		t.Fatalf("FE-03: expected Quick Find In: chip %q in HTML", wantChip)
+	// Quick Find omits teamspace In: chip branding while keeping Title only / Last 30 Days chips.
+	if strings.Contains(html, `data-chip="in"`) {
+		t.Fatalf("unexpected teamspace In: chip in Quick Find HTML")
 	}
-	if !strings.Contains(html, "In: Engineering Ops") {
-		t.Fatalf("FE-03: expected display label 'In: Engineering Ops'")
+	if !strings.Contains(html, `data-chip="title"`) || !strings.Contains(html, `data-chip="recent"`) {
+		t.Fatalf("expected standard Quick Find filter chips in HTML")
 	}
 
 	// Verify /api/v1/search with that slug filters exclusively to Engineering Ops

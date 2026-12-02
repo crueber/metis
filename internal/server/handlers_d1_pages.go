@@ -36,7 +36,12 @@ func (s *Server) handleHomeRedirect(w http.ResponseWriter, r *http.Request) {
 
 	var target store.Workspace
 	if len(workspaces) == 0 {
-		ws, err := s.deps.Store.CreateWorkspace(r.Context(), "personal", "Personal", p.UserID)
+		callerUser, uerr := s.deps.Store.GetUserByID(r.Context(), p.UserID)
+		if uerr == nil && !acl.CanCreateSharedWorkspace(callerUser.OIDCTier, callerUser.OIDCIssuer != nil && callerUser.IsInstanceAdmin) {
+			s.renderErrorPage(w, http.StatusOK, "No Shared Workspaces Yet", "You do not have access to any shared workspaces yet. Ask a workspace owner or manager to grant you access.")
+			return
+		}
+		ws, err := s.deps.Store.CreateWorkspaceWithKind(r.Context(), "personal", "Personal", p.UserID, "private")
 		for attempt := 0; errors.Is(err, store.ErrConflict) && attempt < 8; attempt++ {
 			uid := strings.ReplaceAll(strings.ToLower(ids.New()), "-", "")
 			suffix := uid
@@ -44,7 +49,7 @@ func (s *Server) handleHomeRedirect(w http.ResponseWriter, r *http.Request) {
 				suffix = suffix[len(suffix)-12:]
 			}
 			slug := "personal-" + suffix
-			ws, err = s.deps.Store.CreateWorkspace(r.Context(), slug, "Personal", p.UserID)
+			ws, err = s.deps.Store.CreateWorkspaceWithKind(r.Context(), slug, "Personal", p.UserID, "private")
 		}
 		if err != nil {
 			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to initialize default workspace.", true)
@@ -614,21 +619,23 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 
 	crumbs := buildPageBreadcrumbs(wctx.ws, tsName, page, pageByID)
 	detail := view.PageDetail{
-		ID:            page.ID,
-		Title:         fallbackTitle(page.Title),
-		Slug:          page.Slug,
-		Icon:          ptrString(page.Icon),
-		Kind:          page.Kind,
-		TeamspaceID:   ptrString(page.TeamspaceID),
-		TeamspaceName: tsName,
-		Version:       page.Version,
-		SyncState:     "synced",
-		UpdatedLabel:  "Updated " + formatRelativeTime(now, page.UpdatedAt),
-		IsArchived:    page.ArchivedAt != nil,
-		IsFavorited:   isFav,
-		CanEdit:       pageDec.Caps.Has(acl.CapEditContent) && page.ArchivedAt == nil,
-		CanComment:    pageDec.Caps.Has(acl.CapComment) && page.ArchivedAt == nil,
-		CanShare:      canSharePage,
+		ID:              page.ID,
+		Title:           fallbackTitle(page.Title),
+		Slug:            page.Slug,
+		Icon:            ptrString(page.Icon),
+		Kind:            page.Kind,
+		TeamspaceID:     ptrString(page.TeamspaceID),
+		TeamspaceName:   tsName,
+		Version:         page.Version,
+		SyncState:       "synced",
+		UpdatedLabel:    "Updated " + formatRelativeTime(now, page.UpdatedAt),
+		IsArchived:      page.ArchivedAt != nil,
+		IsFavorited:     isFav,
+		CanEdit:         pageDec.Caps.Has(acl.CapEditContent) && page.ArchivedAt == nil,
+		CanComment:      pageDec.Caps.Has(acl.CapComment) && page.ArchivedAt == nil,
+		CanShare:        canSharePage,
+		EditProtected:   page.EditProtected,
+		ProtectManagers: page.ProtectManagers,
 	}
 
 	viewLeases := make([]view.ActiveLease, 0, len(renderBundle.Leases))
@@ -840,6 +847,7 @@ func (s *Server) handleAPIWorkspaceList(w http.ResponseWriter, r *http.Request) 
 		Slug string `json:"slug"`
 		Name string `json:"name"`
 		Plan string `json:"plan"`
+		Kind string `json:"kind"`
 	}
 	out := make([]wsItem, 0, len(workspaces))
 	for _, ws := range workspaces {
@@ -848,6 +856,7 @@ func (s *Server) handleAPIWorkspaceList(w http.ResponseWriter, r *http.Request) 
 			Slug: ws.Slug,
 			Name: ws.Name,
 			Plan: ws.Plan,
+			Kind: ws.Kind,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"workspaces": out})
@@ -1514,9 +1523,31 @@ func (s *Server) handleAPIWorkspaceCreate(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Name string `json:"name"`
 		Slug string `json:"slug"`
+		Kind string `json:"kind"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+	callerUser, uerr := s.deps.Store.GetUserByID(r.Context(), p.UserID)
+	if uerr != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to verify permissions.", true, nil)
+		return
+	}
+	if !acl.CanCreateSharedWorkspace(callerUser.OIDCTier, callerUser.OIDCIssuer != nil && callerUser.IsInstanceAdmin) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Guests cannot create workspaces.", false, nil)
+		return
+	}
+	kind := strings.TrimSpace(body.Kind)
+	if kind == "" {
+		kind = "private"
+	}
+	if kind != "private" && kind != "shared" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Workspace kind must be private or shared.", false, []FieldError{{Field: "kind", Code: "invalid"}})
+		return
+	}
+	if p.IsStandalone && kind == "shared" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Shared workspaces can only be created on a hosted Metis server.", false, []FieldError{{Field: "kind", Code: "unsupported_local"}})
 		return
 	}
 	name := strings.TrimSpace(body.Name)
@@ -1529,7 +1560,7 @@ func (s *Server) handleAPIWorkspaceCreate(w http.ResponseWriter, r *http.Request
 		slug = name
 	}
 
-	ws, err := s.deps.Store.CreateWorkspace(r.Context(), slug, name, p.UserID)
+	ws, err := s.deps.Store.CreateWorkspaceWithKind(r.Context(), slug, name, p.UserID, kind)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeProblem(w, r, http.StatusConflict, "conflict", "Conflict", "Workspace slug already exists.", false, []FieldError{{Field: "slug", Code: "taken"}})
@@ -1542,12 +1573,13 @@ func (s *Server) handleAPIWorkspaceCreate(w http.ResponseWriter, r *http.Request
 		_ = s.deps.Store.SetSessionActiveWorkspace(r.Context(), p.SessionID, ws.ID)
 	}
 
-	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_create", "workspace", ws.ID, "allow", ws.ID, nil)
+	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_create", "workspace", ws.ID, "allow", ws.ID, map[string]any{"kind": ws.Kind})
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"workspace": map[string]any{
 			"id":   ws.ID,
 			"slug": ws.Slug,
 			"name": ws.Name,
+			"kind": ws.Kind,
 		},
 	})
 }

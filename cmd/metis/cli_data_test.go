@@ -37,7 +37,7 @@ func TestCLISkillFlag(t *testing.T) {
 			"metis db add-row",
 			"metis comment add",
 			"--body-stdin",
-			"--password-stdin",
+			"--token-stdin",
 		} {
 			if !strings.Contains(txt, want) {
 				t.Errorf("%s output missing %q", arg, want)
@@ -228,22 +228,37 @@ func TestCLIRemoteWebModeEndToEnd(t *testing.T) {
 	}
 	defer srvApp.Close(context.Background())
 
-	// Seed a verified user + workspace on the remote server.
-	password := "Correct-Horse-Battery-Staple-42!"
-	hash, err := auth.HashPassword(ctx, password)
+	// Seed an OIDC user, workspace, and OAuth 2.1 Bearer token on the remote server.
+	u, err := srvApp.Store().UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
+		Issuer:      "https://passage.example.com",
+		Subject:     "agent-sub-1",
+		Email:       "agent@example.com",
+		DisplayName: "Agent User",
+		Tier:        "metis_admin",
+	})
 	if err != nil {
-		t.Fatalf("HashPassword: %v", err)
+		t.Fatalf("UpsertOIDCUser: %v", err)
 	}
-	u, err := srvApp.Store().CreateUser(ctx, "agent@example.com", hash, "Agent User", true)
+	ws, err := srvApp.Store().CreateWorkspaceWithKind(ctx, "team-kb", "Team KB", u.ID, "shared")
 	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
+		t.Fatalf("CreateWorkspaceWithKind: %v", err)
 	}
-	if err := srvApp.Store().VerifyUserEmail(ctx, u.ID, time.Now().UTC()); err != nil {
-		t.Fatalf("VerifyUserEmail: %v", err)
+	if _, err := srvApp.Store().CreateOAuthClient(ctx, store.OAuthClient{
+		ClientID:     "cli-test-client",
+		ClientName:   "CLI Test",
+		RedirectURIs: `["http://127.0.0.1/cb"]`,
+	}); err != nil {
+		t.Fatalf("CreateOAuthClient: %v", err)
 	}
-	ws, err := srvApp.Store().CreateWorkspace(ctx, "team-kb", "Team KB", u.ID)
-	if err != nil {
-		t.Fatalf("CreateWorkspace: %v", err)
+	rawToken := "mts_at_clitest_secret_token_42"
+	if err := srvApp.Store().CreateOAuthToken(ctx, store.OAuthToken{
+		ClientID:        "cli-test-client",
+		UserID:          u.ID,
+		AccessTokenHash: auth.HashToken(rawToken),
+		Scope:           "mcp metis:read metis:write",
+		AccessExpiresAt: time.Now().UTC().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("CreateOAuthToken: %v", err)
 	}
 
 	ts := httptest.NewUnstartedServer(srvApp.Handler())
@@ -268,10 +283,10 @@ func TestCLIRemoteWebModeEndToEnd(t *testing.T) {
 		return out.String()
 	}
 
-	// 1. auth login via --password-stdin
-	loginJSON := execCLI(password+"\n", "auth", "login", "--url", ts.URL, "--email", "agent@example.com", "--password-stdin", "--workspace", ws.Slug, "--json")
-	if strings.Contains(loginJSON, password) || strings.Contains(loginJSON, "session_cookie") {
-		t.Fatalf("login output must never leak password or session token: %s", loginJSON)
+	// 1. auth login via --token-stdin
+	loginJSON := execCLI(rawToken+"\n", "auth", "login", "--url", ts.URL, "--token-stdin", "--workspace", ws.Slug, "--json")
+	if strings.Contains(loginJSON, rawToken) || strings.Contains(loginJSON, "access_token") {
+		t.Fatalf("login output must never leak bearer token: %s", loginJSON)
 	}
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(cliConfigPath)
@@ -359,15 +374,15 @@ func TestCLIRemoteWebModeEndToEnd(t *testing.T) {
 	// 10b. Plaintext http:// for non-loopback host MUST be rejected!
 	{
 		var out, errBuf bytes.Buffer
-		code := runWithIO([]string{"auth", "login", "--url", "http://notes.example.com", "--email", "agent@example.com", "--password-stdin"}, strings.NewReader(password+"\n"), &out, &errBuf, env)
+		code := runWithIO([]string{"auth", "login", "--url", "http://notes.example.com", "--token-stdin"}, strings.NewReader(rawToken+"\n"), &out, &errBuf, env)
 		if code == 0 || !strings.Contains(errBuf.String(), "https://") {
 			t.Fatalf("expected non-loopback http:// login to be rejected, code=%d stderr=%s", code, errBuf.String())
 		}
 	}
 
-	// Capture saved profile before logout to verify server-side session revocation.
+	// Capture saved profile before logout to verify server-side token revocation.
 	savedProf, _, err := loadCLIProfile(env)
-	if err != nil || savedProf == nil || savedProf.SessionCookie == "" {
+	if err != nil || savedProf == nil || savedProf.AccessToken == "" {
 		t.Fatalf("loadCLIProfile before logout: %v", err)
 	}
 

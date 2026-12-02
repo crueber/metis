@@ -57,15 +57,29 @@
       </section>
 
       <section class="settings-section" aria-labelledby="sec-ws-export">
-        <h2 class="settings-section-title" id="sec-ws-export">Data export</h2>
-        <p class="settings-section-desc">Download a portable ZIP archive of all workspace pages, Markdown files, and uploaded blobs.</p>
+        <h2 class="settings-section-title" id="sec-ws-export">Data export &amp; import</h2>
+        <p class="settings-section-desc">Export this workspace as a portable ZIP archive, or import pages, blocks, and files from a Metis export archive.</p>
         <div class="settings-card">
           <div class="danger-row">
             <div>
-              <div class="danger-title">Workspace archive (.zip)</div>
-              <div class="danger-desc">Excludes passwords, sessions, and private secrets.</div>
+              <div class="danger-title">Export workspace (.zip)</div>
+              <div class="danger-desc">Download pages, blocks, and blobs (excludes secrets).</div>
             </div>
             <button class="btn btn-secondary" id="btn-export-workspace" type="button" data-workspace-id="{{.Shell.Workspace.ID}}">Export workspace</button>
+          </div>
+          <div class="danger-row">
+            <div>
+              <div class="danger-title">Import workspace (.zip)</div>
+              <div class="danger-desc">Restore pages, blocks, and blobs from a Metis archive.</div>
+              <div id="import-workspace-status" class="danger-desc" role="status" aria-live="polite" hidden></div>
+            </div>
+            <form id="form-import-workspace" class="settings-inline-row" data-workspace-id="{{.Shell.Workspace.ID}}" data-workspace-slug="{{.Shell.Workspace.Slug}}">
+              <label class="btn btn-secondary file-picker-btn" for="import-workspace-file">
+                <input class="file-picker-input" id="import-workspace-file" name="file" type="file" accept=".zip,application/zip" aria-label="Choose workspace export archive (.zip)">
+                <span id="import-workspace-filename">Choose .zip…</span>
+              </label>
+              <button class="btn btn-primary" id="btn-import-workspace" type="submit" disabled>Import</button>
+            </form>
           </div>
         </div>
       </section>

@@ -8,7 +8,6 @@
 
   <div class="qf-chips" id="qf-chips">
     <button class="filter-chip" data-chip="title" aria-pressed="false" type="button">Title only</button>
-    <button class="filter-chip{{if .QuickFindTeamspaceActive}} active{{end}}" data-chip="in" data-chip-value="{{.QuickFindTeamspaceSlug}}" aria-pressed="{{if .QuickFindTeamspaceActive}}true{{else}}false{{end}}" type="button">{{if .QuickFindTeamspace}}In: {{.QuickFindTeamspace}}{{else}}In: Current space{{end}}</button>
     <button class="filter-chip" data-chip="by" data-chip-value="{{.User.ID}}" aria-pressed="false" type="button">{{if .User.FirstName}}By: {{.User.FirstName}}{{else}}By: Me{{end}}</button>
     <button class="filter-chip" data-chip="recent" aria-pressed="false" type="button">Last 30 Days</button>
   </div>

@@ -105,13 +105,19 @@ func (s *Server) enforceAPIBodyLimits(w http.ResponseWriter, r *http.Request, pa
 	if isFormSubmission {
 		return true
 	}
-	if pattern == "POST /api/v1/files" {
+	if pattern == "POST /api/v1/files" || pattern == "POST /api/v1/workspaces/{workspaceID}/import" {
 		if ct != "" && !strings.HasPrefix(ct, "multipart/form-data") {
 			writeProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be multipart/form-data.", false, nil)
 			return false
 		}
-		if r.ContentLength > blob.DefaultMaxFileBytes+256*1024 {
-			writeProblem(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "Payload Too Large", "Uploaded file exceeds 25 MiB limit.", false, nil)
+		limit := int64(blob.DefaultMaxFileBytes + 256*1024)
+		msg := "Uploaded file exceeds 25 MiB limit."
+		if pattern == "POST /api/v1/workspaces/{workspaceID}/import" {
+			limit = maxImportArchiveBytes + 256*1024
+			msg = "Uploaded workspace archive exceeds 50 MiB limit."
+		}
+		if r.ContentLength > limit {
+			writeProblem(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "Payload Too Large", msg, false, nil)
 			return false
 		}
 		return true
@@ -267,7 +273,8 @@ func (s *Server) denyUnauthorized(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Authentication required to access file.", false)
 		return
 	}
-	if wantsJSON(r) {
+	if wantsJSON(r) || strings.HasPrefix(r.URL.Path, "/mcp") {
+		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.effectiveBaseURL(r)+`/.well-known/oauth-protected-resource"`)
 		writeProblem(w, r, http.StatusUnauthorized, "unauthorized", "Unauthorized", "Authentication required.", false, nil)
 		return
 	}
@@ -282,11 +289,7 @@ func (s *Server) denyUnauthorized(w http.ResponseWriter, r *http.Request) {
 
 func isPublicFormRoute(pattern string) bool {
 	switch pattern {
-	case "GET /login", "POST /login",
-		"GET /signup", "POST /signup",
-		"POST /verify-email/resend",
-		"GET /password-reset", "POST /password-reset",
-		"GET /password-reset/confirm", "POST /password-reset/confirm",
+	case "GET /login",
 		"GET /invites/{token}", "POST /invites/{token}":
 		return true
 	default:
@@ -336,6 +339,7 @@ func (s *Server) registerRoutes() error {
 		{"GET /w/{ws}/settings", CapMember, s.handleSettingsRedirect},
 		{"GET /w/{ws}/settings/account", CapMember, s.handleSettingsAccountGet},
 		{"POST /w/{ws}/settings/account", CapMember, s.handleSettingsAccountPost},
+		{"GET /w/{ws}/settings/servers", CapMember, s.handleSettingsServersGet},
 		{"GET /w/{ws}/settings/appearance", CapMember, s.handleSettingsAppearanceGet},
 		{"POST /w/{ws}/settings/appearance", CapMember, s.handleSettingsAppearancePost},
 		{"GET /w/{ws}/settings/members", CapWorkspaceAdmin, s.handleSettingsMembersGet},
@@ -396,6 +400,7 @@ func (s *Server) registerRoutes() error {
 		{"POST /api/v1/ws-ticket", CapSession, s.handleAPIWSTicketCreate},
 		{"GET /api/v1/ws", CapPublic, s.handleAPIWSConnect},
 		{"POST /api/v1/workspaces/{workspaceID}/export", CapWorkspaceAdmin, s.handleAPIWorkspaceExportCreate},
+		{"POST /api/v1/workspaces/{workspaceID}/import", CapWorkspaceAdmin, s.handleAPIWorkspaceImport},
 		{"GET /api/v1/exports/{exportID}", CapWorkspaceAdmin, s.handleAPIWorkspaceExportDownload},
 		{"GET /pub/{slug}", CapPublic, s.handlePublicPageGet},
 		{"GET /s/{token}", CapShareLink, s.handleShareLinkGet},
@@ -405,23 +410,40 @@ func (s *Server) registerRoutes() error {
 		{"GET /api/v1/workspaces", CapSession, s.handleAPIWorkspaceList},
 		{"POST /api/v1/workspaces", CapSession, s.handleAPIWorkspaceCreate},
 		{"POST /api/v1/session/workspace", CapSession, s.handleAPISessionWorkspace},
+		{"GET /api/v1/remotes", CapSession, s.handleAPIRemotesList},
+		{"POST /api/v1/remotes", CapSession, s.handleAPIRemoteCreate},
+		{"POST /api/v1/remotes/oauth/start", CapSession, s.handleAPIRemoteOAuthStart},
+		{"GET /api/v1/remotes/oauth/callback", CapSession, s.handleAPIRemoteOAuthCallback},
+		{"DELETE /api/v1/remotes/{connID}", CapSession, s.handleAPIRemoteDelete},
+		{"GET /r/{connID}", CapSession, s.handleRemoteProxy},
+		{"GET /r/{connID}/{rest...}", CapSession, s.handleRemoteProxy},
+		{"POST /r/{connID}/{rest...}", CapSession, s.handleRemoteProxy},
+		{"PATCH /r/{connID}/{rest...}", CapSession, s.handleRemoteProxy},
+		{"PUT /r/{connID}/{rest...}", CapSession, s.handleRemoteProxy},
+		{"DELETE /r/{connID}/{rest...}", CapSession, s.handleRemoteProxy},
 		{"PATCH /api/v1/me/preferences", CapSession, s.handleAPIPreferencesPatch},
 		{"PATCH /api/v1/pages/{pageID}/state", CapSession, s.handleAPIPageStatePatch},
+		{"PATCH /api/v1/pages/{pageID}/protection", CapPageView, s.handleAPIPageProtectionPatch},
+		{"GET /api/v1/users/directory", CapSession, s.handleAPIUserDirectory},
+		{"GET /api/v1/workspaces/{workspaceID}/members", CapWorkspaceAdmin, s.handleAPIWorkspaceMembersList},
+		{"POST /api/v1/workspaces/{workspaceID}/members", CapWorkspaceAdmin, s.handleAPIWorkspaceMemberUpsert},
+		{"DELETE /api/v1/workspaces/{workspaceID}/members/{membershipID}", CapWorkspaceAdmin, s.handleAPIWorkspaceMemberDelete},
 		{"PATCH /api/v1/memberships/{membershipID}", CapWorkspaceAdmin, s.handleAPIMembershipPatch},
 
 		{"GET /login", CapPublic, s.handleLoginGet},
-		{"POST /login", CapPublic, s.handleLoginPost},
 		{"POST /logout", CapSession, s.handleLogoutPost},
+		{"GET /auth/oidc/login", CapPublic, s.handleOIDCLogin},
+		{"GET /auth/oidc/callback", CapPublic, s.handleOIDCCallback},
 
-		{"GET /signup", CapPublic, s.handleSignupGet},
-		{"POST /signup", CapPublic, s.handleSignupPost},
-		{"GET /verify-email", CapPublic, s.handleVerifyEmailGet},
-		{"POST /verify-email/resend", CapPublic, s.handleVerifyEmailResendPost},
+		{"GET /.well-known/oauth-protected-resource", CapPublic, s.handleOAuthProtectedResource},
+		{"GET /.well-known/oauth-authorization-server", CapPublic, s.handleOAuthServerMetadata},
+		{"POST /oauth/register", CapPublic, s.handleOAuthRegister},
+		{"GET /oauth/authorize", CapPublic, s.handleOAuthAuthorize},
+		{"POST /oauth/token", CapPublic, s.handleOAuthToken},
 
-		{"GET /password-reset", CapPublic, s.handlePasswordResetGet},
-		{"POST /password-reset", CapPublic, s.handlePasswordResetPost},
-		{"GET /password-reset/confirm", CapPublic, s.handlePasswordResetConfirmGet},
-		{"POST /password-reset/confirm", CapPublic, s.handlePasswordResetConfirmPost},
+		{"GET /mcp", CapSession, s.handleMCP},
+		{"POST /mcp", CapSession, s.handleMCP},
+		{"DELETE /mcp", CapSession, s.handleMCP},
 	}
 
 	for _, reg := range registrations {

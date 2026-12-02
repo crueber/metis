@@ -40,6 +40,8 @@ func TestPrecedenceFlagEnvFileDefault(t *testing.T) {
 		"METIS_MAILER=smtp",
 		"METIS_SMTP_ADDR=smtp.file.local:587",
 		"METIS_SMTP_FROM=file@example.com",
+		"METIS_OIDC_ISSUER=https://passage.file.local",
+		"METIS_OIDC_CLIENT_ID=metis-file",
 	}, "\n") + "\n"
 	if err := os.WriteFile(envPath, []byte(validEnv), 0644); err != nil {
 		t.Fatal(err)
@@ -127,9 +129,18 @@ func TestServerModeValidation(t *testing.T) {
 		t.Error("expected validation error for missing SMTP settings when mailer defaults to smtp")
 	}
 
-	// Valid prod server with SMTP
+	// Valid prod server with SMTP + OIDC
 	cfg.SMTPAddr = "smtp.example.com:587"
 	cfg.SMTPFrom = "noreply@example.com"
+	if err := cfg.Validate(); err == nil {
+		t.Error("expected validation error for missing oidc_issuer/oidc_client_id in prod server mode")
+	}
+	cfg.OIDCIssuer = "not a url"
+	cfg.OIDCClientID = "metis-prod"
+	if err := cfg.Validate(); err == nil {
+		t.Error("expected validation error for invalid oidc_issuer")
+	}
+	cfg.OIDCIssuer = "https://passage.example.com"
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("expected valid prod server config, got %v", err)
 	}
@@ -156,5 +167,52 @@ func TestRedacted(t *testing.T) {
 	}
 	if strings.Contains(red["db_url"], "supersecret") {
 		t.Errorf("expected db_url password to be redacted, got %q", red["db_url"])
+	}
+}
+
+func TestOIDCAndFederationConfig(t *testing.T) {
+	cfg, err := Load(nil, func(k string) string {
+		switch k {
+		case "METIS_OIDC_ISSUER":
+			return "https://passage.example.org"
+		case "METIS_OIDC_CLIENT_ID":
+			return "metis-app"
+		case "METIS_OIDC_CLIENT_SECRET":
+			return "super-secret-oidc"
+		case "METIS_FEDERATION_ALLOW_PRIVATE_NETWORK":
+			return "true"
+		default:
+			return ""
+		}
+	}, "nonexistent.env")
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.OIDCIssuer != "https://passage.example.org" || cfg.OIDCClientID != "metis-app" {
+		t.Fatalf("unexpected OIDC config: %+v", cfg)
+	}
+	if cfg.OIDCScopes != "openid profile email" || cfg.OIDCGroupsClaim != "groups" ||
+		cfg.OIDCGroupAdmin != "metis_admin" || cfg.OIDCGroupUser != "metis_user" || cfg.OIDCGroupGuest != "metis_guest" {
+		t.Fatalf("unexpected OIDC defaults: %+v", cfg)
+	}
+	if !cfg.FederationAllowPrivateNetwork {
+		t.Fatal("expected FederationAllowPrivateNetwork=true")
+	}
+
+	red := cfg.Redacted()
+	if red["oidc_client_secret"] != "[REDACTED]" {
+		t.Fatalf("expected oidc_client_secret redacted, got %q", red["oidc_client_secret"])
+	}
+	if red["oidc_issuer"] != "https://passage.example.org" {
+		t.Fatalf("unexpected redacted oidc_issuer: %q", red["oidc_issuer"])
+	}
+
+	if _, err := Load(nil, func(k string) string {
+		if k == "METIS_FEDERATION_ALLOW_PRIVATE_NETWORK" {
+			return "not-a-bool"
+		}
+		return ""
+	}, "nonexistent.env"); err == nil {
+		t.Fatal("expected error for invalid METIS_FEDERATION_ALLOW_PRIVATE_NETWORK")
 	}
 }

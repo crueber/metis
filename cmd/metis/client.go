@@ -38,10 +38,11 @@ type cliProfile struct {
 	URL               string `json:"url"`
 	Email             string `json:"email"`
 	Workspace         string `json:"workspace,omitempty"`
-	SessionCookieName string `json:"session_cookie_name"`
-	SessionCookie     string `json:"session_cookie"`
-	CSRFCookieName    string `json:"csrf_cookie_name"`
-	CSRFToken         string `json:"csrf_token"`
+	AccessToken       string `json:"access_token,omitempty"`
+	SessionCookieName string `json:"session_cookie_name,omitempty"`
+	SessionCookie     string `json:"session_cookie,omitempty"`
+	CSRFCookieName    string `json:"csrf_cookie_name,omitempty"`
+	CSRFToken         string `json:"csrf_token,omitempty"`
 }
 
 type cliWorkspace struct {
@@ -317,18 +318,18 @@ func openCLIBackend(ctx context.Context, opts cliOptions, getenv func(string) st
 	}
 
 	prof, _, _ := loadCLIProfile(getenv)
-	if !explicitLocal && (remoteURL != "" || (prof != nil && prof.URL != "" && prof.SessionCookie != "")) {
+	if !explicitLocal && (remoteURL != "" || (prof != nil && prof.URL != "" && (prof.AccessToken != "" || prof.SessionCookie != ""))) {
 		if remoteURL == "" {
 			remoteURL = prof.URL
 		}
 		if _, _, err := validateRemoteURL(remoteURL); err != nil {
 			return nil, err
 		}
-		if prof == nil || prof.SessionCookie == "" {
-			return nil, fmt.Errorf("not logged in to %s; run: metis auth login --url %s --email <email> --password-stdin", remoteURL, remoteURL)
+		if prof == nil || (prof.AccessToken == "" && prof.SessionCookie == "") {
+			return nil, fmt.Errorf("not logged in to %s; run: metis auth login --url %s --token-stdin", remoteURL, remoteURL)
 		}
 		if strings.TrimRight(prof.URL, "/") != strings.TrimRight(remoteURL, "/") {
-			return nil, fmt.Errorf("saved session is for %s, not %s; run: metis auth login --url %s --email <email> --password-stdin", prof.URL, remoteURL, remoteURL)
+			return nil, fmt.Errorf("saved session is for %s, not %s; run: metis auth login --url %s --token-stdin", prof.URL, remoteURL, remoteURL)
 		}
 		return newRemoteBackend(*prof), nil
 	}
@@ -1012,6 +1013,9 @@ func logoutRemote(ctx context.Context, prof cliProfile) error {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", u.Scheme+"://"+u.Host)
+	if prof.AccessToken != "" {
+		req.Header.Set("Authorization", "Bearer "+prof.AccessToken)
+	}
 	if prof.CSRFToken != "" {
 		req.Header.Set("X-CSRF-Token", prof.CSRFToken)
 	}
@@ -1043,86 +1047,24 @@ func logoutRemote(ctx context.Context, prof cliProfile) error {
 	return nil
 }
 
-func loginRemote(ctx context.Context, baseURL, email, password, workspace string) (cliProfile, error) {
-	baseURL, u, err := validateRemoteURL(baseURL)
+func loginRemoteWithToken(ctx context.Context, baseURL, token, workspace string) (cliProfile, error) {
+	baseURL, _, err := validateRemoteURL(baseURL)
 	if err != nil {
 		return cliProfile{}, err
 	}
-
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return cliProfile{}, errors.New("bearer token is required")
 	}
-
-	// Step 1: GET /login to acquire initial CSRF cookie.
-	reqGet, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/login", nil)
-	if err != nil {
-		return cliProfile{}, err
-	}
-	respGet, err := client.Do(reqGet)
-	if err != nil {
-		return cliProfile{}, fmt.Errorf("connect to %s: %w", baseURL, err)
-	}
-	_, _ = io.Copy(io.Discard, respGet.Body)
-	_ = respGet.Body.Close()
-
-	var csrfName, csrfToken string
-	for _, c := range respGet.Cookies() {
-		if c.Name == "__Host-metis_csrf" || c.Name == "metis_csrf" {
-			csrfName = c.Name
-			csrfToken = c.Value
-		}
-	}
-	if csrfToken == "" {
-		return cliProfile{}, errors.New("server did not issue a CSRF cookie at /login")
-	}
-
-	// Step 2: POST /login with credentials + CSRF token + Origin.
-	form := url.Values{}
-	form.Set("email", email)
-	form.Set("password", password)
-	form.Set("csrf_token", csrfToken)
-
-	reqPost, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/login", strings.NewReader(form.Encode()))
-	if err != nil {
-		return cliProfile{}, err
-	}
-	reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqPost.Header.Set("Origin", u.Scheme+"://"+u.Host)
-	reqPost.Header.Set("Cookie", csrfName+"="+csrfToken)
-
-	respPost, err := client.Do(reqPost)
-	if err != nil {
-		return cliProfile{}, fmt.Errorf("login request failed: %w", err)
-	}
-	_, _ = io.Copy(io.Discard, respPost.Body)
-	_ = respPost.Body.Close()
-
-	if respPost.StatusCode != http.StatusSeeOther && respPost.StatusCode != http.StatusFound && respPost.StatusCode != http.StatusOK {
-		return cliProfile{}, fmt.Errorf("login failed (HTTP %d): invalid credentials or account locked", respPost.StatusCode)
-	}
-
 	prof := cliProfile{
-		URL:            baseURL,
-		Email:          email,
-		Workspace:      workspace,
-		CSRFCookieName: csrfName,
-		CSRFToken:      csrfToken,
+		URL:         baseURL,
+		Email:       "oauth-token",
+		Workspace:   workspace,
+		AccessToken: token,
 	}
-	for _, c := range respPost.Cookies() {
-		switch c.Name {
-		case "__Host-metis_session", "metis_session":
-			prof.SessionCookieName = c.Name
-			prof.SessionCookie = c.Value
-		case "__Host-metis_csrf", "metis_csrf":
-			prof.CSRFCookieName = c.Name
-			prof.CSRFToken = c.Value
-		}
-	}
-	if prof.SessionCookie == "" {
-		return cliProfile{}, errors.New("login succeeded without session cookie; check email/password or server configuration")
+	be := newRemoteBackend(prof)
+	if _, err := be.ListWorkspaces(ctx); err != nil {
+		return cliProfile{}, fmt.Errorf("verify remote token on %s: %w", baseURL, err)
 	}
 	return prof, nil
 }
@@ -1143,6 +1085,9 @@ func (r *remoteBackend) doJSON(ctx context.Context, method, path string, payload
 	u, _ := url.Parse(r.prof.URL)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Origin", u.Scheme+"://"+u.Host)
+	if r.prof.AccessToken != "" {
+		req.Header.Set("Authorization", "Bearer "+r.prof.AccessToken)
+	}
 	cookies := []string{}
 	if r.prof.SessionCookieName != "" && r.prof.SessionCookie != "" {
 		cookies = append(cookies, r.prof.SessionCookieName+"="+r.prof.SessionCookie)

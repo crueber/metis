@@ -25,29 +25,31 @@ var (
 )
 
 type Page struct {
-	ID            string     `json:"id"`
-	WorkspaceID   string     `json:"workspace_id"`
-	TeamspaceID   *string    `json:"teamspace_id,omitempty"`
-	ParentPageID  *string    `json:"parent_page_id,omitempty"`
-	CollectionID  *string    `json:"collection_id,omitempty"`
-	OwnerMemberID *string    `json:"owner_member_id,omitempty"`
-	GeneralRole   *string    `json:"general_role,omitempty"`
-	Kind          string     `json:"kind"`
-	Title         string     `json:"title"`
-	Icon          *string    `json:"icon,omitempty"`
-	Slug          string     `json:"slug"`
-	Depth         int        `json:"depth"`
-	Restricted    bool       `json:"restricted"`
-	RowNumber     *int       `json:"row_number,omitempty"`
-	OrderKey      string     `json:"order_key"`
-	Version       int        `json:"version"`
-	ACLEpoch      int        `json:"acl_epoch"`
-	CreatedBy     string     `json:"created_by"`
-	UpdatedBy     string     `json:"updated_by"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	ArchivedAt    *time.Time `json:"archived_at,omitempty"`
-	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
+	ID              string     `json:"id"`
+	WorkspaceID     string     `json:"workspace_id"`
+	TeamspaceID     *string    `json:"teamspace_id,omitempty"`
+	ParentPageID    *string    `json:"parent_page_id,omitempty"`
+	CollectionID    *string    `json:"collection_id,omitempty"`
+	OwnerMemberID   *string    `json:"owner_member_id,omitempty"`
+	GeneralRole     *string    `json:"general_role,omitempty"`
+	Kind            string     `json:"kind"`
+	Title           string     `json:"title"`
+	Icon            *string    `json:"icon,omitempty"`
+	Slug            string     `json:"slug"`
+	Depth           int        `json:"depth"`
+	Restricted      bool       `json:"restricted"`
+	RowNumber       *int       `json:"row_number,omitempty"`
+	OrderKey        string     `json:"order_key"`
+	Version         int        `json:"version"`
+	ACLEpoch        int        `json:"acl_epoch"`
+	CreatedBy       string     `json:"created_by"`
+	UpdatedBy       string     `json:"updated_by"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	ArchivedAt      *time.Time `json:"archived_at,omitempty"`
+	DeletedAt       *time.Time `json:"deleted_at,omitempty"`
+	EditProtected   bool       `json:"edit_protected"`
+	ProtectManagers bool       `json:"protect_managers"`
 }
 
 type CreatePageInput struct {
@@ -1222,6 +1224,7 @@ func pageColumnsList(alias string) string {
 		"owner_member_id", "general_role", "kind", "title", "icon", "slug", "depth",
 		"restricted", "row_number", "order_key", "version", "acl_epoch",
 		"created_by", "updated_by", "created_at", "updated_at", "archived_at", "deleted_at",
+		"edit_protected", "protect_managers",
 	}
 	if alias == "" {
 		return strings.Join(cols, ", ")
@@ -1257,22 +1260,33 @@ func (s *Store) ListTrashedPages(ctx context.Context, workspaceID string) ([]Pag
 }
 
 func scanPage(row rowScanner) (Page, error) {
+	return scanPageWithExtras(row)
+}
+
+func scanPageWithExtras(row rowScanner, extras ...any) (Page, error) {
 	var p Page
 	var tsID, parentID, collID, ownerID, genRole, icon, archived, deleted sql.NullString
 	var rowNum sql.NullInt64
-	var restrictedInt int
+	var restrictedInt, editProtectedInt, protectManagersInt int
 	var createdStr, updatedStr string
 
-	if err := row.Scan(
+	dest := make([]any, 0, 25+len(extras))
+	dest = append(dest,
 		&p.ID, &p.WorkspaceID, &tsID, &parentID, &collID,
 		&ownerID, &genRole, &p.Kind, &p.Title, &icon, &p.Slug, &p.Depth,
 		&restrictedInt, &rowNum, &p.OrderKey, &p.Version, &p.ACLEpoch,
 		&p.CreatedBy, &p.UpdatedBy, &createdStr, &updatedStr, &archived, &deleted,
-	); err != nil {
+		&editProtectedInt, &protectManagersInt,
+	)
+	dest = append(dest, extras...)
+
+	if err := row.Scan(dest...); err != nil {
 		return Page{}, err
 	}
 
 	p.Restricted = restrictedInt == 1
+	p.EditProtected = editProtectedInt == 1
+	p.ProtectManagers = protectManagersInt == 1
 	if tsID.Valid {
 		v := tsID.String
 		p.TeamspaceID = &v

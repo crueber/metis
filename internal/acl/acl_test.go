@@ -302,3 +302,135 @@ func TestCacheLRUExpiryEpochAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestSharedWorkspaceOIDCTiersAndPageProtection(t *testing.T) {
+	// NormalizeWorkspaceRole + ExpandRole RoleGuest
+	cases := []struct {
+		raw  string
+		role Role
+		ok   bool
+	}{
+		{"owner", RoleOwner, true},
+		{" Manager ", RoleManager, true},
+		{"admin", RoleManager, true},
+		{"user", RoleUser, true},
+		{"member", RoleUser, true},
+		{"guest", RoleGuest, true},
+		{"invalid", RoleNone, false},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeWorkspaceRole(tc.raw)
+		if got != tc.role || ok != tc.ok {
+			t.Fatalf("NormalizeWorkspaceRole(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.role, tc.ok)
+		}
+	}
+	if ExpandRole(RoleGuest) != CapabilitySet(CapView) {
+		t.Fatalf("expected RoleGuest to expand to CapView, got %v", ExpandRole(RoleGuest))
+	}
+
+	// Instance admin override even without workspace membership
+	if d := Authorize(EvalInput{IsInstanceAdmin: true}, CapAdminister); !d.Allowed || d.Source != "instance_admin_override" {
+		t.Fatalf("expected instance_admin_override, got %+v", d)
+	}
+
+	// Owner can never be edit-protected even when ProtectManagers is true
+	if d := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleOwner,
+		SharedWorkspace:   true,
+		EditProtected:     true,
+		ProtectManagers:   true,
+	}, CapEditContent); !d.Allowed || d.Source != "admin_override" {
+		t.Fatalf("expected Owner always editable, got %+v", d)
+	}
+
+	// Manager edits protected page by default, restricted when ProtectManagers is true
+	if d := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleManager,
+		SharedWorkspace:   true,
+		EditProtected:     true,
+		ProtectManagers:   false,
+	}, CapEditContent); !d.Allowed || d.Source != "admin_override" {
+		t.Fatalf("expected Manager editable when ProtectManagers=false, got %+v", d)
+	}
+	dMgrProt := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleManager,
+		SharedWorkspace:   true,
+		EditProtected:     true,
+		ProtectManagers:   true,
+	}, CapEditContent)
+	if dMgrProt.Allowed || dMgrProt.Source != "edit_protected_manager" || !dMgrProt.Caps.Has(CapView) || !dMgrProt.Caps.Has(CapAdminister) {
+		t.Fatalf("expected edit_protected_manager to keep admin/view and deny edit, got %+v", dMgrProt)
+	}
+
+	// Workspace guest is strictly view-only, and respects restricted page denial
+	dGuest := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleGuest,
+		SharedWorkspace:   true,
+	}, CapComment)
+	if dGuest.Allowed || dGuest.Source != "workspace_guest" || !dGuest.Caps.Has(CapView) {
+		t.Fatalf("expected workspace guest view-only, got %+v", dGuest)
+	}
+	if d := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleGuest,
+		PageRestricted:    true,
+	}, CapView); d.Allowed || d.Source != "workspace_guest" || d.Reason != "denied" {
+		t.Fatalf("expected restricted guest without grant denied, got %+v", d)
+	}
+
+	// Shared workspace User baseline (with and without open teamspace, with and without EditProtected)
+	if d := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+	}, CapEditContent); !d.Allowed || d.Source != "shared_workspace" || d.Caps.Has(CapAdminister) {
+		t.Fatalf("expected shared_workspace User edit without administer, got %+v", d)
+	}
+	if d := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsOpenTeamspace:   true,
+	}, CapCreate); !d.Allowed || d.Source != "workspace" {
+		t.Fatalf("expected open teamspace shared User edit, got %+v", d)
+	}
+	dProtectedUser := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		EditProtected:     true,
+	}, CapEditContent)
+	if dProtectedUser.Allowed || !dProtectedUser.Caps.Has(CapComment) || dProtectedUser.Caps.Has(CapDelete) {
+		t.Fatalf("expected EditProtected to block User edits/creates/deletes, got %+v", dProtectedUser)
+	}
+
+	// Governance helpers
+	if !CanCreateSharedWorkspace("metis_admin", false) || !CanCreateSharedWorkspace("metis_user", false) || CanCreateSharedWorkspace("metis_guest", false) {
+		t.Fatal("unexpected CanCreateSharedWorkspace results")
+	}
+	if !CanCreateSharedWorkspace("metis_guest", true) {
+		t.Fatal("instance admin override should allow shared workspace creation")
+	}
+	if ok, reason := CanBootMember(RoleOwner, RoleOwner); ok || reason != "cannot_boot_owner" {
+		t.Fatalf("owner must never be booted, got ok=%v reason=%s", ok, reason)
+	}
+	if ok, reason := CanBootMember(RoleUser, RoleGuest); ok || reason != "manager_required" {
+		t.Fatalf("user must not boot members, got ok=%v reason=%s", ok, reason)
+	}
+	if ok, reason := CanBootMember(RoleManager, RoleManager); !ok || reason != "allowed" {
+		t.Fatalf("manager must be able to boot manager, got ok=%v reason=%s", ok, reason)
+	}
+	if !CanTogglePageProtection(RoleManager) || CanTogglePageProtection(RoleUser) {
+		t.Fatal("only owner/manager may toggle page protection")
+	}
+	if !CanToggleProtectManagers(RoleOwner) || CanToggleProtectManagers(RoleManager) {
+		t.Fatal("only owner may toggle ProtectManagers")
+	}
+	if ok, _ := CanGrant(GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleManager}, ScopeWorkspace, RoleGuest); !ok {
+		t.Fatal("manager should grant workspace RoleGuest")
+	}
+}

@@ -1,0 +1,86 @@
+{{define "title"}}Hosted Servers — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="settings-shell">
+  {{template "settings_nav" .}}
+  <div class="settings-content-wrap">
+    <div class="settings-content">
+      <div class="settings-header">
+        <h1 class="settings-title">Hosted Servers</h1>
+        <p class="settings-subtitle">Connect hosted Metis servers to access or create shared team workspaces alongside your {{if .Shell.User.IsStandalone}}local{{else}}current{{end}} workspace.</p>
+      </div>
+
+      {{if .Notice}}
+      <div class="form-notice" role="status">{{.Notice}}</div>
+      {{end}}
+      {{if .Error}}
+      <div class="form-error" role="alert">{{.Error}}</div>
+      {{end}}
+
+      <section class="settings-section" aria-labelledby="sec-connect-server">
+        <h2 class="settings-section-title" id="sec-connect-server">Connect a hosted server</h2>
+        <p class="settings-section-desc">Link a remote Metis host via OIDC sign-in or paste an OAuth Bearer access token.</p>
+        <div class="settings-card">
+          <form id="settings-connect-remote-form">
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="settings-remote-url">Server URL</label>
+                <input class="input-compact" id="settings-remote-url" name="server_url" type="url" required placeholder="https://notes.example.com" autocomplete="off">
+              </div>
+              <div class="form-field">
+                <label for="settings-remote-name">Label (optional)</label>
+                <input class="input-compact" id="settings-remote-name" name="name" type="text" placeholder="Team Host" autocomplete="off">
+              </div>
+            </div>
+            <div class="form-field">
+              <label for="settings-remote-token">OAuth token (optional; leave blank for OIDC sign-in)</label>
+              <input class="input-compact" id="settings-remote-token" name="access_token" type="password" placeholder="mts_at_..." autocomplete="off">
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Connect server</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="sec-connected-servers">
+        <h2 class="settings-section-title" id="sec-connected-servers">Connected servers</h2>
+        <p class="settings-section-desc">Remote hosts and workspaces available from your workspace switcher.</p>
+        <div class="settings-card" id="settings-remotes-panel">
+          <p class="settings-section-desc">Loading connected servers…</p>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="sec-create-ws">
+        <h2 class="settings-section-title" id="sec-create-ws">Create a workspace</h2>
+        <p class="settings-section-desc">{{if .Shell.User.IsStandalone}}Create a private local workspace, or select a connected hosted server to create a shared workspace.{{else}}Create a private or shared workspace on this server or a connected remote host.{{end}}</p>
+        <div class="settings-card">
+          <form id="settings-create-ws-form" data-standalone="{{if .Shell.User.IsStandalone}}1{{else}}0{{end}}">
+            <div class="settings-form-row">
+              <div class="form-field">
+                <label for="settings-ws-name">Workspace name</label>
+                <input class="input-compact" id="settings-ws-name" name="name" type="text" required placeholder="Studio Notes" autocomplete="off">
+              </div>
+              <div class="form-field" id="settings-ws-host-field"{{if .Shell.User.IsStandalone}} hidden{{end}}>
+                <label for="settings-ws-host">Host</label>
+                <select class="select-compact" id="settings-ws-host" name="host">
+                  <option value="">{{if .Shell.User.IsStandalone}}This Metis instance (local){{else}}This Metis instance{{end}}</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-field" id="settings-ws-kind-field"{{if .Shell.User.IsStandalone}} hidden{{end}}>
+              <label for="settings-ws-kind">Visibility</label>
+              <select class="select-compact" id="settings-ws-kind" name="kind">
+                <option value="private">Private</option>
+                <option value="shared"{{if .Shell.User.IsStandalone}} disabled{{end}}>Shared workspace</option>
+              </select>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-primary" type="submit">Create workspace</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+{{end}}

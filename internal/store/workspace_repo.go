@@ -61,7 +61,15 @@ func (s *Store) CreateWorkspace(ctx context.Context, slug, name, ownerUserID str
 }
 
 func createWorkspaceTx(ctx context.Context, tx *sql.Tx, slug, name, ownerUserID string, now time.Time) (Workspace, error) {
+	return createWorkspaceWithKindTx(ctx, tx, slug, name, ownerUserID, "private", now)
+}
+
+func createWorkspaceWithKindTx(ctx context.Context, tx *sql.Tx, slug, name, ownerUserID, kind string, now time.Time) (Workspace, error) {
+	if kind == "" {
+		kind = "private"
+	}
 	nowStr := formatTime(now)
+	ownerCopy := ownerUserID
 	ws := Workspace{
 		ID:          ids.New(),
 		Slug:        slug,
@@ -72,10 +80,12 @@ func createWorkspaceTx(ctx context.Context, tx *sql.Tx, slug, name, ownerUserID 
 		Settings:    "{}",
 		CreatedAt:   now,
 		UpdatedAt:   now,
+		Kind:        kind,
+		OwnerUserID: &ownerCopy,
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace (id, slug, name, plan, acl_epoch, tree_version, settings, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-		ws.ID, ws.Slug, ws.Name, ws.Plan, ws.ACLEpoch, ws.TreeVersion, ws.Settings, nowStr, nowStr); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO workspace (id, slug, name, plan, acl_epoch, tree_version, settings, created_at, updated_at, kind, owner_user_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+		ws.ID, ws.Slug, ws.Name, ws.Plan, ws.ACLEpoch, ws.TreeVersion, ws.Settings, nowStr, nowStr, ws.Kind, ownerUserID); err != nil {
 		if isUniqueViolation(err) {
 			return Workspace{}, fmt.Errorf("%w: workspace slug %q already exists", ErrConflict, slug)
 		}
@@ -122,8 +132,7 @@ func createWorkspaceTx(ctx context.Context, tx *sql.Tx, slug, name, ownerUserID 
 }
 
 func (s *Store) GetWorkspaceBySlug(ctx context.Context, slug string) (Workspace, error) {
-	query := `SELECT id, slug, name, plan, acl_epoch, tree_version, settings, created_at, updated_at, deleted_at
-		FROM workspace WHERE slug = ? AND deleted_at IS NULL;`
+	query := `SELECT ` + workspaceColumns + ` FROM workspace WHERE slug = ? AND deleted_at IS NULL;`
 	ws, err := scanWorkspace(s.reader.QueryRowContext(ctx, query, slug))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
@@ -132,8 +141,7 @@ func (s *Store) GetWorkspaceBySlug(ctx context.Context, slug string) (Workspace,
 }
 
 func (s *Store) GetWorkspaceByID(ctx context.Context, id string) (Workspace, error) {
-	query := `SELECT id, slug, name, plan, acl_epoch, tree_version, settings, created_at, updated_at, deleted_at
-		FROM workspace WHERE id = ? AND deleted_at IS NULL;`
+	query := `SELECT ` + workspaceColumns + ` FROM workspace WHERE id = ? AND deleted_at IS NULL;`
 	ws, err := scanWorkspace(s.reader.QueryRowContext(ctx, query, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Workspace{}, ErrNotFound
@@ -142,7 +150,7 @@ func (s *Store) GetWorkspaceByID(ctx context.Context, id string) (Workspace, err
 }
 
 func (s *Store) ListUserWorkspaces(ctx context.Context, userID string) ([]Workspace, error) {
-	query := `SELECT w.id, w.slug, w.name, w.plan, w.acl_epoch, w.tree_version, w.settings, w.created_at, w.updated_at, w.deleted_at
+	query := `SELECT w.id, w.slug, w.name, w.plan, w.acl_epoch, w.tree_version, w.settings, w.created_at, w.updated_at, w.deleted_at, w.kind, w.owner_user_id
 		FROM workspace w
 		JOIN membership m ON m.workspace_id = w.id
 		WHERE m.user_id = ? AND m.teamspace_id IS NULL AND w.deleted_at IS NULL
@@ -167,7 +175,7 @@ func (s *Store) ListUserWorkspaces(ctx context.Context, userID string) ([]Worksp
 func (s *Store) UpdateWorkspace(ctx context.Context, workspaceID, name, slug, settings string, now time.Time) (Workspace, error) {
 	var updated Workspace
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		cur, err := scanWorkspace(tx.QueryRowContext(ctx, `SELECT id, slug, name, plan, acl_epoch, tree_version, settings, created_at, updated_at, deleted_at
+		cur, err := scanWorkspace(tx.QueryRowContext(ctx, `SELECT `+workspaceColumns+`
 			FROM workspace WHERE id = ? AND deleted_at IS NULL;`, workspaceID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -664,12 +672,14 @@ func (s *Store) CountTeamspaceMembers(ctx context.Context, workspaceID string) (
 
 // UserWorkspaceACLSnapshot holds all per-user ACL inputs for a workspace loaded in a single SQL round-trip.
 type UserWorkspaceACLSnapshot struct {
-	WorkspaceID    string
-	UserID         string
-	UserDisabled   bool
-	TeamspacesByID map[string]Teamspace
-	TeamspaceRoles map[string]string
-	PageGrants     map[string]string
+	WorkspaceID         string
+	UserID              string
+	UserDisabled        bool
+	UserIsInstanceAdmin bool
+	UserOIDCTier        string
+	TeamspacesByID      map[string]Teamspace
+	TeamspaceRoles      map[string]string
+	PageGrants          map[string]string
 }
 
 // WorkspaceBundle holds everything resolveWorkspace and per-request ACL batching need in 1 SQL query.
@@ -698,6 +708,7 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 		SELECT 'ws' AS kind,
 			json_object(
 				'id', w.id, 'slug', w.slug, 'name', w.name, 'plan', w.plan,
+				'kind', w.kind, 'owner_user_id', w.owner_user_id,
 				'acl_epoch', w.acl_epoch, 'tree_version', w.tree_version, 'settings', w.settings,
 				'created_at', w.created_at, 'updated_at', w.updated_at,
 				'mem_id', m.id, 'mem_role', m.role, 'mem_invited_by', m.invited_by,
@@ -712,6 +723,8 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 				'display_name', u.display_name,
 				'email_verified', CASE WHEN u.email_verified_at IS NOT NULL THEN 1 ELSE 0 END,
 				'disabled', CASE WHEN u.deactivated_at IS NOT NULL THEN 1 ELSE 0 END,
+				'is_instance_admin', CASE WHEN u.is_instance_admin = 1 AND u.oidc_issuer IS NOT NULL AND u.oidc_tier = 'metis_admin' THEN 1 ELSE 0 END,
+				'oidc_tier', u.oidc_tier,
 				'prefs', u.preferences
 			)
 		FROM app_user u
@@ -743,7 +756,7 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 				'parent_page_id', p.parent_page_id, 'collection_id', p.collection_id,
 				'owner_member_id', p.owner_member_id, 'general_role', p.general_role,
 				'kind', p.kind, 'title', p.title, 'icon', p.icon, 'slug', p.slug,
-				'depth', p.depth, 'restricted', p.restricted, 'row_number', p.row_number,
+				'depth', p.depth, 'restricted', p.restricted, 'edit_protected', p.edit_protected, 'protect_managers', p.protect_managers, 'row_number', p.row_number,
 				'order_key', p.order_key, 'version', p.version, 'acl_epoch', p.acl_epoch,
 				'created_by', p.created_by, 'updated_by', p.updated_by,
 				'created_at', p.created_at, 'updated_at', p.updated_at
@@ -786,6 +799,8 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 				Slug         string  `json:"slug"`
 				Name         string  `json:"name"`
 				Plan         string  `json:"plan"`
+				Kind         string  `json:"kind"`
+				OwnerUserID  *string `json:"owner_user_id"`
 				ACLEpoch     int     `json:"acl_epoch"`
 				TreeVersion  int     `json:"tree_version"`
 				Settings     string  `json:"settings"`
@@ -805,6 +820,8 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 				Slug:        rec.Slug,
 				Name:        rec.Name,
 				Plan:        rec.Plan,
+				Kind:        rec.Kind,
+				OwnerUserID: rec.OwnerUserID,
 				ACLEpoch:    rec.ACLEpoch,
 				TreeVersion: rec.TreeVersion,
 				Settings:    rec.Settings,
@@ -837,15 +854,19 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 			}
 		case "user":
 			var rec struct {
-				DisplayName   string `json:"display_name"`
-				EmailVerified int    `json:"email_verified"`
-				Disabled      int    `json:"disabled"`
-				Prefs         string `json:"prefs"`
+				DisplayName     string `json:"display_name"`
+				EmailVerified   int    `json:"email_verified"`
+				Disabled        int    `json:"disabled"`
+				IsInstanceAdmin int    `json:"is_instance_admin"`
+				OIDCTier        string `json:"oidc_tier"`
+				Prefs           string `json:"prefs"`
 			}
 			if err := json.Unmarshal([]byte(payload), &rec); err == nil {
 				bundle.DisplayName = rec.DisplayName
 				bundle.EmailVerified = rec.EmailVerified == 1
 				bundle.ACLSnapshot.UserDisabled = rec.Disabled == 1
+				bundle.ACLSnapshot.UserIsInstanceAdmin = rec.IsInstanceAdmin == 1
+				bundle.ACLSnapshot.UserOIDCTier = rec.OIDCTier
 				bundle.Prefs = decodePreferences(rec.Prefs)
 			}
 		case "ts":
@@ -911,49 +932,53 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 			}
 		case "page":
 			var rec struct {
-				ID            string  `json:"id"`
-				WorkspaceID   string  `json:"workspace_id"`
-				TeamspaceID   *string `json:"teamspace_id"`
-				ParentPageID  *string `json:"parent_page_id"`
-				CollectionID  *string `json:"collection_id"`
-				OwnerMemberID *string `json:"owner_member_id"`
-				GeneralRole   *string `json:"general_role"`
-				Kind          string  `json:"kind"`
-				Title         string  `json:"title"`
-				Icon          *string `json:"icon"`
-				Slug          string  `json:"slug"`
-				Depth         int     `json:"depth"`
-				Restricted    int     `json:"restricted"`
-				RowNumber     *int    `json:"row_number"`
-				OrderKey      string  `json:"order_key"`
-				Version       int     `json:"version"`
-				ACLEpoch      int     `json:"acl_epoch"`
-				CreatedBy     string  `json:"created_by"`
-				UpdatedBy     string  `json:"updated_by"`
-				CreatedAt     string  `json:"created_at"`
-				UpdatedAt     string  `json:"updated_at"`
+				ID              string  `json:"id"`
+				WorkspaceID     string  `json:"workspace_id"`
+				TeamspaceID     *string `json:"teamspace_id"`
+				ParentPageID    *string `json:"parent_page_id"`
+				CollectionID    *string `json:"collection_id"`
+				OwnerMemberID   *string `json:"owner_member_id"`
+				GeneralRole     *string `json:"general_role"`
+				Kind            string  `json:"kind"`
+				Title           string  `json:"title"`
+				Icon            *string `json:"icon"`
+				Slug            string  `json:"slug"`
+				Depth           int     `json:"depth"`
+				Restricted      int     `json:"restricted"`
+				EditProtected   int     `json:"edit_protected"`
+				ProtectManagers int     `json:"protect_managers"`
+				RowNumber       *int    `json:"row_number"`
+				OrderKey        string  `json:"order_key"`
+				Version         int     `json:"version"`
+				ACLEpoch        int     `json:"acl_epoch"`
+				CreatedBy       string  `json:"created_by"`
+				UpdatedBy       string  `json:"updated_by"`
+				CreatedAt       string  `json:"created_at"`
+				UpdatedAt       string  `json:"updated_at"`
 			}
 			if err := json.Unmarshal([]byte(payload), &rec); err == nil {
 				pg := Page{
-					ID:            rec.ID,
-					WorkspaceID:   rec.WorkspaceID,
-					TeamspaceID:   rec.TeamspaceID,
-					ParentPageID:  rec.ParentPageID,
-					CollectionID:  rec.CollectionID,
-					OwnerMemberID: rec.OwnerMemberID,
-					GeneralRole:   rec.GeneralRole,
-					Kind:          rec.Kind,
-					Title:         rec.Title,
-					Icon:          rec.Icon,
-					Slug:          rec.Slug,
-					Depth:         rec.Depth,
-					Restricted:    rec.Restricted == 1,
-					RowNumber:     rec.RowNumber,
-					OrderKey:      rec.OrderKey,
-					Version:       rec.Version,
-					ACLEpoch:      rec.ACLEpoch,
-					CreatedBy:     rec.CreatedBy,
-					UpdatedBy:     rec.UpdatedBy,
+					ID:              rec.ID,
+					WorkspaceID:     rec.WorkspaceID,
+					TeamspaceID:     rec.TeamspaceID,
+					ParentPageID:    rec.ParentPageID,
+					CollectionID:    rec.CollectionID,
+					OwnerMemberID:   rec.OwnerMemberID,
+					GeneralRole:     rec.GeneralRole,
+					Kind:            rec.Kind,
+					Title:           rec.Title,
+					Icon:            rec.Icon,
+					Slug:            rec.Slug,
+					Depth:           rec.Depth,
+					Restricted:      rec.Restricted == 1,
+					EditProtected:   rec.EditProtected == 1,
+					ProtectManagers: rec.ProtectManagers == 1,
+					RowNumber:       rec.RowNumber,
+					OrderKey:        rec.OrderKey,
+					Version:         rec.Version,
+					ACLEpoch:        rec.ACLEpoch,
+					CreatedBy:       rec.CreatedBy,
+					UpdatedBy:       rec.UpdatedBy,
 				}
 				if t, perr := parseTime(rec.CreatedAt); perr == nil {
 					pg.CreatedAt = t
