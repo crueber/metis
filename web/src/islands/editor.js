@@ -1125,7 +1125,16 @@ function initEditor() {
   });
 
   onRoot('pointerdown', (e) => {
-    if (isPluginElement(e.target) && !e.shiftKey) return;
+    if (isPluginElement(e.target) && !e.shiftKey) {
+      const bEl = hit(e, '.block[data-block-id]');
+      if (bEl?.draggable) {
+        bEl.draggable = false;
+        const restore = () => { bEl.draggable = true; };
+        window.addEventListener('pointerup', restore, { once: true, capture: true });
+        window.addEventListener('pointercancel', restore, { once: true, capture: true });
+      }
+      return;
+    }
     const h = canEdit && hit(e, '[data-img-resize]');
     if (h && startImageResize(e, h.closest('[data-block-id]'), patchBlock)) return;
     startPointerBlockSelect(e, blocksContainer, {

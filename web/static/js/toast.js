@@ -1,1 +1,1 @@
-let r=null;export function _o(t,e=1900){const n=document.getElementById('toast');if(!n)return;n.textContent=String(t??'');n.classList.add('show');if(r!==null){clearTimeout(r)}r=setTimeout(()=>{n.classList.remove('show');r=null},e)}
+let r=null;export function showToast(t,e=1900){const n=document.getElementById('toast');if(!n)return;n.textContent=String(t??'');n.classList.add('show');if(r!==null){clearTimeout(r)}r=setTimeout(()=>{n.classList.remove('show');r=null},e)}

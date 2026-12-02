@@ -421,6 +421,90 @@ func TestDesktopOpenFileHandler(t *testing.T) {
 		t.Fatalf("temp file content = %q err=%v", string(gotBytes), err)
 	}
 
+	// Also verify cookie-less wails:// WKWebView bridge flow using the page's HMAC-bound <meta name="csrf-token">.
+	homeReq := httptest.NewRequest(http.MethodGet, "wails://wails.localhost"+standaloneApp.DefaultHomePath(), nil)
+	homeRec := httptest.NewRecorder()
+	h.ServeHTTP(homeRec, homeReq)
+	if homeRec.Code != http.StatusOK {
+		t.Fatalf("GET home status = %d", homeRec.Code)
+	}
+	const metaPrefix = `<meta name="csrf-token" content="`
+	htmlBody := homeRec.Body.String()
+	mi := strings.Index(htmlBody, metaPrefix)
+	if mi < 0 {
+		t.Fatalf("standalone HTML missing csrf-token meta tag")
+	}
+	rest := htmlBody[mi+len(metaPrefix):]
+	endQ := strings.IndexByte(rest, '"')
+	metaTok := ""
+	if endQ > 0 {
+		metaTok = rest[:endQ]
+	}
+	if metaTok == "" {
+		t.Fatalf("standalone HTML rendered empty csrf-token meta tag")
+	}
+
+	// Forged token without cookie must still be rejected with 403.
+	forgedReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-file", bytes.NewReader(openBody))
+	forgedReq.Header.Set("Content-Type", "application/json")
+	forgedReq.Header.Set("Origin", "wails://wails.localhost")
+	forgedReq.Header.Set("X-CSRF-Token", "forged-token-value")
+	forgedRec := httptest.NewRecorder()
+	h.ServeHTTP(forgedRec, forgedReq)
+	if forgedRec.Code != http.StatusForbidden {
+		t.Fatalf("forged cookie-less POST /_desktop/open-file status = %d, want 403", forgedRec.Code)
+	}
+
+	// Valid HMAC-bound meta token without cookie succeeds (matching WKWebView custom-scheme behavior).
+	openedPath = ""
+	wailsReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-file", bytes.NewReader(openBody))
+	wailsReq.Header.Set("Content-Type", "application/json")
+	wailsReq.Header.Set("Origin", "wails://wails.localhost")
+	wailsReq.Header.Set("X-CSRF-Token", metaTok)
+	wailsRec := httptest.NewRecorder()
+	h.ServeHTTP(wailsRec, wailsReq)
+	if wailsRec.Code != http.StatusOK {
+		t.Fatalf("cookie-less wails:// POST /_desktop/open-file status = %d, body=%s", wailsRec.Code, wailsRec.Body.String())
+	}
+	if openedPath == "" || filepath.Base(openedPath) != "quarterly-notes.txt" {
+		t.Fatalf("cookie-less openedPath = %q, want quarterly-notes.txt", openedPath)
+	}
+
+	// Verify POST /_desktop/open-png validates CSRF, origin, and PNG magic bytes, writes sanitized .png temp file, and opens it.
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	badPNGReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-png?filename=page", strings.NewReader("not-a-png"))
+	badPNGReq.Header.Set("Origin", "wails://wails.localhost")
+	badPNGReq.Header.Set("X-CSRF-Token", metaTok)
+	badPNGRec := httptest.NewRecorder()
+	h.ServeHTTP(badPNGRec, badPNGReq)
+	if badPNGRec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("non-PNG POST /_desktop/open-png status = %d, want 415", badPNGRec.Code)
+	}
+
+	noCSRFPNGReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-png?filename=page", bytes.NewReader(pngBytes))
+	noCSRFPNGReq.Header.Set("Origin", "wails://wails.localhost")
+	noCSRFPNGRec := httptest.NewRecorder()
+	h.ServeHTTP(noCSRFPNGRec, noCSRFPNGReq)
+	if noCSRFPNGRec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF POST /_desktop/open-png status = %d, want 403", noCSRFPNGRec.Code)
+	}
+
+	openedPath = ""
+	okPNGReq := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/open-png?filename=Architecture+Notes", bytes.NewReader(pngBytes))
+	okPNGReq.Header.Set("Origin", "wails://wails.localhost")
+	okPNGReq.Header.Set("X-CSRF-Token", metaTok)
+	okPNGRec := httptest.NewRecorder()
+	h.ServeHTTP(okPNGRec, okPNGReq)
+	if okPNGRec.Code != http.StatusOK {
+		t.Fatalf("valid POST /_desktop/open-png status = %d, body=%s", okPNGRec.Code, okPNGRec.Body.String())
+	}
+	if openedPath == "" || filepath.Base(openedPath) != "Architecture Notes.png" {
+		t.Fatalf("openedPath = %q, want Architecture Notes.png", openedPath)
+	}
+	if gotPNG, err := os.ReadFile(openedPath); err != nil || !bytes.Equal(gotPNG, pngBytes) {
+		t.Fatalf("written PNG mismatch err=%v", err)
+	}
+
 	// Reject disallowed paths (external URLs, traversal, non-file paths)
 	for _, bad := range []string{"https://evil.example/a", "/f/../etc/passwd", "/w/" + ws.Slug + "/home"} {
 		b, _ := json.Marshal(map[string]string{"path": bad})

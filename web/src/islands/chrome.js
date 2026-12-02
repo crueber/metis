@@ -396,6 +396,7 @@ function initPageMenu() {
       if (act === 'width') return toggleWidth();
       if (act === 'history') return emit('metis:open-history');
       if (act === 'print') return window.print();
+      if (act === 'export-png') return import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
       if (act === 'copy-link') return copyText(location.href).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed'));
       if (act === 'move') {
         const ms = $('#move-page-search', moveModal);

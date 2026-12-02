@@ -110,7 +110,9 @@ func (s *Server) buildShellData(
 	favoriteSummaries []store.PageSummary,
 ) view.ShellData {
 	csrfTok := ""
-	if !wctx.principal.IsStandalone {
+	if wctx.principal.IsStandalone {
+		csrfTok, _ = auth.GenerateCSRFToken(s.secretKey, wctx.principal.UserID)
+	} else {
 		csrfTok = s.ensureCSRFCookie(w, r, wctx.principal.SessionID)
 	}
 

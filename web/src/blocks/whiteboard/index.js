@@ -1,0 +1,1264 @@
+// Metis Built-in Whiteboard Block Plugin (ADR-030)
+// Interactive HiDPI HTML5 Canvas with pen, highlighter, shapes, sticky notes,
+// text, stroke width presets, selectable connector snapping, Expand modal,
+// >40 KiB blob overflow, and automatic PNG previews for zero-JS /pub/{slug}.
+import {
+  COLOR_KEYS,
+  MAX_ELEMENTS,
+  OVERFLOW_BYTES,
+  SNAP_RADIUS,
+  STROKE_PRESETS,
+  exportWhiteboardPNG,
+  extractWhiteboardSearchText,
+  findSnapAnchor,
+  getElementBounds,
+  getSceneBounds,
+  hashScene,
+  hitTestElement,
+  hitTestHandle,
+  isBoxShape,
+  isConnector,
+  renderWhiteboardCanvas,
+  resolveConnectorEndpoints,
+  resolvePalette,
+  simplifyPoints,
+} from './canvas.js';
+
+const DEFAULT_HEIGHT = 480;
+const MIN_HEIGHT = 240;
+const MAX_HEIGHT = 1200;
+
+const TOOLS = [
+  ['select', 'Select', 'V'],
+  ['pan', 'Pan', 'H'],
+  ['pen', 'Pen', 'P'],
+  ['hi', 'Highlight', 'M'],
+  ['rect', 'Rect', 'R'],
+  ['ellipse', 'Oval', 'O'],
+  ['line', 'Line', 'L'],
+  ['arrow', 'Arrow', 'A'],
+  ['sticky', 'Sticky', 'S'],
+  ['text', 'Text', 'T'],
+  ['eraser', 'Erase', 'E'],
+];
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const clampHeight = (h) => clamp(Math.round(Number(h) || DEFAULT_HEIGHT), MIN_HEIGHT, MAX_HEIGHT);
+const r1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
+
+function node(tag, attrs = null, ...children) {
+  const n = document.createElement(tag);
+  if (typeof attrs === 'string') n.className = attrs;
+  else if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === 'className' || k === 'textContent' || k === 'value') n[k] = String(v);
+      else if (k === 'dataset' && typeof v === 'object') {
+        for (const [dk, dv] of Object.entries(v)) if (dv != null) n.dataset[dk] = String(dv);
+      } else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2).toLowerCase(), v);
+      else n.setAttribute(k, v === true ? '' : String(v));
+    }
+  }
+  for (const ch of children.flat()) if (ch != null && ch !== false) n.append(ch);
+  return n;
+}
+
+function nextElId(elements) {
+  let max = 0;
+  for (const el of elements || []) {
+    const n = Number(String(el.id || '').replace(/^e/, ''));
+    if (Number.isFinite(n) && n > max) max = n;
+  }
+  return `e${max + 1}`;
+}
+
+function makeEnvelope(elements, caption, previewFileId, sceneFileId) {
+  const cap = String(caption || '').trim();
+  const search = extractWhiteboardSearchText(elements, cap);
+  const label = cap || (search ? search.slice(0, 60) : 'Whiteboard');
+  const md = previewFileId ? `![${label}](/f/${previewFileId})` : (cap || 'Whiteboard');
+  const fileIds = [];
+  if (previewFileId) fileIds.push(previewFileId);
+  if (sceneFileId && !fileIds.includes(sceneFileId)) fileIds.push(sceneFileId);
+  return {
+    _schema_version: 1,
+    _search_text: search,
+    _markdown: md,
+    _preview_file_id: previewFileId || '',
+    _file_ids: fileIds,
+  };
+}
+
+function buildProps(raw, liveElements = null) {
+  const elements = Array.isArray(liveElements) ? liveElements : (Array.isArray(raw?.elements) ? raw.elements : []);
+  const height = clampHeight(raw?.height);
+  const caption = String(raw?.caption || '');
+  const grid = raw?.grid !== false;
+  const snap = raw?.snap !== false;
+  const view = {
+    x: r1(raw?.view?.x ?? 0),
+    y: r1(raw?.view?.y ?? 0),
+    zoom: clamp(r1(raw?.view?.zoom ?? 1) || 1, 0.25, 3),
+  };
+  const previewFileId = String(raw?._preview_file_id || '').trim();
+  const previewHash = String(raw?.preview_hash || '').trim();
+  const sceneFileId = String(raw?.scene_file_id || '').trim();
+  const storeInline = !sceneFileId;
+  return {
+    ...makeEnvelope(elements, caption, previewFileId, sceneFileId),
+    version: 1,
+    height,
+    grid,
+    snap,
+    view,
+    elements: storeInline ? elements : [],
+    scene_file_id: sceneFileId,
+    caption,
+    preview_hash: previewHash,
+  };
+}
+
+export default {
+  type: 'whiteboard',
+  schemaVersion: 1,
+
+  defaultProps: () => buildProps({ height: DEFAULT_HEIGHT, grid: true, snap: true }),
+
+  serialize(props) {
+    const p = buildProps(props);
+    if (p._preview_file_id) {
+      return {
+        node: node('p', null, node('img', { src: `/f/${p._preview_file_id}`, alt: p.caption || 'Whiteboard' })),
+        plain: p._markdown,
+      };
+    }
+    return { node: p._search_text ? node('p', null, p._search_text) : null, plain: p._markdown };
+  },
+
+  mount(ctx) {
+    let state = buildProps(ctx.props);
+    let elements = JSON.parse(JSON.stringify(Array.isArray(ctx.props?.elements) ? ctx.props.elements : []));
+    let readOnly = !!ctx.readOnly;
+    let isDark = (ctx.theme || document.documentElement.dataset.theme) === 'dark';
+    let destroyed = false;
+
+    let tool = readOnly ? 'pan' : 'pen';
+    let color = 'ink';
+    let strokeWidth = 4; // S=2, M=4, L=7, XL=12
+    let fillOn = false;
+    let expanded = false;
+    let selectedIds = new Set();
+    let draft = null;
+    let marquee = null;
+    let snapTarget = null;
+    let showAnchors = false;
+    let spacePan = false;
+    let undoStack = [];
+    let redoStack = [];
+    let previewTimer = null;
+    let activeCleanup = null;
+    let textEditEl = null;
+    let resizeObs = null;
+
+    const wrap = node('div', 'wb-block');
+    // Prevent ancestor .block[draggable="true"] from hijacking pointer drags inside the canvas.
+    wrap.addEventListener('pointerdown', () => {
+      const bEl = wrap.closest('.block[data-block-id]');
+      if (!bEl?.draggable) return;
+      bEl.draggable = false;
+      const restore = () => {
+        bEl.draggable = true;
+        window.removeEventListener('pointerup', restore, true);
+        window.removeEventListener('pointercancel', restore, true);
+        window.removeEventListener('blur', restore);
+      };
+      window.addEventListener('pointerup', restore, true);
+      window.addEventListener('pointercancel', restore, true);
+      window.addEventListener('blur', restore);
+    }, true);
+    wrap.addEventListener('dragstart', (e) => e.preventDefault());
+    wrap._exportPNG = () => exportWhiteboardPNG(elements, palette(), state.grid);
+
+    let headEl = null;
+    let styleBarEl = null;
+    let stageEl = null;
+    let canvasEl = null;
+    let viewportEl = null;
+    let handleEl = null;
+    let captionEl = null;
+    let zoomLabelEl = null;
+    let primaryFocusEl = null;
+    let expandBtnEl = null;
+
+    const palette = () => resolvePalette(isDark);
+
+    const draw = () => {
+      if (!canvasEl || !stageEl) return;
+      const rect = stageEl.getBoundingClientRect();
+      const w = Math.max(1, Math.round(rect.width));
+      const h = Math.max(1, Math.round(rect.height));
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      if (canvasEl.width !== Math.round(w * dpr) || canvasEl.height !== Math.round(h * dpr)) {
+        canvasEl.width = Math.round(w * dpr);
+        canvasEl.height = Math.round(h * dpr);
+      }
+      const g = canvasEl.getContext('2d');
+      if (!g) return;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      renderWhiteboardCanvas(g, w, h, { elements, grid: state.grid, view: state.view }, {
+        palette: palette(),
+        selectedIds,
+        draft,
+        marquee,
+        showAnchors,
+        snapTarget,
+      });
+      if (zoomLabelEl) zoomLabelEl.textContent = `${Math.round((state.view.zoom || 1) * 100)}%`;
+    };
+
+    const sceneHash = () => hashScene(JSON.stringify(elements));
+
+    const schedulePreviewUpload = () => {
+      if (readOnly || destroyed || !elements.length || !ctx.files?.upload) return;
+      const curH = sceneHash();
+      if (curH === state.preview_hash && state._preview_file_id) return;
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(async () => {
+        if (destroyed || readOnly || !elements.length) return;
+        const h = sceneHash();
+        if (h === state.preview_hash && state._preview_file_id) return;
+        try {
+          const blob = await exportWhiteboardPNG(elements, resolvePalette(false), state.grid);
+          if (destroyed || !blob) return;
+          const up = await ctx.files.upload(blob, 'whiteboard-preview.png');
+          if (destroyed || !up?.id) return;
+          const next = buildProps({ ...state, _preview_file_id: up.id, preview_hash: h }, elements);
+          state = next;
+          ctx.commit(next, {
+            searchText: next._search_text,
+            markdown: next._markdown,
+            previewFileId: next._preview_file_id,
+            fileIds: next._file_ids,
+            undo: false,
+          });
+        } catch {
+          // Best-effort preview upload.
+        }
+      }, 1100);
+    };
+
+    const commitScene = async (opts = {}) => {
+      if (readOnly) return;
+      const rawJSON = JSON.stringify(elements);
+      let sceneFileId = '';
+      if (rawJSON.length > OVERFLOW_BYTES && ctx.files?.upload) {
+        try {
+          const blob = new Blob([rawJSON], { type: 'text/plain' });
+          const up = await ctx.files.upload(blob, 'whiteboard-scene.txt');
+          if (destroyed) return;
+          if (up?.id) sceneFileId = up.id;
+        } catch {
+          ctx.toast?.('Whiteboard scene is very large; unable to offload to blob storage');
+          return;
+        }
+      }
+      const next = buildProps({ ...state, scene_file_id: sceneFileId }, elements);
+      state = next;
+      ctx.commit(next, {
+        searchText: next._search_text,
+        markdown: next._markdown,
+        previewFileId: next._preview_file_id,
+        fileIds: next._file_ids,
+        coalesce: !!opts.coalesce,
+        undo: opts.undo !== false,
+      });
+      if (opts.preview !== false) schedulePreviewUpload();
+    };
+
+    const commitMeta = (patch, opts = {}) => {
+      if (readOnly) return;
+      const next = buildProps({ ...state, ...patch }, elements);
+      state = next;
+      ctx.commit(next, {
+        searchText: next._search_text,
+        markdown: next._markdown,
+        previewFileId: next._preview_file_id,
+        fileIds: next._file_ids,
+        coalesce: !!opts.coalesce,
+        undo: opts.undo !== false,
+      });
+    };
+
+    const pushUndo = () => {
+      undoStack.push(JSON.stringify(elements));
+      if (undoStack.length > 50) undoStack.shift();
+      redoStack = [];
+      syncToolbarStates();
+    };
+
+    const doUndo = () => {
+      if (readOnly || !undoStack.length) return;
+      redoStack.push(JSON.stringify(elements));
+      elements = JSON.parse(undoStack.pop());
+      selectedIds.clear();
+      commitScene();
+      syncToolbarStates();
+      draw();
+    };
+
+    const doRedo = () => {
+      if (readOnly || !redoStack.length) return;
+      undoStack.push(JSON.stringify(elements));
+      elements = JSON.parse(redoStack.pop());
+      selectedIds.clear();
+      commitScene();
+      syncToolbarStates();
+      draw();
+    };
+
+    const clientToWorld = (clientX, clientY) => {
+      const r = stageEl.getBoundingClientRect();
+      const z = state.view.zoom || 1;
+      return {
+        x: (clientX - r.left - state.view.x) / z,
+        y: (clientY - r.top - state.view.y) / z,
+      };
+    };
+
+    const worldToStage = (wx, wy) => {
+      const z = state.view.zoom || 1;
+      return { x: wx * z + state.view.x, y: wy * z + state.view.y };
+    };
+
+    const fitView = () => {
+      if (!stageEl) return;
+      const r = stageEl.getBoundingClientRect();
+      if (!elements.length) {
+        state.view = { x: 0, y: 0, zoom: 1 };
+        draw();
+        return;
+      }
+      const sb = getSceneBounds(elements);
+      const sw = Math.max(200, r.width - 48);
+      const sh = Math.max(140, r.height - 48);
+      const z = clamp(Math.round(Math.min(sw / sb.w, sh / sb.h, 1.2) * 100) / 100, 0.25, 2);
+      state.view = {
+        x: Math.round((r.width - sb.w * z) / 2 - sb.x * z),
+        y: Math.round((r.height - sb.h * z) / 2 - sb.y * z),
+        zoom: z,
+      };
+      draw();
+    };
+
+    const setZoom = (nextZ, anchorClient = null) => {
+      const z0 = state.view.zoom || 1;
+      const z1 = clamp(Math.round(nextZ * 100) / 100, 0.25, 3);
+      if (stageEl) {
+        const r = stageEl.getBoundingClientRect();
+        const sx = anchorClient ? anchorClient.x - r.left : r.width / 2;
+        const sy = anchorClient ? anchorClient.y - r.top : r.height / 2;
+        const wx = (sx - state.view.x) / z0;
+        const wy = (sy - state.view.y) / z0;
+        state.view = { x: Math.round(sx - wx * z1), y: Math.round(sy - wy * z1), zoom: z1 };
+      } else {
+        state.view.zoom = z1;
+      }
+      draw();
+    };
+
+    const closeTextEditor = (commit = false) => {
+      if (!textEditEl) return;
+      const el = textEditEl;
+      textEditEl = null;
+      const onDone = el._onDone;
+      el.remove();
+      if (commit && onDone) onDone(el.value);
+    };
+
+    const openTextEditor = (targetEl, isNew = false) => {
+      if (readOnly || !stageEl) return;
+      closeTextEditor(true);
+      const b = getElementBounds(targetEl);
+      const pt = worldToStage(b.x, b.y);
+      const z = state.view.zoom || 1;
+      const ta = node('textarea', {
+        className: 'wb-text-edit',
+        value: targetEl.text || '',
+        placeholder: targetEl.t === 'sticky' ? 'Sticky note…' : 'Type text…',
+        'aria-label': 'Whiteboard text editor',
+      });
+      ta.style.left = `${Math.max(6, Math.round(pt.x))}px`;
+      ta.style.top = `${Math.max(6, Math.round(pt.y))}px`;
+      ta.style.width = `${Math.max(120, Math.round((b.w || 160) * z))}px`;
+      ta.style.minHeight = `${Math.max(36, Math.round((b.h || 40) * z))}px`;
+      ta._onDone = (val) => {
+        const t = val.trim();
+        if (!t && targetEl.t === 'text') {
+          if (!isNew) {
+            pushUndo();
+            elements = elements.filter((x) => x.id !== targetEl.id);
+            selectedIds.delete(targetEl.id);
+            commitScene();
+          }
+          draw();
+          return;
+        }
+        if (isNew) {
+          pushUndo();
+          targetEl.text = t;
+          if (targetEl.t === 'text') {
+            targetEl.w = Math.max(100, Math.min(340, t.length * 9 + 24));
+            targetEl.h = Math.max(30, t.split('\n').length * 22 + 10);
+          }
+          elements.push(targetEl);
+          selectedIds = new Set([targetEl.id]);
+          commitScene();
+        } else if (targetEl.text !== t) {
+          pushUndo();
+          targetEl.text = t;
+          commitScene();
+        }
+        draw();
+      };
+      ta.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') { e.preventDefault(); closeTextEditor(false); }
+        else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); closeTextEditor(true); }
+      });
+      ta.addEventListener('blur', () => closeTextEditor(true));
+      stageEl.append(ta);
+      textEditEl = ta;
+      ta.focus();
+      ta.select();
+    };
+
+    const deleteSelection = () => {
+      if (readOnly || !selectedIds.size) return;
+      pushUndo();
+      const removed = new Set(selectedIds);
+      elements = elements.filter((e) => !removed.has(e.id));
+      // Detach any connector binding pointing to a deleted shape
+      for (const el of elements) {
+        if (el.from?.id && removed.has(el.from.id)) delete el.from;
+        if (el.to?.id && removed.has(el.to.id)) delete el.to;
+      }
+      selectedIds.clear();
+      commitScene();
+      syncToolbarStates();
+      draw();
+    };
+
+    const duplicateSelection = () => {
+      if (readOnly || !selectedIds.size || elements.length >= MAX_ELEMENTS) return;
+      pushUndo();
+      const clones = [];
+      const newIds = new Set();
+      for (const el of elements) {
+        if (!selectedIds.has(el.id)) continue;
+        const c = JSON.parse(JSON.stringify(el));
+        c.id = nextElId([...elements, ...clones]);
+        delete c.from;
+        delete c.to;
+        if (c.pts) c.pts = c.pts.map(([x, y]) => [r1(x + 20), r1(y + 20)]);
+        else {
+          c.x = r1((c.x || 0) + 20);
+          c.y = r1((c.y || 0) + 20);
+          if (c.x2 != null) { c.x2 = r1(c.x2 + 20); c.y2 = r1(c.y2 + 20); }
+        }
+        clones.push(c);
+        newIds.add(c.id);
+      }
+      elements.push(...clones);
+      selectedIds = newIds;
+      commitScene();
+      draw();
+    };
+
+    const applyStyleToSelection = (mutator) => {
+      if (readOnly || !selectedIds.size) return;
+      pushUndo();
+      for (const el of elements) {
+        if (selectedIds.has(el.id)) mutator(el);
+      }
+      commitScene({ coalesce: true });
+      draw();
+    };
+
+    const setTool = (nextTool) => {
+      tool = readOnly ? 'pan' : nextTool;
+      if (stageEl) stageEl.dataset.tool = tool;
+      showAnchors = !readOnly && state.snap && (tool === 'line' || tool === 'arrow');
+      snapTarget = null;
+      syncToolbarStates();
+      draw();
+    };
+
+    const syncToolbarStates = () => {
+      for (const b of wrap.querySelectorAll('[data-wb-tool]')) {
+        const on = b.dataset.wbTool === tool;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+      for (const b of wrap.querySelectorAll('[data-wb-color]')) {
+        const on = b.dataset.wbColor === color;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+      for (const b of wrap.querySelectorAll('[data-wb-sw]')) {
+        const on = Number(b.dataset.wbSw) === strokeWidth;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+      const fillBtn = wrap.querySelector('[data-wb-toggle="fill"]');
+      if (fillBtn) { fillBtn.classList.toggle('is-active', fillOn); fillBtn.setAttribute('aria-pressed', String(fillOn)); }
+      const snapBtn = wrap.querySelector('[data-wb-toggle="snap"]');
+      if (snapBtn) { snapBtn.classList.toggle('is-active', !!state.snap); snapBtn.setAttribute('aria-pressed', String(!!state.snap)); }
+      const gridBtn = wrap.querySelector('[data-wb-toggle="grid"]');
+      if (gridBtn) { gridBtn.classList.toggle('is-active', !!state.grid); gridBtn.setAttribute('aria-pressed', String(!!state.grid)); }
+      const undoBtn = wrap.querySelector('[data-wb-action="undo"]');
+      if (undoBtn) undoBtn.disabled = !undoStack.length;
+      const redoBtn = wrap.querySelector('[data-wb-action="redo"]');
+      if (redoBtn) redoBtn.disabled = !redoStack.length;
+      if (expandBtnEl) expandBtnEl.textContent = expanded ? 'Done' : 'Expand';
+    };
+
+    const onStagePointerDown = (e) => {
+      if (e.target !== canvasEl) return;
+      if (e.button !== 0 && e.button !== 1) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeTextEditor(true);
+      stageEl.focus({ preventScroll: true });
+
+      const activeTool = (e.button === 1 || spacePan || readOnly) ? 'pan' : tool;
+      const startW = clientToWorld(e.clientX, e.clientY);
+
+      if (activeTool === 'pan') {
+        const x0 = e.clientX, y0 = e.clientY, vx0 = state.view.x, vy0 = state.view.y;
+        stageEl.classList.add('is-panning');
+        const onMove = (ev) => {
+          state.view.x = Math.round(vx0 + (ev.clientX - x0));
+          state.view.y = Math.round(vy0 + (ev.clientY - y0));
+          draw();
+        };
+        const finish = () => {
+          stageEl?.classList.remove('is-panning');
+          document.removeEventListener('pointermove', onMove);
+          document.removeEventListener('pointerup', finish);
+          document.removeEventListener('pointercancel', finish);
+          window.removeEventListener('blur', finish);
+          activeCleanup = null;
+        };
+        activeCleanup = finish;
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', finish);
+        document.addEventListener('pointercancel', finish);
+        window.addEventListener('blur', finish);
+        return;
+      }
+
+      if (activeTool === 'text') {
+        if (elements.length >= MAX_ELEMENTS) { ctx.toast?.(`Max ${MAX_ELEMENTS} elements reached`); return; }
+        const newText = { id: nextElId(elements), t: 'text', x: r1(startW.x), y: r1(startW.y), w: 180, h: 36, c: color, fs: 15, text: '' };
+        openTextEditor(newText, true);
+        return;
+      }
+
+      if (activeTool === 'sticky') {
+        if (elements.length >= MAX_ELEMENTS) { ctx.toast?.(`Max ${MAX_ELEMENTS} elements reached`); return; }
+        const sticky = { id: nextElId(elements), t: 'sticky', x: r1(startW.x - 80), y: r1(startW.y - 55), w: 160, h: 110, c: color === 'ink' ? 'amber' : color, text: '' };
+        openTextEditor(sticky, true);
+        return;
+      }
+
+      if (activeTool === 'eraser') {
+        let erased = false;
+        const eraseAt = (wx, wy) => {
+          const hit = hitTestElement(elements, wx, wy, 10 / (state.view.zoom || 1));
+          if (!hit) return;
+          if (!erased) { erased = true; pushUndo(); }
+          elements = elements.filter((x) => x.id !== hit.id);
+          selectedIds.delete(hit.id);
+          for (const el of elements) {
+            if (el.from?.id === hit.id) delete el.from;
+            if (el.to?.id === hit.id) delete el.to;
+          }
+          draw();
+        };
+        eraseAt(startW.x, startW.y);
+        const onMove = (ev) => { const w = clientToWorld(ev.clientX, ev.clientY); eraseAt(w.x, w.y); };
+        const finish = () => {
+          document.removeEventListener('pointermove', onMove);
+          document.removeEventListener('pointerup', finish);
+          document.removeEventListener('pointercancel', finish);
+          window.removeEventListener('blur', finish);
+          activeCleanup = null;
+          if (erased) commitScene();
+        };
+        activeCleanup = finish;
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', finish);
+        document.addEventListener('pointercancel', finish);
+        window.addEventListener('blur', finish);
+        return;
+      }
+
+      if (activeTool === 'pen' || activeTool === 'hi') {
+        if (elements.length >= MAX_ELEMENTS) { ctx.toast?.(`Max ${MAX_ELEMENTS} elements reached`); return; }
+        const pts = [[r1(startW.x), r1(startW.y)]];
+        draft = { id: nextElId(elements), t: activeTool, c: activeTool === 'hi' && color === 'ink' ? 'amber' : color, sw: strokeWidth, pts };
+        draw();
+        const onMove = (ev) => {
+          const w = clientToWorld(ev.clientX, ev.clientY);
+          const last = pts[pts.length - 1];
+          if (Math.hypot(w.x - last[0], w.y - last[1]) >= 2) {
+            pts.push([r1(w.x), r1(w.y)]);
+            draw();
+          }
+        };
+        const finish = () => {
+          document.removeEventListener('pointermove', onMove);
+          document.removeEventListener('pointerup', finish);
+          document.removeEventListener('pointercancel', finish);
+          window.removeEventListener('blur', finish);
+          activeCleanup = null;
+          if (draft) {
+            draft.pts = simplifyPoints(draft.pts, activeTool === 'hi' ? 2.2 : 1.4);
+            pushUndo();
+            elements.push(draft);
+            draft = null;
+            commitScene();
+            draw();
+          }
+        };
+        activeCleanup = finish;
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', finish);
+        document.addEventListener('pointercancel', finish);
+        window.addEventListener('blur', finish);
+        return;
+      }
+
+      if (activeTool === 'rect' || activeTool === 'ellipse' || activeTool === 'line' || activeTool === 'arrow') {
+        if (elements.length >= MAX_ELEMENTS) { ctx.toast?.(`Max ${MAX_ELEMENTS} elements reached`); return; }
+        const isConn = activeTool === 'line' || activeTool === 'arrow';
+        let sx = r1(startW.x), sy = r1(startW.y), fromBind = null;
+        if (isConn && state.snap) {
+          showAnchors = true;
+          const snap = findSnapAnchor(elements, startW.x, startW.y, SNAP_RADIUS / (state.view.zoom || 1));
+          if (snap) { sx = r1(snap.x); sy = r1(snap.y); fromBind = { id: snap.id, a: snap.a }; snapTarget = snap; }
+        }
+        draft = isConn
+          ? { id: nextElId(elements), t: activeTool, x: sx, y: sy, x2: sx, y2: sy, c: color, sw: strokeWidth, ...(fromBind ? { from: fromBind } : {}) }
+          : { id: nextElId(elements), t: activeTool, x: sx, y: sy, w: 0, h: 0, c: color, sw: strokeWidth, fill: fillOn };
+        draw();
+
+        const onMove = (ev) => {
+          const w = clientToWorld(ev.clientX, ev.clientY);
+          if (isConn) {
+            let ex = w.x, ey = w.y;
+            let toBind = null;
+            if (state.snap) {
+              const snap = findSnapAnchor(elements, w.x, w.y, SNAP_RADIUS / (state.view.zoom || 1));
+              snapTarget = snap;
+              if (snap) { ex = snap.x; ey = snap.y; toBind = { id: snap.id, a: snap.a }; }
+            }
+            if (!toBind && ev.shiftKey) {
+              const ang = Math.round(Math.atan2(ey - sy, ex - sx) / (Math.PI / 4)) * (Math.PI / 4);
+              const d = Math.hypot(ex - sx, ey - sy);
+              ex = sx + Math.cos(ang) * d;
+              ey = sy + Math.sin(ang) * d;
+            }
+            draft.x2 = r1(ex);
+            draft.y2 = r1(ey);
+            if (toBind) draft.to = toBind;
+            else delete draft.to;
+          } else {
+            let dw = w.x - sx, dh = w.y - sy;
+            if (ev.shiftKey) {
+              const s = Math.max(Math.abs(dw), Math.abs(dh));
+              dw = Math.sign(dw || 1) * s;
+              dh = Math.sign(dh || 1) * s;
+            }
+            draft.x = r1(dw < 0 ? sx + dw : sx);
+            draft.y = r1(dh < 0 ? sy + dh : sy);
+            draft.w = r1(Math.abs(dw));
+            draft.h = r1(Math.abs(dh));
+          }
+          draw();
+        };
+        const finish = () => {
+          document.removeEventListener('pointermove', onMove);
+          document.removeEventListener('pointerup', finish);
+          document.removeEventListener('pointercancel', finish);
+          window.removeEventListener('blur', finish);
+          activeCleanup = null;
+          snapTarget = null;
+          showAnchors = state.snap && (tool === 'line' || tool === 'arrow');
+          if (draft) {
+            const valid = isConn ? Math.hypot(draft.x2 - draft.x, draft.y2 - draft.y) >= 6 : (draft.w >= 8 && draft.h >= 8);
+            if (valid) {
+              pushUndo();
+              elements.push(draft);
+              selectedIds = new Set([draft.id]);
+              commitScene();
+            }
+            draft = null;
+          }
+          draw();
+        };
+        activeCleanup = finish;
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', finish);
+        document.addEventListener('pointercancel', finish);
+        window.addEventListener('blur', finish);
+        return;
+      }
+
+      // Select / Move / Resize / Marquee
+      const byId = new Map(elements.map((el) => [el.id, el]));
+      if (selectedIds.size === 1) {
+        const selEl = byId.get([...selectedIds][0]);
+        const handle = selEl && hitTestHandle(selEl, startW.x, startW.y, state.view.zoom, byId);
+        if (handle) {
+          pushUndo();
+          const orig = JSON.parse(JSON.stringify(selEl));
+          const isConn = isConnector(selEl);
+          if (isConn && state.snap) showAnchors = true;
+          const onMove = (ev) => {
+            const w = clientToWorld(ev.clientX, ev.clientY);
+            if (isConn) {
+              let x = w.x, y = w.y, bind = null;
+              if (state.snap) {
+                const snap = findSnapAnchor(elements, w.x, w.y, SNAP_RADIUS / (state.view.zoom || 1), selEl.id);
+                snapTarget = snap;
+                if (snap) { x = snap.x; y = snap.y; bind = { id: snap.id, a: snap.a }; }
+              }
+              if (handle === 'p1') {
+                selEl.x = r1(x); selEl.y = r1(y);
+                if (bind) selEl.from = bind; else delete selEl.from;
+              } else {
+                selEl.x2 = r1(x); selEl.y2 = r1(y);
+                if (bind) selEl.to = bind; else delete selEl.to;
+              }
+            } else {
+              let x1 = orig.x, y1 = orig.y, x2 = orig.x + orig.w, y2 = orig.y + orig.h;
+              if (handle.includes('w')) x1 = w.x;
+              if (handle.includes('e')) x2 = w.x;
+              if (handle.includes('n')) y1 = w.y;
+              if (handle.includes('s')) y2 = w.y;
+              selEl.x = r1(Math.min(x1, x2));
+              selEl.y = r1(Math.min(y1, y2));
+              selEl.w = r1(Math.max(20, Math.abs(x2 - x1)));
+              selEl.h = r1(Math.max(20, Math.abs(y2 - y1)));
+            }
+            draw();
+          };
+          const finish = () => {
+            document.removeEventListener('pointermove', onMove);
+            document.removeEventListener('pointerup', finish);
+            document.removeEventListener('pointercancel', finish);
+            window.removeEventListener('blur', finish);
+            activeCleanup = null;
+            showAnchors = false;
+            snapTarget = null;
+            commitScene({ coalesce: true });
+            draw();
+          };
+          activeCleanup = finish;
+          document.addEventListener('pointermove', onMove);
+          document.addEventListener('pointerup', finish);
+          document.addEventListener('pointercancel', finish);
+          window.addEventListener('blur', finish);
+          return;
+        }
+      }
+
+      const hit = hitTestElement(elements, startW.x, startW.y, 8 / (state.view.zoom || 1));
+      if (hit) {
+        if (e.shiftKey) {
+          if (selectedIds.has(hit.id)) selectedIds.delete(hit.id);
+          else selectedIds.add(hit.id);
+        } else if (!selectedIds.has(hit.id)) {
+          selectedIds = new Set([hit.id]);
+        }
+        draw();
+
+        const snapshot = new Map();
+        for (const el of elements) if (selectedIds.has(el.id)) snapshot.set(el.id, JSON.parse(JSON.stringify(el)));
+        let moved = false;
+        const onMove = (ev) => {
+          const w = clientToWorld(ev.clientX, ev.clientY);
+          const dx = w.x - startW.x, dy = w.y - startW.y;
+          if (!moved && Math.hypot(dx, dy) < 3) return;
+          if (!moved) { moved = true; pushUndo(); }
+          for (const el of elements) {
+            const orig = snapshot.get(el.id);
+            if (!orig) continue;
+            if (orig.pts) {
+              el.pts = orig.pts.map(([px, py]) => [r1(px + dx), r1(py + dy)]);
+            } else if (isConnector(orig)) {
+              const ep = resolveConnectorEndpoints(orig, byId);
+              if (!orig.from || !selectedIds.has(orig.from.id)) {
+                if (orig.from) delete el.from;
+                el.x = r1(ep.x1 + dx); el.y = r1(ep.y1 + dy);
+              }
+              if (!orig.to || !selectedIds.has(orig.to.id)) {
+                if (orig.to) delete el.to;
+                el.x2 = r1(ep.x2 + dx); el.y2 = r1(ep.y2 + dy);
+              }
+            } else {
+              el.x = r1(orig.x + dx);
+              el.y = r1(orig.y + dy);
+            }
+          }
+          draw();
+        };
+        const finish = () => {
+          document.removeEventListener('pointermove', onMove);
+          document.removeEventListener('pointerup', finish);
+          document.removeEventListener('pointercancel', finish);
+          window.removeEventListener('blur', finish);
+          activeCleanup = null;
+          if (moved) commitScene({ coalesce: true });
+        };
+        activeCleanup = finish;
+        document.addEventListener('pointermove', onMove);
+        document.addEventListener('pointerup', finish);
+        document.addEventListener('pointercancel', finish);
+        window.addEventListener('blur', finish);
+        return;
+      }
+
+      // Empty background -> marquee select
+      selectedIds.clear();
+      marquee = { x1: startW.x, y1: startW.y, x2: startW.x, y2: startW.y };
+      draw();
+      const onMove = (ev) => {
+        const w = clientToWorld(ev.clientX, ev.clientY);
+        marquee.x2 = w.x;
+        marquee.y2 = w.y;
+        const mx1 = Math.min(marquee.x1, marquee.x2), mx2 = Math.max(marquee.x1, marquee.x2);
+        const my1 = Math.min(marquee.y1, marquee.y2), my2 = Math.max(marquee.y1, marquee.y2);
+        selectedIds = new Set();
+        for (const el of elements) {
+          const b = getElementBounds(el, byId);
+          if (b.x + b.w >= mx1 && b.x <= mx2 && b.y + b.h >= my1 && b.y <= my2) selectedIds.add(el.id);
+        }
+        draw();
+      };
+      const finish = () => {
+        document.removeEventListener('pointermove', onMove);
+        document.removeEventListener('pointerup', finish);
+        document.removeEventListener('pointercancel', finish);
+        window.removeEventListener('blur', finish);
+        activeCleanup = null;
+        marquee = null;
+        draw();
+      };
+      activeCleanup = finish;
+      document.addEventListener('pointermove', onMove);
+      document.addEventListener('pointerup', finish);
+      document.addEventListener('pointercancel', finish);
+      window.addEventListener('blur', finish);
+    };
+
+    const onStageDblClick = (e) => {
+      if (readOnly || e.target !== canvasEl) return;
+      const w = clientToWorld(e.clientX, e.clientY);
+      const hit = hitTestElement(elements, w.x, w.y, 8 / (state.view.zoom || 1));
+      if (hit && (isBoxShape(hit) || hit.t === 'text')) {
+        openTextEditor(hit, false);
+      }
+    };
+
+    const toggleExpand = () => {
+      expanded = !expanded;
+      wrap.classList.toggle('is-expanded', expanded);
+      syncToolbarStates();
+      requestAnimationFrame(draw);
+    };
+
+    const downloadPNG = async () => {
+      try {
+        const filename = 'whiteboard.png';
+        const blob = await exportWhiteboardPNG(elements, palette(), state.grid);
+        let copied = false;
+        if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+          try {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+            copied = true;
+          } catch {}
+        }
+        if (location.protocol === 'wails:') {
+          const curH = sceneHash();
+          let fileId = (curH === state.preview_hash && state._preview_file_id) ? state._preview_file_id : '';
+          if (!fileId && !readOnly && ctx.files?.upload) {
+            const up = await ctx.files.upload(blob, filename);
+            if (!destroyed && up?.id) {
+              fileId = up.id;
+              const next = buildProps({ ...state, _preview_file_id: up.id, preview_hash: curH }, elements);
+              state = next;
+              ctx.commit(next, {
+                searchText: next._search_text,
+                markdown: next._markdown,
+                previewFileId: next._preview_file_id,
+                fileIds: next._file_ids,
+                undo: false,
+              });
+            }
+          }
+          if (fileId) {
+            const a = node('a', { href: ctx.files.url(fileId), download: filename, hidden: true });
+            wrap.append(a);
+            a.click();
+            a.remove();
+            if (copied) ctx.toast?.(`Opened ${filename} & copied PNG`);
+            return;
+          }
+          if (copied) { ctx.toast?.('Copied PNG to clipboard'); return; }
+          ctx.toast?.('Unable to export PNG');
+          return;
+        }
+        const u = URL.createObjectURL(blob);
+        const a = node('a', { href: u, download: filename, hidden: true });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(u), 2000);
+        ctx.toast?.(copied ? `Downloaded ${filename} & copied PNG` : `Downloaded ${filename}`);
+      } catch {
+        ctx.toast?.('Unable to export PNG');
+      }
+    };
+
+    const applyHeight = (h, commitNow = false) => {
+      const clamped = clampHeight(h);
+      state.height = clamped;
+      if (viewportEl && !expanded) viewportEl.style.height = `${clamped}px`;
+      if (handleEl) handleEl.setAttribute('aria-valuenow', String(clamped));
+      if (commitNow) commitMeta({ height: clamped }, { coalesce: true });
+      requestAnimationFrame(draw);
+    };
+
+    const startResize = (e) => {
+      if (readOnly || expanded || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const y0 = e.clientY;
+      const h0 = viewportEl?.getBoundingClientRect().height || state.height;
+      wrap.dataset.resizing = 'true';
+      let latest = clampHeight(h0);
+      const onMove = (ev) => {
+        latest = clampHeight(h0 + (ev.clientY - y0));
+        applyHeight(latest, false);
+      };
+      const finish = () => {
+        delete wrap.dataset.resizing;
+        document.removeEventListener('pointermove', onMove);
+        document.removeEventListener('pointerup', finish);
+        document.removeEventListener('pointercancel', finish);
+        window.removeEventListener('blur', finish);
+        activeCleanup = null;
+        applyHeight(latest, true);
+      };
+      activeCleanup = finish;
+      document.addEventListener('pointermove', onMove);
+      document.addEventListener('pointerup', finish);
+      document.addEventListener('pointercancel', finish);
+      window.addEventListener('blur', finish);
+    };
+
+    const render = () => {
+      if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
+      closeTextEditor(false);
+      headEl = styleBarEl = stageEl = canvasEl = viewportEl = handleEl = captionEl = zoomLabelEl = primaryFocusEl = expandBtnEl = null;
+
+      const toolGroup = !readOnly ? node('div', { className: 'wb-tool-group', role: 'toolbar', 'aria-label': 'Whiteboard tools' },
+        ...TOOLS.map(([id, lbl, key]) => node('button', {
+          type: 'button',
+          className: `btn btn-ghost btn-xs${tool === id ? ' is-active' : ''}`,
+          dataset: { wbTool: id },
+          title: `${lbl} (${key})`,
+          'aria-pressed': String(tool === id),
+          onClick: () => setTool(id),
+        }, lbl))
+      ) : node('span', 'wb-ro-label', 'Whiteboard (Read-only)');
+
+      zoomLabelEl = node('span', 'wb-zoom-pct', `${Math.round((state.view.zoom || 1) * 100)}%`);
+      const zoomGroup = node('div', 'wb-zoom-group',
+        node('button', { type: 'button', className: 'btn btn-ghost btn-xs', 'aria-label': 'Zoom out', onClick: () => setZoom((state.view.zoom || 1) - 0.15) }, '−'),
+        node('button', { type: 'button', className: 'btn btn-ghost btn-xs', 'aria-label': 'Fit whiteboard', onClick: fitView }, 'Fit'),
+        node('button', { type: 'button', className: 'btn btn-ghost btn-xs', 'aria-label': 'Zoom in', onClick: () => setZoom((state.view.zoom || 1) + 0.15) }, '+'),
+        zoomLabelEl
+      );
+
+      expandBtnEl = node('button', { type: 'button', className: 'btn btn-ghost btn-xs', dataset: { wbAction: 'expand' }, onClick: toggleExpand }, expanded ? 'Done' : 'Expand');
+      const pngBtn = node('button', { type: 'button', className: 'btn btn-ghost btn-xs', dataset: { wbAction: 'png' }, onClick: downloadPNG }, 'PNG');
+      primaryFocusEl = expandBtnEl;
+
+      headEl = node('div', 'wb-head',
+        node('div', 'wb-meta', node('span', { className: 'wb-badge', 'aria-hidden': 'true' }, 'WB'), toolGroup),
+        node('div', 'wb-actions', zoomGroup, expandBtnEl, pngBtn)
+      );
+
+      if (!readOnly) {
+        const swatches = node('div', { className: 'wb-swatches', role: 'group', 'aria-label': 'Color palette' },
+          ...COLOR_KEYS.map((c) => node('button', {
+            type: 'button',
+            className: `wb-swatch c-${c}${color === c ? ' is-active' : ''}`,
+            dataset: { wbColor: c },
+            title: `Color: ${c}`,
+            'aria-label': `Color ${c}`,
+            'aria-pressed': String(color === c),
+            onClick: () => {
+              color = c;
+              syncToolbarStates();
+              if (selectedIds.size) applyStyleToSelection((el) => { el.c = c; });
+            },
+          }))
+        );
+
+        const widths = node('div', { className: 'wb-widths', role: 'group', 'aria-label': 'Stroke width' },
+          ...STROKE_PRESETS.map(([lbl, px]) => node('button', {
+            type: 'button',
+            className: `btn btn-ghost btn-xs${strokeWidth === px ? ' is-active' : ''}`,
+            dataset: { wbSw: String(px) },
+            title: `Stroke size ${lbl} (${px}px)`,
+            'aria-pressed': String(strokeWidth === px),
+            onClick: () => {
+              strokeWidth = px;
+              syncToolbarStates();
+              if (selectedIds.size) applyStyleToSelection((el) => { el.sw = px; });
+            },
+          }, lbl))
+        );
+
+        const toggles = node('div', 'wb-toggles',
+          node('button', {
+            type: 'button', className: `btn btn-ghost btn-xs${fillOn ? ' is-active' : ''}`,
+            dataset: { wbToggle: 'fill' }, 'aria-pressed': String(fillOn),
+            title: 'Toggle shape fill tint',
+            onClick: () => {
+              fillOn = !fillOn;
+              syncToolbarStates();
+              if (selectedIds.size) applyStyleToSelection((el) => { if (el.t === 'rect' || el.t === 'ellipse') el.fill = fillOn; });
+            },
+          }, 'Fill'),
+          node('button', {
+            type: 'button', className: `btn btn-ghost btn-xs${state.snap ? ' is-active' : ''}`,
+            dataset: { wbToggle: 'snap' }, 'aria-pressed': String(!!state.snap),
+            title: 'Toggle connector snapping to shape anchors',
+            onClick: () => {
+              state.snap = !state.snap;
+              showAnchors = state.snap && (tool === 'line' || tool === 'arrow');
+              commitMeta({ snap: state.snap }, { undo: false });
+              syncToolbarStates();
+              draw();
+            },
+          }, 'Snap'),
+          node('button', {
+            type: 'button', className: `btn btn-ghost btn-xs${state.grid ? ' is-active' : ''}`,
+            dataset: { wbToggle: 'grid' }, 'aria-pressed': String(!!state.grid),
+            title: 'Toggle background dot grid',
+            onClick: () => {
+              state.grid = !state.grid;
+              commitMeta({ grid: state.grid }, { undo: false });
+              syncToolbarStates();
+              draw();
+            },
+          }, 'Grid')
+        );
+
+        const history = node('div', 'wb-history',
+          node('button', { type: 'button', className: 'btn btn-ghost btn-xs', dataset: { wbAction: 'undo' }, disabled: !undoStack.length, onClick: doUndo }, 'Undo'),
+          node('button', { type: 'button', className: 'btn btn-ghost btn-xs', dataset: { wbAction: 'redo' }, disabled: !redoStack.length, onClick: doRedo }, 'Redo'),
+          node('button', {
+            type: 'button', className: 'btn btn-ghost btn-xs', dataset: { wbAction: 'clear' },
+            onClick: () => {
+              if (!elements.length) return;
+              pushUndo();
+              elements = [];
+              selectedIds.clear();
+              commitScene();
+              draw();
+            },
+          }, 'Clear')
+        );
+
+        styleBarEl = node('div', 'wb-stylebar', swatches, widths, toggles, history);
+      }
+
+      canvasEl = node('canvas', { className: 'wb-canvas', role: 'img', 'aria-label': state.caption || 'Interactive whiteboard' });
+      stageEl = node('div', {
+        className: 'wb-stage',
+        tabindex: '0',
+        dataset: { tool },
+        'aria-label': 'Whiteboard canvas',
+        onPointerdown: onStagePointerDown,
+        onDblclick: onStageDblClick,
+        onPointermove: (e) => {
+          if (readOnly || draft || activeCleanup) return;
+          if (state.snap && (tool === 'line' || tool === 'arrow')) {
+            const w = clientToWorld(e.clientX, e.clientY);
+            const next = findSnapAnchor(elements, w.x, w.y, SNAP_RADIUS / (state.view.zoom || 1));
+            if ((next?.id || '') !== (snapTarget?.id || '') || (next?.a || '') !== (snapTarget?.a || '')) {
+              snapTarget = next;
+              draw();
+            }
+          }
+        },
+        onWheel: (e) => {
+          if (!e.ctrlKey && !e.metaKey) return;
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.12 : 0.89;
+          setZoom((state.view.zoom || 1) * factor, { x: e.clientX, y: e.clientY });
+        },
+        onKeydown: (e) => {
+          if (e.target !== stageEl) return;
+          if (e.key === ' ') { e.preventDefault(); spacePan = true; stageEl.classList.add('is-panning'); return; }
+          if (e.key === 'Escape') {
+            if (expanded) { e.preventDefault(); toggleExpand(); }
+            else if (selectedIds.size) { e.preventDefault(); selectedIds.clear(); draw(); }
+            else ctx.exit('down');
+            return;
+          }
+          if (readOnly) return;
+          if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size) { e.preventDefault(); deleteSelection(); return; }
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) doRedo(); else doUndo(); return; }
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && selectedIds.size) { e.preventDefault(); duplicateSelection(); return; }
+          if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+            const keyMap = { v: 'select', h: 'pan', p: 'pen', m: 'hi', r: 'rect', o: 'ellipse', l: 'line', a: 'arrow', s: 'sticky', t: 'text', e: 'eraser' };
+            const mapped = keyMap[e.key.toLowerCase()];
+            if (mapped) { e.preventDefault(); setTool(mapped); }
+          }
+        },
+        onKeyup: (e) => {
+          if (e.key === ' ') { spacePan = false; stageEl.classList.remove('is-panning'); }
+        },
+      }, canvasEl);
+
+      viewportEl = node('div', 'wb-viewport', stageEl);
+      viewportEl.style.height = `${state.height}px`;
+
+      if (!readOnly) {
+        handleEl = node('button', {
+          type: 'button',
+          className: 'wb-resize-handle',
+          role: 'separator',
+          'aria-orientation': 'horizontal',
+          'aria-label': 'Resize whiteboard height',
+          'aria-valuemin': String(MIN_HEIGHT),
+          'aria-valuemax': String(MAX_HEIGHT),
+          'aria-valuenow': String(state.height),
+          title: 'Drag to resize height (double-click to reset)',
+          dataset: { wbResize: '' },
+          onPointerdown: startResize,
+          onDblclick: () => applyHeight(DEFAULT_HEIGHT, true),
+          onKeydown: (e) => {
+            const step = e.shiftKey ? 80 : 24;
+            if (e.key === 'ArrowDown') { e.preventDefault(); applyHeight(state.height + step, true); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); applyHeight(state.height - step, true); }
+            else if (e.key === 'Home') { e.preventDefault(); applyHeight(DEFAULT_HEIGHT, true); }
+            else if (e.key === 'Escape') { e.preventDefault(); ctx.exit('down'); }
+          },
+        });
+      }
+
+      let capWrap = null;
+      if (!readOnly) {
+        captionEl = node('input', {
+          type: 'text',
+          className: 'wb-caption-input',
+          value: state.caption || '',
+          placeholder: 'Add a caption…',
+          'aria-label': 'Whiteboard caption',
+          onBlur: () => {
+            if ((captionEl?.value || '') !== (state.caption || '')) commitMeta({ caption: captionEl.value || '' });
+          },
+          onKeydown: (e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if ((captionEl?.value || '') !== (state.caption || '')) commitMeta({ caption: captionEl.value || '' });
+              ctx.exit('down');
+            } else if (e.key === 'ArrowDown') { e.preventDefault(); ctx.exit('down'); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); (handleEl || stageEl)?.focus(); }
+          },
+        });
+        capWrap = node('div', 'wb-caption-wrap', captionEl);
+      } else if (state.caption) {
+        capWrap = node('div', 'wb-caption-wrap', node('p', 'wb-caption-text', state.caption));
+      }
+
+      wrap.replaceChildren(headEl, styleBarEl, viewportEl, handleEl, capWrap);
+      if (typeof ResizeObserver !== 'undefined') {
+        resizeObs = new ResizeObserver(() => draw());
+        resizeObs.observe(stageEl);
+      }
+      requestAnimationFrame(draw);
+    };
+
+    const loadOverflowScene = async (fileId) => {
+      if (!fileId || !ctx.files?.url) return;
+      try {
+        const res = await fetch(ctx.files.url(fileId), { credentials: 'same-origin' });
+        if (!res.ok || destroyed) return;
+        const parsed = await res.json();
+        if (Array.isArray(parsed) && !destroyed) {
+          elements = parsed;
+          draw();
+        }
+      } catch {
+        // Fallback silently if offline.
+      }
+    };
+
+    ctx.el.append(wrap);
+    render();
+    if (state.scene_file_id) loadOverflowScene(state.scene_file_id);
+
+    return {
+      update(nextProps, meta) {
+        const nextRO = !!meta?.readOnly;
+        const nextDark = (meta?.theme || document.documentElement.dataset.theme) === 'dark';
+        const prevSceneId = state.scene_file_id;
+        const incomingInline = Array.isArray(nextProps?.elements) ? nextProps.elements : null;
+        const next = buildProps(nextProps, nextProps?.scene_file_id ? elements : (incomingInline || elements));
+        const roChanged = nextRO !== readOnly;
+        state = next;
+        readOnly = nextRO;
+        isDark = nextDark;
+        if (next.scene_file_id && next.scene_file_id !== prevSceneId) {
+          loadOverflowScene(next.scene_file_id);
+        } else if (!next.scene_file_id && incomingInline && JSON.stringify(incomingInline) !== JSON.stringify(elements)) {
+          elements = JSON.parse(JSON.stringify(incomingInline));
+        }
+        if (roChanged || !viewportEl) {
+          tool = readOnly ? 'pan' : (tool || 'pen');
+          render();
+          return;
+        }
+        applyHeight(state.height, false);
+        syncToolbarStates();
+        if (captionEl && document.activeElement !== captionEl && captionEl.value !== state.caption) {
+          captionEl.value = state.caption;
+        }
+        draw();
+      },
+      focus(edge) {
+        const target = edge === 'end' ? (captionEl || handleEl || primaryFocusEl) : (primaryFocusEl || stageEl || captionEl);
+        if (!target) return false;
+        target.focus();
+        return true;
+      },
+      destroy() {
+        destroyed = true;
+        clearTimeout(previewTimer);
+        closeTextEditor(false);
+        if (resizeObs) resizeObs.disconnect();
+        if (activeCleanup) activeCleanup();
+      },
+    };
+  },
+};

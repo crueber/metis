@@ -1,0 +1,19 @@
+{
+  "api_version": 1,
+  "type": "diagram",
+  "name": "Diagram",
+  "description": "Drag-and-drop visual diagram editor backed by Mermaid syntax",
+  "group": "media",
+  "icon": "DIA",
+  "shortcut": "/diagram",
+  "aliases": ["diagram", "mermaid", "flowchart", "sequence", "state", "chart"],
+  "entry": "index.js",
+  "style": "style.css",
+  "sandbox": "trusted",
+  "trailing_paragraph": true,
+  "read_only_capable": true,
+  "paste": {
+    "priority": 70,
+    "code_fences": ["mermaid", "mmd", "diagram"]
+  }
+}

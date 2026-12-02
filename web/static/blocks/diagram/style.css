@@ -1,0 +1,564 @@
+/* Metis Built-in Diagram Block Plugin (ADR-030) */
+.dia-block {
+  width: 100%;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-card);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.dia-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--ink-secondary);
+  font-size: var(--fs-body);
+}
+
+.dia-empty-title {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.dia-empty-hint {
+  font-size: var(--fs-chrome);
+  color: var(--ink-secondary);
+  max-width: 420px;
+}
+
+.dia-starter-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.dia-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 10px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-chrome);
+  min-width: 0;
+}
+
+.dia-meta,
+.dia-actions,
+.dia-mode-tabs,
+.dia-zoom-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.dia-badge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.dia-type-select {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: var(--fs-chrome);
+}
+
+.dia-kind-label {
+  color: var(--ink-primary);
+  font-weight: 500;
+  text-transform: capitalize;
+}
+
+.dia-zoom-pct {
+  font-size: var(--fs-micro);
+  color: var(--ink-secondary);
+  min-width: 34px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.dia-block .btn.is-active {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  border-color: var(--accent-border);
+}
+
+.dia-palette {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+}
+
+.dia-palette[hidden] {
+  display: none;
+}
+
+.dia-pal-group,
+.dia-pal-tools,
+.dia-sel-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dia-sel-bar {
+  width: 100%;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.dia-pal-chip {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.dia-pal-chip:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.dia-pal-chip:active {
+  cursor: grabbing;
+}
+
+.dia-del-btn {
+  color: var(--accent-ink);
+}
+
+.dia-drag-ghost {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  padding: 4px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-family: var(--font-sans);
+  font-size: var(--fs-chrome);
+  font-weight: 500;
+  box-shadow: var(--shadow-popover);
+}
+
+.dia-viewport {
+  position: relative;
+  width: 100%;
+  min-height: 200px;
+  max-height: 1200px;
+  background: var(--bg-elevated);
+}
+
+.dia-body {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+}
+
+.dia-stage {
+  position: relative;
+  flex: 1 1 58%;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-elevated);
+  background-image: radial-gradient(var(--border) 1px, transparent 1px);
+  background-size: 16px 16px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.dia-stage.is-panning {
+  cursor: grabbing;
+}
+
+.dia-stage:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: -2px;
+}
+
+.dia-code-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 42%;
+  min-width: 0;
+  height: 100%;
+  border-left: 1px solid var(--border);
+  background: var(--bg-code);
+}
+
+.dia-body[data-mode="visual"] .dia-code-pane {
+  display: none;
+}
+
+.dia-body[data-mode="code"] .dia-stage {
+  display: none;
+}
+
+.dia-body[data-mode="code"] .dia-code-pane {
+  border-left: 0;
+}
+
+.dia-code-input {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  resize: none;
+  padding: 10px 12px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono);
+  line-height: 1.5;
+  box-sizing: border-box;
+}
+
+.dia-code-input:focus {
+  outline: none;
+}
+
+.dia-error {
+  padding: 5px 10px;
+  font-size: var(--fs-micro);
+  color: var(--accent-ink);
+  background: var(--accent-tint);
+  border-bottom: 1px solid var(--accent-border);
+}
+
+.dia-error[hidden] {
+  display: none;
+}
+
+.dia-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+}
+
+.dia-node {
+  cursor: move;
+}
+
+.dia-node-shape {
+  fill: var(--bg-card);
+  stroke: var(--border-strong);
+  stroke-width: 1.6;
+  transition: stroke 100ms ease, fill 100ms ease;
+}
+
+.dia-node-shape.is-diamond {
+  fill: var(--accent-tint);
+  stroke: var(--accent-border);
+}
+
+.dia-node:hover .dia-node-shape,
+.dia-node.is-selected .dia-node-shape {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.dia-node.is-drop-target .dia-node-shape {
+  stroke: var(--sage);
+  fill: var(--sage-tint);
+  stroke-width: 2.4;
+}
+
+.dia-node-label {
+  fill: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+}
+
+.dia-port {
+  fill: var(--bg-elevated);
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  opacity: 0;
+  cursor: crosshair;
+  transition: opacity 100ms ease;
+}
+
+.dia-node:hover .dia-port,
+.dia-node.is-selected .dia-port {
+  opacity: 1;
+}
+
+.dia-port:hover {
+  fill: var(--accent);
+}
+
+.dia-state-dot {
+  fill: var(--ink-primary);
+}
+
+.dia-state-end-ring {
+  fill: var(--bg-elevated);
+  stroke: var(--ink-primary);
+  stroke-width: 1.8;
+}
+
+.dia-edge {
+  cursor: pointer;
+}
+
+.dia-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 14;
+}
+
+.dia-edge-path {
+  fill: none;
+  stroke: var(--ink-secondary);
+  stroke-width: 1.6;
+}
+
+.dia-edge.is-dashed .dia-edge-path {
+  stroke-dasharray: 5 4;
+}
+
+.dia-edge.is-thick .dia-edge-path {
+  stroke-width: 2.8;
+}
+
+.dia-edge.is-selected .dia-edge-path,
+.dia-edge:hover .dia-edge-path {
+  stroke: var(--accent);
+}
+
+.dia-arrow-head {
+  fill: var(--ink-secondary);
+}
+
+.dia-arrow-open {
+  fill: none;
+  stroke: var(--ink-secondary);
+  stroke-width: 1.6;
+}
+
+.dia-edge-pill {
+  fill: var(--bg-elevated);
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.dia-edge-label {
+  fill: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.dia-edge-label.is-left {
+  text-anchor: start;
+}
+
+.dia-temp-edge {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-dasharray: 4 3;
+  pointer-events: none;
+}
+
+.dia-subgraph-box {
+  fill: var(--bg-sidebar);
+  stroke: var(--border-strong);
+  stroke-width: 1.2;
+  stroke-dasharray: 5 4;
+}
+
+.dia-subgraph-title {
+  fill: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: text;
+}
+
+.dia-lifeline {
+  stroke: var(--border-strong);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 4;
+}
+
+.dia-lifeline-hit {
+  stroke: transparent;
+  stroke-width: 16;
+  cursor: crosshair;
+}
+
+.dia-note-box {
+  fill: var(--amber-tint);
+  stroke: var(--amber);
+  stroke-width: 1.2;
+}
+
+.dia-seq-note.is-selected .dia-note-box {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.dia-seq-frame-box {
+  fill: var(--bg-sidebar);
+  fill-opacity: 0.45;
+  stroke: var(--border-strong);
+  stroke-width: 1.2;
+}
+
+.dia-seq-frame-lbl {
+  fill: var(--accent-ink);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dia-seq-else {
+  stroke: var(--border-strong);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 4;
+}
+
+.dia-inline-edit {
+  position: absolute;
+  z-index: 20;
+  height: 28px;
+  padding: 2px 8px;
+  border: 1.5px solid var(--accent);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: var(--fs-chrome);
+  text-align: center;
+  box-shadow: var(--shadow-popover);
+  box-sizing: border-box;
+}
+
+.dia-inline-edit:focus {
+  outline: none;
+}
+
+.dia-resize-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 18px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  cursor: ns-resize;
+  touch-action: none;
+  padding: 0;
+}
+
+.dia-resize-handle::before {
+  content: "";
+  width: 44px;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--border-strong);
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.dia-resize-handle:hover::before,
+.dia-resize-handle:focus-visible::before,
+.dia-block[data-resizing="true"] .dia-resize-handle::before {
+  background: var(--accent-ink);
+  width: 60px;
+}
+
+.dia-resize-handle:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: -2px;
+}
+
+.dia-caption-wrap {
+  padding: 4px 10px 6px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.dia-caption-input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: var(--fs-chrome);
+  padding: 2px 0;
+  box-sizing: border-box;
+}
+
+.dia-caption-input:focus {
+  outline: none;
+  color: var(--ink-primary);
+}
+
+.dia-caption-text {
+  font-size: var(--fs-chrome);
+  color: var(--ink-secondary);
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .dia-body[data-mode="split"] {
+    flex-direction: column;
+  }
+  .dia-body[data-mode="split"] .dia-code-pane {
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+  .dia-zoom-pct {
+    display: none;
+  }
+}

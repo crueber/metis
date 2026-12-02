@@ -1,0 +1,15 @@
+{
+  "api_version": 1,
+  "type": "whiteboard",
+  "name": "Whiteboard",
+  "description": "Interactive canvas with pen, highlighter, shapes, sticky notes, and snapped connectors",
+  "group": "media",
+  "icon": "WB",
+  "shortcut": "/whiteboard",
+  "aliases": ["whiteboard", "draw", "sketch", "canvas", "board"],
+  "entry": "index.js",
+  "style": "style.css",
+  "sandbox": "trusted",
+  "trailing_paragraph": true,
+  "read_only_capable": true
+}

@@ -243,6 +243,14 @@ func (a *App) Hub() *realtime.Hub               { return a.server.Hub() }
 func (a *App) OwnerPrincipal() *auth.Principal  { return a.ownerPrincipal }
 func (a *App) OwnerWorkspace() *store.Workspace { return a.ownerWorkspace }
 
+// VerifyStandaloneCSRFToken verifies a desktop bridge CSRF token in standalone mode (zero cookie dependency).
+func (a *App) VerifyStandaloneCSRFToken(token string) bool {
+	if a == nil || a.server == nil || a.ownerPrincipal == nil || !a.ownerPrincipal.IsStandalone {
+		return false
+	}
+	return a.server.VerifyStandaloneCSRFToken(a.ownerPrincipal.UserID, token)
+}
+
 // DefaultHomePath returns the default workspace home route populated for standalone mode
 // (e.g. "/w/<slug>/home"), or "/" when no standalone workspace is bootstrapped.
 func (a *App) DefaultHomePath() string {

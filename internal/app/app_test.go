@@ -42,8 +42,26 @@ func TestStandaloneAppInProcessZeroPort(t *testing.T) {
 	if got := application.DefaultHomePath(); got != "/w/local/home" {
 		t.Fatalf("DefaultHomePath() = %q, want /w/local/home", got)
 	}
+	var nilApp *App
+	if nilApp.VerifyStandaloneCSRFToken("anything") || application.VerifyStandaloneCSRFToken("") || application.VerifyStandaloneCSRFToken("forged") {
+		t.Fatal("VerifyStandaloneCSRFToken accepted invalid/nil token")
+	}
 
 	h := application.Handler()
+	homeRec := httptest.NewRecorder()
+	h.ServeHTTP(homeRec, httptest.NewRequest(http.MethodGet, application.DefaultHomePath(), nil))
+	if homeRec.Code == http.StatusOK {
+		const pfx = `<meta name="csrf-token" content="`
+		body := homeRec.Body.String()
+		if idx := strings.Index(body, pfx); idx >= 0 {
+			rest := body[idx+len(pfx):]
+			if q := strings.IndexByte(rest, '"'); q > 0 {
+				if !application.VerifyStandaloneCSRFToken(rest[:q]) {
+					t.Fatal("VerifyStandaloneCSRFToken rejected valid standalone meta CSRF token")
+				}
+			}
+		}
+	}
 
 	// Verify /healthz in-process
 	rec := httptest.NewRecorder()

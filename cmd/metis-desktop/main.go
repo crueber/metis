@@ -56,10 +56,14 @@ func newDesktopStandaloneApp(ctx context.Context, dataDir, buildVersion, buildCo
 }
 
 func newDesktopHandler(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, onTempDir func(string)) http.Handler {
-	return desktopFileOpenHandler(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, onTempDir)
+	var verifyCSRF func(string) bool
+	if standaloneApp != nil {
+		verifyCSRF = standaloneApp.VerifyStandaloneCSRFToken
+	}
+	return desktopFileOpenHandlerWithCSRF(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, onTempDir, verifyCSRF)
 }
 
-func verifyDesktopSameOriginAndCSRF(r *http.Request) bool {
+func verifyDesktopSameOriginAndCSRF(r *http.Request, verifyStandalone func(string) bool) bool {
 	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && sfs != "same-origin" && sfs != "none" {
 		return false
 	}
@@ -78,6 +82,9 @@ func verifyDesktopSameOriginAndCSRF(r *http.Request) bool {
 	if hdrTok == "" {
 		return false
 	}
+	if verifyStandalone != nil && verifyStandalone(hdrTok) {
+		return true
+	}
 	var cookieTok string
 	for _, name := range []string{"__Host-metis_csrf", "metis_csrf"} {
 		if c, err := r.Cookie(name); err == nil && strings.TrimSpace(c.Value) != "" {
@@ -89,13 +96,17 @@ func verifyDesktopSameOriginAndCSRF(r *http.Request) bool {
 }
 
 func desktopFileOpenHandler(next http.Handler, openFile func(string) error, openURL func(string) error, printPage func() error, onTempDir func(string)) http.Handler {
+	return desktopFileOpenHandlerWithCSRF(next, openFile, openURL, printPage, onTempDir, nil)
+}
+
+func desktopFileOpenHandlerWithCSRF(next http.Handler, openFile func(string) error, openURL func(string) error, printPage func() error, onTempDir func(string), verifyStandalone func(string) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/_desktop/print" {
 			if r.Method != http.MethodPost {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			if !verifyDesktopSameOriginAndCSRF(r) {
+			if !verifyDesktopSameOriginAndCSRF(r, verifyStandalone) {
 				http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
 				return
 			}
@@ -117,7 +128,7 @@ func desktopFileOpenHandler(next http.Handler, openFile func(string) error, open
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
-			if !verifyDesktopSameOriginAndCSRF(r) {
+			if !verifyDesktopSameOriginAndCSRF(r, verifyStandalone) {
 				http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
 				return
 			}
@@ -151,6 +162,63 @@ func desktopFileOpenHandler(next http.Handler, openFile func(string) error, open
 			_ = json.NewEncoder(w).Encode(map[string]any{"opened": true})
 			return
 		}
+		if r.URL.Path == "/_desktop/open-png" {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !verifyDesktopSameOriginAndCSRF(r, verifyStandalone) {
+				http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
+				return
+			}
+			const maxPNGBytes = 25 << 20
+			raw, err := io.ReadAll(io.LimitReader(r.Body, maxPNGBytes+1))
+			if err != nil {
+				http.Error(w, "invalid request body", http.StatusBadRequest)
+				return
+			}
+			if len(raw) > maxPNGBytes {
+				http.Error(w, "png payload too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			pngMagic := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+			if len(raw) < len(pngMagic) || !bytes.Equal(raw[:len(pngMagic)], pngMagic) {
+				http.Error(w, "unsupported media type: expected png", http.StatusUnsupportedMediaType)
+				return
+			}
+			name := resolveSafeDesktopFilename("", r.URL.Query().Get("filename"))
+			if !strings.HasSuffix(strings.ToLower(name), ".png") {
+				name += ".png"
+			}
+			tmpDir, err := os.MkdirTemp("", "metis-open-*")
+			if err != nil {
+				http.Error(w, "unable to prepare temp file", http.StatusInternalServerError)
+				return
+			}
+			if onTempDir != nil {
+				onTempDir(tmpDir)
+			}
+			tmpPath := filepath.Join(tmpDir, name)
+			if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+				_ = os.RemoveAll(tmpDir)
+				http.Error(w, "unable to write temp file", http.StatusInternalServerError)
+				return
+			}
+			if openFile == nil {
+				_ = os.RemoveAll(tmpDir)
+				http.Error(w, "desktop file opener unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := openFile(tmpPath); err != nil {
+				_ = os.RemoveAll(tmpDir)
+				http.Error(w, "unable to open file", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"opened": true, "name": name})
+			return
+		}
 		if r.URL.Path != "/_desktop/open-file" {
 			next.ServeHTTP(w, r)
 			return
@@ -159,7 +227,7 @@ func desktopFileOpenHandler(next http.Handler, openFile func(string) error, open
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if !verifyDesktopSameOriginAndCSRF(r) {
+		if !verifyDesktopSameOriginAndCSRF(r, verifyStandalone) {
 			http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
 			return
 		}

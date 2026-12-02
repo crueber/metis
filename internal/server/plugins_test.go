@@ -72,6 +72,13 @@ func TestBlockPluginDiscoveryAssetServingAndLifecycle(t *testing.T) {
 	}{
 		{"/static/blocks/pdf/index.js", http.StatusOK, "application/javascript"},
 		{"/static/blocks/pdf/style.css", http.StatusOK, "text/css"},
+		{"/static/blocks/diagram/index.js", http.StatusOK, "application/javascript"},
+		{"/static/blocks/diagram/engine.js", http.StatusOK, "application/javascript"},
+		{"/static/blocks/diagram/style.css", http.StatusOK, "text/css"},
+		{"/static/blocks/whiteboard/index.js", http.StatusOK, "application/javascript"},
+		{"/static/blocks/whiteboard/canvas.js", http.StatusOK, "application/javascript"},
+		{"/static/blocks/whiteboard/style.css", http.StatusOK, "text/css"},
+		{"/static/blocks/export/page-png.js", http.StatusOK, "application/javascript"},
 		{"/plugins/test-card/index.js", http.StatusOK, "application/javascript"},
 		{"/plugins/test-card/style.css", http.StatusOK, "text/css"},
 		{"/plugins/test-card/manifest.json", http.StatusNotFound, ""},

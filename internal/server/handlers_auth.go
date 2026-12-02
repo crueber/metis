@@ -513,6 +513,15 @@ func (s *Server) ensureCSRFCookie(w http.ResponseWriter, r *http.Request, sessio
 	return tok
 }
 
+// VerifyStandaloneCSRFToken verifies an HMAC-bound desktop bridge CSRF token generated
+// for the standalone local owner (zero cookie dependency over wails://).
+func (s *Server) VerifyStandaloneCSRFToken(userID, token string) bool {
+	if s == nil || userID == "" || strings.TrimSpace(token) == "" {
+		return false
+	}
+	return auth.VerifyCSRFTokenBinding(s.secretKey, userID, strings.TrimSpace(token))
+}
+
 func (s *Server) requireCSRF(w http.ResponseWriter, r *http.Request) bool {
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if ok && p.IsStandalone {
