@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,11 +77,149 @@ async function startLocalSMTP() {
   };
 }
 
+async function startMockOIDC() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const jwk = {
+    ...publicKey.export({ format: 'jwk' }),
+    kid: 'e2e-key-1',
+    use: 'sig',
+    alg: 'RS256',
+  };
+  let currentUser = {
+    sub: 'e2e-owner',
+    email: 'smoke-owner@example.com',
+    name: 'Smoke Owner',
+    groups: ['metis_admin'],
+  };
+  const codes = new Map();
+  let issuer = '';
+
+  const signJWT = (payload) => {
+    const headerB64 = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'e2e-key-1' })).toString('base64url');
+    const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const signingInput = `${headerB64}.${payloadB64}`;
+    const sigB64 = crypto.sign('RSA-SHA256', Buffer.from(signingInput), privateKey).toString('base64url');
+    return `${signingInput}.${sigB64}`;
+  };
+
+  const srv = http.createServer((req, res) => {
+    const urlObj = new URL(req.url || '/', issuer);
+    if (req.method === 'GET' && urlObj.pathname === '/.well-known/openid-configuration') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        issuer,
+        authorization_endpoint: `${issuer}/authorize`,
+        token_endpoint: `${issuer}/token`,
+        jwks_uri: `${issuer}/jwks`,
+        userinfo_endpoint: `${issuer}/userinfo`,
+        response_types_supported: ['code'],
+        subject_types_supported: ['public'],
+        id_token_signing_alg_values_supported: ['RS256'],
+      }));
+      return;
+    }
+    if (req.method === 'GET' && urlObj.pathname === '/jwks') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ keys: [jwk] }));
+      return;
+    }
+    if (req.method === 'GET' && urlObj.pathname === '/authorize') {
+      const redirectURI = urlObj.searchParams.get('redirect_uri');
+      const state = urlObj.searchParams.get('state') || '';
+      const nonce = urlObj.searchParams.get('nonce') || '';
+      const code = crypto.randomBytes(16).toString('hex');
+      codes.set(code, { nonce, user: { ...currentUser } });
+      const dest = new URL(redirectURI);
+      dest.searchParams.set('code', code);
+      dest.searchParams.set('state', state);
+      res.writeHead(302, { Location: dest.toString() });
+      res.end();
+      return;
+    }
+    if (req.method === 'POST' && urlObj.pathname === '/token') {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk.toString('utf8'); });
+      req.on('end', () => {
+        const params = new URLSearchParams(body);
+        const code = params.get('code') || '';
+        const entry = codes.get(code) || { nonce: '', user: { ...currentUser } };
+        codes.delete(code);
+        const now = Math.floor(Date.now() / 1000);
+        const idToken = signJWT({
+          iss: issuer,
+          sub: entry.user.sub,
+          aud: 'metis-e2e',
+          exp: now + 3600,
+          iat: now,
+          nonce: entry.nonce,
+          email: entry.user.email,
+          email_verified: true,
+          name: entry.user.name,
+          groups: entry.user.groups,
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          access_token: code,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          id_token: idToken,
+        }));
+      });
+      return;
+    }
+    if (req.method === 'GET' && urlObj.pathname === '/userinfo') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        sub: currentUser.sub,
+        email: currentUser.email,
+        email_verified: true,
+        name: currentUser.name,
+        groups: currentUser.groups,
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve, reject) => {
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', resolve);
+  });
+  const addr = srv.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  issuer = `http://127.0.0.1:${port}`;
+  return {
+    issuer,
+    setUser(u) {
+      currentUser = { ...currentUser, ...u };
+    },
+    close: () => new Promise((resolve) => srv.close(() => resolve())),
+  };
+}
+
+export async function loginViaOIDC(page, server, user = {}) {
+  const email = user.email || 'smoke-owner@example.com';
+  server.oidc.setUser({
+    sub: user.sub || `sub-${email}`,
+    email,
+    name: user.name || 'Smoke Owner',
+    groups: user.groups || ['metis_admin'],
+  });
+  await page.goto(`${server.baseURL}/login`, { waitUntil: 'networkidle' });
+  await Promise.all([
+    page.waitForURL(/\/w\/[^/]+\/home/),
+    page.click('a[href^="/auth/oidc/login"]'),
+  ]);
+  return page.url().match(/\/w\/([^/]+)\/home/)[1];
+}
+
 export async function startMetisServer(opts = {}) {
   if (!fs.existsSync(METIS_BIN)) {
     throw new Error(`Compiled binary not found at ${METIS_BIN}`);
   }
   const smtp = await startLocalSMTP();
+  const oidc = await startMockOIDC();
   const port = await getFreePort();
   const adminPort = await getFreePort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'metis-e2e-'));
@@ -101,6 +241,14 @@ export async function startMetisServer(opts = {}) {
       METIS_BASE_URL: baseURL,
       METIS_DATA_DIR: tmpDir,
       METIS_DB_URL: path.join(tmpDir, 'metis.db'),
+      METIS_OIDC_ISSUER: oidc.issuer,
+      METIS_OIDC_CLIENT_ID: 'metis-e2e',
+      METIS_OIDC_CLIENT_SECRET: 'metis-e2e-secret',
+      METIS_OIDC_SCOPES: 'openid profile email groups',
+      METIS_OIDC_GROUPS_CLAIM: 'groups',
+      METIS_OIDC_GROUP_ADMIN: 'metis_admin',
+      METIS_OIDC_GROUP_USER: 'metis_user',
+      METIS_OIDC_GROUP_GUEST: 'metis_guest',
       METIS_LOG_LEVEL: 'debug',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -140,6 +288,7 @@ export async function startMetisServer(opts = {}) {
     port,
     adminPort,
     tmpDir,
+    oidc,
     getLogs: () => logs.join(''),
     getEmails: () => smtp.getEmails(),
     async stop() {
@@ -156,6 +305,7 @@ export async function startMetisServer(opts = {}) {
           });
         });
       }
+      await oidc.close();
       await smtp.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     },

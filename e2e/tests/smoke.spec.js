@@ -2,47 +2,13 @@ import { test, expect } from '@playwright/test';
 import {
   attachStrictMonitors,
   expectNoA11yViolations,
+  loginViaOIDC,
   startMetisServer,
 } from './helpers.mjs';
 
 const MOD_Z = process.platform === 'darwin' ? 'Meta+z' : 'Control+z';
 const MOD_SHIFT_Z = process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z';
 const MOD_K = process.platform === 'darwin' ? 'Meta+k' : 'Control+k';
-
-async function signupAndLogin(page, server, email, name) {
-  await page.goto(`${server.baseURL}/signup`, { waitUntil: 'networkidle' });
-  await page.fill('#name', name);
-  await page.fill('#email', email);
-  await page.fill('#password', 'correct-horse-battery-staple-1');
-  await Promise.all([
-    page.waitForURL(/\/login\?verify=sent/),
-    page.click('button[type="submit"]'),
-  ]);
-
-  let verifyURL = null;
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    const raw = server.getEmails().join('\n');
-    const m = raw.match(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/g);
-    if (m && m.length) {
-      verifyURL = m[m.length - 1];
-      break;
-    }
-    await page.waitForTimeout(50);
-  }
-  expect(verifyURL, 'local SMTP verification link').toBeTruthy();
-
-  await page.goto(verifyURL, { waitUntil: 'networkidle' });
-  await page.goto(`${server.baseURL}/login`, { waitUntil: 'networkidle' });
-  await page.fill('#email', email);
-  await page.fill('#password', 'correct-horse-battery-staple-1');
-  await Promise.all([
-    page.waitForURL(/\/w\/[^/]+\/home/),
-    page.click('button[type="submit"]'),
-  ]);
-  const wsSlug = page.url().match(/\/w\/([^/]+)\/home/)[1];
-  return wsSlug;
-}
 
 test.describe('Metis 12 Named Smoke Journeys', () => {
   let server;
@@ -54,7 +20,11 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
     server = await startMetisServer();
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await ctx.newPage();
-    wsSlug = await signupAndLogin(page, server, 'smoke-owner@example.com', 'Smoke Owner');
+    wsSlug = await loginViaOIDC(page, server, {
+      email: 'smoke-owner@example.com',
+      name: 'Smoke Owner',
+      groups: ['metis_admin'],
+    });
     storageState = await ctx.storageState();
     await ctx.close();
   });

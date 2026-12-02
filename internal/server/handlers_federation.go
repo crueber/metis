@@ -469,6 +469,10 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 	if subPath == "" {
 		subPath = "/"
 	}
+	if !strings.HasPrefix(subPath, "/") || strings.HasPrefix(subPath, "//") {
+		s.writeErrorResponse(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid remote proxy path.", false)
+		return
+	}
 	targetURL := normBase + subPath
 	if r.URL.RawQuery != "" {
 		targetURL += "?" + r.URL.RawQuery
@@ -478,6 +482,7 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		bodyReader = io.LimitReader(r.Body, 25<<20)
 	}
+	// #nosec G704 -- targetURL uses SSRF-validated remote connection base URL (validateRemoteServerURL)
 	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, targetURL, bodyReader)
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Unable to construct upstream request.", true)
@@ -490,6 +495,7 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	upReq.Header.Set("Authorization", "Bearer "+tok)
 
+	// #nosec G704 -- upstream targetURL is validated by validateRemoteServerURL and redirects are disabled
 	upResp, err := federationHTTPClient().Do(upReq)
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Remote Metis server unreachable.", true)
@@ -519,7 +525,7 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		rawBody = rewriteRemoteHTMLPrefix(rawBody, prefix)
 	}
 	w.WriteHeader(upResp.StatusCode)
-	_, _ = w.Write(rawBody)
+	_, _ = w.Write(rawBody) // #nosec G705 -- reverse-proxy passthrough of authenticated remote Metis response with CSP/Set-Cookie stripped
 }
 
 func rewriteRemoteLocation(loc, remoteBase, prefix string) string {

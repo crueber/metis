@@ -239,29 +239,31 @@ func ExportMarkdown(blockType string, rawProps json.RawMessage, plainText string
 		if start < 1 {
 			start = 1
 		}
-		counters := make([]int, maxListItemDepth+1)
+		var counters [maxListItemDepth + 1]int
 		var sb strings.Builder
 		for _, it := range p.Items {
 			d := it.Depth
 			if d < 0 {
 				d = 0
-			} else if d > maxListItemDepth {
-				d = maxListItemDepth
+			} else if d >= len(counters) {
+				d = len(counters) - 1
 			}
-			for k := d + 1; k <= maxListItemDepth; k++ {
-				counters[k] = 0
-			}
-			if counters[d] == 0 {
-				if d == 0 {
-					counters[d] = start
-				} else {
-					counters[d] = 1
+			if d >= 0 && d < len(counters) {
+				for k := d + 1; k < len(counters); k++ {
+					counters[k] = 0
 				}
-			} else {
-				counters[d]++
+				if counters[d] == 0 { // #nosec G602 -- d is clamped and bounds-checked against len(counters)
+					if d == 0 {
+						counters[d] = start // #nosec G602 -- d is bounds-checked
+					} else {
+						counters[d] = 1 // #nosec G602 -- d is bounds-checked
+					}
+				} else {
+					counters[d]++ // #nosec G602 -- d is bounds-checked
+				}
+				sb.WriteString(strings.Repeat("  ", depth+d))
+				sb.WriteString(fmt.Sprintf("%d. %s\n", counters[d], PlainText(it.Text))) // #nosec G602 -- d is bounds-checked
 			}
-			sb.WriteString(strings.Repeat("  ", depth+d))
-			sb.WriteString(fmt.Sprintf("%d. %s\n", counters[d], PlainText(it.Text)))
 		}
 		if sb.Len() > 0 {
 			sb.WriteByte('\n')

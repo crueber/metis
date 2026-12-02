@@ -92,7 +92,7 @@ func (s *Server) handlePluginAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := os.ReadFile(resolved) // #nosec G304 -- resolved path is strictly confined inside operator-owned rootDir
+	data, err := os.ReadFile(resolved) // #nosec G304,G703 -- resolved path is strictly confined inside operator-owned rootDir via EvalSymlinks + prefix check
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -101,5 +101,5 @@ func (s *Server) handlePluginAsset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	_, _ = w.Write(data) // #nosec G705 -- serving operator-installed plugin asset with allowlisted MIME type and nosniff
 }

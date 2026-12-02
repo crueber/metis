@@ -65,6 +65,10 @@ func openRemoteToken(secret []byte, ciphertext []byte) (string, error) {
 }
 
 func validateRemoteServerURL(raw string, allowPrivate bool) (string, error) {
+	return validateRemoteServerURLWithLookup(raw, allowPrivate, net.LookupIP)
+}
+
+func validateRemoteServerURLWithLookup(raw string, allowPrivate bool, lookupIP func(string) ([]net.IP, error)) (string, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
@@ -81,10 +85,12 @@ func validateRemoteServerURL(raw string, allowPrivate bool) (string, error) {
 		if isDisallowedFederationHost(host) {
 			return "", errRemoteSSRFBlocked
 		}
-		if ips, err := net.LookupIP(host); err == nil {
-			for _, ip := range ips {
-				if isPrivateOrSpecialIP(ip) {
-					return "", errRemoteSSRFBlocked
+		if lookupIP != nil {
+			if ips, err := lookupIP(host); err == nil {
+				for _, ip := range ips {
+					if isPrivateOrSpecialIP(ip) {
+						return "", errRemoteSSRFBlocked
+					}
 				}
 			}
 		}

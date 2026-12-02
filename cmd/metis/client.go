@@ -230,7 +230,7 @@ func saveCLIProfile(getenv func(string) string, p cliProfile) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return "", fmt.Errorf("create config dir: %w", err)
 	}
-	b, err := json.MarshalIndent(p, "", "  ")
+	b, err := json.MarshalIndent(p, "", "  ") // #nosec G117 -- CLI profile intentionally stores user OAuth credentials in 0600 local config file
 	if err != nil {
 		return "", err
 	}

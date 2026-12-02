@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.27-alpine AS builder
+FROM docker.io/library/golang:1.27@sha256:01aa404fa56b604b6f48e90c1d6e2c79fe5cd78f9592f78d80303fbe171cdcc0 AS builder
 
 WORKDIR /src
 
@@ -13,7 +13,10 @@ ARG VERSION=dev
 ARG COMMIT=unknown
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /out/metis ./cmd/metis
 
-FROM alpine:3.21
+FROM docker.io/library/alpine:3.21
+
+LABEL org.opencontainers.image.title="Metis" \
+	org.opencontainers.image.licenses="MIT"
 
 RUN apk add --no-cache ca-certificates tzdata \
 	&& addgroup -S -g 10001 metis \

@@ -79,8 +79,8 @@ func ensureLocalSecretKey(dataDir string) (string, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dataDir, "secret.key")
-	if b, err := os.ReadFile(path); err == nil {
+	path := filepath.Join(filepath.Clean(dataDir), "secret.key")
+	if b, err := os.ReadFile(path); err == nil { // #nosec G304 -- secret.key lives inside operator/desktop configured dataDir
 		if key := strings.TrimSpace(string(b)); len(key) >= 32 {
 			return key, nil
 		}
@@ -90,10 +90,10 @@ func ensureLocalSecretKey(dataDir string) (string, error) {
 		return "", err
 	}
 	key := hex.EncodeToString(buf)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- secret.key lives inside operator/desktop configured dataDir
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
-			if b, rerr := os.ReadFile(path); rerr == nil {
+			if b, rerr := os.ReadFile(path); rerr == nil { // #nosec G304 -- secret.key lives inside operator/desktop configured dataDir
 				if existing := strings.TrimSpace(string(b)); len(existing) >= 32 {
 					return existing, nil
 				}

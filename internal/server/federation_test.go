@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -64,9 +65,20 @@ func TestRemoteTokenCipherAndSSRFValidation(t *testing.T) {
 	if _, err := validateRemoteServerURL("https://localhost:8443", false); !errors.Is(err, errRemoteSSRFBlocked) {
 		t.Errorf("expected errRemoteSSRFBlocked for localhost, got %v", err)
 	}
-	gotPub, err := validateRemoteServerURL("https://metis.example.org/sub/", false)
+	gotLit, err := validateRemoteServerURL("https://93.184.216.34/sub/", false)
+	if err != nil || gotLit != "https://93.184.216.34/sub" {
+		t.Fatalf("public IP literal normalization failed: got=%q err=%v", gotLit, err)
+	}
+	gotPub, err := validateRemoteServerURLWithLookup("https://metis.example.org/sub/", false, func(string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("93.184.216.34")}, nil
+	})
 	if err != nil || gotPub != "https://metis.example.org/sub" {
 		t.Fatalf("public https normalization failed: got=%q err=%v", gotPub, err)
+	}
+	if _, err := validateRemoteServerURLWithLookup("https://rebind.example.org/", false, func(string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("127.0.0.1")}, nil
+	}); !errors.Is(err, errRemoteSSRFBlocked) {
+		t.Fatalf("expected errRemoteSSRFBlocked for private DNS resolution, got %v", err)
 	}
 
 	gotPriv, err := validateRemoteServerURL("http://127.0.0.1:8080/", true)

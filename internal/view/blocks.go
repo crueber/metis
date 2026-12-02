@@ -351,24 +351,24 @@ func buildListItemViews(items []block.ListItem, ordered bool, start int) []ListI
 		d := it.Depth
 		if d < 0 {
 			d = 0
-		} else if d > 4 {
-			d = 4
+		} else if d >= len(counters) {
+			d = len(counters) - 1
 		}
 		marker := ""
-		if ordered {
+		if ordered && d >= 0 && d < len(counters) {
 			for k := d + 1; k < len(counters); k++ {
 				counters[k] = 0
 			}
-			if counters[d] == 0 {
+			if counters[d] == 0 { // #nosec G602 -- d is clamped and bounds-checked against len(counters)
 				if d == 0 && start > 1 {
-					counters[d] = start
+					counters[d] = start // #nosec G602 -- d is bounds-checked
 				} else {
-					counters[d] = 1
+					counters[d] = 1 // #nosec G602 -- d is bounds-checked
 				}
 			} else {
-				counters[d]++
+				counters[d]++ // #nosec G602 -- d is bounds-checked
 			}
-			marker = formatOrderedMarker(d, counters[d])
+			marker = formatOrderedMarker(d, counters[d]) // #nosec G602 -- d is bounds-checked
 		}
 		out[i] = ListItemView{
 			Index:    i,

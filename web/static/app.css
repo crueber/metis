@@ -4370,8 +4370,10 @@ dialog.modal-picker .form-field:last-child {
 .nav-quick-add {
   position: absolute;
   right: 4px;
-  width: 20px;
-  height: 20px;
+  width: var(--hit-min);
+  height: var(--hit-min);
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
   border-radius: var(--r-sm);
   color: var(--ink-secondary);
   display: inline-flex;
@@ -4382,7 +4384,7 @@ dialog.modal-picker .form-field:last-child {
 }
 
 .nav-quick-add.nav-ts-fav {
-  right: 26px;
+  right: 28px;
 }
 
 .nav-row-wrap:hover .nav-quick-add,

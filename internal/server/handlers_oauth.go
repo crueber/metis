@@ -204,7 +204,7 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
-		http.Redirect(w, r, oidcRedirectWithNext(r.URL.RequestURI()), http.StatusFound)
+		http.Redirect(w, r, oidcRedirectWithNext(r.URL.RequestURI()), http.StatusFound) // #nosec G710 -- oidcRedirectWithNext always returns a local /auth/oidc/login relative URL
 		return
 	}
 
@@ -247,7 +247,7 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	dest.RawQuery = rq.Encode()
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, dest.String(), http.StatusFound)
+	http.Redirect(w, r, dest.String(), http.StatusFound) // #nosec G710 -- redirectURI strictly matched against registered OAuth client redirect_uris allowlist
 }
 
 func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
