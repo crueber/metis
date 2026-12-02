@@ -251,19 +251,21 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await page.keyboard.type('[] Keyboard Todo One');
         await expect(page.locator('#page-blocks .block[data-block-type="todo"]').first()).toContainText('Keyboard Todo One');
 
-        // Press Enter in non-empty todo -> MUST create a SECOND todo, NOT a paragraph!
+        // Press Enter in non-empty todo -> MUST add a SECOND todo item inside the SAME block!
         await page.keyboard.press('Enter');
-        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(2);
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(1);
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-item')).toHaveCount(2);
         await page.keyboard.type('Keyboard Todo Two');
-        // Mod+Enter toggles todo checkbox!
+        // Mod+Enter toggles the focused todo item checkbox!
         await page.keyboard.press(MOD_ENTER);
         await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-checkbox').nth(1)).toBeChecked();
 
-        // Press Enter -> third empty todo -> press Enter again -> exits checklist to paragraph!
+        // Press Enter -> third empty todo item -> press Enter again -> exits checklist to paragraph!
         await page.keyboard.press('Enter');
-        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(3);
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-item')).toHaveCount(3);
         await page.keyboard.press('Enter');
-        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(2);
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(1);
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-item')).toHaveCount(2);
 
         // Type '---' -> inserts divider (no 422!) and auto-focuses a paragraph below!
         await page.keyboard.type('---');
@@ -309,7 +311,8 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         expect(persistedTexts.map((t) => t.trim()).filter(Boolean)).toEqual(['Alpha', 'BetaGamma', 'After divider without mouse @Dogfood User']);
         await expect(page.locator('#page-blocks .block[data-block-type="heading"] h2.doc-h1').first()).toContainText('Markdown H1');
         await expect(page.locator('#page-blocks .block[data-block-type="heading"] h2.doc-h2').first()).toContainText('Markdown Heading');
-        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(2);
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"]')).toHaveCount(1);
+        await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-item')).toHaveCount(2);
         await expect(page.locator('#page-blocks .block[data-block-type="todo"] .todo-checkbox').nth(1)).toBeChecked();
         await expect(page.locator('#page-blocks .block[data-block-type="divider"]')).toHaveCount(1);
         await expect(page.locator('#page-blocks a[href="https://example.com/metis"]').first()).toContainText('Alpha');

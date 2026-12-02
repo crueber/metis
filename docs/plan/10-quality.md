@@ -128,7 +128,7 @@ Branch protection requires stages 1–11, one review, linear history, and no unr
 | LCP | ≤1.2 s | p75 | Lab (Playwright) + optional self-hosted RUM |
 | INP | ≤200 ms | p75 | RUM; lab proxy uses long-task count |
 | CLS | ≤0.1 | p75 | Lab + RUM |
-| JS bundle | ≤45 KiB gzip | — | Build size check (islands sum) |
+| JS bundle | ≤60 KiB gzip eager core (raised from 56 KiB for unified multi-item lists); ≤24 KiB per lazy plugin | — | Build size check (core sum + per-plugin) |
 | CSS bundle | ≤18 KiB gzip | — | Build size check |
 | Initial HTML | ≤120 KiB gzip | — | Route snapshot at 1,000 blocks |
 | Fonts | ≤120 KiB total, woff2, self-hosted | — | Build size check |

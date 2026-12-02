@@ -22,24 +22,38 @@ func main() {
 	srcRoot := filepath.Join("web", "src")
 	dstRoot := filepath.Join("web", "static")
 	var rels []string
+	var copyRels []string
 	minified := make(map[string]string)
+	copied := make(map[string][]byte)
 	err := filepath.WalkDir(srcRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".js") {
+		if d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(srcRoot, path)
 		if err != nil {
 			return err
 		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
+		if strings.HasSuffix(path, ".js") {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			rels = append(rels, rel)
+			minified[rel] = minifyJS(string(raw))
+			return nil
 		}
-		rels = append(rels, rel)
-		minified[rel] = minifyJS(string(raw))
+		slashRel := filepath.ToSlash(rel)
+		if strings.HasPrefix(slashRel, "blocks/") && (strings.HasSuffix(slashRel, ".json") || strings.HasSuffix(slashRel, ".css") || strings.HasSuffix(slashRel, ".svg")) {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			copyRels = append(copyRels, rel)
+			copied[rel] = raw
+		}
 		return nil
 	})
 	if err != nil {
@@ -47,6 +61,7 @@ func main() {
 		os.Exit(1)
 	}
 	sort.Strings(rels)
+	sort.Strings(copyRels)
 	shortenInternalExports(rels, minified)
 
 	count := 0
@@ -71,6 +86,25 @@ func main() {
 			os.Exit(1)
 		}
 		count++
+	}
+	for _, rel := range copyRels {
+		raw := copied[rel]
+		dst := filepath.Join(dstRoot, rel)
+		if *checkOnly {
+			cur, rerr := os.ReadFile(dst)
+			if rerr != nil || !bytes.Equal(cur, raw) {
+				drifted = append(drifted, dst)
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "minify-js error: %v\n", err)
+			os.Exit(1)
+		}
+		if err := os.WriteFile(dst, raw, 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "minify-js error: %v\n", err)
+			os.Exit(1)
+		}
 	}
 	if *checkOnly {
 		if len(drifted) > 0 {

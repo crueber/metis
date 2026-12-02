@@ -9,7 +9,7 @@ Decision log for v1. Each ADR is immutable once accepted; a reversal is a new AD
 **Status:** Accepted
 **Context:** Small self-hosted teams, a dense editorial UI, and a requirement for one binary with no Node toolchain.
 **Options:** (a) Go + `html/template` + hand-written ES modules; (b) SPA + JSON API; (c) SSR with a hydration framework.
-**Decision:** (a). The server renders the full document; six islands (`editor`, `comments`, `quickfind`, `dbview`, `inbox`, `chrome`) upgrade it. No bundler, transpiler, or node in the build. JS ≤45 KiB gzip.
+**Decision:** (a). The server renders the full document; six islands (`editor`, `comments`, `quickfind`, `dbview`, `inbox`, `chrome`) upgrade it. No bundler, transpiler, or node in the build. Eager core JS ≤60 KiB gzip (raised from 56 KiB for the unified multi-item list engine shared by `bullet_list`, `numbered_list`, and refactored `todo`; per-island budgets including `editor.js` ≤14 KiB remain unchanged, and lazy built-in plugins under `static/blocks/` are gated separately at ≤24 KiB each).
 **Consequences:** Server owns routes and authorization; no client router; manual DOM updates; editing needs JS but reading does not; smallest deploy and test surface.
 **Refs:** 05 §1.1, §4; 10 §4.
 
@@ -268,6 +268,22 @@ A standalone `data/` directory is directly compatible with server mode. `github.
 **Consequences:** `docs/plan/10-quality.md` §2.1 and `scripts/check-coverage.sh` are 100% aligned, CI fails immediately on any coverage regression, and security-critical packages keep their original 80–100% gates.
 **Refs:** 10 §2.1, 10 §2.3, `scripts/check-coverage.sh`.
 
+### ADR-030 — Frontend Block Plugin Interface (Zero-Go-Per-Block Extensibility)
+
+**Status:** Accepted
+**Context:** Metis will add many rich interactive block types over time (`Whiteboard`, `Diagram`, `PDF`, and future extensions). Adding each block type by wiring Go structs, view-model fields, templates, and hardcoded JS switches across 15+ sites does not scale and prevents local/operator block plugins.
+**Options:** Keep registering every block type in Go + templates + JS; require full Go plugins/WASM; build a one-time generic Go Plugin Host paired with a vanilla-JS `BlockPlugin` component contract so new blocks require zero Go code.
+**Decision:**
+1. **Core vs. Plugin split:** Keep the 10 v1 core blocks native in Go/JS; all new self-contained/interactive blocks register purely as frontend JS plugins (`manifest.json` + ES module + optional CSS) with zero per-block Go code.
+2. **Both discovery tiers:** Support built-in zero-Go plugins auto-discovered from embedded `web/src/blocks/<type>/` (minified into `web/static/blocks/<type>/`) **and** operator/desktop-installed on-disk plugins in `$METIS_DATA_DIR/plugins/<id>/` served same-origin at `/plugins/<id>/*` under strict path/extension allow-lists and existing CSP (`script-src 'self'; style-src 'self'`).
+3. **Generic Go props envelope & zero-JS fallback:** For non-core block types, Go validates JSON bounds (`<= 64 KiB` props, depth `<= 8`, UTF-8) and recognizes optional reserved keys (`_schema_version`, `_search_text`, `_markdown`, `_preview_file_id`, `_file_ids`) to feed FTS5 search, Markdown/ZIP export, blob ACL/GC, and a single generic `blocks/plugin.html` SSR template (rendering static `_preview_file_id` or `_markdown` on zero-JS `/pub/{slug}` and missing-plugin views).
+4. **Large binary/scene payloads:** Retain the `64 KiB` props cap; large block payloads (e.g., complex `Whiteboard` scenes or `PDF` binaries) store content-addressed blobs via `ctx.files.upload()` + `_file_ids`.
+5. **Trust model (v1) & deferred sandboxing:** v1 plugins run as `"trusted"` same-origin ES modules (built-in or host-operator installed only; never user-uploaded via web UI). `<iframe sandbox="allow-scripts">` + `postMessage` isolation for untrusted third-party plugins is deferred (tracked in §4 Deferred register and Weave `Frozen` card `01a236a1c636000000fa82274ea409`).
+6. **Lazy loading & JS budgets:** Plugins lazy-load only when present on a page or inserted via `/`. Eager core-island JS stays tightly controlled while raising the gate as needed for the plugin host, with lazy block plugins budgeted independently so unused blocks cost zero runtime bytes.
+7. **First-class paste & drop recognition:** Plugin manifests declare zero-load `paste` matchers (`priority`, `mime_types`, `file_extensions`, `code_fences`, `html_selectors`, `url_patterns`, `markdown_prefixes`) evaluated during mixed HTML/Markdown/file paste (e.g. from Slack, Word, Google Docs, or Markdown). Only matched plugins lazy-load to run `fromPaste(input, helpers)` against the inert, sanitized `DOMParser` tree, emitting mixed core + plugin blocks in exact order in one atomic batch and undo entry, with transparent fallback to core blocks on decline.
+**Consequences:** New blocks (`Whiteboard`, `Diagram`, `PDF`, etc.) ship without modifying Go code or Go templates, while preserving FTS5 search, export, ACL/GC, undo/redo, first-class external paste (Slack/Word/Markdown/files), multi-section copy/paste, CSP, and zero-JS `/pub/{slug}` guarantees.
+**Refs:** 05 §7, 08 §5, 09 §2, ADR-001, ADR-006.
+
 ## 2. Supersessions and conflict resolutions
 
 | # | Conflict | Resolution | Reference |
@@ -373,6 +389,7 @@ Where a later document is silent, the earlier normative document wins. Where bot
 | Tight density by default | Compact is the designed default; tight is unproven | ≥10% of members enable it behind the flag | Design lead |
 | Per-property encryption | Disk + backup encryption covers the threat model | Field-level compliance requirement | Security lead |
 | Public API / tokens / webhooks | No stable external contract; would become permanent | Internal op format stable for two releases, plus a design partner | Platform lead |
+| Sandboxed third-party block plugins (`iframe` + `postMessage`) | v1 plugins are built-in or host-operator installed (`"trusted"` same-origin ES modules, ADR-030); iframe bridge adds complexity before community plugins exist | Untrusted third-party / community block plugin distribution (Weave Frozen card `01a236a1c636000000fa82274ea409`) | Editor lead + Security lead |
 
 ## 5. Canonical values (frozen)
 

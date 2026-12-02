@@ -13,6 +13,7 @@ import (
 	"git.packden.us/crueber/metis/internal/audit"
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/comment"
 	"git.packden.us/crueber/metis/internal/config"
 	"git.packden.us/crueber/metis/internal/dbview"
@@ -60,6 +61,9 @@ type Server struct {
 	adminHandler   http.Handler
 	routes         []registeredRoute
 	static         map[string]staticAsset
+	plugins        []block.PluginManifest
+	pluginsByType  map[string]block.PluginManifest
+	pluginDirs     map[string]string
 	secretKey      []byte
 	metrics        *metrics.Registry
 	logger         *slog.Logger
@@ -125,6 +129,7 @@ func New(deps Deps) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	plugins, pluginsByType, pluginDirs := loadBlockPlugins(deps.Config.DataDir, logger)
 
 	pageSvc := deps.Page
 	if pageSvc == nil {
@@ -163,23 +168,26 @@ func New(deps Deps) (*Server, error) {
 	}
 
 	s := &Server{
-		deps:       deps,
-		mux:        http.NewServeMux(),
-		static:     assets,
-		secretKey:  secretKey,
-		metrics:    reg,
-		logger:     logger,
-		build:      build,
-		nowFn:      nowFn,
-		pageSvc:    pageSvc,
-		dbViewSvc:  dbViewSvc,
-		commentSvc: commentSvc,
-		searchSvc:  searchSvc,
-		blobSvc:    blobSvc,
-		notifySvc:  notifySvc,
-		aclCache:   aclCache,
-		exports:    make(map[string]storedExport),
-		renderRev:  make(map[string]uint64),
+		deps:          deps,
+		mux:           http.NewServeMux(),
+		static:        assets,
+		plugins:       plugins,
+		pluginsByType: pluginsByType,
+		pluginDirs:    pluginDirs,
+		secretKey:     secretKey,
+		metrics:       reg,
+		logger:        logger,
+		build:         build,
+		nowFn:         nowFn,
+		pageSvc:       pageSvc,
+		dbViewSvc:     dbViewSvc,
+		commentSvc:    commentSvc,
+		searchSvc:     searchSvc,
+		blobSvc:       blobSvc,
+		notifySvc:     notifySvc,
+		aclCache:      aclCache,
+		exports:       make(map[string]storedExport),
+		renderRev:     make(map[string]uint64),
 	}
 
 	hub := deps.Hub

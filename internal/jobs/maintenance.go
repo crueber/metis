@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/store"
 )
 
@@ -353,34 +354,7 @@ func renderPageMarkdown(p store.ExportPage, blocks []store.ExportBlock, threads 
 	sb.WriteString("\n\n")
 
 	for _, b := range blocks {
-		indent := strings.Repeat("  ", b.Depth)
-		switch b.Type {
-		case "heading":
-			sb.WriteString("## ")
-			sb.WriteString(b.PlainText)
-			sb.WriteString("\n\n")
-		case "todo":
-			sb.WriteString(indent)
-			sb.WriteString("- [ ] ")
-			sb.WriteString(b.PlainText)
-			sb.WriteByte('\n')
-		case "code":
-			sb.WriteString("```\n")
-			sb.WriteString(b.PlainText)
-			sb.WriteString("\n```\n\n")
-		case "divider":
-			sb.WriteString("---\n\n")
-		case "callout":
-			sb.WriteString("> ")
-			sb.WriteString(b.PlainText)
-			sb.WriteString("\n\n")
-		default:
-			if b.PlainText != "" {
-				sb.WriteString(indent)
-				sb.WriteString(b.PlainText)
-				sb.WriteString("\n\n")
-			}
-		}
+		sb.WriteString(block.ExportMarkdown(b.Type, json.RawMessage(b.Props), b.PlainText, b.Depth))
 	}
 
 	if len(threads) > 0 {

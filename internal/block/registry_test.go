@@ -10,8 +10,8 @@ import (
 
 func TestRegistryAllTenTypesAndParseProps(t *testing.T) {
 	types := KnownTypes()
-	if len(types) != 10 {
-		t.Fatalf("expected 10 v1 block types, got %d: %v", len(types), types)
+	if len(types) != 12 {
+		t.Fatalf("expected 12 v1 block types, got %d: %v", len(types), types)
 	}
 	for _, bt := range types {
 		if !IsKnown(bt) {

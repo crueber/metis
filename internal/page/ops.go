@@ -1279,7 +1279,7 @@ func (s *Service) applyUpdatePropsTx(
 		return AppliedOp{}, nil, nil, nil, err
 	}
 
-	oldMediaFileID := extractMediaFileID(cur.Type, cur.Props)
+	oldMediaFileIDs := block.ExtractFileIDs(cur.Type, json.RawMessage(cur.Props))
 	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
 	normProps, plainText, err := block.Validate(cur.Type, mergedRaw)
 	if err != nil {
@@ -1297,10 +1297,7 @@ func (s *Service) applyUpdatePropsTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	newMediaFileID := extractMediaFileID(updated.Type, updated.Props)
-	if oldMediaFileID != "" && oldMediaFileID != newMediaFileID {
-		s.softDeleteUnreferencedFileTx(ctx, tx, req.WorkspaceID, oldMediaFileID, now)
-	}
+	s.softDeleteDroppedFilesTx(ctx, tx, req.WorkspaceID, oldMediaFileIDs, block.ExtractFileIDs(updated.Type, json.RawMessage(updated.Props)), now)
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
 		PageID:       req.PageID,
@@ -1950,7 +1947,13 @@ func (s *Service) applyConvertTx(
 		if json.Unmarshal(convertedProps, &baseMap) == nil && json.Unmarshal(op.Props, &overrideMap) == nil {
 			overridesTextOrCode := false
 			for k, v := range overrideMap {
-				if (k == "text" || k == "code") && (string(bytes.TrimSpace(v)) == "null" || string(bytes.TrimSpace(v)) == `""` || string(bytes.TrimSpace(v)) == "[]") {
+				trimmedV := string(bytes.TrimSpace(v))
+				if (k == "text" || k == "code") && (trimmedV == "null" || trimmedV == `""` || trimmedV == "[]") {
+					if _, hasExisting := baseMap[k]; hasExisting {
+						continue
+					}
+				}
+				if k == "items" && (trimmedV == "null" || trimmedV == "[]" || trimmedV == `[{"text":[]}]` || trimmedV == `[{"checked":false,"text":[]}]` || trimmedV == `[{"text":[],"depth":0}]` || trimmedV == `[{"checked":false,"text":[],"depth":0}]`) {
 					if _, hasExisting := baseMap[k]; hasExisting {
 						continue
 					}
@@ -1987,7 +1990,7 @@ func (s *Service) applyConvertTx(
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 
-	oldMediaFileID := extractMediaFileID(cur.Type, cur.Props)
+	oldMediaFileIDs := block.ExtractFileIDs(cur.Type, json.RawMessage(cur.Props))
 	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
 	beforeJSON := blockJSON(cur)
 	cur.Type = op.Type
@@ -2001,10 +2004,7 @@ func (s *Service) applyConvertTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	newMediaFileID := extractMediaFileID(updated.Type, updated.Props)
-	if oldMediaFileID != "" && oldMediaFileID != newMediaFileID {
-		s.softDeleteUnreferencedFileTx(ctx, tx, req.WorkspaceID, oldMediaFileID, now)
-	}
+	s.softDeleteDroppedFilesTx(ctx, tx, req.WorkspaceID, oldMediaFileIDs, block.ExtractFileIDs(updated.Type, json.RawMessage(updated.Props)), now)
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
 		PageID:       req.PageID,
@@ -2083,9 +2083,7 @@ func (s *Service) applyDeleteTx(
 	for _, did := range deletedIDs {
 		_ = s.store.ReplaceBlockPageLinksTx(ctx, tx, req.WorkspaceID, req.PageID, did, nil)
 	}
-	if oldFileID := extractMediaFileID(cur.Type, cur.Props); oldFileID != "" {
-		s.softDeleteUnreferencedFileTx(ctx, tx, req.WorkspaceID, oldFileID, now)
-	}
+	s.softDeleteDroppedFilesTx(ctx, tx, req.WorkspaceID, block.ExtractFileIDs(cur.Type, json.RawMessage(cur.Props)), nil, now)
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
 		PageID:       req.PageID,
@@ -2279,6 +2277,9 @@ func replaceBlockTextProps(blockType string, rawProps json.RawMessage, spans []b
 		var p block.TodoProps
 		_ = json.Unmarshal(rawProps, &p)
 		p.Text = spans
+		if len(p.Items) > 0 {
+			p.Items[0].Text = spans
+		}
 		return json.Marshal(p)
 	case block.TypeCallout:
 		var p block.CalloutProps
@@ -2392,6 +2393,21 @@ func extractBlockSpans(blockType string, rawProps json.RawMessage) ([]block.Span
 			return nil, err
 		}
 		return p.Text, nil
+	case block.TypeBulletList, block.TypeNumberedList:
+		var p struct {
+			Items []block.ListItem `json:"items"`
+		}
+		if err := json.Unmarshal(rawProps, &p); err != nil {
+			return nil, err
+		}
+		var out []block.Span
+		for i, it := range p.Items {
+			if i > 0 {
+				out = append(out, block.Span{T: block.SpanText, V: "\n"})
+			}
+			out = append(out, it.Text...)
+		}
+		return out, nil
 	case block.TypeCode:
 		var p block.CodeProps
 		if err := json.Unmarshal(rawProps, &p); err != nil {
@@ -2504,17 +2520,19 @@ func splitStringAtUTF16(s string, utf16Offset int) (string, string, error) {
 	return "", "", fmt.Errorf("split offset %d exceeds string length %d", utf16Offset, cur)
 }
 
-func extractMediaFileID(blockType, propsJSON string) string {
-	if blockType != "image" && blockType != "file" {
-		return ""
+func (s *Service) softDeleteDroppedFilesTx(ctx context.Context, tx *sql.Tx, workspaceID string, oldIDs, newIDs []string, now time.Time) {
+	if len(oldIDs) == 0 {
+		return
 	}
-	var mediaProps struct {
-		FileID string `json:"file_id"`
+	kept := make(map[string]bool, len(newIDs))
+	for _, id := range newIDs {
+		kept[id] = true
 	}
-	if json.Unmarshal([]byte(propsJSON), &mediaProps) == nil {
-		return strings.TrimSpace(mediaProps.FileID)
+	for _, id := range oldIDs {
+		if !kept[id] {
+			s.softDeleteUnreferencedFileTx(ctx, tx, workspaceID, id, now)
+		}
 	}
-	return ""
 }
 
 func (s *Service) softDeleteUnreferencedFileTx(ctx context.Context, tx *sql.Tx, workspaceID, fileID string, now time.Time) {

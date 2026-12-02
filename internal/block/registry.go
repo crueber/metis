@@ -14,16 +14,18 @@ import (
 )
 
 const (
-	TypeParagraph = "paragraph"
-	TypeHeading   = "heading"
-	TypeTodo      = "todo"
-	TypeCallout   = "callout"
-	TypeCode      = "code"
-	TypeDivider   = "divider"
-	TypeImage     = "image"
-	TypeFile      = "file"
-	TypeDatabase  = "database"
-	TypeTable     = "table"
+	TypeParagraph    = "paragraph"
+	TypeHeading      = "heading"
+	TypeBulletList   = "bullet_list"
+	TypeNumberedList = "numbered_list"
+	TypeTodo         = "todo"
+	TypeCallout      = "callout"
+	TypeCode         = "code"
+	TypeDivider      = "divider"
+	TypeImage        = "image"
+	TypeFile         = "file"
+	TypeDatabase     = "database"
+	TypeTable        = "table"
 
 	MaxPropsBytes             = 64 * 1024
 	MaxBlockBytes             = 100 * 1024
@@ -38,6 +40,8 @@ const (
 	maxMimeRunes       = 128
 	maxTableRows       = 500
 	maxTableCols       = 50
+	maxListItems       = 500
+	maxListItemDepth   = 4
 )
 
 var (
@@ -59,10 +63,37 @@ type HeadingProps struct {
 	PropsSchemaVersion int    `json:"props_schema_version"`
 }
 
+type ListItem struct {
+	Text    []Span `json:"text"`
+	Checked bool   `json:"checked,omitempty"`
+	Depth   int    `json:"depth,omitempty"`
+}
+
+type BulletListProps struct {
+	Items              []ListItem `json:"items"`
+	PropsSchemaVersion int        `json:"props_schema_version"`
+}
+
+type NumberedListProps struct {
+	Start              int        `json:"start,omitempty"`
+	Items              []ListItem `json:"items"`
+	PropsSchemaVersion int        `json:"props_schema_version"`
+}
+
 type TodoProps struct {
-	Checked            bool   `json:"checked"`
-	Text               []Span `json:"text"`
-	PropsSchemaVersion int    `json:"props_schema_version"`
+	Checked            bool       `json:"checked"`
+	Text               []Span     `json:"text"`
+	Items              []ListItem `json:"items,omitempty"`
+	PropsSchemaVersion int        `json:"props_schema_version"`
+}
+
+// NormalizedItems returns the list items for a TodoProps, upgrading legacy
+// single-item {checked, text} payloads into a 1-element slice.
+func (p TodoProps) NormalizedItems() []ListItem {
+	if len(p.Items) > 0 {
+		return p.Items
+	}
+	return []ListItem{{Checked: p.Checked, Text: p.Text, Depth: 0}}
 }
 
 type CalloutProps struct {
@@ -113,11 +144,12 @@ type TableProps struct {
 	PropsSchemaVersion int        `json:"props_schema_version"`
 }
 
-// UnknownProps preserves forward-versioned or unknown block props read-only.
+// UnknownProps preserves forward-versioned, unknown, or frontend plugin block props.
 type UnknownProps struct {
 	Type     string          `json:"type"`
 	Raw      json.RawMessage `json:"raw"`
 	ReadOnly bool            `json:"read_only"`
+	Envelope PluginEnvelope  `json:"envelope,omitempty"`
 }
 
 // TypeSpec describes a registered v1 block type.
@@ -133,6 +165,8 @@ var (
 	knownTypeOrder = []string{
 		TypeParagraph,
 		TypeHeading,
+		TypeBulletList,
+		TypeNumberedList,
 		TypeTodo,
 		TypeCallout,
 		TypeCode,
@@ -174,11 +208,25 @@ func init() {
 		PlainText:     plainTextFromPropText,
 	})
 	register(TypeSpec{
+		Type:          TypeBulletList,
+		Template:      "blocks/bullet_list.html",
+		SchemaVersion: CurrentPropsSchemaVersion,
+		Validate:      validateBulletList,
+		PlainText:     plainTextFromListItems,
+	})
+	register(TypeSpec{
+		Type:          TypeNumberedList,
+		Template:      "blocks/numbered_list.html",
+		SchemaVersion: CurrentPropsSchemaVersion,
+		Validate:      validateNumberedList,
+		PlainText:     plainTextFromListItems,
+	})
+	register(TypeSpec{
 		Type:          TypeTodo,
 		Template:      "blocks/todo.html",
 		SchemaVersion: CurrentPropsSchemaVersion,
 		Validate:      validateTodo,
-		PlainText:     plainTextFromPropText,
+		PlainText:     plainTextFromTodo,
 	})
 	register(TypeSpec{
 		Type:          TypeCallout,
@@ -275,10 +323,15 @@ func Validate(blockType string, rawProps json.RawMessage) (json.RawMessage, stri
 
 	spec, ok := registry[blockType]
 	if !ok {
-		// Unknown / forward-versioned block type: preserve raw JSON props read-only.
+		// Plugin or forward-versioned block type: validate JSON envelope + optional reserved _* metadata keys
+		// and preserve all plugin-owned keys verbatim without dropping fields (ADR-030).
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(rawProps, &obj); err != nil || obj == nil {
 			return nil, "", fmt.Errorf("%w: props must be a JSON object", ErrInvalidProps)
+		}
+		env, err := ValidatePluginEnvelope(obj)
+		if err != nil {
+			return nil, "", err
 		}
 		var compact bytes.Buffer
 		if err := json.Compact(&compact, rawProps); err != nil {
@@ -288,7 +341,10 @@ func Validate(blockType string, rawProps json.RawMessage) (json.RawMessage, stri
 		if len(preserved) > MaxPropsBytes {
 			return nil, "", fmt.Errorf("%w: props exceed %d bytes", ErrInvalidProps, MaxPropsBytes)
 		}
-		return preserved, "", nil
+		if len(preserved)+len(env.SearchText)+256 > MaxBlockBytes {
+			return nil, "", fmt.Errorf("%w: serialized block exceeds %d bytes", ErrInvalidProps, MaxBlockBytes)
+		}
+		return preserved, env.SearchText, nil
 	}
 
 	norm, pt, err := spec.Validate(rawProps)
@@ -319,6 +375,18 @@ func ParseProps(blockType string, rawProps json.RawMessage) (any, error) {
 		return p, nil
 	case TypeHeading:
 		var p HeadingProps
+		if err := json.Unmarshal(norm, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case TypeBulletList:
+		var p BulletListProps
+		if err := json.Unmarshal(norm, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case TypeNumberedList:
+		var p NumberedListProps
 		if err := json.Unmarshal(norm, &p); err != nil {
 			return nil, err
 		}
@@ -376,6 +444,7 @@ func ParseProps(blockType string, rawProps json.RawMessage) (any, error) {
 			Type:     blockType,
 			Raw:      norm,
 			ReadOnly: true,
+			Envelope: ExtractPluginEnvelope(norm),
 		}, nil
 	}
 }
@@ -518,10 +587,118 @@ func validateHeading(raw json.RawMessage) (json.RawMessage, string, error) {
 	return norm, PlainText(spans), err
 }
 
-func validateTodo(raw json.RawMessage) (json.RawMessage, string, error) {
-	obj, _, err := decodeStrictObject(raw, "checked", "text")
+func decodeListItems(raw json.RawMessage, allowChecked bool) ([]ListItem, error) {
+	var rawItems []map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawItems); err != nil {
+		return nil, fmt.Errorf("%w: items must be an array", ErrInvalidProps)
+	}
+	if len(rawItems) == 0 {
+		return []ListItem{{Text: []Span{}}}, nil
+	}
+	if len(rawItems) > maxListItems {
+		return nil, fmt.Errorf("%w: list exceeds %d items", ErrInvalidProps, maxListItems)
+	}
+	out := make([]ListItem, len(rawItems))
+	for i, itemObj := range rawItems {
+		if itemObj == nil {
+			return nil, fmt.Errorf("%w: items[%d] must be an object", ErrInvalidProps, i)
+		}
+		for k := range itemObj {
+			if k != "text" && k != "depth" && (!allowChecked || k != "checked") {
+				return nil, fmt.Errorf("%w: unknown field %q in items[%d]", ErrInvalidProps, k, i)
+			}
+		}
+		spans, err := decodeSpansField(itemObj, "text")
+		if err != nil {
+			return nil, fmt.Errorf("%w: items[%d]: %v", ErrInvalidProps, i, err)
+		}
+		depth := 0
+		if rawDepth, ok := itemObj["depth"]; ok {
+			if err := json.Unmarshal(rawDepth, &depth); err != nil || depth < 0 || depth > maxListItemDepth {
+				return nil, fmt.Errorf("%w: items[%d].depth must be 0..%d", ErrInvalidProps, i, maxListItemDepth)
+			}
+		}
+		checked := false
+		if allowChecked {
+			if rawChk, ok := itemObj["checked"]; ok {
+				if err := json.Unmarshal(rawChk, &checked); err != nil {
+					return nil, fmt.Errorf("%w: items[%d].checked must be boolean", ErrInvalidProps, i)
+				}
+			}
+		}
+		out[i] = ListItem{Text: spans, Checked: checked, Depth: depth}
+	}
+	return out, nil
+}
+
+func listItemsPlainText(items []ListItem) string {
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		if t := PlainText(it.Text); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func validateBulletList(raw json.RawMessage) (json.RawMessage, string, error) {
+	obj, _, err := decodeStrictObject(raw, "items")
 	if err != nil {
 		return nil, "", err
+	}
+	items := []ListItem{{Text: []Span{}}}
+	if rawItems, ok := obj["items"]; ok {
+		items, err = decodeListItems(rawItems, false)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	out := BulletListProps{Items: items, PropsSchemaVersion: CurrentPropsSchemaVersion}
+	norm, err := marshalNormalized(out)
+	return norm, listItemsPlainText(items), err
+}
+
+func validateNumberedList(raw json.RawMessage) (json.RawMessage, string, error) {
+	obj, _, err := decodeStrictObject(raw, "start", "items")
+	if err != nil {
+		return nil, "", err
+	}
+	start := 1
+	if rawStart, ok := obj["start"]; ok {
+		if err := json.Unmarshal(rawStart, &start); err != nil || start < 1 || start > 9999 {
+			return nil, "", fmt.Errorf("%w: start must be 1..9999", ErrInvalidProps)
+		}
+	}
+	items := []ListItem{{Text: []Span{}}}
+	if rawItems, ok := obj["items"]; ok {
+		items, err = decodeListItems(rawItems, false)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	out := NumberedListProps{Start: start, Items: items, PropsSchemaVersion: CurrentPropsSchemaVersion}
+	norm, err := marshalNormalized(out)
+	return norm, listItemsPlainText(items), err
+}
+
+func validateTodo(raw json.RawMessage) (json.RawMessage, string, error) {
+	obj, _, err := decodeStrictObject(raw, "checked", "text", "items")
+	if err != nil {
+		return nil, "", err
+	}
+	if rawItems, ok := obj["items"]; ok && !isJSONNull(rawItems) {
+		items, err := decodeListItems(rawItems, true)
+		if err != nil {
+			return nil, "", err
+		}
+		out := TodoProps{
+			Checked:            items[0].Checked,
+			Text:               items[0].Text,
+			Items:              items,
+			PropsSchemaVersion: CurrentPropsSchemaVersion,
+		}
+		norm, err := marshalNormalized(out)
+		return norm, listItemsPlainText(items), err
 	}
 	checked := false
 	if rawChecked, ok := obj["checked"]; ok {
@@ -952,12 +1129,65 @@ func plainTextFromTable(raw json.RawMessage) (string, error) {
 	return tablePlainText(p.Rows), nil
 }
 
+func plainTextFromListItems(raw json.RawMessage) (string, error) {
+	var p struct {
+		Items []ListItem `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return "", err
+	}
+	return listItemsPlainText(p.Items), nil
+}
+
+func plainTextFromTodo(raw json.RawMessage) (string, error) {
+	var p TodoProps
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return "", err
+	}
+	if len(p.Items) > 0 {
+		return listItemsPlainText(p.Items), nil
+	}
+	return PlainText(p.Text), nil
+}
+
 var textConvertibleTypes = map[string]bool{
-	TypeParagraph: true,
-	TypeHeading:   true,
-	TypeTodo:      true,
-	TypeCallout:   true,
-	TypeCode:      true,
+	TypeParagraph:    true,
+	TypeHeading:      true,
+	TypeBulletList:   true,
+	TypeNumberedList: true,
+	TypeTodo:         true,
+	TypeCallout:      true,
+	TypeCode:         true,
+}
+
+// IsListType reports whether a block type is one of the unified multi-item list types.
+func IsListType(t string) bool {
+	return t == TypeBulletList || t == TypeNumberedList || t == TypeTodo
+}
+
+func extractListItemsForConvert(fromType string, normSrc json.RawMessage) ([]ListItem, error) {
+	switch fromType {
+	case TypeBulletList:
+		var p BulletListProps
+		if err := json.Unmarshal(normSrc, &p); err != nil {
+			return nil, err
+		}
+		return p.Items, nil
+	case TypeNumberedList:
+		var p NumberedListProps
+		if err := json.Unmarshal(normSrc, &p); err != nil {
+			return nil, err
+		}
+		return p.Items, nil
+	case TypeTodo:
+		var p TodoProps
+		if err := json.Unmarshal(normSrc, &p); err != nil {
+			return nil, err
+		}
+		return p.NormalizedItems(), nil
+	default:
+		return nil, nil
+	}
 }
 
 // CanConvert reports whether a block of fromType can be converted to toType.
@@ -971,7 +1201,7 @@ func CanConvert(fromType, toType string) bool {
 	return textConvertibleTypes[fromType] && textConvertibleTypes[toType]
 }
 
-// ConvertProps converts normalized props from fromType to toType, preserving inline text or code content.
+// ConvertProps converts normalized props from fromType to toType, preserving inline text, list items, or code content.
 func ConvertProps(fromType, toType string, rawProps json.RawMessage) (json.RawMessage, error) {
 	if !CanConvert(fromType, toType) {
 		return nil, fmt.Errorf("%w: %s -> %s", ErrUnsupportedConversion, fromType, toType)
@@ -984,6 +1214,40 @@ func ConvertProps(fromType, toType string, rawProps json.RawMessage) (json.RawMe
 		return normSrc, nil
 	}
 
+	// List -> List preserves all items and depths directly.
+	if IsListType(fromType) && IsListType(toType) {
+		srcItems, err := extractListItemsForConvert(fromType, normSrc)
+		if err != nil {
+			return nil, err
+		}
+		if len(srcItems) == 0 {
+			srcItems = []ListItem{{Text: []Span{}}}
+		}
+		var target any
+		switch toType {
+		case TypeBulletList:
+			cleaned := make([]ListItem, len(srcItems))
+			for i, it := range srcItems {
+				cleaned[i] = ListItem{Text: it.Text, Depth: it.Depth}
+			}
+			target = BulletListProps{Items: cleaned, PropsSchemaVersion: CurrentPropsSchemaVersion}
+		case TypeNumberedList:
+			cleaned := make([]ListItem, len(srcItems))
+			for i, it := range srcItems {
+				cleaned[i] = ListItem{Text: it.Text, Depth: it.Depth}
+			}
+			target = NumberedListProps{Start: 1, Items: cleaned, PropsSchemaVersion: CurrentPropsSchemaVersion}
+		case TypeTodo:
+			target = TodoProps{Checked: srcItems[0].Checked, Text: srcItems[0].Text, Items: srcItems, PropsSchemaVersion: CurrentPropsSchemaVersion}
+		}
+		rawTarget, err := marshalNormalized(target)
+		if err != nil {
+			return nil, err
+		}
+		normTarget, _, err := Validate(toType, rawTarget)
+		return normTarget, err
+	}
+
 	// Extract source text spans or plain code string.
 	var spans []Span
 	if fromType == TypeCode {
@@ -993,6 +1257,25 @@ func ConvertProps(fromType, toType string, rawProps json.RawMessage) (json.RawMe
 		}
 		if cp.Code != "" {
 			spans, err = CanonicalizeSpans([]Span{{T: SpanText, V: cp.Code}})
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			spans = []Span{}
+		}
+	} else if IsListType(fromType) {
+		srcItems, err := extractListItemsForConvert(fromType, normSrc)
+		if err != nil {
+			return nil, err
+		}
+		for i, it := range srcItems {
+			if i > 0 {
+				spans = append(spans, Span{T: SpanText, V: "\n"})
+			}
+			spans = append(spans, it.Text...)
+		}
+		if len(spans) > 0 {
+			spans, err = CanonicalizeSpans(spans)
 			if err != nil {
 				return nil, err
 			}
@@ -1018,8 +1301,12 @@ func ConvertProps(fromType, toType string, rawProps json.RawMessage) (json.RawMe
 		target = ParagraphProps{Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
 	case TypeHeading:
 		target = HeadingProps{Level: 2, Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
+	case TypeBulletList:
+		target = BulletListProps{Items: []ListItem{{Text: spans}}, PropsSchemaVersion: CurrentPropsSchemaVersion}
+	case TypeNumberedList:
+		target = NumberedListProps{Start: 1, Items: []ListItem{{Text: spans}}, PropsSchemaVersion: CurrentPropsSchemaVersion}
 	case TypeTodo:
-		target = TodoProps{Checked: false, Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
+		target = TodoProps{Checked: false, Text: spans, Items: []ListItem{{Checked: false, Text: spans}}, PropsSchemaVersion: CurrentPropsSchemaVersion}
 	case TypeCallout:
 		target = CalloutProps{Icon: "info", Tone: "neutral", Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
 	case TypeCode:
@@ -1044,7 +1331,7 @@ func ExtractLinksAndMentions(blockType string, rawProps json.RawMessage) (pageLi
 	}
 	var allSpans []Span
 	switch blockType {
-	case TypeParagraph, TypeHeading, TypeTodo, TypeCallout:
+	case TypeParagraph, TypeHeading, TypeCallout:
 		var p struct {
 			Text []Span `json:"text"`
 		}
@@ -1052,6 +1339,24 @@ func ExtractLinksAndMentions(blockType string, rawProps json.RawMessage) (pageLi
 			return nil, nil, err
 		}
 		allSpans = p.Text
+	case TypeBulletList, TypeNumberedList:
+		var p struct {
+			Items []ListItem `json:"items"`
+		}
+		if err := json.Unmarshal(rawProps, &p); err != nil {
+			return nil, nil, err
+		}
+		for _, it := range p.Items {
+			allSpans = append(allSpans, it.Text...)
+		}
+	case TypeTodo:
+		var p TodoProps
+		if err := json.Unmarshal(rawProps, &p); err != nil {
+			return nil, nil, err
+		}
+		for _, it := range p.NormalizedItems() {
+			allSpans = append(allSpans, it.Text...)
+		}
 	case TypeTable:
 		var p TableProps
 		if err := json.Unmarshal(rawProps, &p); err != nil {

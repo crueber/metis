@@ -3,6 +3,8 @@ package view
 import (
 	"html/template"
 	"strings"
+
+	"git.packden.us/crueber/metis/internal/block"
 )
 
 // WorkspaceSummary holds workspace metadata needed by the app shell and switcher.
@@ -73,25 +75,26 @@ type SidebarCollapseState struct {
 
 // BootstrapData is serialized safely into <script type="application/json" id="page-bootstrap">.
 type BootstrapData struct {
-	WorkspaceID        string               `json:"workspace_id"`
-	WorkspaceSlug      string               `json:"workspace_slug"`
-	UserID             string               `json:"user_id"`
-	Screen             string               `json:"screen"`
-	PageID             string               `json:"page_id,omitempty"`
-	ActiveTeamspaceID  string               `json:"active_teamspace_id,omitempty"`
-	ActiveParentPageID string               `json:"active_parent_page_id,omitempty"`
-	PageVersion        int                  `json:"page_version,omitempty"`
-	Theme              string               `json:"theme"`
-	Density            string               `json:"density"`
-	Width              string               `json:"width"`
-	SidebarCollapsed   SidebarCollapseState `json:"sidebar_collapsed"`
-	IsStandalone       bool                 `json:"is_standalone"`
-	CanEdit            bool                 `json:"can_edit,omitempty"`
-	BlockVersions      map[string]int64     `json:"block_versions,omitempty"`
-	Blocks             []BootstrapBlock     `json:"blocks,omitempty"`
-	Leases             []ActiveLease        `json:"leases,omitempty"`
-	HasMoreBlocks      bool                 `json:"has_more_blocks,omitempty"`
-	TotalBlocks        int                  `json:"total_blocks,omitempty"`
+	WorkspaceID        string                 `json:"workspace_id"`
+	WorkspaceSlug      string                 `json:"workspace_slug"`
+	UserID             string                 `json:"user_id"`
+	Screen             string                 `json:"screen"`
+	PageID             string                 `json:"page_id,omitempty"`
+	ActiveTeamspaceID  string                 `json:"active_teamspace_id,omitempty"`
+	ActiveParentPageID string                 `json:"active_parent_page_id,omitempty"`
+	PageVersion        int                    `json:"page_version,omitempty"`
+	Theme              string                 `json:"theme"`
+	Density            string                 `json:"density"`
+	Width              string                 `json:"width"`
+	SidebarCollapsed   SidebarCollapseState   `json:"sidebar_collapsed"`
+	IsStandalone       bool                   `json:"is_standalone"`
+	CanEdit            bool                   `json:"can_edit,omitempty"`
+	BlockVersions      map[string]int64       `json:"block_versions,omitempty"`
+	Blocks             []BootstrapBlock       `json:"blocks,omitempty"`
+	Leases             []ActiveLease          `json:"leases,omitempty"`
+	HasMoreBlocks      bool                   `json:"has_more_blocks,omitempty"`
+	TotalBlocks        int                    `json:"total_blocks,omitempty"`
+	Plugins            []block.PluginManifest `json:"plugins,omitempty"`
 }
 
 // ShellData provides the shared state required by layouts/app.html, sidebar, topbar, and Quick Find.
@@ -161,6 +164,7 @@ type HomeTaskItem struct {
 // HomeChecklistItem represents an item in the Home My Tasks checklist card.
 type HomeChecklistItem struct {
 	ID        string
+	ItemIndex int
 	PageID    string
 	PageTitle string
 	PageHref  string
@@ -382,6 +386,7 @@ type RowDetailData struct {
 	Properties     []RowPropertyField
 	Members        []DatabaseMember
 	BlockTree      []BlockView
+	SlashPlugins   []block.PluginManifest
 	Drawer         *DrawerData
 	ShareModal     *ShareModalData
 	CanEdit        bool
@@ -494,6 +499,7 @@ type PageData struct {
 	Page          PageDetail
 	Blocks        []PageBlockPreview
 	BlockTree     []BlockView
+	SlashPlugins  []block.PluginManifest
 	Database      *DatabaseViewData
 	Drawer        *DrawerData
 	ShareModal    *ShareModalData

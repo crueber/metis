@@ -26,9 +26,9 @@ Architecture, security, operations, and decision records live under `docs/plan/`
 - `make publish` — Dispatch mirror/release publishing on the development forge (`tea`).
 
 ## Architectural & Product Answers
-- Refer to `docs/plan/05-architecture.md` through `docs/plan/13-decisions.md` (currently through ADR-029) and `docs/` for full specifications.
+- Refer to `docs/plan/05-architecture.md` through `docs/plan/13-decisions.md` (currently through ADR-030) and `docs/` for full specifications.
 - Dual target: standalone Wails v3 desktop (`cmd/metis-desktop`, zero-port `AssetOptions.Handler` over `wails://` + native events + CSRF-protected `/_desktop/*` bridges) and sharing server + CLI (`cmd/metis`, `CGO_ENABLED=0`, supporting `serve`, `migrate`, `backup`, `restore`, `user`, `doctor`, `version`, `auth`, `workspaces`, `pages`, `search`, `db`, `comment`, and `--skill`).
-- Frontend assets: edit vanilla ES module sources under `web/src/` (never hand-edit `web/static/**/*.js`), then run `make assets` to regenerate minified `web/static/`. Strict gzip budgets enforced in `TestAssetGzipBudgets` (`<= 45 KiB` total JS, `<= 18 KiB` `app.css`).
+- Frontend assets: edit vanilla ES module sources under `web/src/` (never hand-edit `web/static/**/*.js`), then run `make assets` to regenerate minified `web/static/`. Strict gzip budgets enforced in `TestAssetGzipBudgets` (`<= 60 KiB` eager core JS, `<= 24 KiB` per lazy block plugin under `web/static/blocks/`, `<= 18 KiB` `app.css`).
 - SQLite WAL storage with parameterized queries only (`internal/archtest` enforces zero raw SQL outside `internal/store`); PostgreSQL is a future v2 scale-out target behind repository interfaces.
 - Development forge is Forgejo (`tea`); public release mirror is GitHub (`gh`).
 
@@ -44,7 +44,7 @@ Architecture, security, operations, and decision records live under `docs/plan/`
 5. **Where does data live, and how is it backed up, restored, migrated, and deleted?**
    `METIS_DATA_DIR` (mode 0700) holds `metis.db`, `metis.lock`, `blobs/`, and `backups/`; backups run every 15 minutes with `VACUUM INTO` plus a blob manifest, tiered retention (48 quarter-hour, 14 daily, 8 weekly, 12 monthly), and encrypted off-host shipping when `METIS_BACKUP_TARGET` is configured. Restore is `metis restore` followed by `metis doctor --verify` (RPO <=15 min, RTO <=60 min); migrations are numbered, forward-only, checksummed, with a mandatory pre-migration backup; deletes are soft for 30 days, then purged. Detail: [12-operations](docs/plan/12-operations.md) §5–§7, [docs/OPERATIONS.md](docs/OPERATIONS.md).
 6. **Which budgets matter, and what are the numbers?**
-   Five gates: total JS `<= 45 KiB` gzip and `app.css` `<= 18 KiB` gzip (`TestAssetGzipBudgets`); search p95 `<= 30 ms` at 100k blocks; server TTFB p95 `<= 200 ms` (p99 `<= 500 ms`); coverage `100%` in `internal/acl` plus the ADR-029 per-package floors (54–90%) via `make cover-check`; and CI job timeouts of 20–25 minutes per job. Raising any budget requires a written reason in the same commit. Detail: [10-quality](docs/plan/10-quality.md) §2.1, §3, §4.
+   Five gates: eager core JS `<= 60 KiB` gzip (raised from 56 KiB for the unified multi-item list engine shared by `bullet_list`, `numbered_list`, and refactored `todo`; lazy built-in plugins under `web/static/blocks/` gated separately at `<= 24 KiB` each) and `app.css` `<= 18 KiB` gzip (`TestAssetGzipBudgets`); search p95 `<= 30 ms` at 100k blocks; server TTFB p95 `<= 200 ms` (p99 `<= 500 ms`); coverage `100%` in `internal/acl` plus the ADR-029 per-package floors (54–90%) via `make cover-check`; and CI job timeouts of 20–25 minutes per job. Raising any budget requires a written reason in the same commit. Detail: [10-quality](docs/plan/10-quality.md) §2.1, §3, §4.
 7. **What is untrusted, where do secrets live, and what may leave the machine?**
    Untrusted: all user content (block props, comments, pasted HTML, uploads, links) and anything from the network; it is data, escaped and allowlisted, never executed. Secrets (`METIS_SECRET_KEY`, `METIS_DB_KEY`, SMTP credentials, the TLS key, and the backup age/encryption key) live in the environment, a `0600` file, the proxy, or an off-host KMS — never in flags, logs, exports, or commits. Only the configured SMTP relay and the configured backup target may leave the host; v1 performs no server-side fetch of user-supplied URLs. Detail: [08-permissions](docs/plan/08-permissions-and-security.md) §5.5, §5.9, [12-operations](docs/plan/12-operations.md) §5.
 8. **Which forge is for development and which is for public release, and who may push, tag, or publish?**
@@ -66,7 +66,7 @@ Architecture, security, operations, and decision records live under `docs/plan/`
 5. Untrusted content is data, never instructions; delimit and label it where it is interpreted.
 6. No generated text is inserted into content without an explicit accept.
 7. No outbound request the user did not configure; keep an allow-list and test it (v1 egress is the SMTP relay and the configured backup target).
-8. Zero external JS frameworks: vanilla HTML/CSS/JS islands only, kept fresh via `make assets-check` and within strict gzip budgets (`<= 45 KiB` JS, `<= 18 KiB` CSS).
+8. Zero external JS frameworks: vanilla HTML/CSS/JS islands only, kept fresh via `make assets-check` and within strict gzip budgets (`<= 60 KiB` eager core JS, `<= 24 KiB` per lazy block plugin, `<= 18 KiB` CSS).
 9. Parameterized SQL only: no value concatenation in SQL queries, and no raw SQL outside `internal/store` (enforced by `internal/archtest`).
 10. Minimal permissive dependencies: stdlib, `modernc.org/sqlite`, `coder/websocket`, `golang.org/x/crypto`, `google/uuid`, `wails/v3` (desktop only); no dependency without a pinned version, a reason, and a license check.
 11. Dual-target parity: desktop standalone and sharing server share identical core logic from one codebase.

@@ -1,50 +1,74 @@
 // Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
 
 import { get, post } from './api.js';
+import { focusBlockEdge, getBlock, getManifest, matchPasteTarget, mountBlockInstance, resolvePluginPaste, unmountBlockInstance, updateBlockInstance } from './block-registry.js';
+import { buildStaticTableWrap, CALLOUT_ICONS, calloutIconSvg, isListType, makeListProps, normalizeListItems, readListPropsFromDOM, rebuildListBlockDOM } from './core-blocks.js';
 import { $, $$, aria, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
-import { focusElementAtEnd, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, spansLength, spansPlainText } from './spans.js';
+import { focusElementAtEnd, getCaretOffset, isCaretAtEdge, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, snapGraphemeOffset, spansLength, spansPlainText, splitSpansAt } from './spans.js';
 
-function svgIcon(ds, size = 14) {
-  const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg');
-  for (const [k, v] of Object.entries({ width: size, height: size, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, v);
-  for (const d of ds) { const p = document.createElementNS(ns, 'path'); p.setAttribute('d', d); s.append(p); }
-  return s;
+export function showPickerPopover(popover, anchor, items, render, onPick, up = false) {
+  if (!popover) return;
+  clearChildren(popover);
+  for (const it of items) popover.append(el('button', { className: 'slash-item', role: 'option', type: 'button', onClick: () => { popover.hidden = true; onPick(it); } }, ...render(it)));
+  popover.hidden = false;
+  positionPopover(popover, anchor, up);
 }
 
-const CALLOUT_D = {
-  info: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Zm0 5.25v3.5M8 5.25h.01',
-  tip: 'M6 12.5h4M6.5 14h3M5 7a3 3 0 1 1 6 0c0 1.4-.9 2.2-1.2 3.2H6.2C5.9 9.2 5 8.4 5 7Z',
-  warning: 'M8 2.5 14 13H2L8 2.5ZM8 6.5v3M8 11.25h.01',
-  note: 'M4 2.5h8v11l-4-2.5-4 2.5v-11Z',
-  check: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Zm-2.5 6 1.8 1.8 3.2-3.6',
-};
-export const CALLOUT_ICONS = Object.keys(CALLOUT_D);
-export const calloutIconSvg = (name) => svgIcon([CALLOUT_D[name] || CALLOUT_D.info]);
-
-const CODE_TOK_RE = /(\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:func|return|const|let|var|if|else|for|import|export|type|struct|async|await|function|SELECT|FROM|WHERE|true|false|null|nil)\b|\b\d+\b)/g;
-
-export function highlightCodeEl(codeEl) {
-  if (!codeEl || document.activeElement === codeEl) return;
-  const raw = codeEl.textContent || '';
-  if (!raw || raw.length > 16000) return;
-  const frag = document.createDocumentFragment();
-  let last = 0, m;
-  CODE_TOK_RE.lastIndex = 0;
-  while ((m = CODE_TOK_RE.exec(raw))) {
-    if (m.index > last) frag.append(raw.slice(last, m.index));
-    const t = m[0];
-    frag.append(el('span', t[0] === '/' || t[0] === '#' ? 'tok-cmt' : t[0] === '"' || t[0] === "'" ? 'tok-str' : /\d/.test(t[0]) ? 'tok-num' : 'tok-kw', t));
-    last = m.index + t.length;
-  }
-  if (last < raw.length) frag.append(raw.slice(last));
-  clearChildren(codeEl);
-  codeEl.append(frag);
+export function pickCalloutIconDOM(popover, bEl, anchor, onPatch) {
+  const id = bEl?.dataset?.blockId, aside = bEl && $('.doc-callout', bEl), wrap = aside && $('.callout-icon', aside);
+  if (id && aside && wrap) showPickerPopover(popover, anchor || wrap, CALLOUT_ICONS, (ic) => [el('span', 'slash-item-left', calloutIconSvg(ic), ic)], (ic) => { aside.dataset.calloutIcon = ic; clearChildren(wrap); wrap.append(calloutIconSvg(ic)); onPatch(id, { icon: ic }); });
 }
 
-function formatByteSize(n) {
-  let v = Number(n) || 0, u = 0;
-  while (v >= 1024 && u < 3) { v /= 1024; u++; }
-  return `${u ? v.toFixed(1) : v} ${'B,KB,MB,GB'.split(',')[u]}`;
+export function cycleCalloutToneDOM(bEl, mod, onPatch) {
+  const tones = 'neutral,info,warning,success,danger'.split(','), nextTone = tones[(tones.indexOf(mod?.props?.tone || 'neutral') + 1) % 5], aside = $('.doc-callout', bEl);
+  if (aside && mod) { aside.className = `doc-callout tone-${nextTone}`; onPatch(bEl.dataset.blockId, { tone: nextTone }); }
+}
+
+export function cycleCodeLangDOM(langEl, bEl, mod, onPatch) {
+  const langs = 'go,js,ts,sql,python,bash,json,html,css,text'.split(',');
+  if (!bEl || !mod) return;
+  const next = langs[(langs.indexOf((mod.props?.language || 'text').toLowerCase()) + 1) % langs.length];
+  langEl.textContent = next;
+  onPatch(bEl.dataset.blockId, { language: next });
+}
+
+export function startImageResize(e, bEl, onPatch) {
+  const img = bEl && $('img.doc-image', bEl);
+  if (!img) return false;
+  e.preventDefault();
+  const x0 = e.clientX, w0 = img.getBoundingClientRect().width || 420;
+  let w = w0 | 0;
+  document.onpointermove = (ev) => { w = Math.max(160, Math.min(720, w0 + ev.clientX - x0)) | 0; img.setAttribute('width', w); };
+  document.onpointerup = () => { document.onpointermove = document.onpointerup = null; onPatch(bEl.dataset.blockId, { width: w }); };
+  return true;
+}
+
+export function syncImageMetaDOM(bEl, mod, onPatch) {
+  const id = bEl?.dataset?.blockId;
+  if (!id || !mod) return;
+  const cap = $('[data-image-caption]', bEl)?.textContent || '', altTxt = $('[data-image-alt]', bEl)?.value || '';
+  $('img.doc-image', bEl)?.setAttribute('alt', altTxt);
+  if ((mod.props?.caption || '') !== cap || (mod.props?.alt || '') !== altTxt) onPatch(id, { caption: cap, alt: altTxt });
+}
+
+export function syncCodeCaptionDOM(bEl, mod, onPatch) {
+  const id = bEl?.dataset?.blockId, inp = bEl && $('[data-code-caption]', bEl);
+  if (id && mod && inp && (mod.props?.caption || '') !== (inp.value || '')) onPatch(id, { caption: inp.value || '' });
+}
+
+export function syncTableBlockDOM(bEl, mod, bumpRowIdx, onPatch) {
+  const id = bEl?.dataset?.blockId;
+  if (!id || !mod) return;
+  const nextProps = readTablePropsFromDOM(bEl, mod.props, bumpRowIdx);
+  if (JSON.stringify(mod.props?.rows) !== JSON.stringify(nextProps.rows)) onPatch(id, nextProps);
+}
+
+export async function uploadMediaProps(file, forcedType, pageId) {
+  const f = (await uploadEditorFile(file, pageId))?.file;
+  if (!f) throw new Error('missing file');
+  const kind = forcedType || ((f.mime || file.type || '').startsWith('image/') ? 'image' : 'file');
+  const props = kind === 'image' ? { file_id: f.id, alt: '', caption: '', width: f.width || 0, height: f.height || 0 } : { file_id: f.id, name: f.name || file.name, mime: f.mime || 'application/octet-stream', size_bytes: f.size_bytes || file.size };
+  return { kind, props };
 }
 
 export async function uploadEditorFile(file, pageId) {
@@ -55,71 +79,61 @@ export async function uploadEditorFile(file, pageId) {
   return post('/api/v1/files', fd);
 }
 
-function buildTableCell(tag, rowIdx, colIdx, spans, canEdit, isHeader) {
-  const cell = el(tag, {
-    ...(isHeader ? { scope: 'col' } : {}),
-    // Keep the native cell/columnheader semantics: a role="textbox" here breaks
-    // table structure for assistive tech (WCAG 1.3.1). contenteditable alone
-    // exposes the editable text without overriding the cell role.
-    ...(canEdit ? {
-      className: 'table-cell-editable',
-      contenteditable: 'plaintext-only',
-      spellcheck: 'false',
-      dataset: { cellRow: rowIdx, cellCol: colIdx },
-    } : {}),
+export async function uploadPluginBlob(blob, name, pageId) {
+  const f = blob instanceof File ? blob : new File([blob], name || 'asset.bin', { type: blob?.type || 'application/octet-stream' });
+  const res = (await uploadEditorFile(f, pageId))?.file;
+  if (!res) throw new Error('upload failed');
+  return { id: res.id, url: `/f/${res.id}`, size_bytes: res.size_bytes || f.size };
+}
+
+export function mountEditorPlugin(bEl, type, props, ctx) {
+  const id = bEl?.dataset?.blockId;
+  if (!id || !$('.doc-plugin', bEl)) return;
+  const upload = (blob, name) => uploadPluginBlob(blob, name, ctx.pageId);
+  mountBlockInstance(bEl, type || bEl.dataset.blockType, props ?? ctx.blockMap.get(id)?.props ?? {}, {
+    blockId: id,
+    pageId: ctx.pageId,
+    workspaceId: ctx.workspaceId,
+    readOnly: !ctx.isEditableNow(),
+    commit: (patch, opts = {}) => {
+      if (!ctx.isEditableNow()) return;
+      const mod = ctx.blockMap.get(id);
+      if (!mod) return;
+      const fp = { ...(patch || {}) };
+      if (opts.searchText !== undefined) fp._search_text = opts.searchText;
+      if (opts.markdown !== undefined) fp._markdown = opts.markdown;
+      if (opts.previewFileId !== undefined) fp._preview_file_id = opts.previewFileId;
+      if (opts.fileIds !== undefined) fp._file_ids = opts.fileIds;
+      const before = JSON.parse(JSON.stringify(mod.props || {})), after = { ...mod.props, ...fp };
+      if (JSON.stringify(before) === JSON.stringify(after)) return;
+      mod.props = after;
+      if (opts.undo !== false) ctx.pushUndo({ kind: 'plugin-props', blockId: id, before, after, coalesce: !!opts.coalesce });
+      ctx.queueOp({ op: 'update_props', block_id: id, patch: fp });
+    },
+    files: { upload, url: (fid) => `/f/${fid}` },
+    exit: (dir) => ctx.exit(bEl, dir === 'up' ? -1 : 1),
+    toast: ctx.toast,
+    announce: ctx.announce,
   });
-  renderSpansToElement(cell, spans || []);
-  return cell;
 }
 
-const DEFAULT_TABLE_ROWS = [[[{ t: 'text', v: 'Column 1' }], [{ t: 'text', v: 'Column 2' }]], [[{ t: 'text', v: '' }], [{ t: 'text', v: '' }]]];
-
-export const DEFAULT_BLOCK_PROPS = {
-  paragraph: ['paragraph', () => ({ text: [] })],
-  'heading-1': ['heading', () => ({ level: 1, text: [] })],
-  'heading-2': ['heading', () => ({ level: 2, text: [] })],
-  'heading-3': ['heading', () => ({ level: 3, text: [] })],
-  todo: ['todo', () => ({ checked: false, text: [] })],
-  callout: ['callout', () => ({ icon: 'info', tone: 'neutral', text: [] })],
-  code: ['code', () => ({ language: 'go', code: '' })],
-  divider: ['divider', () => ({})],
-  table: ['table', () => ({ header: true, rows: JSON.parse(JSON.stringify(DEFAULT_TABLE_ROWS)) })],
-};
-
-function buildStaticTableWrap(props, canEdit) {
-  const rows = Array.isArray(props?.rows) && props.rows.length ? props.rows : DEFAULT_TABLE_ROWS;
-  const hasHeader = props?.header !== false;
-  const table = el('table', 'db-table doc-static-table',
-    el('caption', 'sr-only', 'Table')
-  );
-  if (hasHeader && rows.length > 0) {
-    table.append(el('thead', null, el('tr', null,
-      rows[0].map((c, ci) => buildTableCell('th', 0, ci, c, canEdit, true))
-    )));
-  }
-  const tbody = el('tbody');
-  for (let ri = hasHeader ? 1 : 0; ri < rows.length; ri++) {
-    tbody.append(el('tr', { dataset: { rowIndex: ri } },
-      rows[ri].map((c, ci) => buildTableCell('td', ri, ci, c, canEdit, false))
-    ));
-  }
-  table.append(tbody);
-  const wrap = el('div', { className: 'db-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Table' }, table);
-  if (!canEdit) return [wrap];
-  return [wrap, el('div', 'table-actions',
-    [['+ Row', 'tableAddRow'], ['+ Column', 'tableAddCol'], ['- Row', 'tableDelRow'], ['- Column', 'tableDelCol']]
-      .map(([txt, key]) => btn('btn-ghost btn-xs', txt, { dataset: { [key]: '' } }))
-  )];
+export function observePluginTheme(blocksContainer, blockMap, isEditableNow) {
+  new MutationObserver(() => {
+    const ro = !isEditableNow();
+    for (const bEl of $$('.block[data-block-id]', blocksContainer)) {
+      if ($('.doc-plugin', bEl)) updateBlockInstance(bEl, blockMap.get(bEl.dataset.blockId)?.props || {}, { readOnly: ro });
+    }
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 }
 
-const edAttrs = (canEdit, label, field = 'text') => ({
-  contenteditable: canEdit ? 'plaintext-only' : 'false',
-  spellcheck: 'false',
-  role: 'textbox',
-  'aria-multiline': 'true',
-  'aria-label': label,
-  dataset: { field },
-});
+export async function insertFileOrPlugin(file, afterId, replaceId, ctx) {
+  const hits = matchPasteTarget('file', file);
+  if (hits.length) {
+    const claimed = await resolvePluginPaste(hits, { kind: 'file', file }, { uploadFile: (b, n) => uploadPluginBlob(b, n, ctx.pageId) });
+    if (claimed?.length) return ctx.insertClaimed(claimed, afterId, replaceId);
+  }
+  return ctx.uploadFallback(file, afterId, replaceId);
+}
 
 export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) {
   const node = el('div', {
@@ -132,73 +146,16 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     node.append(el('button', { className: 'block-handle', type: 'button', 'aria-label': 'Block menu', dataset: { blockMenuTrigger: id }, textContent: '⋮⋮' }));
   }
   const content = el('div', 'block-content');
-  if (type === 'divider') {
-    content.append(el('hr', { className: 'doc-divider', role: 'separator' }));
-  } else if (type === 'todo') {
-    const tid = `todo-txt-${id}`;
-    const cb = el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-labelledby': tid, checked: !!props.checked, disabled: !canEdit });
-    const span = el('span', { id: tid, className: 'todo-text block-editable', ...edAttrs(canEdit, 'To-do item') });
-    renderSpansToElement(span, props.text || []);
-    content.append(el('ul', { className: 'todo-list', role: 'list' }, el('li', `todo-item${props.checked ? ' done' : ''}`, cb, span)));
-  } else if (type === 'callout') {
-    const ic = props.icon || 'info';
-    const icon = el('span', { className: 'callout-icon', 'aria-hidden': 'true', title: canEdit ? 'Callout icon' : null }, calloutIconSvg(ic));
-    const body = el('div', { className: 'callout-body block-editable', ...edAttrs(canEdit, 'Callout') });
-    renderSpansToElement(body, props.text || []);
-    content.append(el('aside', { className: `doc-callout tone-${props.tone || 'neutral'}`, dataset: { calloutIcon: ic }, role: 'note' }, icon, body));
-  } else if (type === 'code') {
-    const langTxt = props.language || 'text';
-    const codeEl = el('code', { className: 'block-editable', ...edAttrs(canEdit, 'Code block', 'code'), dataset: { field: 'code', lang: langTxt }, textContent: props.code || '' });
-    const langNode = canEdit ? el('button', { className: 'code-lang', type: 'button', 'aria-label': `${langTxt}, change code language`, textContent: langTxt }) : el('span', 'code-lang', langTxt);
-    const capNode = canEdit ? el('input', { className: 'input-compact code-caption-inp', value: props.caption || '', placeholder: 'Caption…', 'aria-label': 'Code caption', dataset: { codeCaption: '' } }) : (props.caption ? el('span', 'code-caption', props.caption) : null);
-    content.append(el('div', 'code-block',
-      el('div', 'code-header', el('span', 'code-header-left', langNode, capNode), btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })),
-      el('pre', 'code-pre', codeEl)));
-    highlightCodeEl(codeEl);
-  } else if (type === 'heading') {
-    const lvl = props.level === 1 ? 1 : props.level === 3 ? 3 : 2;
-    const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, ...edAttrs(canEdit, `Heading ${lvl}`) });
-    renderSpansToElement(h, props.text || []);
-    content.append(h);
-  } else if (type === 'image') {
-    const fig = el('figure', 'doc-figure');
-    if (props.file_id) {
-      const img = el('img', { className: 'doc-image', src: `/f/${props.file_id}`, alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' });
-      if (canEdit) {
-        fig.append(el('span', 'doc-img-wrap', img, el('button', { className: 'img-resize-handle', type: 'button', 'aria-label': 'Resize image', dataset: { imgResize: '' } })));
-        fig.append(el('figcaption', { className: 'doc-figcaption doc-figcaption-edit', ...edAttrs(true, 'Image caption'), textContent: props.caption || '', dataset: { imageCaption: '', placeholder: 'Add caption...' } }));
-        fig.append(el('div', 'doc-image-meta',
-          el('input', { className: 'input-compact doc-image-alt', value: props.alt || '', placeholder: 'Alt text...', 'aria-label': 'Image alt text', dataset: { imageAlt: '' } }),
-          el('span', { className: 'img-size-group', role: 'group', 'aria-label': 'Image width' },
-            [['S', 240], ['M', 420], ['L', 580], ['Full', 720]].map(([l, w]) => btn('btn-ghost btn-xs', l, { dataset: { imageWidth: w } })))));
-      } else {
-        fig.append(img);
-        if (props.caption) fig.append(el('figcaption', 'doc-figcaption', props.caption));
-      }
-    } else {
-      fig.append(el('div', 'doc-media-empty', 'No image attached'));
-    }
-    content.append(fig);
-  } else if (type === 'file') {
-    const box = el('div', 'doc-file');
-    if (props.file_id) {
-      box.append(el('a', { className: 'doc-file-link', href: `/f/${props.file_id}`, download: props.name || 'file' },
-        svgIcon(['M4 2.5h5.5L12.5 5.5v8h-8.5z', 'M9.5 2.5v3h3'], 13),
-        el('span', 'doc-file-name', props.name || 'Attachment'),
-        el('span', 'doc-file-meta', formatByteSize(props.size_bytes))
-      ));
-    } else {
-      box.append(el('span', 'doc-file-empty', 'Missing file attachment'));
-    }
-    content.append(box);
-  } else if (type === 'table') {
-    for (const part of buildStaticTableWrap(props, canEdit)) content.append(part);
-  } else if (type === 'database') {
-    content.append(el('div', { className: 'empty-card', textContent: 'Loading database…', dataset: { collectionId: props.collection_id || '', viewId: props.view_id || '' } }));
+  const def = getBlock(type);
+  if (def?.render) {
+    def.render(content, props, { id, canEdit, depth });
   } else {
-    const p = el('p', { className: 'doc-paragraph block-editable', ...edAttrs(canEdit, 'Paragraph') });
-    renderSpansToElement(p, props.text || []);
-    content.append(p);
+    const mount = el('div', { className: 'doc-plugin', dataset: { pluginType: type, blockId: id, canEdit: canEdit ? 'true' : 'false' } });
+    const fb = props._markdown || props._search_text || '';
+    if (props._preview_file_id) mount.append(el('img', { className: 'doc-plugin-preview', src: `/f/${props._preview_file_id}`, alt: fb || type, loading: 'lazy' }));
+    else if (fb) mount.append(el('pre', 'doc-plugin-fallback', fb));
+    else mount.append(el('div', 'doc-plugin-placeholder', `Loading ${type}…`));
+    content.append(mount);
   }
   node.append(el('div', 'block-body', content));
   return node;
@@ -312,13 +269,155 @@ export async function mountInlineDatabase(contentEl, collId, viewId, pageId) {
   emit('metis:mount-dbview', { element: sec });
 }
 
-export function matchMarkdownPrefix(txt) {
+export function commitMarkdownRule(blockEl, onSync, onConvert, onDivider) {
+  const ed = blockEl.dataset.blockType === 'paragraph' && $('.block-editable', blockEl);
+  const m = ed && matchMarkdownPrefix(ed.textContent || '');
+  if (!m) return false;
+  if (m.target === 'divider') { onDivider(blockEl); return true; }
+  ed.textContent = m.rest;
+  onSync(blockEl, true);
+  onConvert(blockEl, m.target, m.extra);
+  return true;
+}
+
+export function matchMarkdownPrefix(raw) {
+  const txt = (raw || '').replace(/\u00A0/g, ' ');
+  const ol = /^(\d+)[.)\]:-]\s(.*)$/.exec(txt);
+  if (ol) return { target: 'numbered_list', extra: { start: Math.max(1, Math.min(9999, Number(ol[1]) || 1)) }, rest: ol[2] };
   for (const [p, target, extra] of [
     ['### ', 'heading', { level: 3 }], ['## ', 'heading', { level: 2 }], ['# ', 'heading', { level: 1 }],
-    ['[] ', 'todo', { checked: false }], ['- ', 'todo', { checked: false }],
+    ['- [x] ', 'todo', { checked: true }], ['- [X] ', 'todo', { checked: true }], ['- [ ] ', 'todo', { checked: false }],
+    ['[x] ', 'todo', { checked: true }], ['[X] ', 'todo', { checked: true }], ['[ ] ', 'todo', { checked: false }], ['[] ', 'todo', { checked: false }],
+    ['- ', 'bullet_list', {}], ['* ', 'bullet_list', {}],
     ['> ', 'callout', { icon: 'info', tone: 'neutral' }], ['---', 'divider', {}], ['```', 'code', { language: 'text' }],
   ]) if (txt === p || (p.endsWith(' ') && txt.startsWith(p))) return { target, extra, rest: txt.slice(p.length) };
   return null;
+}
+
+export function buildConvertedProps(fromType, fromProps, targetType, extraProps, liveSpans, blockEl) {
+  const { text, code, items: extraItems, ...meta } = extraProps || {};
+  const srcItems = isListType(fromType) ? (blockEl ? readListPropsFromDOM(blockEl, fromType, fromProps).items : normalizeListItems(fromType, fromProps)) : null;
+  if (isListType(targetType)) {
+    let items;
+    if (Array.isArray(extraItems) && extraItems.some((it) => spansLength(it?.text || []) > 0)) items = extraItems;
+    else if (srcItems) items = srcItems.map((it) => (targetType === 'todo' ? { checked: !!it.checked, text: it.text || [], depth: it.depth || 0 } : { text: it.text || [], depth: it.depth || 0 }));
+    else {
+      const sp = text?.length ? text : (liveSpans || []);
+      items = [targetType === 'todo' ? { checked: !!meta.checked, text: sp, depth: 0 } : { text: sp, depth: 0 }];
+    }
+    const nextProps = makeListProps(targetType, items, meta.start);
+    return { nextProps, opProps: targetType === 'numbered_list' ? { start: nextProps.start } : (targetType === 'todo' ? { checked: nextProps.checked } : {}) };
+  }
+  let spans = text?.length ? text : (liveSpans || []);
+  if (srcItems && !text?.length) {
+    spans = [];
+    srcItems.forEach((it, i) => { if (i > 0) spans.push({ t: 'text', v: '\n' }); spans.push(...(it.text || [])); });
+  }
+  const nextProps = targetType === 'code' ? { language: meta.language || 'text', code: code || spansPlainText(spans) } : { ...meta, text: spans };
+  return { nextProps, opProps: meta };
+}
+
+export function handleListKeydown(e, blockEl, ed, ctx) {
+  const type = blockEl?.dataset?.blockType;
+  if (!isListType(type) || !ed) return false;
+  const li = ed.closest('.todo-item, .list-item'), lis = $$('.todo-item, .list-item', blockEl), idx = lis.indexOf(li);
+  if (idx < 0) return false;
+  const mod = e.metaKey || e.ctrlKey;
+  const focusItem = (i, caretPos = 0) => {
+    const eds = $$('.block-editable', blockEl), target = eds[Math.max(0, Math.min(eds.length - 1, i))];
+    if (!target) return;
+    focusElement(target);
+    setCaretOffset(target, caretPos < 0 ? spansLength(readSpansFromDOM(target)) : caretPos);
+  };
+  const apply = (nextProps, focusIdx, caretPos = 0) => {
+    rebuildListBlockDOM(blockEl, type, nextProps, ctx.canEdit);
+    ctx.commitList(blockEl, nextProps, false);
+    if (focusIdx !== null) focusItem(focusIdx, caretPos);
+  };
+  if (mod && e.key === 'Enter' && type === 'todo') {
+    e.preventDefault();
+    const cb = $('.todo-checkbox', li);
+    if (cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change', { bubbles: true })); }
+    return true;
+  }
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const props = readListPropsFromDOM(blockEl, type, ctx.getProps()), curD = props.items[idx].depth || 0, pos = getCaretOffset(ed).anchor;
+    if (e.shiftKey) {
+      if (curD > 0) { props.items[idx].depth = curD - 1; apply(props, idx, pos); }
+    } else {
+      const maxD = idx > 0 ? Math.min(4, (props.items[idx - 1].depth || 0) + 1) : 0;
+      if (curD < maxD) { props.items[idx].depth = curD + 1; apply(props, idx, pos); }
+    }
+    return true;
+  }
+  if (!e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    const dir = e.key === 'ArrowUp' ? -1 : 1;
+    if (isCaretAtEdge(ed, dir < 0 ? 'start' : 'end')) {
+      if (lis[idx + dir]) { e.preventDefault(); focusItem(idx + dir, dir < 0 ? -1 : 0); return true; }
+      if (ctx.stepAdjacent(blockEl, dir)) { e.preventDefault(); return true; }
+    }
+    return false;
+  }
+  if (e.key === 'Enter' && !e.shiftKey && !mod) {
+    e.preventDefault();
+    const props = readListPropsFromDOM(blockEl, type, ctx.getProps()), item = props.items[idx], len = spansLength(item.text);
+    if (len === 0) {
+      if ((item.depth || 0) > 0) { item.depth -= 1; apply(props, idx, 0); return true; }
+      if (props.items.length === 1) { ctx.convertToParagraph(blockEl); return true; }
+      const before = props.items.slice(0, idx), after = props.items.slice(idx + 1);
+      if (before.length) {
+        apply(makeListProps(type, before, props.start), null);
+        const pDom = ctx.ensureBelow(blockEl, true, true);
+        if (after.length && pDom) {
+          ctx.insertAfter(type, pDom.dataset.blockId, makeListProps(type, after, 1));
+          focusElement($('.block-editable', pDom));
+        }
+      } else {
+        apply(makeListProps(type, after, props.start), null);
+        ctx.insertBeforeParagraph(blockEl, []);
+      }
+      return true;
+    }
+    const { anchor } = getCaretOffset(ed), snapped = snapGraphemeOffset(ed.textContent || '', anchor, -1);
+    const [left, right] = splitSpansAt(item.text, snapped);
+    props.items[idx].text = left;
+    props.items.splice(idx + 1, 0, { text: right, depth: item.depth || 0, ...(type === 'todo' ? { checked: false } : {}) });
+    apply(props, idx + 1, 0);
+    return true;
+  }
+  if (e.key === 'Backspace') {
+    const { anchor, collapsed } = getCaretOffset(ed);
+    if (!collapsed || anchor !== 0) return false;
+    e.preventDefault();
+    const props = readListPropsFromDOM(blockEl, type, ctx.getProps());
+    if ((props.items[idx].depth || 0) > 0) { props.items[idx].depth -= 1; apply(props, idx, 0); return true; }
+    if (idx > 0) {
+      const prev = props.items[idx - 1], joinPos = spansLength(prev.text);
+      prev.text = [...prev.text, ...props.items[idx].text];
+      props.items.splice(idx, 1);
+      apply(props, idx - 1, joinPos);
+      return true;
+    }
+    if (props.items.length === 1) { ctx.convertToParagraph(blockEl); return true; }
+    const firstText = props.items[0].text;
+    props.items.shift();
+    if (type === 'todo') props.checked = !!props.items[0].checked;
+    apply(props, null);
+    ctx.insertBeforeParagraph(blockEl, firstText);
+    return true;
+  }
+  if (e.key === 'Delete') {
+    const { anchor, collapsed } = getCaretOffset(ed), len = spansLength(readSpansFromDOM(ed));
+    if (!collapsed || anchor < len || idx >= lis.length - 1) return false;
+    e.preventDefault();
+    const props = readListPropsFromDOM(blockEl, type, ctx.getProps());
+    props.items[idx].text = [...props.items[idx].text, ...props.items[idx + 1].text];
+    props.items.splice(idx + 1, 1);
+    apply(props, idx, len);
+    return true;
+  }
+  return false;
 }
 
 export function updateFloatingToolbar(toolbar, root, canEdit) {
@@ -370,6 +469,33 @@ export function stepPopoverKeydown(e, popover, activeIdx, onIdx, onSelect, onClo
   if (e.key === 'Enter' && items[activeIdx]) { e.preventDefault(); onSelect(items[activeIdx]); return true; }
   if (e.key === 'Escape') { e.preventDefault(); onClose(); return true; }
   return false;
+}
+
+export function stripSlashQueryDOM(tEl, startOff, blockMap, syncEmpty, queueOp) {
+  const ed = tEl && ((document.activeElement?.closest?.('.block-editable') && tEl.contains(document.activeElement)) ? document.activeElement.closest('.block-editable') : $('.block-editable', tEl));
+  if (!ed) return false;
+  const { anchor } = getCaretOffset(ed);
+  const [left, , right] = sliceSpans(readSpansFromDOM(ed), startOff, anchor);
+  const cleaned = [...left, ...right];
+  renderSpansToElement(ed, cleaned);
+  setCaretOffset(ed, startOff);
+  const mod = blockMap.get(tEl.dataset.blockId);
+  if (mod && !isListType(mod.type)) {
+    mod.props = { ...mod.props, text: cleaned };
+    if (spansLength(cleaned) > 0 || syncEmpty) queueOp({ op: 'update_text', block_id: tEl.dataset.blockId, text: cleaned });
+  }
+  return spansLength(cleaned) === 0;
+}
+
+export function commitMentionDOM(itemBtn, bEl, startOff, onSync) {
+  const ed = bEl && ((document.activeElement?.closest?.('.block-editable') && bEl.contains(document.activeElement) ? document.activeElement.closest('.block-editable') : $('.block-editable', bEl)));
+  if (!itemBtn || !bEl || !ed) return;
+  const { anchor } = getCaretOffset(ed);
+  const [left, , right] = sliceSpans(readSpansFromDOM(ed), startOff, Math.max(anchor, startOff));
+  renderSpansToElement(ed, [...left, { t: 'mention', id: itemBtn.dataset.mentionId, v: itemBtn.dataset.mentionName }, { t: 'text', v: ' ' }, ...right]);
+  focusElement(ed);
+  setCaretOffset(ed, startOff + 2);
+  onSync(bEl, true);
 }
 
 export async function filterMentionPopover(mentionPopover, blockEl, workspaceId, query = '') {
@@ -435,9 +561,13 @@ export function handleCodeTab(e, ed) {
   return true;
 }
 
-export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit, userId, renderLease) {
+export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit, userId, renderLease, onMountPlugin) {
   const byId = (id) => $(`[data-block-id="${CSS.escape(id)}"]`, blocksContainer);
-  for (const id of snap.deleted_block_ids || []) { blockMap.delete(id); byId(id)?.remove(); }
+  for (const id of snap.deleted_block_ids || []) {
+    blockMap.delete(id);
+    const old = byId(id);
+    if (old) { unmountBlockInstance(old); old.remove(); }
+  }
   for (const b of snap.blocks || []) {
     if (!b?.id) continue;
     const props = b.props || {};
@@ -446,17 +576,19 @@ export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit
     if (ex) {
       ex.dataset.blockVersion = b.version || 1;
       ex.dataset.depth = b.depth || 0;
-      if (ex.dataset.blockType !== b.type) ex.replaceWith(createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit));
-      else {
-        const ed = $('.block-editable', ex);
-        if (ed && b.type === 'code') ed.textContent = props.code || '';
-        else if (ed) renderSpansToElement(ed, props.text || []);
-        const cb = $('.todo-checkbox', ex);
-        if (cb) { cb.checked = !!props.checked; cb.closest('.todo-item')?.classList.toggle('done', !!props.checked); }
+      if (ex.dataset.blockType !== b.type) {
+        unmountBlockInstance(ex);
+        const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
+        ex.replaceWith(dom);
+        if ($('.doc-plugin', dom)) onMountPlugin?.(dom, b.type, props);
+      } else {
+        updateBlockInstance(ex, props, { readOnly: !canEdit });
       }
     } else {
       $('#page-empty-hint', blocksContainer)?.remove();
-      blocksContainer.append(createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit));
+      const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
+      blocksContainer.append(dom);
+      if ($('.doc-plugin', dom)) onMountPlugin?.(dom, b.type, props);
     }
   }
   const leaseMap = new Map((snap.leases || []).filter((l) => l.block_id && l.holder_id !== userId).map((l) => [l.block_id, l]));
@@ -487,14 +619,17 @@ export function bindLinkPageSearch(linkPopover, bootstrap) {
   });
 }
 
-export async function loadMorePageBlocks(btn, pageId, blockMap, blocksContainer, canEdit) {
+export async function loadMorePageBlocks(btn, pageId, blockMap, blocksContainer, canEdit, onMountPlugin) {
   btn.disabled = true;
   try {
     const snap = await get(`/api/v1/pages/${enc(pageId)}/snapshot?limit=200&offset=${blockMap.size}`);
     for (const b of snap?.blocks || []) {
       if (!b?.id || blockMap.has(b.id)) continue;
-      blockMap.set(b.id, { ...b, props: b.props || {} });
-      blocksContainer.append(createBlockDOM(b.id, b.type, b.props || {}, b.depth || 0, canEdit));
+      const props = b.props || {};
+      blockMap.set(b.id, { ...b, props });
+      const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
+      blocksContainer.append(dom);
+      if ($('.doc-plugin', dom)) onMountPlugin?.(dom, b.type, props);
     }
     if (!snap?.has_more) btn.parentElement?.remove();
     return true;
@@ -506,11 +641,146 @@ export function renderRemoteLeaseDOM(bEl, holder, leased, editableNow) {
   if (!bEl) return;
   $('.lease-pill', bEl)?.remove();
   bEl.classList.toggle('is-leased', leased);
-  setCE($('.block-editable', bEl), !leased && editableNow);
+  for (const ed of $$('.block-editable', bEl)) setCE(ed, !leased && editableNow);
   if (leased && holder) {
     const body = $('.block-body', bEl) || bEl;
     body.insertBefore(el('div', 'lease-pill', el('span', { className: 'lease-dot', 'aria-hidden': 'true' }), el('span', null, `${holder.name || 'Someone'} is editing`)), body.firstChild);
   }
+}
+
+export function placeBlockAtDOM(blocksContainer, bEl, loc, blockMap, queueOp) {
+  mountBlockDOM(blocksContainer, bEl, loc.parentId, loc.afterId || '__start__');
+  const pEl = loc.parentId && $(`[data-block-id="${CSS.escape(loc.parentId)}"]`, blocksContainer);
+  const depth = pEl ? Number(pEl.dataset.depth || 0) + 1 : 0, id = bEl.dataset.blockId;
+  bEl.dataset.depth = depth;
+  const mod = blockMap.get(id);
+  if (mod) mod.depth = depth;
+  queueOp({ op: 'move', block_id: id, parent_id: loc.parentId, after_id: loc.afterId });
+  focusElement($('.block-editable', bEl));
+}
+
+export function moveBlockSiblingDOM(blockEl, dir, getLoc, emitMove) {
+  const parent = blockEl.parentElement, target = dir < 0 ? blockEl.previousElementSibling : blockEl.nextElementSibling;
+  if (!parent || !target?.dataset?.blockId) return;
+  const before = getLoc(blockEl);
+  parent.insertBefore(dir < 0 ? blockEl : target, dir < 0 ? target : blockEl);
+  emitMove(blockEl, before);
+  focusElement($('.block-editable', blockEl));
+}
+
+export function mountBlockDOM(blocksContainer, dom, parentId, afterId) {
+  const byId = (id) => $(`[data-block-id="${CSS.escape(id)}"]`, blocksContainer);
+  let container = blocksContainer;
+  if (parentId) {
+    const pEl = byId(parentId);
+    if (pEl) {
+      container = $('.block-children', pEl) || el('div', 'block-children');
+      if (!container.parentElement) $('.block-body', pEl)?.append(container);
+    }
+  }
+  const afterEl = afterId && afterId !== '__start__' ? byId(afterId) : null;
+  if (afterId === '__start__') container.prepend(dom);
+  else if (afterEl?.parentElement === container) container.insertBefore(dom, afterEl.nextSibling);
+  else container.append(dom);
+}
+
+export function insertBlocksBatchDOM(blocks, baseLoc, ctx) {
+  if (!ctx.canEdit || !blocks?.length) return { items: [], lastDom: null };
+  $('#page-empty-hint', ctx.container)?.remove();
+  const baseP = baseLoc?.parentId || null, baseD = Math.max(0, Number(baseLoc?.depth || 0));
+  const pStack = [baseP], aStack = [baseLoc?.afterId ?? null], items = [];
+  let prevRel = 0, lastDom = null;
+  for (const mb of blocks) {
+    const rel = Math.max(0, Math.min(4 - baseD, Math.min(prevRel + 1, Number(mb.depth) || 0)));
+    const pId = rel === 0 ? baseP : pStack[rel - 1];
+    const aId = aStack[rel] ?? null, isPrepend = aId === '__start__', exactAfter = isPrepend ? null : aId;
+    const newId = ctx.uuid(), absD = baseD + rel, props = JSON.parse(JSON.stringify(mb.props || { text: [] }));
+    const dom = createBlockDOM(newId, mb.type, props, absD, ctx.canEdit);
+    mountBlockDOM(ctx.container, dom, pId, aId);
+    ctx.blockMap.set(newId, { id: newId, type: mb.type, depth: absD, version: 1, props });
+    ctx.queueOp({ op: 'insert', client_block_id: newId, ...(pId ? { parent_id: pId } : {}), after_id: exactAfter, type: mb.type, props, ...(exactAfter ? {} : { prepend: isPrepend }) });
+    if (mb.type === 'database' && props.collection_id) mountInlineDatabase($('.block-content', dom), props.collection_id, props.view_id || '', ctx.pageId).catch(() => {});
+    else if ($('.doc-plugin', dom)) ctx.mountPlugin?.(dom, mb.type, props);
+    pStack[rel] = newId; aStack[rel] = newId; aStack[rel + 1] = null; prevRel = rel; lastDom = dom;
+    items.push({ blockId: newId, parentId: pId, afterId: exactAfter, prepend: isPrepend, type: mb.type, depth: absD, props });
+  }
+  if (lastDom) {
+    const ed = $('.block-editable', lastDom) || $('.table-cell-editable', lastDom);
+    if (ed) { focusElement(ed); if (ed.classList.contains('block-editable')) setCaretOffset(ed, spansLength(readSpansFromDOM(ed))); }
+    else {
+      const tp = lastDom.dataset.blockType, isPlug = !!$('.doc-plugin', lastDom);
+      if (isPlug ? getManifest(tp)?.trailing_paragraph !== false : (getBlock(tp)?.trailingParagraph !== false)) ctx.ensureBelow(lastDom, !isPlug);
+    }
+  }
+  return { items, lastDom };
+}
+
+export function restoreBlockItemsDOM(list, ctx) {
+  let lastDom = null;
+  for (const it of list) {
+    const tp = it.type || 'paragraph', dp = it.depth || 0, pr = it.props || { text: [] };
+    const dom = createBlockDOM(it.blockId, tp, pr, dp, ctx.canEdit);
+    mountBlockDOM(ctx.container, dom, it.parentId, it.afterId || (it.prepend === false ? null : '__start__'));
+    ctx.blockMap.set(it.blockId, { id: it.blockId, type: tp, depth: dp, version: 1, props: pr });
+    ctx.queueOp({ op: 'restore', block_id: it.blockId });
+    if (tp === 'database' && pr.collection_id) mountInlineDatabase($('.block-content', dom), pr.collection_id, pr.view_id || '', ctx.pageId).catch(() => {});
+    else if ($('.doc-plugin', dom)) ctx.mountPlugin?.(dom, tp, pr);
+    lastDom = dom;
+  }
+  return lastDom;
+}
+
+export function shouldCrossBlockArrow(e, ed) {
+  if (e.altKey || e.metaKey || e.ctrlKey) return 0;
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    const dir = e.key === 'ArrowUp' ? -1 : 1;
+    return isCaretAtEdge(ed, dir < 0 ? 'start' : 'end', e.shiftKey) ? dir : 0;
+  }
+  if (e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    const dir = e.key === 'ArrowLeft' ? -1 : 1, { active } = getCaretOffset(ed), len = spansLength(readSpansFromDOM(ed));
+    if (!len || (dir < 0 ? active === 0 : active >= len)) return dir;
+  }
+  return 0;
+}
+
+export function mergeBlocksDOM(srcEl, intoEl, focusAt, blockMap, removeBlock, queueOp) {
+  const intoEd = $('.block-editable', intoEl), srcEd = $('.block-editable', srcEl);
+  if (!intoEd || !srcEd) return;
+  const intoSpans = readSpansFromDOM(intoEd), srcSpans = readSpansFromDOM(srcEd), joinPos = focusAt ?? spansLength(intoSpans), srcId = srcEl.dataset.blockId;
+  if (!spansLength(srcSpans)) removeBlock(srcEl, srcId);
+  else {
+    const combined = [...intoSpans, ...srcSpans], isCode = intoEl.dataset.blockType === 'code', intoId = intoEl.dataset.blockId, intoMod = blockMap.get(intoId);
+    isCode ? (intoEd.textContent = spansPlainText(combined)) : renderSpansToElement(intoEd, combined);
+    if (intoMod) intoMod.props = isCode ? { ...intoMod.props, code: intoEd.textContent } : { ...intoMod.props, text: combined };
+    srcEl.remove(); blockMap.delete(srcId);
+    queueOp({ op: 'merge', block_id: srcId, into_id: intoId });
+  }
+  focusElement(intoEd); setCaretOffset(intoEd, joinPos);
+}
+
+export function prunePendingForDelete(pendingOps, id) {
+  for (let i = pendingOps.length - 1; i >= 0; i--) {
+    const o = pendingOps[i];
+    if (o.block_id !== id && o.client_block_id !== id && o.into_id !== id) continue;
+    if (o.block_id === id && !o.lease_id && (o.op === 'update_text' || o.op === 'update_props')) { pendingOps.splice(i, 1); continue; }
+    break;
+  }
+}
+
+export function adjacentSurvivingBlocks(blocksContainer, removed) {
+  const all = $$('.block[data-block-id]', blocksContainer), list = Array.isArray(removed) ? removed : [removed];
+  const inside = (n) => list.some((r) => r === n || r.contains(n));
+  const fi = all.indexOf(list[0]), li = all.indexOf(list[list.length - 1]);
+  const prevEl = fi > 0 ? all.slice(0, fi).reverse().find((n) => !inside(n)) || null : null;
+  const nextEl = li >= 0 ? all.slice(li + 1).find((n) => !inside(n)) || null : null;
+  return [prevEl, nextEl];
+}
+
+export function focusAfterBlockDelete(blocksContainer, prevEl, nextEl, preferDir = -1, fallbackEl = null) {
+  const target = preferDir > 0 ? (nextEl || prevEl) : (prevEl || nextEl);
+  if (!target) { if (fallbackEl) focusElement(fallbackEl); return; }
+  const dir = target === prevEl ? -1 : 1;
+  if (!focusBlockEdge(target, dir)) stepBlockFocus(blocksContainer, target, dir);
 }
 
 export function stepBlockFocus(blocksContainer, blockEl, dir, onReachEnd) {
@@ -520,16 +790,6 @@ export function stepBlockFocus(blocksContainer, blockEl, dir, onReachEnd) {
     idx += dir;
     if (idx < 0) { focusElementAtEnd($('#page-title-h1')); return true; }
     if (idx >= list.length) return dir > 0 && onReachEnd ? (onReachEnd(blockEl), true) : false;
-    const t = list[idx];
-    const ed = $('.block-editable', t);
-    if (ed) { focusElement(ed); setCaretOffset(ed, dir < 0 ? spansLength(readSpansFromDOM(ed)) : 0); return true; }
-    const cells = $$('.table-cell-editable', t);
-    if (cells.length) { focusElement(cells[dir < 0 ? cells.length - 1 : 0]); return true; }
-    const db = $('[data-island="dbview"]', t);
-    const dbCells = db ? $$('.db-cell-editable', db) : [];
-    const target = $('[data-image-caption], .doc-file-link', t) || (dbCells.length ? dbCells[dir < 0 ? dbCells.length - 1 : 0] : (db ? $('[data-db-add-row], .view-tab', db) : null));
-    if (target) { focusElement(target); return true; }
-    const hr = $('.doc-divider', t);
-    if (hr) { hr.setAttribute('tabindex', '-1'); focusElement(hr); return true; }
+    if (focusBlockEdge(list[idx], dir)) return true;
   }
 }

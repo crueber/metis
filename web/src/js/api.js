@@ -21,7 +21,7 @@ export async function request(method, url, body, opts = {}) {
   if (!/^(GET|HEAD|OPTIONS)$/.test(m) && !hdrs.has('X-CSRF-Token')) { const c = getCSRFToken(); if (c) hdrs.set('X-CSRF-Token', c); }
   let fetchBody = body;
   if (body != null && !(body instanceof FormData) && typeof body !== 'string') { if (!hdrs.has('Content-Type')) hdrs.set('Content-Type', 'application/json'); fetchBody = JSON.stringify(body); }
-  const resp = await fetch(url, { method: m, headers: hdrs, body: fetchBody, credentials: 'same-origin', signal: opts.signal });
+  const resp = await fetch(url, { method: m, headers: hdrs, body: fetchBody, credentials: 'same-origin', signal: opts.signal, ...(opts.keepalive ? { keepalive: true } : {}) });
   if (resp.status === 204) return null;
   const p = ((resp.headers.get('Content-Type') || '').toLowerCase().includes('json') ? await resp.json().catch(() => null) : null) || {};
   if (!resp.ok) {

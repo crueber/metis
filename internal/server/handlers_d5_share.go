@@ -1148,12 +1148,18 @@ func (s *Server) verifyShareMediaToken(tok string, now time.Time) (shareMediaTok
 
 func (s *Server) attachShareMediaQueries(nodes []view.BlockView, wsID, pageID, shareLinkID string, exp time.Time) {
 	for i := range nodes {
+		targetFileID := ""
 		if nodes[i].FileID != "" && (nodes[i].Type == "image" || nodes[i].Type == "file") {
+			targetFileID = nodes[i].FileID
+		} else if nodes[i].PreviewFileID != "" {
+			targetFileID = nodes[i].PreviewFileID
+		}
+		if targetFileID != "" {
 			if tok, err := s.signShareMediaToken(shareMediaTokenClaims{
 				WorkspaceID: wsID,
 				PageID:      pageID,
 				ShareLinkID: shareLinkID,
-				FileID:      nodes[i].FileID,
+				FileID:      targetFileID,
 				ExpiresAt:   exp,
 			}); err == nil {
 				nodes[i].MediaQuery = "?st=" + url.QueryEscape(tok)
@@ -1184,8 +1190,11 @@ func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, wsID, pageID,
 		})
 	}
 	tree, _, _, err := view.BuildBlockTree(inputs, false, nil)
-	if err == nil && shareLinkID != "" {
-		s.attachShareMediaQueries(tree, wsID, pageID, shareLinkID, s.nowFn().UTC().Add(shareMediaTokenTTL))
+	if err == nil {
+		view.MarkPluginBlocks(tree, s.pluginsByType, false)
+		if shareLinkID != "" {
+			s.attachShareMediaQueries(tree, wsID, pageID, shareLinkID, s.nowFn().UTC().Add(shareMediaTokenTTL))
+		}
 	}
 	return tree, err
 }

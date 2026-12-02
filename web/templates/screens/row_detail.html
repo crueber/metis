@@ -93,23 +93,7 @@
         </button>
         <input type="file" id="editor-image-input" accept="image/*" hidden>
         <input type="file" id="editor-file-input" hidden>
-        <div class="slash-popover" id="slash-popover" role="listbox" aria-label="Insert block" hidden>
-          <div class="slash-header" data-slash-group="basic">Basic Blocks</div>
-          <button class="slash-item" id="slash-opt-paragraph" role="option" aria-selected="false" data-insert="paragraph" data-group="basic" data-label="Text" data-aliases="text paragraph plain p body" type="button"><span class="slash-item-left"><span class="slash-icon">T</span><span>Text</span></span><span class="kbd">⌘⌥0</span></button>
-          <button class="slash-item" id="slash-opt-h1" role="option" aria-selected="false" data-insert="heading-1" data-group="basic" data-label="Heading 1" data-aliases="heading h1 title major" type="button"><span class="slash-item-left"><span class="slash-icon">H1</span><span>Heading 1</span></span><span class="kbd">#</span></button>
-          <button class="slash-item" id="slash-opt-h2" role="option" aria-selected="false" data-insert="heading-2" data-group="basic" data-label="Heading 2" data-aliases="heading h2 title section" type="button"><span class="slash-item-left"><span class="slash-icon">H2</span><span>Heading 2</span></span><span class="kbd">##</span></button>
-          <button class="slash-item" id="slash-opt-h3" role="option" aria-selected="false" data-insert="heading-3" data-group="basic" data-label="Heading 3" data-aliases="heading h3 subheading" type="button"><span class="slash-item-left"><span class="slash-icon">H3</span><span>Heading 3</span></span><span class="kbd">###</span></button>
-          <button class="slash-item" id="slash-opt-todo" role="option" aria-selected="false" data-insert="todo" data-group="basic" data-label="To-do list" data-aliases="todo task checkbox check list" type="button"><span class="slash-item-left"><span class="slash-icon">☐</span><span>To-do list</span></span><span class="kbd">[]</span></button>
-          <button class="slash-item" id="slash-opt-callout" role="option" aria-selected="false" data-insert="callout" data-group="basic" data-label="Callout" data-aliases="callout note info tip warning alert" type="button"><span class="slash-item-left"><span class="slash-icon">i</span><span>Callout</span></span><span class="kbd">&gt;</span></button>
-          <button class="slash-item" id="slash-opt-code" role="option" aria-selected="false" data-insert="code" data-group="basic" data-label="Code block" data-aliases="code block snippet pre mono sql go" type="button"><span class="slash-item-left"><span class="slash-icon">&lt;/&gt;</span><span>Code block</span></span><span class="kbd">```</span></button>
-          <button class="slash-item" id="slash-opt-divider" role="option" aria-selected="false" data-insert="divider" data-group="basic" data-label="Divider" data-aliases="divider hr line separator" type="button"><span class="slash-item-left"><span class="slash-icon">—</span><span>Divider</span></span><span class="kbd">---</span></button>
-          <div class="slash-header" data-slash-group="media">Media</div>
-          <button class="slash-item" id="slash-opt-image" role="option" aria-selected="false" data-insert="image" data-group="media" data-label="Image" data-aliases="image img photo picture png jpg upload media" type="button"><span class="slash-item-left"><span class="slash-icon">IMG</span><span>Image</span></span><span class="kbd">/img</span></button>
-          <button class="slash-item" id="slash-opt-file" role="option" aria-selected="false" data-insert="file" data-group="media" data-label="File" data-aliases="file attachment upload pdf txt doc media" type="button"><span class="slash-item-left"><span class="slash-icon">FILE</span><span>File</span></span><span class="kbd">/file</span></button>
-          <div class="slash-header" data-slash-group="advanced">Advanced</div>
-          <button class="slash-item" id="slash-opt-table" role="option" aria-selected="false" data-insert="table" data-group="advanced" data-label="Table" data-aliases="table grid rows columns static" type="button"><span class="slash-item-left"><span class="slash-icon">⊞</span><span>Table</span></span><span class="kbd">/tbl</span></button>
-          <div class="slash-empty hidden" id="slash-empty">No matching blocks</div>
-        </div>
+        {{template "slash_menu" (dict "Plugins" .SlashPlugins "IsRow" true)}}
       </div>
       <div class="format-toolbar" id="format-toolbar" role="toolbar" aria-label="Text formatting" hidden>
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="b" aria-pressed="false" title="Bold (⌘B)">B</button>
@@ -129,6 +113,8 @@
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-paragraph">Turn into Text</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-heading-1">Turn into Heading 1</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-heading">Turn into Heading 2</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-bullet_list">Turn into Bulleted list</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-numbered_list">Turn into Numbered list</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-todo">Turn into To-do</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="turn-callout">Turn into Callout</button>
         <div class="ws-menu-sep" role="separator"></div>

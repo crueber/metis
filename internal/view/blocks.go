@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"strings"
 
 	"git.packden.us/crueber/metis/internal/block"
 )
@@ -41,6 +42,15 @@ type BootstrapBlock struct {
 	Props    json.RawMessage `json:"props"`
 }
 
+// ListItemView holds server-rendered data for a single item inside bullet_list, numbered_list, or todo.
+type ListItemView struct {
+	Index    int
+	Depth    int
+	Checked  bool
+	Marker   string
+	RichHTML template.HTML
+}
+
 // BlockView is the validated, sanitized view model for rendering a block template.
 type BlockView struct {
 	ID            string
@@ -56,31 +66,54 @@ type BlockView struct {
 	RichHTML      template.HTML
 	Lease         *ActiveLease
 
-	HeadingLevel int
-	Checked      bool
-	CalloutIcon  string
-	CalloutTone  string
-	CodeLanguage string
-	CodeCaption  string
-	CodeBody     string
-	FileID       string
-	MediaQuery   string
-	FileName     string
-	FileSizeText string
-	FileMime     string
-	ImageAlt     string
-	ImageCaption string
-	ImageWidth   int
-	ImageHeight  int
-	CollectionID string
-	ViewID       string
-	TableHeader  bool
-	TableRows    [][]template.HTML
-	TableRowVers []int64
-	UnknownJSON  string
-	Database     *DatabaseViewData
+	HeadingLevel  int
+	Checked       bool
+	ListStart     int
+	ListItems     []ListItemView
+	MultiItemTodo bool
+	CalloutIcon   string
+	CalloutTone   string
+	CodeLanguage  string
+	CodeCaption   string
+	CodeBody      string
+	FileID        string
+	MediaQuery    string
+	FileName      string
+	FileSizeText  string
+	FileMime      string
+	ImageAlt      string
+	ImageCaption  string
+	ImageWidth    int
+	ImageHeight   int
+	CollectionID  string
+	ViewID        string
+	TableHeader   bool
+	TableRows     [][]template.HTML
+	TableRowVers  []int64
+	UnknownJSON   string
+	PreviewFileID string
+	FallbackText  string
+	IsPlugin      bool
+	Database      *DatabaseViewData
 
 	Children []BlockView
+}
+
+// MarkPluginBlocks upgrades non-core blocks matching discovered plugin manifests to render via blocks/plugin.html.
+func MarkPluginBlocks(nodes []BlockView, plugins map[string]block.PluginManifest, canEdit bool) {
+	for i := range nodes {
+		if m, ok := plugins[nodes[i].Type]; ok {
+			nodes[i].TemplateName = "blocks/plugin.html"
+			nodes[i].IsPlugin = true
+			nodes[i].CanEdit = canEdit
+			if m.Name != "" {
+				nodes[i].AriaLabel = m.Name
+			}
+		}
+		if len(nodes[i].Children) > 0 {
+			MarkPluginBlocks(nodes[i].Children, plugins, canEdit)
+		}
+	}
 }
 
 // SetDeferEditable marks every node in the block tree to omit SSR contenteditable
@@ -122,10 +155,25 @@ func BuildBlockView(in BlockInput, canEdit bool, lease *ActiveLease) (BlockView,
 		bv.HeadingLevel = p.Level
 		bv.AriaLabel = fmt.Sprintf("Heading %d", p.Level)
 		bv.RichHTML = block.RenderSpansHTML(p.Text)
+	case block.BulletListProps:
+		bv.AriaLabel = "Bulleted list item"
+		bv.ListItems = buildListItemViews(p.Items, false, 1)
+	case block.NumberedListProps:
+		bv.AriaLabel = "Numbered list item"
+		start := p.Start
+		if start < 1 {
+			start = 1
+		}
+		bv.ListStart = start
+		bv.ListItems = buildListItemViews(p.Items, true, start)
 	case block.TodoProps:
 		bv.Checked = p.Checked
 		bv.AriaLabel = "To-do item"
 		bv.RichHTML = block.RenderSpansHTML(p.Text)
+		if len(p.Items) > 0 {
+			bv.ListItems = buildListItemViews(p.Items, false, 1)
+			bv.MultiItemTodo = len(p.Items) > 1 || p.Items[0].Depth > 0
+		}
 	case block.CalloutProps:
 		bv.CalloutIcon = p.Icon
 		bv.CalloutTone = p.Tone
@@ -174,6 +222,17 @@ func BuildBlockView(in BlockInput, canEdit bool, lease *ActiveLease) (BlockView,
 		bv.CanEdit = false
 		bv.AriaLabel = "Unsupported block"
 		bv.UnknownJSON = string(p.Raw)
+		bv.PreviewFileID = p.Envelope.PreviewFileID
+		if p.Envelope.Markdown != "" {
+			bv.FallbackText = p.Envelope.Markdown
+		} else if p.Envelope.SearchText != "" {
+			bv.FallbackText = p.Envelope.SearchText
+		}
+		if bv.PreviewFileID != "" || bv.FallbackText != "" {
+			bv.TemplateName = "blocks/plugin.html"
+			bv.IsPlugin = true
+			bv.AriaLabel = in.Type
+		}
 	default:
 		return BlockView{}, fmt.Errorf("%w: unexpected parsed props type %T", block.ErrInvalidProps, parsed)
 	}
@@ -248,6 +307,75 @@ func BuildBlockTree(inputs []BlockInput, canEdit bool, leases map[string]ActiveL
 		roots = append(roots, attach(ri))
 	}
 	return roots, boot, versions, nil
+}
+
+func formatOrderedMarker(depth, n int) string {
+	switch depth % 3 {
+	case 1:
+		// a., b., ... z., aa.
+		var chars []byte
+		v := n
+		for v > 0 {
+			v--
+			chars = append([]byte{byte('a' + (v % 26))}, chars...)
+			v /= 26
+		}
+		return string(chars) + "."
+	case 2:
+		vals := []int{1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1}
+		syms := []string{"m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"}
+		var sb strings.Builder
+		v := n
+		for i, val := range vals {
+			for v >= val {
+				sb.WriteString(syms[i])
+				v -= val
+			}
+		}
+		return sb.String() + "."
+	default:
+		return fmt.Sprintf("%d.", n)
+	}
+}
+
+func buildListItemViews(items []block.ListItem, ordered bool, start int) []ListItemView {
+	if len(items) == 0 {
+		items = []block.ListItem{{Text: []block.Span{}}}
+	}
+	out := make([]ListItemView, len(items))
+	var counters [5]int
+	for i, it := range items {
+		d := it.Depth
+		if d < 0 {
+			d = 0
+		} else if d > 4 {
+			d = 4
+		}
+		marker := ""
+		if ordered {
+			for k := d + 1; k < len(counters); k++ {
+				counters[k] = 0
+			}
+			if counters[d] == 0 {
+				if d == 0 && start > 1 {
+					counters[d] = start
+				} else {
+					counters[d] = 1
+				}
+			} else {
+				counters[d]++
+			}
+			marker = formatOrderedMarker(d, counters[d])
+		}
+		out[i] = ListItemView{
+			Index:    i,
+			Depth:    d,
+			Checked:  it.Checked,
+			Marker:   marker,
+			RichHTML: block.RenderSpansHTML(it.Text),
+		}
+	}
+	return out
 }
 
 func formatByteSize(n int64) string {

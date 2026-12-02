@@ -47,6 +47,7 @@
               {{if .CanToggle}}
               <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/home/todo/{{.ID}}" class="inline-form">
                 <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                <input type="hidden" name="item_index" value="{{.ItemIndex}}">
                 <button class="home-todo-btn{{if .Done}} checked{{end}}" type="submit" role="checkbox" aria-checked="{{if .Done}}true{{else}}false{{end}}" aria-label="{{if .Done}}Mark incomplete{{else}}Mark complete{{end}}: {{.Text}}"></button>
               </form>
               {{else}}

@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/dbview"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/metrics"
@@ -278,23 +280,32 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 		if perr != nil || pg.DeletedAt != nil || !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, pg) {
 			continue
 		}
-		var props struct {
-			Checked bool `json:"checked"`
-		}
+		var props block.TodoProps
 		_ = json.Unmarshal([]byte(tb.Props), &props)
-		txt := strings.TrimSpace(tb.PlainText)
-		if txt == "" {
-			continue
+		canToggle := s.canEditPageACL(ctx, w, r, wctx.ws, wctx.mem, pg) && pg.ArchivedAt == nil
+		items := props.NormalizedItems()
+		for idx, it := range items {
+			txt := strings.TrimSpace(block.PlainText(it.Text))
+			if txt == "" && len(items) == 1 {
+				txt = strings.TrimSpace(tb.PlainText)
+			}
+			if txt == "" {
+				continue
+			}
+			checklist = append(checklist, view.HomeChecklistItem{
+				ID:        tb.BlockID,
+				ItemIndex: idx,
+				PageID:    tb.PageID,
+				PageTitle: fallbackTitle(tb.PageTitle),
+				PageHref:  fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, tb.PageID),
+				Text:      txt,
+				Done:      it.Checked,
+				CanToggle: canToggle,
+			})
+			if len(checklist) >= 10 {
+				break
+			}
 		}
-		checklist = append(checklist, view.HomeChecklistItem{
-			ID:        tb.BlockID,
-			PageID:    tb.PageID,
-			PageTitle: fallbackTitle(tb.PageTitle),
-			PageHref:  fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, tb.PageID),
-			Text:      txt,
-			Done:      props.Checked,
-			CanToggle: s.canEditPageACL(ctx, w, r, wctx.ws, wctx.mem, pg) && pg.ArchivedAt == nil,
-		})
 		if len(checklist) >= 10 {
 			break
 		}
@@ -356,11 +367,21 @@ func (s *Server) handleWorkspaceHomeTodoTogglePost(w http.ResponseWriter, r *htt
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this checklist item.", false)
 		return
 	}
-	var props struct {
-		Checked bool `json:"checked"`
-	}
+	var props block.TodoProps
 	_ = json.Unmarshal([]byte(blk.Props), &props)
-	patchRaw, _ := json.Marshal(map[string]any{"checked": !props.Checked})
+	var patchRaw []byte
+	if len(props.Items) > 0 {
+		idx := 0
+		if rawIdx := strings.TrimSpace(r.FormValue("item_index")); rawIdx != "" {
+			if parsed, perr := strconv.Atoi(rawIdx); perr == nil && parsed >= 0 && parsed < len(props.Items) {
+				idx = parsed
+			}
+		}
+		props.Items[idx].Checked = !props.Items[idx].Checked
+		patchRaw, _ = json.Marshal(map[string]any{"items": props.Items})
+	} else {
+		patchRaw, _ = json.Marshal(map[string]any{"checked": !props.Checked})
+	}
 	resp, err := s.pageSvc.ApplyBatch(ctx, page.BatchRequest{
 		WorkspaceID: wctx.ws.ID,
 		PageID:      pg.ID,
@@ -652,6 +673,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to render page blocks.", true)
 		return
 	}
+	view.MarkPluginBlocks(blockTree, s.pluginsByType, editableCanvas)
 	view.SetDeferEditable(blockTree)
 
 	q := r.URL.Query()
@@ -697,12 +719,14 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	shell.Bootstrap.Leases = viewLeases
 	shell.Bootstrap.HasMoreBlocks = hasMoreBlocks
 	shell.Bootstrap.TotalBlocks = totalLiveBlocks
+	shell.Bootstrap.Plugins = s.plugins
 
 	drawer.CSRFToken = shell.CSRFToken
 	if err := s.deps.View.Render(w, http.StatusOK, "page", view.PageData{
 		Shell:         shell,
 		Page:          detail,
 		BlockTree:     blockTree,
+		SlashPlugins:  s.plugins,
 		Database:      pageDB,
 		Drawer:        &drawer,
 		ShareModal:    &shareModal,

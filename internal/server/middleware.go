@@ -377,6 +377,9 @@ func routeOrFallback(matched, rawPath string) string {
 	if strings.HasPrefix(rawPath, "/static/") {
 		return "/static/*"
 	}
+	if strings.HasPrefix(rawPath, "/plugins/") {
+		return "/plugins/*"
+	}
 	return "not_found"
 }
 

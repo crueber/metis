@@ -11,6 +11,10 @@
         {{template "blocks/paragraph.html" .}}
       {{- else if eq .TemplateName "blocks/heading.html" -}}
         {{template "blocks/heading.html" .}}
+      {{- else if eq .TemplateName "blocks/bullet_list.html" -}}
+        {{template "blocks/bullet_list.html" .}}
+      {{- else if eq .TemplateName "blocks/numbered_list.html" -}}
+        {{template "blocks/numbered_list.html" .}}
       {{- else if eq .TemplateName "blocks/todo.html" -}}
         {{template "blocks/todo.html" .}}
       {{- else if eq .TemplateName "blocks/callout.html" -}}
@@ -27,6 +31,8 @@
         {{template "blocks/database.html" .}}
       {{- else if eq .TemplateName "blocks/table.html" -}}
         {{template "blocks/table.html" .}}
+      {{- else if eq .TemplateName "blocks/plugin.html" -}}
+        {{template "blocks/plugin.html" .}}
       {{- else -}}
         {{template "blocks/unknown.html" .}}
       {{- end -}}

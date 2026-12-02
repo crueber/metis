@@ -75,7 +75,7 @@ async function startLocalSMTP() {
   };
 }
 
-export async function startMetisServer() {
+export async function startMetisServer(opts = {}) {
   if (!fs.existsSync(METIS_BIN)) {
     throw new Error(`Compiled binary not found at ${METIS_BIN}`);
   }
@@ -83,6 +83,7 @@ export async function startMetisServer() {
   const port = await getFreePort();
   const adminPort = await getFreePort();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'metis-e2e-'));
+  if (typeof opts.prepareDataDir === 'function') await opts.prepareDataDir(tmpDir);
   const baseURL = `http://127.0.0.1:${port}`;
   const logs = [];
 

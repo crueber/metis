@@ -529,6 +529,7 @@ func (s *Server) renderRowDetailPage(
 	shell.Bootstrap.Leases = viewLeases
 	shell.Bootstrap.HasMoreBlocks = hasMoreBlocks
 	shell.Bootstrap.TotalBlocks = totalBlocks
+	shell.Bootstrap.Plugins = s.plugins
 
 	drawer.CSRFToken = shell.CSRFToken
 	if err := s.deps.View.Render(w, http.StatusOK, "row_detail", view.RowDetailData{
@@ -541,6 +542,7 @@ func (s *Server) renderRowDetailPage(
 		Properties:     fields,
 		Members:        dbMembers,
 		BlockTree:      blockTree,
+		SlashPlugins:   s.plugins,
 		Drawer:         &drawer,
 		ShareModal:     &shareModal,
 		CanEdit:        editableCanvas,

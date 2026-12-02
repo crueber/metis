@@ -24,6 +24,10 @@ func goldenBlockProps(t *testing.T, blockType, state string) json.RawMessage {
 			return json.RawMessage(`{"text":[{"t":"link","href":"javascript:alert(1)","v":"bad"}]}`)
 		case block.TypeHeading:
 			return json.RawMessage(`{"level":4,"text":[{"t":"text","v":"h4 forbidden"}]}`)
+		case block.TypeBulletList:
+			return json.RawMessage(`{"items":[{"text":[],"depth":9}]}`)
+		case block.TypeNumberedList:
+			return json.RawMessage(`{"start":0,"items":[{"text":[]}]}`)
 		case block.TypeTodo:
 			return json.RawMessage(`{"checked":"not-bool","text":[]}`)
 		case block.TypeCallout:
@@ -73,6 +77,38 @@ func goldenBlockProps(t *testing.T, blockType, state string) json.RawMessage {
 				"text": []block.Span{
 					{T: block.SpanText, V: strings.Repeat("Section ", 20)},
 					{T: block.SpanCode, V: "v1"},
+				},
+			})
+		}
+
+	case block.TypeBulletList:
+		switch state {
+		case "empty":
+			return json.RawMessage(`{"items":[{"text":[]}]}`)
+		case "typical":
+			return json.RawMessage(`{"items":[{"text":[{"t":"text","v":"First item"}]},{"text":[{"t":"text","v":"Nested item"}],"depth":1}]}`)
+		case "max":
+			return mustJSON(t, map[string]any{
+				"items": []block.ListItem{
+					{Text: []block.Span{{T: block.SpanText, V: strings.Repeat("Bullet ", 15), M: []string{"b"}}}, Depth: 0},
+					{Text: []block.Span{{T: block.SpanText, V: "Sub "}, {T: block.SpanLink, Href: "https://metis.example/docs", V: "Doc"}}, Depth: 2},
+				},
+			})
+		}
+
+	case block.TypeNumberedList:
+		switch state {
+		case "empty":
+			return json.RawMessage(`{"start":1,"items":[{"text":[]}]}`)
+		case "typical":
+			return json.RawMessage(`{"start":1,"items":[{"text":[{"t":"text","v":"Step one"}]},{"text":[{"t":"text","v":"Substep"}],"depth":1},{"text":[{"t":"text","v":"Step two"}]}]}`)
+		case "max":
+			return mustJSON(t, map[string]any{
+				"start": 3,
+				"items": []block.ListItem{
+					{Text: []block.Span{{T: block.SpanText, V: strings.Repeat("Step ", 15)}}, Depth: 0},
+					{Text: []block.Span{{T: block.SpanText, V: "Nested alpha"}}, Depth: 1},
+					{Text: []block.Span{{T: block.SpanText, V: "Nested roman"}}, Depth: 2},
 				},
 			})
 		}
@@ -213,8 +249,8 @@ func TestBlockRenderGolden120(t *testing.T) {
 	}
 
 	types := block.KnownTypes()
-	if len(types) != 10 {
-		t.Fatalf("expected 10 block types, got %d", len(types))
+	if len(types) != 12 {
+		t.Fatalf("expected 12 block types, got %d", len(types))
 	}
 	states := []string{"empty", "typical", "max", "malformed"}
 	perms := []struct {
@@ -279,7 +315,7 @@ func TestBlockRenderGolden120(t *testing.T) {
 			}
 		}
 	}
-	if count != 120 {
-		t.Fatalf("expected 120 golden cases, ran %d", count)
+	if count != 144 {
+		t.Fatalf("expected 144 golden cases, ran %d", count)
 	}
 }

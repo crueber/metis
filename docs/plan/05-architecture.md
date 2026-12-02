@@ -173,7 +173,7 @@ The server renders the whole shell: sidebar tree, breadcrumbs, page header, bloc
 | `inbox` | `[data-island="inbox"]` | filters, select, mark read, approve/decline | Links + POST forms with 303 | 4 KB |
 | `chrome` | `[data-island="chrome"]` | theme/density, sidebar collapse, share dialog, toasts | OS theme, normal links, full-page share | 4 KB |
 
-Shared modules: `api.js` (fetch, CSRF, problem parsing, retry), `dom.js` (delegation, focus, `textContent` helpers), `toast.js` (one live region). Total JS budget: 45 KB gzip. Each island is loaded with `type="module"` and `defer`; only islands present in the document are requested.
+Shared modules: `api.js` (fetch, CSRF, problem parsing, retry), `dom.js` (delegation, focus, `textContent` helpers), `toast.js` (one live region), `block-registry.js` (unified `BlockPlugin` registry, lazy plugin loader, and paste/drop matcher), `core-blocks.js` (the 12 built-in core blocks including the unified multi-item list engine for `bullet_list`, `numbered_list`, and `todo`). Eager core JS budget: 60 KiB gzip (raised from 56 KiB for the unified multi-item list engine; lazy built-in block plugins under `static/blocks/` are budgeted separately at ≤24 KiB gzip each). Each island is loaded with `type="module"` and `defer`; only islands present in the document are requested.
 
 ### 4.2 Progressive enhancement rules
 
@@ -273,7 +273,7 @@ FTS is updated in the same transaction as the content, not by a separate indexer
 | Remote invalidation | 150 ms after commit | in-process hub publish after commit, no polling |
 | Quick Find | p95 30 ms at 100k blocks | FTS5 prefix index, two queries, top-20 merge |
 | Page HTML transfer | 120 KB gzip | compact markup, no serialized state beyond bootstrap JSON |
-| JS / CSS | 45 KB / 18 KB gzip | six small modules, one stylesheet, fonts subset |
+| JS / CSS | 60 KiB eager core (24 KiB/lazy plugin) / 18 KiB gzip | six small islands, unified block & list engine, one stylesheet, fonts subset |
 | LCP (p75, cable) | 1.2 s | server HTML, self-hosted fonts with `font-display: swap`, no client data waterfall |
 | Cold start | 1 s | embedded templates/assets, migrations checked, no warm-up crawl |
 | RSS | 384 MB at 250-editor headroom; ~200 MB at launch | bounded hubs, 64 MB SQLite cache, no per-connection document copies |

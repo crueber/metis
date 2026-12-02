@@ -61,6 +61,9 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"hasPrefix": func(s, prefix string) bool {
 			return strings.HasPrefix(s, prefix)
 		},
+		"joinSpaces": func(parts []string) string {
+			return strings.Join(parts, " ")
+		},
 		"teamDotClass": func(color string) string {
 			switch strings.ToLower(strings.TrimSpace(color)) {
 			case "sage", "#3f6e56", "#6ea889", "green":
@@ -133,6 +136,7 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"templates/partials/topbar.html",
 		"templates/partials/settings_nav.html",
 		"templates/partials/block_node.html",
+		"templates/partials/slash_menu.html",
 		"templates/partials/drawer.html",
 		"templates/partials/quickfind.html",
 		"templates/partials/share_modal.html",
@@ -140,6 +144,8 @@ func NewRenderer(buildID string) (*Renderer, error) {
 	blockPaths := []string{
 		"templates/blocks/paragraph.html",
 		"templates/blocks/heading.html",
+		"templates/blocks/bullet_list.html",
+		"templates/blocks/numbered_list.html",
 		"templates/blocks/todo.html",
 		"templates/blocks/callout.html",
 		"templates/blocks/code.html",
@@ -148,6 +154,7 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"templates/blocks/file.html",
 		"templates/blocks/database.html",
 		"templates/blocks/table.html",
+		"templates/blocks/plugin.html",
 		"templates/blocks/unknown.html",
 	}
 
