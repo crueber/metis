@@ -1,0 +1,205 @@
+/* Metis Built-in PDF Block Plugin (ADR-030) */
+.pdf-block {
+  width: 100%;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-card);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.pdf-block.is-dragover {
+  border-color: var(--accent-ink);
+  background: var(--accent-tint);
+}
+
+.pdf-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--ink-secondary);
+  font-size: var(--fs-body);
+}
+
+.pdf-empty-title {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.pdf-empty-hint {
+  font-size: var(--fs-chrome);
+  color: var(--ink-secondary);
+}
+
+.pdf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-chrome);
+  min-width: 0;
+}
+
+.pdf-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pdf-badge {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.pdf-name {
+  color: var(--ink-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-size {
+  flex: 0 0 auto;
+  color: var(--ink-secondary);
+}
+
+.pdf-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.pdf-viewport {
+  position: relative;
+  width: 100%;
+  min-height: 200px;
+  max-height: 1200px;
+  background: var(--bg-elevated);
+}
+
+.pdf-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg-elevated);
+}
+
+.pdf-block[data-resizing="true"] .pdf-frame {
+  pointer-events: none;
+  user-select: none;
+}
+
+.pdf-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px;
+  color: var(--ink-secondary);
+  font-size: var(--fs-chrome);
+  text-align: center;
+  background: var(--bg-elevated);
+}
+
+.pdf-status[hidden] {
+  display: none;
+}
+
+.pdf-resize-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 18px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  cursor: ns-resize;
+  touch-action: none;
+  padding: 0;
+}
+
+.pdf-resize-handle::before {
+  content: "";
+  width: 44px;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--border-strong);
+  transition: background-color 120ms ease, width 120ms ease;
+}
+
+.pdf-resize-handle:hover::before,
+.pdf-resize-handle:focus-visible::before,
+.pdf-block[data-resizing="true"] .pdf-resize-handle::before {
+  background: var(--accent-ink);
+  width: 60px;
+}
+
+.pdf-resize-handle:focus-visible {
+  outline: 2px solid var(--accent-ink);
+  outline-offset: -2px;
+}
+
+.pdf-caption-wrap {
+  padding: 4px 10px 6px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.pdf-caption-input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: var(--fs-chrome);
+  padding: 2px 0;
+  box-sizing: border-box;
+}
+
+.pdf-caption-input:focus {
+  outline: none;
+  color: var(--ink-primary);
+}
+
+.pdf-caption-text {
+  font-size: var(--fs-chrome);
+  color: var(--ink-secondary);
+  margin: 0;
+}
+
+.pdf-file-input {
+  display: none;
+}
+
+@media (max-width: 520px) {
+  .pdf-head {
+    flex-wrap: wrap;
+  }
+  .pdf-size {
+    display: none;
+  }
+}

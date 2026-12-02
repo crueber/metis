@@ -1,0 +1,20 @@
+{
+  "api_version": 1,
+  "type": "pdf",
+  "name": "PDF",
+  "description": "Embed and view a PDF inline with a resizable height",
+  "group": "media",
+  "icon": "PDF",
+  "shortcut": "/pdf",
+  "aliases": ["pdf", "document", "acrobat", "viewer"],
+  "entry": "index.js",
+  "style": "style.css",
+  "sandbox": "trusted",
+  "trailing_paragraph": true,
+  "read_only_capable": true,
+  "paste": {
+    "priority": 60,
+    "mime_types": ["application/pdf"],
+    "file_extensions": [".pdf"]
+  }
+}

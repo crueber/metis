@@ -977,7 +977,7 @@ func TestSecurityHeaders(t *testing.T) {
 
 	headers := rec.Header()
 
-	if csp := headers.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
+	if csp := headers.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Errorf("unexpected CSP: %s", csp)
 	}
 	if xcto := headers.Get("X-Content-Type-Options"); xcto != "nosniff" {

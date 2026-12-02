@@ -1149,7 +1149,7 @@ func (s *Server) verifyShareMediaToken(tok string, now time.Time) (shareMediaTok
 func (s *Server) attachShareMediaQueries(nodes []view.BlockView, wsID, pageID, shareLinkID string, exp time.Time) {
 	for i := range nodes {
 		targetFileID := ""
-		if nodes[i].FileID != "" && (nodes[i].Type == "image" || nodes[i].Type == "file") {
+		if nodes[i].FileID != "" && (nodes[i].Type == "image" || nodes[i].Type == "file" || nodes[i].IsPlugin) {
 			targetFileID = nodes[i].FileID
 		} else if nodes[i].PreviewFileID != "" {
 			targetFileID = nodes[i].PreviewFileID

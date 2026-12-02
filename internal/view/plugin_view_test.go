@@ -18,6 +18,7 @@ func TestPluginBlockTemplateAndSlashMenu(t *testing.T) {
 	}
 
 	previewID := ids.New()
+	attachID := ids.New()
 	inputs := []BlockInput{
 		{
 			ID:       ids.New(),
@@ -25,6 +26,13 @@ func TestPluginBlockTemplateAndSlashMenu(t *testing.T) {
 			OrderKey: "a0",
 			Version:  1,
 			Props:    json.RawMessage(`{"_markdown":"Static card fallback","_preview_file_id":"` + previewID + `"}`),
+		},
+		{
+			ID:       ids.New(),
+			Type:     "pdf",
+			OrderKey: "a05",
+			Version:  1,
+			Props:    json.RawMessage(`{"_markdown":"Spec.pdf","_file_ids":["` + attachID + `"]}`),
 		},
 		{
 			ID:       ids.New(),
@@ -59,18 +67,28 @@ func TestPluginBlockTemplateAndSlashMenu(t *testing.T) {
 			Entry:      "index.js",
 			Aliases:    []string{"card", "sticky"},
 		},
+		"pdf": {
+			APIVersion: 1,
+			Type:       "pdf",
+			Name:       "PDF",
+			Group:      "media",
+			Entry:      "index.js",
+		},
 	}, false)
 
 	if !tree[0].IsPlugin || tree[0].PreviewFileID != previewID || tree[0].FallbackText != "Static card fallback" {
 		t.Fatalf("unexpected plugin view b1: %+v", tree[0])
 	}
-	if !tree[1].IsPlugin || tree[1].FallbackText != "Only markdown fallback" {
-		t.Fatalf("unexpected plugin view b2: %+v", tree[1])
+	if !tree[1].IsPlugin || tree[1].FileID != attachID || tree[1].FallbackText != "Spec.pdf" {
+		t.Fatalf("unexpected file-backed plugin view bPDF: %+v", tree[1])
 	}
-	if !tree[2].IsPlugin {
+	if !tree[2].IsPlugin || tree[2].FallbackText != "Only markdown fallback" {
+		t.Fatalf("unexpected plugin view b2: %+v", tree[2])
+	}
+	if !tree[3].IsPlugin {
 		t.Fatalf("expected b3 to be marked IsPlugin via manifest")
 	}
-	if tree[3].IsPlugin {
+	if tree[4].IsPlugin {
 		t.Fatalf("expected truly unknown block bUnknown to remain IsPlugin=false")
 	}
 
@@ -98,11 +116,16 @@ func TestPluginBlockTemplateAndSlashMenu(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render page failed: %v", err)
 	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "frame-src 'self'") || !strings.Contains(csp, "object-src 'self'") || !strings.Contains(csp, "frame-ancestors 'self'") {
+		t.Errorf("page editor CSP missing scoped same-origin frame directives: %q", csp)
+	}
 	html := rec.Body.String()
 	for _, want := range []string{
 		`class="doc-plugin"`,
 		`data-plugin-type="acme.note-card"`,
 		`/f/` + previewID,
+		`class="doc-file-link doc-plugin-file"`,
+		`/f/` + attachID,
 		`Only markdown fallback`,
 		`Unsupported block type: <code>future.uninstalled</code>`,
 		`data-insert="acme.note-card"`,

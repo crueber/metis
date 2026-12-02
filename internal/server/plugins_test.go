@@ -44,8 +44,11 @@ func TestBlockPluginDiscoveryAssetServingAndLifecycle(t *testing.T) {
 
 	// Reload plugin registry on server (same function called during server.New).
 	env.server.plugins, env.server.pluginsByType, env.server.pluginDirs = loadBlockPlugins(env.server.deps.Config.DataDir, env.logger)
-	if len(env.server.plugins) != 1 || env.server.plugins[0].Type != "test.card" {
-		t.Fatalf("expected 1 discovered disk plugin, got %+v", env.server.plugins)
+	if _, ok := env.server.pluginsByType["pdf"]; !ok {
+		t.Fatalf("expected built-in pdf plugin to be discovered, got %+v", env.server.plugins)
+	}
+	if _, ok := env.server.pluginsByType["test.card"]; !ok {
+		t.Fatalf("expected disk plugin test.card to be discovered, got %+v", env.server.plugins)
 	}
 
 	// Unauthenticated request to /plugins/ must be rejected (CapSession).
@@ -61,12 +64,14 @@ func TestBlockPluginDiscoveryAssetServingAndLifecycle(t *testing.T) {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}
 
-	// Authenticated asset requests.
+	// Authenticated asset requests (disk + built-in static plugin assets).
 	for _, tc := range []struct {
 		path     string
 		wantCode int
 		wantMIME string
 	}{
+		{"/static/blocks/pdf/index.js", http.StatusOK, "application/javascript"},
+		{"/static/blocks/pdf/style.css", http.StatusOK, "text/css"},
 		{"/plugins/test-card/index.js", http.StatusOK, "application/javascript"},
 		{"/plugins/test-card/style.css", http.StatusOK, "text/css"},
 		{"/plugins/test-card/manifest.json", http.StatusNotFound, ""},
@@ -216,6 +221,33 @@ func TestBlockPluginDiscoveryAssetServingAndLifecycle(t *testing.T) {
 	}
 	if _, err := env.store.GetFileByID(ctx, ws.ID, fileID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("expected file %s referenced by plugin _file_ids to be soft-deleted on block delete, got err=%v", fileID, err)
+	}
+
+	// Upload a PDF file and verify /f/{id} stays attachment while /f/{id}?inline=1 serves inline PDF with frame-ancestors 'self'.
+	pdfBytes := []byte("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n%%EOF\n")
+	pdfRec := doMultipartUpload(env, base+"/api/v1/files", cookies, csrf, "file", "sample.pdf", "application/pdf", pdfBytes, map[string]string{"page_id": pageID})
+	if pdfRec.Code != http.StatusCreated && pdfRec.Code != http.StatusOK {
+		t.Fatalf("upload pdf status=%d body=%s", pdfRec.Code, pdfRec.Body.String())
+	}
+	var pdfUp struct {
+		File struct {
+			ID string `json:"id"`
+		} `json:"file"`
+	}
+	_ = json.Unmarshal(pdfRec.Body.Bytes(), &pdfUp)
+	pdfReq := httptest.NewRequest(http.MethodGet, base+"/f/"+pdfUp.File.ID, nil)
+	for _, c := range cookies {
+		pdfReq.AddCookie(c)
+	}
+	if rec := env.serve(pdfReq); rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("GET /f/{pdf} expected attachment, got %d cd=%q", rec.Code, rec.Header().Get("Content-Disposition"))
+	}
+	pdfInlineReq := httptest.NewRequest(http.MethodGet, base+"/f/"+pdfUp.File.ID+"?inline=1", nil)
+	for _, c := range cookies {
+		pdfInlineReq.AddCookie(c)
+	}
+	if rec := env.serve(pdfInlineReq); rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Disposition"), "inline") || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "frame-ancestors 'self'") {
+		t.Fatalf("GET /f/{pdf}?inline=1 expected inline + frame-ancestors self, got %d cd=%q csp=%q", rec.Code, rec.Header().Get("Content-Disposition"), rec.Header().Get("Content-Security-Policy"))
 	}
 
 	// Verify standalone desktop mode also allows /plugins/ via auto-bootstrapped owner.

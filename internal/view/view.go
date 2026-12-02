@@ -267,6 +267,9 @@ func (r *Renderer) Render(w http.ResponseWriter, status int, name string, data a
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if name == "page" || name == "row_detail" {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'self'; form-action 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; object-src 'self'; frame-ancestors 'self'")
+	}
 	w.WriteHeader(status)
 	_, err := io.Copy(w, buf)
 	return err

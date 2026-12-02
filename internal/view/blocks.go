@@ -223,12 +223,15 @@ func BuildBlockView(in BlockInput, canEdit bool, lease *ActiveLease) (BlockView,
 		bv.AriaLabel = "Unsupported block"
 		bv.UnknownJSON = string(p.Raw)
 		bv.PreviewFileID = p.Envelope.PreviewFileID
+		if bv.PreviewFileID == "" && len(p.Envelope.FileIDs) > 0 {
+			bv.FileID = p.Envelope.FileIDs[0]
+		}
 		if p.Envelope.Markdown != "" {
 			bv.FallbackText = p.Envelope.Markdown
 		} else if p.Envelope.SearchText != "" {
 			bv.FallbackText = p.Envelope.SearchText
 		}
-		if bv.PreviewFileID != "" || bv.FallbackText != "" {
+		if bv.PreviewFileID != "" || bv.FileID != "" || bv.FallbackText != "" {
 			bv.TemplateName = "blocks/plugin.html"
 			bv.IsPlugin = true
 			bv.AriaLabel = in.Type

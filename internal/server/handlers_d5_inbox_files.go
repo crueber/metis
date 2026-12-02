@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -734,7 +733,11 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	blob.ServingHeaders(w, rec.MIME, rec.Name, rec.SHA256)
-	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, f)
+	if r.URL.Query().Get("inline") == "1" && strings.EqualFold(strings.TrimSpace(rec.MIME), "application/pdf") {
+		if cd := w.Header().Get("Content-Disposition"); strings.HasPrefix(cd, "attachment") {
+			w.Header().Set("Content-Disposition", "inline"+strings.TrimPrefix(cd, "attachment"))
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'")
+	}
+	http.ServeContent(w, r, rec.Name, info.ModTime(), f)
 }

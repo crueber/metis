@@ -227,7 +227,7 @@ User content is stored as structured JSON blocks ([09-editor.md](09-editor.md)),
 ```
 Content-Security-Policy:
   default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self';
-  connect-src 'self'; frame-ancestors 'none'
+  connect-src 'self'; frame-ancestors 'none' (authenticated `page`/`row_detail` editor views scope `frame-src 'self'; object-src 'self'; frame-ancestors 'self'`, and authenticated `GET /f/{id}?inline=1` serves `application/pdf` with `Content-Disposition: inline` and `CSP: default-src 'none'; frame-ancestors 'self'` while keeping `GET /f/{id}` `Content-Disposition: attachment` and `frame-ancestors 'none'` everywhere else)
 ```
 
 | Header | Value |
