@@ -227,7 +227,7 @@ export function handleTableCellKeydown(e, blockEl, blocksContainer, opts = {}) {
 export function positionPopover(pop, anchor, preferUp = false) {
   if (!pop || !anchor) return;
   const pR = (pop.offsetParent || document.body).getBoundingClientRect(), aR = anchor.getBoundingClientRect();
-  const h = Math.min(pop.offsetHeight || 280, 320), below = window.innerHeight - aR.bottom;
+  const h = Math.min(pop.offsetHeight || 220, Math.max(160, window.innerHeight - 64)), below = window.innerHeight - aR.bottom;
   const flip = (preferUp && aR.top > h + 12) || (below < h + 12 && aR.top > below);
   const top = flip ? aR.top - pR.top - h - 4 : aR.bottom - pR.top + 4;
   pop.style.top = `${Math.max(48 - pR.top, Math.min(window.innerHeight - h - 8 - pR.top, top))}px`;
@@ -532,15 +532,25 @@ export function openLinkPopover(pop, info) {
 
 export function openBlockMenu(menu, trigger) {
   if (!menu || !trigger) return;
+  const isCallout = trigger.closest('[data-block-id]')?.dataset?.blockType === 'callout';
+  for (const act of ['cycle-tone', 'cycle-icon']) {
+    const btn = $(`[data-baction="${act}"]`, menu);
+    if (btn) btn.hidden = !isCallout;
+  }
   menu.hidden = false;
   positionPopover(menu, trigger);
-  focusElement($('[role="menuitem"]', menu));
+  focusElement($('[role="menuitem"]:not([hidden])', menu));
 }
 
 export function handleBlockMenuKeydown(e, menu) {
   if (!menu || menu.hidden || !menu.contains(e.target)) return false;
-  const items = $$('[role="menuitem"]', menu), idx = items.indexOf(e.target);
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (items.length) focusElement(items[(idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]); return true; }
+  const items = $$('[role="menuitem"]:not([hidden])', menu), idx = items.indexOf(e.target);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+    e.preventDefault();
+    const step = (e.key === 'ArrowDown' || e.key === 'ArrowRight') ? 1 : -1;
+    if (items.length) focusElement(items[(idx + step + items.length) % items.length]);
+    return true;
+  }
   if (e.key === 'Escape') { e.preventDefault(); menu.hidden = true; return true; }
   return false;
 }

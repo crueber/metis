@@ -2600,7 +2600,7 @@ body.drawer-open .toast {
 .block-menu {
   position: absolute;
   width: 220px;
-  max-height: min(320px, calc(100vh - 96px));
+  max-height: calc(100vh - 32px);
   overflow-y: auto;
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-strong);
@@ -2610,12 +2610,37 @@ body.drawer-open .toast {
   z-index: 45;
 }
 
+.block-menu {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+}
+
 .slash-popover {
   left: 0;
   top: calc(100% + 4px);
-  width: 268px;
-  max-height: 310px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 4px;
+  width: 480px;
+  max-width: calc(100vw - 24px);
+  max-height: min(460px, calc(100vh - 96px));
   overflow-y: auto;
+}
+
+.slash-header,
+.slash-empty {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 560px) {
+  .block-menu,
+  .slash-popover {
+    grid-template-columns: 1fr;
+    width: min(268px, calc(100vw - 16px));
+  }
 }
 
 .slash-item.active,
@@ -4493,6 +4518,7 @@ dialog.modal-picker .form-field:last-child {
   .format-toolbar,
   .link-popover,
   .block-menu,
+  .page-ctx-menu,
   .editor-status-banner,
   .conflict-card {
     display: none !important;

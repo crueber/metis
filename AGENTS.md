@@ -27,9 +27,9 @@ Architecture, security, operations, and decision records live under `docs/plan/`
 
 ## Architectural & Product Answers
 - Refer to `docs/plan/05-architecture.md` through `docs/plan/13-decisions.md` (currently through ADR-032) and `docs/` for full specifications.
-- Dual target: standalone Wails v3 desktop (`cmd/metis-desktop`, zero-port `AssetOptions.Handler` over `wails://` + native events + CSRF-protected `/_desktop/*` bridges, persistent local `0600` `<DataDir>/secret.key`, zero OIDC required for offline local use, optional federation to remote servers) and sharing server + CLI (`cmd/metis`, `CGO_ENABLED=0`, supporting `serve`, `migrate`, `backup`, `restore`, `user`, `doctor`, `version`, `auth`, `workspaces`, `pages`, `search`, `db`, `comment`, `mcp` stdio, and `--skill`).
+- Dual target: standalone Wails v3 desktop (`cmd/metis-desktop`, zero-port `AssetOptions.Handler` over `wails://` + native events + native `SaveFile` dialog + CSRF-protected `/_desktop/*` bridges, persistent local `0600` `<DataDir>/secret.key`, zero OIDC required for offline local use, local-only private workspace creation, optional federation to remote servers) and sharing server + CLI (`cmd/metis`, `CGO_ENABLED=0`, supporting `serve`, `migrate`, `backup`, `restore`, `user`, `doctor`, `version`, `auth`, `workspaces`, `pages`, `search`, `db`, `comment`, `mcp` stdio, and `--skill`).
 - New core packages: `internal/oidc` (Passage-first OpenID Connect auth & `metis_admin`/`metis_user`/`metis_guest` group-tier resolver) and `internal/mcpserver` (17 ACL-enforced content tools over both local stdio `metis mcp` and hosted OAuth 2.1 Streamable HTTP `/mcp`, excluding workspace/member management).
-- Frontend assets: edit vanilla ES module sources under `web/src/` (never hand-edit `web/static/**/*.js`), then run `make assets` to regenerate minified `web/static/`. Strict gzip budgets enforced in `TestAssetGzipBudgets` (`<= 60 KiB` eager core JS, `<= 24 KiB` per lazy block plugin under `web/static/blocks/` including `web/src/blocks/federation/`, `<= 18 KiB` `app.css`).
+- Frontend UI & assets: edit vanilla ES module sources under `web/src/` (never hand-edit `web/static/**/*.js`), then run `make assets` to regenerate minified `web/static/`. Strict gzip budgets enforced in `TestAssetGzipBudgets` (`<= 60 KiB` eager core JS, `<= 24 KiB` per lazy block plugin under `web/static/blocks/` including `web/src/blocks/federation/`, `<= 18 KiB` `app.css`). UI surfaces use a unified workspace **Pages** tree (no Teamspaces UI; workspace/page ACLs), **Settings → Hosted Servers**, Workspace Archive (`.zip`) export & import (`POST /api/v1/workspaces/{workspaceID}/export` + `/import`), a lazy right-click page context menu mirrored in the lower section of the `⋯` page dropdown (with hosted-only copy-link items), and 2-column full-view `#block-menu` & `#slash-popover` grids (without `Turn into...` clutter in `#block-menu`).
 - SQLite WAL storage with parameterized queries only (`internal/archtest` enforces zero raw SQL outside `internal/store`); Migration `0005_oidc_federation_oauth` adds OIDC identity, shared workspace roles, page edit protection, `remote_connection`, and OAuth 2.1 tables. PostgreSQL is a future v2 scale-out target behind repository interfaces.
 - Development forge is Forgejo (`tea`); public release mirror is GitHub (`gh`).
 
@@ -89,6 +89,7 @@ Architecture, security, operations, and decision records live under `docs/plan/`
 This repository deliberately deviates from `REPO-BASELINE.md`: CI job budgets are 20–25 minutes (baseline: 15), runner images are not pinned (baseline: pinned), conventional commit prefixes are allowed (baseline: none), the sole maintainer commits directly to `main` (baseline: branch/PR only), and plans live under `docs/plan/` (baseline: `docs/PLANS/`).
 
 ## Working Rules
+- **Weave board first (`Metis` board via Weave MCP, never the local `weave` CLI):** Always use the **Weave MCP** (`weave_*` tools) — not the local `weave` CLI — whenever interacting with the `Metis` board (fall back to the CLI only if Weave MCP tools are not available in the active session). Whenever any update, bug fix, or feature is requested, **update the Weave board first**: create or locate/claim the relevant card(s) and place them in `In progress` *before* writing code or docs (card creation/updates must never be left for last). Post concise progress comments/checklist updates throughout the work as milestones finish, move the card(s) to `Review` with verification results once checks pass, and only move cards to `Done` when the user confirms or requests it.
 - Read the plan before writing code; update docs, `CHANGELOG.md`, and ADRs in the same change.
 - Write idiomatic, well-tested Go using parameterized SQL exclusively.
 - For frontend JS changes, edit `web/src/` and run `make assets`; verify `TestAssetGzipBudgets` stays green.
@@ -107,6 +108,7 @@ This repository deliberately deviates from `REPO-BASELINE.md`: CI job budgets ar
 - Stop if tests fail, `make cover-check` regresses, or `make repo-check` reports errors.
 
 ## Definition Of Done
+- Weave board (`Metis`) card(s) created/tracked via Weave MCP from `In progress` throughout execution and moved to `Review` with verification comments (moved to `Done` when requested).
 - All code implemented, tested, formatted, and linted.
 - `make check` exits 0 with `repo-check: ok` and `coverage-check: ok`.
 - A test fails without the change.

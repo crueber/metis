@@ -154,21 +154,15 @@ test.describe('Unified Multi-Item Lists (Unordered, Ordered, and To-do)', () => 
       await expect(page.locator('#page-blocks .block[data-block-type="numbered_list"]')).toHaveCount(3);
       await expect(page.locator('#page-blocks .block[data-block-type="numbered_list"]').nth(2).locator('.list-item')).toHaveCount(2);
 
-      // 7. Turn bullet_list into numbered_list preserving all items & nested depth!
+      // 7. Block handle menu omits Turn-into items, shows 2-column actions, and supports Duplicate + Undo.
       const firstUlId = await ulBlock.getAttribute('data-block-id');
       await page.locator(`#b-${firstUlId} [data-block-menu-trigger]`).click({ force: true });
-      await page.locator('#block-menu [data-baction="turn-numbered_list"]').click();
-      await expect(page.locator(`#b-${firstUlId}`)).toHaveAttribute('data-block-type', 'numbered_list');
-      await expect(page.locator(`#b-${firstUlId} .list-item`)).toHaveCount(3);
-      await expect(page.locator(`#b-${firstUlId} .list-item .list-marker`).nth(1)).toHaveText('a.');
-      // Undo turn-into reverts back to bullet_list!
+      await expect(page.locator('#block-menu [data-baction^="turn-"]')).toHaveCount(0);
+      await expect(page.locator('#block-menu [data-baction="cycle-tone"]')).toBeHidden();
+      await page.locator('#block-menu [data-baction="duplicate"]').click();
+      await expect(page.locator('#page-blocks .block[data-block-type="bullet_list"]')).toHaveCount(4);
       await page.keyboard.press(MOD_Z);
-      await expect(page.locator(`#b-${firstUlId}`)).toHaveAttribute('data-block-type', 'bullet_list');
-      await expect(page.locator(`#b-${firstUlId} .list-item`)).toHaveCount(3);
-      // Redo and undo cleanly so first stays bullet_list.
-      await page.keyboard.press(MOD_SHIFT_Z);
-      await page.keyboard.press(MOD_Z);
-      await expect(page.locator(`#b-${firstUlId}`)).toHaveAttribute('data-block-type', 'bullet_list');
+      await expect(page.locator('#page-blocks .block[data-block-type="bullet_list"]')).toHaveCount(3);
 
       // 8. ArrowDown from empty (<br>) or whitespace-only block, Backspace/Delete removing empty blocks, and Shift+Arrow cross-block highlight + Delete.
       await page.click('#slash-trigger');

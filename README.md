@@ -10,8 +10,8 @@ It runs as:
 
 **Highlights**
 
-- Rich blocks including nested lists, to-dos, code, callouts, tables, PDF embeds, interactive Mermaid-backed **Diagrams**, HTML5 `<canvas>` **Whiteboards**, and whole-page PNG export (`Export as PNG`).
-- Collections with Table, Board, and List views and eight property types.
+- Rich blocks including nested lists, to-dos, code, callouts, tables, PDF embeds, interactive Mermaid-backed **Diagrams**, HTML5 `<canvas>` **Whiteboards**, whole-page PNG export (`Export as PNG`), 2-column slash & block handle menus, and a right-click page context menu.
+- Clean unified workspace **Pages** tree, **Workspace Archive (`.zip`) export & import**, and Collections with Table, Board, and List views and eight property types.
 - Block-anchored comment threads, `@mentions`, resolve/reopen, and backlinks.
 - Quick Find (`⌘K`) and full-text SQLite FTS5 search across pages, blocks, and database rows.
 - Group-tiered OIDC access (`metis_admin`, `metis_user`, `metis_guest`), shared workspace roles (`owner`, `manager`, `user`, `guest`), immutable owners, and per-page edit protection (`edit_protected` + owner-controlled `protect_managers`).
@@ -148,10 +148,10 @@ Users not in any recognized Metis group are **denied access** (fail-closed) when
 
 Inside the Metis UI:
 
-1. **Create a Shared Workspace:** Users in `metis_admin` or `metis_user` open the workspace switcher (top-left sidebar) and click **New Shared Workspace**.
-2. **Restrict & Assign Members:** Open **Settings → Members**. Pick signed-in OIDC users from the directory and assign their workspace role:
+1. **Create a Shared Workspace:** Users in `metis_admin` or `metis_user` open the bottom-left workspace switcher (`+ New workspace`) or **Settings → Hosted Servers** on a hosted server and select **Shared workspace**. *(Standalone local desktop only creates private workspaces locally unless targeting a connected hosted server.)*
+2. **Restrict & Assign Members:** Open **Settings → Members** (shown on hosted shared workspaces). Pick signed-in OIDC users from the directory and assign their workspace role:
    - **Owner:** Full control; **cannot be booted/removed** and **cannot be restricted from editing** any page in the workspace.
-   - **Manager:** Admin controls over workspace settings, teamspaces, and members; can remove other Managers, Users, and Guests (never the Owner).
+   - **Manager:** Admin controls over workspace settings, pages, and members; can remove other Managers, Users, and Guests (never the Owner).
    - **User:** Full read/write access across open pages and collections by default.
    - **Guest:** Strictly **view-only** on explicitly shared workspaces/pages.
 3. **Page Edit Protection:** Any Owner or Manager can toggle **Protect from user edits** (`edit_protected`) on an individual page (via the top-bar badge/menu) so `User` members cannot modify it. Only the workspace **Owner** can toggle **Restrict Managers** (`protect_managers`) on a protected page to also lock out `Manager` editors.
@@ -201,16 +201,20 @@ make dev              # launches desktop app directly in dev mode
 
 ### Connecting Desktop & Hosted Web UI to Hosted Workspaces
 
-You can link any remote Metis server from **either** the Desktop app or the Hosted Web UI (`Connect Server` in the workspace switcher or Settings):
+You can link any remote Metis server from **either** the Desktop app or the Hosted Web UI:
 
-1. Open the **Workspace Switcher** (top-left of the sidebar) and choose **Connect Remote Server…**.
-2. Enter a friendly display name (e.g., `Engineering Prod`) and the server URL (e.g., `https://notes.example.com`).
-3. Choose either:
-   - **OAuth 2.1 Sign-In (Recommended):** Click **Connect via OAuth** — Metis performs RFC 8414 discovery + Dynamic Client Registration, redirects you through your server's OIDC login with PKCE `S256`, and stores an auto-refreshing `mts_at_` / `mts_rt_` token pair sealed with XChaCha20-Poly1305.
-   - **Bearer Token:** Paste an OAuth Bearer access token (`mts_at_...`) obtained from `metis auth`.
-4. Connected remote servers and all shared/private workspaces you can access on them appear directly inside your switcher and open seamlessly via `/r/<connID>/...`.
+1. Open the **Workspace Switcher** (bottom-left of the sidebar) and click **+ Connect remote server**, or open **Settings → Hosted Servers**.
+2. Enter the server URL (e.g., `https://notes.example.com`) and an optional friendly label (e.g., `Team Host`).
+3. Leave the OAuth token blank for **OIDC sign-in (Recommended)** — Metis performs RFC 8414 discovery + Dynamic Client Registration, redirects through your server's OIDC login with PKCE `S256`, and seals an auto-refreshing `mts_at_` / `mts_rt_` token pair with XChaCha20-Poly1305 — or paste an `mts_at_...` OAuth Bearer token directly.
+4. Connected remote servers and all shared/private workspaces you can access on them appear directly inside your switcher and **Settings → Hosted Servers**, and open seamlessly via `/r/<connID>/...`.
 
 > **Self-hosted LAN/Docker testing:** Outbound federation blocks loopback/RFC1918/link-local targets by default to prevent SSRF. Only set `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=1` if you intentionally connect between servers on a private/local network.
+
+### Workspace Archive Export & Import
+
+From **Settings → Workspace → Data export & import**, workspace owners/managers can:
+- **Export workspace (.zip):** Download a portable archive of all pages, Markdown files, and uploaded blobs (`Metis.app` opens a native OS Save dialog; web browsers download directly). Passwords, sessions, and secrets are excluded.
+- **Import workspace (.zip):** Upload a Metis export archive (`.zip`) to restore pages (preserving parent/child hierarchy), validated blocks, and uploaded attachments into the current workspace.
 
 ---
 

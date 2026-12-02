@@ -7,6 +7,7 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 - **Page Context Menu & Desktop Settings UI Polish**:
+  - Removed `"Turn into..."` entries from the block handle menu (`#block-menu`), rendered `#block-menu` and `#slash-popover` as responsive 2-column full-view grids (`web/static/app.css`), and gated callout tone/icon actions and hosted-only `copy-link` dynamically (`web/src/js/editor-blocks.js`, `page.html`, `row_detail.html`).
   - Added a right-click context menu on any page across the sidebar, Favorites, Home cards, and page canvas/header/breadcrumbs (`web/src/blocks/federation/index.js` `openPageContextMenu`, `web/src/islands/chrome.js`) with **New subpage**, **Duplicate page**, **Pin / Unpin from Home**, **Copy page link** (hosted workspaces only), **Export as PNG**, and **Delete page**, and reordered `#page-menu` (`⋯`) so all context-menu actions sit in the lower section below remaining page-view options.
   - Unified workspace sidebar onto a clean single **Pages** tree (removing Teamspaces UI), added **Settings → Hosted Servers** (`GET /w/{ws}/settings/servers`), scoped **Settings → Members** to hosted shared workspaces, restricted standalone desktop workspace creation to private local workspaces unless targeting a connected server, and polished Settings form controls (`32px` aligned inputs/selects with custom chevron SVG, `auto-fit` form grids, token-styled `.file-picker-btn`, inset switcher focus rings, and clean Account/Servers copy).
 - **Desktop Data Export Save Dialog & Workspace ZIP Import**:

@@ -1112,9 +1112,7 @@ function initEditor() {
       const target = blockElById(menuTargetBlockId), act = baction.dataset.baction;
       blockMenu.hidden = true;
       if (!target) return;
-      const tk = act.startsWith('turn-') ? (act === 'turn-heading' ? 'heading-2' : act.slice(5)) : '', spec = tk && resolveBlockDefault(tk);
-      if (spec) convertBlock(target, spec.type, spec.props);
-      else if (act === 'comment') emit('metis:open-comments', { blockId: menuTargetBlockId });
+      if (act === 'comment') emit('metis:open-comments', { blockId: menuTargetBlockId });
       else if (act === 'cycle-tone' && target.dataset.blockType === 'callout') cycleCalloutToneDOM(target, blockMap.get(menuTargetBlockId), patchBlock);
       else if (act === 'cycle-icon' && target.dataset.blockType === 'callout') pickCalloutIcon(target);
       else if (act === 'move-up' || act === 'move-down') moveBlockSibling(target, act === 'move-up' ? -1 : 1);

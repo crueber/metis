@@ -1309,3 +1309,80 @@ func TestPageMenuOrderAndContextMenuHooks(t *testing.T) {
 		t.Fatalf("static/app.css missing .page-ctx-menu")
 	}
 }
+
+func TestBlockMenuTwoColumnAndNoTurnInto(t *testing.T) {
+	cssData, err := web.FS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatalf("read static/app.css: %v", err)
+	}
+	css := string(cssData)
+	for _, want := range []string{
+		".block-menu {\n  display: grid;\n  grid-template-columns: repeat(2, minmax(0, 1fr));",
+		".slash-popover {",
+		".slash-header,\n.slash-empty {\n  grid-column: 1 / -1;",
+		"@media (max-width: 560px)",
+	} {
+		if !strings.Contains(css, want) {
+			t.Fatalf("static/app.css missing 2-column menu rule %q", want)
+		}
+	}
+
+	r, err := NewRenderer("")
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+
+	renderBlockMenu := func(screen string, standalone bool) string {
+		sh := sampleShell(screen, false)
+		sh.User.IsStandalone = standalone
+		sh.ShowPageControls = true
+		sh.CanEdit = true
+		rec := httptest.NewRecorder()
+		if screen == "row_detail" {
+			err = r.Render(rec, http.StatusOK, "row_detail", RowDetailData{
+				Shell:   sh,
+				Page:    PageDetail{ID: "row_1", Title: "Row", CanEdit: true},
+				CanEdit: true,
+			})
+		} else {
+			err = r.Render(rec, http.StatusOK, "page", PageData{
+				Shell: sh,
+				Page:  PageDetail{ID: "pg_1", Title: "Spec", CanEdit: true},
+			})
+		}
+		if err != nil {
+			t.Fatalf("Render %s: %v", screen, err)
+		}
+		html := rec.Body.String()
+		start := strings.Index(html, `id="block-menu"`)
+		if start < 0 {
+			t.Fatalf("%s missing #block-menu", screen)
+		}
+		end := strings.Index(html[start:], `</div>`)
+		return html[start : start+end]
+	}
+
+	pageMenuHosted := renderBlockMenu("page", false)
+	pageMenuStandalone := renderBlockMenu("page", true)
+	rowMenu := renderBlockMenu("row_detail", false)
+
+	for _, html := range []string{pageMenuHosted, rowMenu} {
+		if strings.Contains(html, "Turn into") || strings.Contains(html, `data-baction="turn-`) {
+			t.Fatalf("#block-menu must not contain Turn into items: %s", html)
+		}
+		for _, req := range []string{
+			`data-baction="comment"`,
+			`data-baction="duplicate"`,
+			`data-baction="move-up"`,
+			`data-baction="move-down"`,
+			`class="ws-menu-item danger" role="menuitem" type="button" data-baction="delete"`,
+		} {
+			if !strings.Contains(html, req) {
+				t.Fatalf("#block-menu missing %q", req)
+			}
+		}
+	}
+	if !strings.Contains(pageMenuHosted, `data-baction="copy-link"`) || strings.Contains(pageMenuStandalone, `data-baction="copy-link"`) {
+		t.Fatalf("expected copy-link in hosted page block-menu and omitted in standalone")
+	}
+}

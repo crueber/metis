@@ -317,22 +317,24 @@ test.describe('Metis Deep UX Dogfood Torture Suite (#123)', () => {
         await expect(page.locator('#page-blocks .block[data-block-type="divider"]')).toHaveCount(1);
         await expect(page.locator('#page-blocks a[href="https://example.com/metis"]').first()).toContainText('Alpha');
 
-        // Block menu "Turn into" MUST preserve live block text immediately (no blank Heading 1 / Callout / Code!)
+        // Heading keyboard shortcuts MUST preserve live block text immediately AND block menu omits Turn-into clutter
         const betaBlock = page.locator('#page-blocks .block').filter({ hasText: 'BetaGamma' }).first();
         const betaId = await betaBlock.getAttribute('data-block-id');
-        for (const [act, sel] of [
-          ['turn-heading-1', 'h2.doc-h1'],
-          ['turn-heading', 'h2.doc-h2'],
-          ['turn-heading-3', 'h3.doc-h3'],
-          ['turn-todo', '.todo-text'],
-          ['turn-callout', '.callout-body'],
-          ['turn-code', 'code.block-editable'],
-          ['turn-paragraph', 'p.doc-paragraph'],
+        const MOD_ALT = process.platform === 'darwin' ? 'Meta+Alt' : 'Control+Alt';
+        for (const [k, sel] of [
+          ['1', 'h2.doc-h1'],
+          ['2', 'h2.doc-h2'],
+          ['3', 'h3.doc-h3'],
+          ['0', 'p.doc-paragraph'],
         ]) {
-          await page.locator(`#b-${betaId} [data-block-menu-trigger]`).click({ force: true });
-          await page.locator(`#block-menu [data-baction="${act}"]`).click();
+          await page.locator(`#b-${betaId} .block-editable`).first().click();
+          await page.keyboard.press(`${MOD_ALT}+${k}`);
           await expect(page.locator(`#b-${betaId} ${sel}`)).toContainText('BetaGamma');
         }
+        await page.locator(`#b-${betaId} [data-block-menu-trigger]`).click({ force: true });
+        await expect(page.locator('#block-menu [data-baction^="turn-"]')).toHaveCount(0);
+        await expect(page.locator('#block-menu')).toBeVisible();
+        await page.keyboard.press('Escape');
         await expect(page.locator('#page-version-pill')).toHaveText('Saved', { timeout: 10_000 });
 
         // Verify /subpage cleans up "/sub" on the parent page before navigating AND auto-focuses H1 on the new subpage
