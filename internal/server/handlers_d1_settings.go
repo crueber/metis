@@ -320,7 +320,7 @@ func (s *Server) handleSettingsAppearancePost(w http.ResponseWriter, r *http.Req
 
 	density := strings.TrimSpace(r.FormValue("density"))
 	if density != "" {
-		if density != "compact" && density != "tight" {
+		if !store.IsValidDensity(density) {
 			s.renderSettingsAccount(w, r, wctx, http.StatusUnprocessableEntity, "appearance", "", "Invalid density selection.")
 			return
 		}

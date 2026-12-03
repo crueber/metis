@@ -182,6 +182,16 @@ func (s *Store) GetUserPreferences(ctx context.Context, userID string) (UserPref
 	return decodePreferences(raw), nil
 }
 
+// IsValidDensity reports whether v is a supported UI density tier.
+func IsValidDensity(v string) bool {
+	switch v {
+	case "tight", "compact", "comfortable", "spacious":
+		return true
+	default:
+		return false
+	}
+}
+
 // PatchUserPreferences merges top-level preference keys (theme, density, collapsed_sections, etc.) into app_user.preferences.
 func (s *Store) PatchUserPreferences(ctx context.Context, userID string, patch map[string]any) (UserPreferences, error) {
 	var prefs UserPreferences
@@ -213,7 +223,7 @@ func (s *Store) PatchUserPreferences(ctx context.Context, userID string, patch m
 				}
 			case "density":
 				str, ok := v.(string)
-				if !ok || (str != "compact" && str != "tight") {
+				if !ok || !IsValidDensity(str) {
 					return fmt.Errorf("invalid density %v", v)
 				}
 			case "width":
@@ -291,7 +301,7 @@ func decodePreferences(raw string) UserPreferences {
 				prefs.Theme = s
 			}
 		case "density":
-			if s, ok := v.(string); ok && (s == "compact" || s == "tight") {
+			if s, ok := v.(string); ok && IsValidDensity(s) {
 				prefs.Density = s
 			}
 		case "width":

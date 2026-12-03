@@ -144,7 +144,7 @@ func (s *Server) buildShellData(
 	}
 	resolvedTheme := theme
 	density := wctx.prefs.Density
-	if density != "tight" {
+	if !store.IsValidDensity(density) {
 		density = "compact"
 	}
 	width := wctx.prefs.Width

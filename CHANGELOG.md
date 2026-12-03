@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+- **Four-Tier UI Density Scale (`tight`, `compact`, `comfortable`, `spacious`) & Sidebar Density Picker**:
+  - Expanded density preference validation across `internal/store/prefs_repo.go` (`IsValidDensity`), `internal/server/shell.go`, `handlers_d1_pages.go`, and `handlers_d1_settings.go` while preserving `compact` as default (`TestFourTierDensityPreferencesAndPicker`).
+  - Added `[data-density="comfortable"]` and `[data-density="spacious"]` CSS token ladders plus `--page-pad-y`/`--page-pad-x`/`--measure-w` in `web/static/app.css`, replaced `#toggle-density` with a compact 4-option `#density-menu` popover picker (`web/templates/partials/sidebar.html`, `web/src/islands/chrome.js`), and updated **Settings → Appearance** (`web/templates/screens/settings_account.html`).
+- **Sidebar Page Icon Rendering, Live Updates, & Atelier Press Ink Contrast Uplift**:
+  - Updated `web/templates/partials/sidebar.html` (`nav_page_branch` and `#nav-favorites`), `web/src/blocks/federation/index.js`, `web/src/islands/chrome.js`, and `web/static/app.css` (`.nav-icon`) so custom page icons render in both the Pages tree and Favorites on SSR/lazy loads and update immediately when changed or cleared via `#page-icon-picker` (verified in `TestSidebarPageIconSSR`).
+  - Brightened Light & Dark text/secondary/accent ink tokens in `web/static/app.css` (`#F7F3EC` / `#CEC7BC` / `#9F978C` / `#A8D0F3` dark; `#181512` / `#4E4740` / `#6F665C` light) for higher contrast across sidebar navigation, document body copy, metadata, and code blocks.
 - **Atelier Press Skinnable UI Redesign**:
   - Adopted **Direction 1 (`Atelier Press`)** across `web/static/app.css` (`17,727 B` gzipped under the `18,432 B` budget), `web/templates/layouts/app.html` (`data-skin="atelier-press"`), `sidebar.html`, `home.html`, `inbox.html`, and `page.html` using a deduplicated two-axis semantic CSS custom-property token contract (`Light` / `Dark` + accent aliases), serif display headings (`--font-display`), tokenized `.brand-mark`, `240px` sidebar / `44px` topbar proportions, editorial Home masthead + pulse chips, category-badged `340px` Inbox list + quoted preview framing, and Page kicker/header rhythm (with updated token assertions in `e2e/tests/{smoke,usability}.spec.js`).
 - **Pre-GA Scale Architecture (`ADR-034`) — Phases 1, 2a, 2b, 3, & 4 + UI Design Review**:

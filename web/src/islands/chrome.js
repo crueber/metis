@@ -65,8 +65,28 @@ function boot() {
     bootstrap.theme = next;
     patchPref({ theme: next }).catch((err) => { applyTheme(prev); bootstrap.theme = prev; fail(err); });
   });
-  const dBtn = $('#toggle-density');
-  dBtn?.addEventListener('click', bindPref('density', 'compact', 'tight', (t) => { aria(dBtn, 'pressed', t); const l = $('#density-label'); if (l) l.textContent = t ? 'Tight' : 'Compact'; }));
+  const dBtn = $('#toggle-density'), dMenu = $('#density-menu');
+  if (dBtn && dMenu) {
+    const setDOpen = bindMenuToggle(dBtn, dMenu, true);
+    const setD = (v) => {
+      htmlEl.dataset.density = v;
+      const items = $$('[data-pick-density]', dMenu);
+      items.forEach((b) => {
+        const active = b.dataset.pickDensity === v;
+        b.classList.toggle('active', active);
+        aria(b, 'checked', active);
+        if (b.lastElementChild) b.lastElementChild.textContent = active ? '✓' : '';
+        if (active && $('#density-label')) $('#density-label').textContent = b.firstElementChild?.textContent || 'Compact';
+      });
+    };
+    on(dMenu, 'click', '[data-pick-density]', (_e, it) => {
+      setDOpen(false);
+      const prev = htmlEl.dataset.density || 'compact', next = it.dataset.pickDensity;
+      if (!next || next === prev) return;
+      setD(next);
+      patchPref({ density: next }).catch((err) => { setD(prev); fail(err); });
+    });
+  }
   $('#toggle-width')?.addEventListener('click', toggleWidth);
 
   // Sidebar collapse & tree toggles
@@ -481,11 +501,21 @@ function initPageMenu() {
   });
   const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker');
   if (iconBtn && iconPop) {
+    const mkDocSvg = () => {
+      const ns = 'http://www.w3.org/2000/svg', g = document.createElementNS(ns, 'svg');
+      [['width', 12], ['height', 12], ['viewBox', '0 0 16 16'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', 1.4], ['aria-hidden', 'true']].forEach(([k, v]) => g.setAttribute(k, String(v)));
+      ['M4 2.5h6l2.5 2.5v8.5h-8.5z', 'M9.5 2.5v3h3'].forEach((d) => { const p = document.createElementNS(ns, 'path'); p.setAttribute('d', d); g.append(p); });
+      return g;
+    };
     const setIconOpen = bindMenuToggle(iconBtn, iconPop);
     on(iconPop, 'click', '[data-pick-icon]', (_e, it) => {
       setIconOpen(false);
       const pid = bootstrap.page_id, icon = it.dataset.pickIcon || '';
-      if (pid) patch(pg(pid), { icon }).then(() => { iconBtn.textContent = icon || '📄'; showToast(icon ? 'Icon updated' : 'Icon cleared'); }).catch(fail);
+      if (pid) patch(pg(pid), { icon }).then(() => {
+        iconBtn.textContent = icon || '📄';
+        $$(`#sidebar ${pageSel(pid)} .nav-icon`).forEach((slot) => (icon ? (slot.textContent = icon) : slot.replaceChildren(mkDocSvg())));
+        showToast(icon ? 'Icon updated' : 'Icon cleared');
+      }).catch(fail);
     });
   }
   const sb = $('#sidebar');

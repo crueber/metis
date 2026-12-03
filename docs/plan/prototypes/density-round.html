@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="atelier-press" data-theme="light" data-density="compact" data-view="single">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Metis UI Density Design Round — 4-Tier Interactive Preview</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --font-display: 'New York', 'Iowan Old Style', Charter, Georgia, 'Times New Roman', serif;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      /* Atelier Press Light */
+      --bg-canvas: #F7F3EB;
+      --bg-sidebar: #EFE9DD;
+      --bg-elevated: #FCFBF9;
+      --bg-surface: #F2ECE1;
+      --bg-hover: #E7DFD1;
+      --bg-active: #DFD5C4;
+      --border: #E2D9C9;
+      --border-strong: #CCC0AD;
+      --ink-primary: #181512;
+      --ink-secondary: #4E4740;
+      --ink-muted: #6F665C;
+      --accent: #1D4E78;
+      --accent-secondary: #A84320;
+      --accent-tint: #E7EEF5;
+      --accent-ink: #184266;
+      --accent-border: #B7CBE0;
+      --sage: #22704D;
+      --sage-tint: #E3F1EA;
+      --amber: #9A5B13;
+      --amber-tint: #FBF0DF;
+      --r-sm: 4px;
+      --r-md: 6px;
+      --r-pill: 999px;
+      --shadow-card: 0 1px 2px rgba(31, 27, 24, 0.05);
+
+      /* Default Density = Compact */
+      --fs-body: 0.875rem;
+      --lh-body: 1.5;
+      --fs-chrome: 0.78125rem;
+      --fs-h1: 1.625rem;
+      --fs-h2: 1.125rem;
+      --topbar-h: 44px;
+      --sidebar-w: 240px;
+      --drawer-w: 344px;
+      --nav-row-h: 27px;
+      --nav-gap: 2px;
+      --table-row-h: 32px;
+      --btn-h: 26px;
+      --block-gap: 8px;
+      --page-pad-y: 28px;
+      --page-pad-x: 40px;
+      --measure-w: 720px;
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --bg-canvas: #171513;
+      --bg-sidebar: #1F1C19;
+      --bg-elevated: #24201C;
+      --bg-surface: #201C18;
+      --bg-hover: #302A24;
+      --bg-active: #3A322B;
+      --border: #38312B;
+      --border-strong: #4F453C;
+      --ink-primary: #F7F3EC;
+      --ink-secondary: #CEC7BC;
+      --ink-muted: #9F978C;
+      --accent: #7AB0DF;
+      --accent-secondary: #EE9B79;
+      --accent-tint: rgba(122, 176, 223, 0.16);
+      --accent-ink: #A8D0F3;
+      --accent-border: #314D67;
+      --sage: #6EE7B7;
+      --sage-tint: #142E24;
+      --amber: #FCD34D;
+      --amber-tint: #332612;
+      --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
+    }
+
+    /* 4-Tier Density Tokens */
+    [data-density="tight"] {
+      --fs-body: 0.8125rem;
+      --lh-body: 1.42;
+      --fs-chrome: 0.75rem;
+      --fs-h1: 1.4375rem;
+      --fs-h2: 0.96875rem;
+      --topbar-h: 38px;
+      --sidebar-w: 220px;
+      --drawer-w: 264px;
+      --nav-row-h: 24px;
+      --nav-gap: 1px;
+      --table-row-h: 27px;
+      --btn-h: 24px;
+      --block-gap: 5px;
+      --page-pad-y: 20px;
+      --page-pad-x: 28px;
+      --measure-w: 720px;
+    }
+
+    [data-density="compact"] {
+      --fs-body: 0.875rem;
+      --lh-body: 1.5;
+      --fs-chrome: 0.78125rem;
+      --fs-h1: 1.625rem;
+      --fs-h2: 1.125rem;
+      --topbar-h: 44px;
+      --sidebar-w: 240px;
+      --drawer-w: 344px;
+      --nav-row-h: 27px;
+      --nav-gap: 2px;
+      --table-row-h: 32px;
+      --btn-h: 26px;
+      --block-gap: 8px;
+      --page-pad-y: 28px;
+      --page-pad-x: 40px;
+      --measure-w: 720px;
+    }
+
+    [data-density="comfortable"] {
+      --fs-body: 0.9375rem;
+      --lh-body: 1.6;
+      --fs-chrome: 0.8125rem;
+      --fs-h1: 1.8125rem;
+      --fs-h2: 1.21875rem;
+      --topbar-h: 48px;
+      --sidebar-w: 256px;
+      --drawer-w: 360px;
+      --nav-row-h: 31px;
+      --nav-gap: 3px;
+      --table-row-h: 38px;
+      --btn-h: 30px;
+      --block-gap: 12px;
+      --page-pad-y: 36px;
+      --page-pad-x: 48px;
+      --measure-w: 740px;
+    }
+
+    [data-density="spacious"] {
+      --fs-body: 1rem;
+      --lh-body: 1.68;
+      --fs-chrome: 0.875rem;
+      --fs-h1: 2rem;
+      --fs-h2: 1.3125rem;
+      --topbar-h: 52px;
+      --sidebar-w: 272px;
+      --drawer-w: 380px;
+      --nav-row-h: 36px;
+      --nav-gap: 4px;
+      --table-row-h: 44px;
+      --btn-h: 34px;
+      --block-gap: 16px;
+      --page-pad-y: 44px;
+      --page-pad-x: 56px;
+      --measure-w: 760px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: var(--fs-body);
+      line-height: var(--lh-body);
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font: inherit; color: inherit; cursor: pointer; background: none; border: 0; }
+
+    /* Control Deck */
+    .proto-bar {
+      position: sticky; top: 0; z-index: 50;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      padding: 10px 18px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+    }
+    .proto-left, .proto-right { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+    .proto-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: var(--r-pill);
+      background: var(--bg-surface); border: 1px solid var(--border-strong);
+      font-weight: 600; font-size: 12px;
+    }
+    .proto-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--accent-secondary); }
+    .segmented {
+      display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+      background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--r-md);
+    }
+    .seg-btn {
+      padding: 4px 10px; border-radius: var(--r-sm); font-size: 12px; font-weight: 500;
+      color: var(--ink-secondary); transition: background 0.1s ease, color 0.1s ease;
+    }
+    .seg-btn:hover { background: var(--bg-hover); color: var(--ink-primary); }
+    .seg-btn.active {
+      background: var(--accent-tint); color: var(--accent-ink); font-weight: 600;
+      box-shadow: inset 0 0 0 1px var(--accent-border);
+    }
+    .back-link { color: var(--accent-ink); font-weight: 500; }
+    .back-link:hover { text-decoration: underline; }
+
+    /* Live Spec Readout */
+    .spec-strip {
+      display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center;
+      padding: 8px 18px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-secondary);
+    }
+    .spec-strip strong { color: var(--ink-primary); font-weight: 600; }
+
+    /* View Switching */
+    html[data-view="single"] #compare-view { display: none; }
+    html[data-view="compare"] #single-view { display: none; }
+
+    /* Interactive Single Preview Shell */
+    .app-shell {
+      display: flex; min-height: calc(100vh - 88px);
+      background: var(--bg-canvas);
+    }
+    .sidebar {
+      width: var(--sidebar-w); flex-shrink: 0;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex; flex-direction: column;
+      padding: 10px 8px;
+      font-size: var(--fs-chrome);
+      transition: width 0.14s ease;
+    }
+    .sb-brand {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 2px 6px 10px; font-weight: 600; font-size: calc(var(--fs-chrome) + 1px);
+    }
+    .sb-brand-left { display: flex; align-items: center; gap: 7px; }
+    .brand-mark {
+      width: 22px; height: 22px; border-radius: var(--r-sm);
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--bg-surface); border: 1px solid var(--border-strong); color: var(--ink-primary);
+    }
+    .quickfind {
+      display: flex; align-items: center; justify-content: space-between;
+      height: var(--btn-h); padding: 0 8px; margin-bottom: 10px;
+      border-radius: var(--r-sm); background: var(--bg-elevated); border: 1px solid var(--border);
+      color: var(--ink-secondary); font-size: var(--fs-chrome);
+    }
+    .kbd {
+      font-family: var(--font-mono); font-size: 10.5px;
+      padding: 1px 5px; border-radius: 3px; border: 1px solid var(--border); background: var(--bg-surface);
+    }
+    .nav-kicker {
+      font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600;
+      color: var(--ink-muted); padding: 10px 8px 4px;
+    }
+    .nav-list { display: flex; flex-direction: column; gap: var(--nav-gap); }
+    .nav-item {
+      display: flex; align-items: center; gap: 7px;
+      height: var(--nav-row-h); padding: 0 8px; border-radius: var(--r-sm);
+      color: var(--ink-secondary); font-size: var(--fs-chrome);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .nav-item:hover { background: var(--bg-hover); color: var(--ink-primary); }
+    .nav-item.active { background: var(--accent-tint); color: var(--accent-ink); font-weight: 600; }
+    .nav-icon {
+      width: 14px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+      font-size: 0.78rem; line-height: 1;
+    }
+    .nav-nested {
+      margin-left: 11px; padding-left: 11px; border-left: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: var(--nav-gap);
+    }
+    .sb-footer {
+      margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .footer-pill-row { display: flex; flex-wrap: wrap; gap: 4px; }
+    .micro-pill {
+      padding: 3px 7px; border-radius: var(--r-sm); font-size: 11px;
+      background: var(--bg-surface); border: 1px solid var(--border); color: var(--ink-secondary);
+    }
+
+    .main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .topbar {
+      height: var(--topbar-h);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 0 18px;
+      border-bottom: 1px solid var(--border);
+      font-size: var(--fs-chrome); color: var(--ink-secondary);
+      transition: height 0.14s ease;
+    }
+    .topbar-right { display: flex; align-items: center; gap: 8px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      height: var(--btn-h); padding: 0 10px; border-radius: var(--r-sm);
+      border: 1px solid var(--border-strong); background: var(--bg-elevated);
+      font-size: var(--fs-chrome); font-weight: 500; color: var(--ink-primary);
+    }
+    .btn-accent { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .workspace-split { display: flex; flex: 1; min-width: 0; }
+    .page-scroll { flex: 1; min-width: 0; padding: var(--page-pad-y) var(--page-pad-x); }
+    .page-measure { max-width: var(--measure-w); margin: 0 auto; }
+
+    .page-kicker {
+      font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase;
+      color: var(--accent-secondary); margin-bottom: 6px;
+    }
+    .page-title-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+    .page-emoji {
+      width: calc(var(--fs-h1) + 10px); height: calc(var(--fs-h1) + 10px);
+      display: inline-flex; align-items: center; justify-content: center;
+      font-size: calc(var(--fs-h1) * 0.85);
+      border-radius: var(--r-md); background: var(--bg-surface); border: 1px solid var(--border);
+    }
+    .page-h1 {
+      margin: 0; font-family: var(--font-display); font-size: var(--fs-h1);
+      line-height: 1.18; font-weight: 600; letter-spacing: -0.02em;
+    }
+    .page-meta {
+      display: flex; align-items: center; gap: 10px;
+      padding-bottom: 14px; margin-bottom: calc(var(--block-gap) * 2);
+      border-bottom: 1px solid var(--border);
+      font-size: var(--fs-chrome); color: var(--ink-secondary);
+    }
+    .blocks { display: flex; flex-direction: column; gap: var(--block-gap); }
+    .blocks p { margin: 0; }
+    .blocks h2 {
+      margin: calc(var(--block-gap) * 1.1) 0 2px;
+      font-family: var(--font-display); font-size: var(--fs-h2); line-height: 1.25;
+    }
+    .callout {
+      padding: calc(var(--block-gap) + 4px) 14px;
+      border-radius: var(--r-md);
+      background: var(--accent-tint); border-left: 3px solid var(--accent);
+      font-size: var(--fs-body);
+    }
+    .todo-item { display: flex; align-items: center; gap: 9px; padding: 2px 0; }
+    .todo-box {
+      width: 15px; height: 15px; border-radius: 3px; border: 1.5px solid var(--border-strong);
+      display: inline-flex; align-items: center; justify-content: center; font-size: 10px;
+    }
+    .todo-box.done { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .db-card {
+      margin-top: calc(var(--block-gap) * 0.8);
+      border: 1px solid var(--border); border-radius: var(--r-md);
+      background: var(--bg-elevated); overflow: hidden; box-shadow: var(--shadow-card);
+    }
+    .db-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 12px; border-bottom: 1px solid var(--border);
+      background: var(--bg-surface); font-size: var(--fs-chrome); font-weight: 600;
+    }
+    table.db { width: 100%; border-collapse: collapse; font-size: var(--fs-chrome); }
+    table.db th, table.db td {
+      height: var(--table-row-h); padding: 0 12px; text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+    table.db th { font-weight: 600; color: var(--ink-secondary); }
+    table.db tr:last-child td { border-bottom: 0; }
+    .badge {
+      display: inline-flex; align-items: center; padding: 2px 7px;
+      border-radius: var(--r-pill); font-size: 11px; font-weight: 600;
+    }
+    .badge-ok { background: var(--sage-tint); color: var(--sage); }
+    .badge-prog { background: var(--amber-tint); color: var(--amber); }
+
+    .drawer {
+      width: var(--drawer-w); flex-shrink: 0;
+      border-left: 1px solid var(--border); background: var(--bg-elevated);
+      padding: 14px; display: flex; flex-direction: column; gap: var(--block-gap);
+      font-size: var(--fs-chrome);
+      transition: width 0.14s ease;
+    }
+    .drawer-title {
+      font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
+      font-weight: 600; color: var(--ink-muted);
+    }
+    .comment-card {
+      padding: 10px; border-radius: var(--r-md);
+      background: var(--bg-surface); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 4px;
+    }
+
+    /* 4-Up Comparison Grid */
+    .compare-wrap { max-width: 1480px; margin: 0 auto; padding: 20px 18px 48px; }
+    .compare-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+    .density-col {
+      background: var(--bg-elevated); border: 1px solid var(--border);
+      border-radius: 10px; overflow: hidden; display: flex; flex-direction: column;
+      box-shadow: var(--shadow-card);
+    }
+    .col-head {
+      padding: 12px 14px; border-bottom: 1px solid var(--border); background: var(--bg-surface);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .col-head h3 { margin: 0; font-size: 14px; }
+    .col-meta { font-family: var(--font-mono); font-size: 11px; color: var(--ink-secondary); }
+    .col-body {
+      padding: calc(var(--page-pad-y) * 0.65) calc(var(--page-pad-x) * 0.45);
+      font-size: var(--fs-body); line-height: var(--lh-body);
+      display: flex; flex-direction: column; gap: var(--block-gap);
+    }
+    .col-mini-sb {
+      background: var(--bg-sidebar); border: 1px solid var(--border);
+      border-radius: var(--r-md); padding: 6px;
+      display: flex; flex-direction: column; gap: var(--nav-gap);
+    }
+    @media (max-width: 1180px) { .compare-grid { grid-template-columns: repeat(2, 1fr); } .drawer { display: none; } }
+    @media (max-width: 680px) { .compare-grid { grid-template-columns: 1fr; } .sidebar { display: none; } }
+  </style>
+</head>
+<body>
+  <header class="proto-bar">
+    <div class="proto-left">
+      <span class="proto-pill"><span class="proto-dot"></span>Atelier Press — 4-Tier Density Design Round</span>
+      <a class="back-link" href="./index.html">← Prototype Hub</a>
+      <a class="back-link" href="../16-ui-density-design.md">Read Spec (`16-ui-density-design.md`)</a>
+    </div>
+    <div class="proto-right">
+      <div class="segmented" role="group" aria-label="View mode">
+        <button class="seg-btn active" type="button" data-view-btn="single">Live Workspace</button>
+        <button class="seg-btn" type="button" data-view-btn="compare">4-Up Side-by-Side</button>
+      </div>
+      <div class="segmented" role="group" aria-label="Density tier" id="density-switcher">
+        <button class="seg-btn" type="button" data-density-btn="tight">Tight</button>
+        <button class="seg-btn active" type="button" data-density-btn="compact">Compact</button>
+        <button class="seg-btn" type="button" data-density-btn="comfortable">Comfortable</button>
+        <button class="seg-btn" type="button" data-density-btn="spacious">Spacious</button>
+      </div>
+      <button class="proto-pill" type="button" id="theme-btn">Theme: <strong id="theme-label">Light</strong></button>
+    </div>
+  </header>
+
+  <div class="spec-strip" id="spec-strip">
+    <span>Active Tier: <strong id="spec-name">Compact (Default)</strong></span>
+    <span>Body: <strong id="spec-body">14px / 1.50</strong></span>
+    <span>Chrome: <strong id="spec-chrome">12.5px</strong></span>
+    <span>Topbar / Sidebar: <strong id="spec-shell">44px / 240px</strong></span>
+    <span>Nav Row / Table Row: <strong id="spec-rows">27px / 32px</strong></span>
+    <span>Block Gap / Page Pad: <strong id="spec-pad">8px / 28×40px</strong></span>
+  </div>
+
+  <!-- VIEW 1: LIVE SINGLE-SHELL PREVIEW -->
+  <main id="single-view" class="app-shell">
+    <aside class="sidebar" aria-label="Preview sidebar">
+      <div class="sb-brand">
+        <span class="sb-brand-left">
+          <span class="brand-mark" aria-hidden="true">M</span>
+          <span>Metis</span>
+        </span>
+        <span class="micro-pill">+ ▾</span>
+      </div>
+      <div class="quickfind"><span>Quick Find</span><span class="kbd">⌘K</span></div>
+
+      <div class="nav-list">
+        <div class="nav-item"><span class="nav-icon">📥</span>Inbox</div>
+        <div class="nav-item"><span class="nav-icon">🏠</span>Home</div>
+        <div class="nav-item"><span class="nav-icon">🗑</span>Trash</div>
+      </div>
+
+      <div class="nav-kicker">Favorites</div>
+      <div class="nav-list">
+        <div class="nav-item active"><span class="nav-icon">✅</span>My definition of Software Engineer has changed.</div>
+      </div>
+
+      <div class="nav-kicker">Pages</div>
+      <div class="nav-list">
+        <div class="nav-item"><span class="nav-icon">📘</span>Welcome to Personal</div>
+        <div class="nav-item"><span class="nav-icon">🧭</span>Engineering Handbook</div>
+        <div class="nav-nested">
+          <div class="nav-item"><span class="nav-icon">📝</span>ADR-034 Scale Plan</div>
+          <div class="nav-item active"><span class="nav-icon">✅</span>My definition of Software Engineer has changed.</div>
+          <div class="nav-item"><span class="nav-icon">📊</span>Q4 Release Checklist</div>
+        </div>
+        <div class="nav-item"><span class="nav-icon">🔍</span>Design System Tokens</div>
+      </div>
+
+      <div class="sb-footer">
+        <div style="font-weight:600;padding:0 4px">Personal · Local</div>
+        <div class="footer-pill-row">
+          <span class="micro-pill" id="sb-theme-pill">Light</span>
+          <span class="micro-pill" id="sb-density-pill">Density: Compact</span>
+          <span class="micro-pill">Settings</span>
+        </div>
+      </div>
+    </aside>
+
+    <section class="main-col">
+      <div class="topbar">
+        <div>Personal / Engineering Handbook / <strong>My definition of Software Engineer has changed.</strong></div>
+        <div class="topbar-right">
+          <button class="btn" type="button">Watch</button>
+          <button class="btn" type="button">Share</button>
+          <button class="btn btn-accent" type="button">Done</button>
+        </div>
+      </div>
+
+      <div class="workspace-split">
+        <div class="page-scroll">
+          <article class="page-measure">
+            <div class="page-kicker">Personal · Document</div>
+            <div class="page-title-row">
+              <span class="page-emoji" aria-hidden="true">✅</span>
+              <h1 class="page-h1">My definition of Software Engineer has changed.</h1>
+            </div>
+            <div class="page-meta">
+              <span>Updated Just now</span>
+              <span class="micro-pill">Saved</span>
+              <span>Watched by 4 collaborators</span>
+            </div>
+
+            <div class="blocks">
+              <p>
+                Notice how switching between <strong>Tight</strong>, <strong>Compact</strong>, <strong>Comfortable</strong>, and <strong>Spacious</strong> scales reading rhythm, outer canvas padding, sidebar density, control heights, and database row pitch harmoniously without breaking Atelier Press warmth.
+              </p>
+
+              <div class="callout">
+                <strong>Design Goal:</strong> Keep fast keyboard-first triage crisp in Tight &amp; Compact while giving long-form writers and external HiDPI users genuine breathing room in Comfortable &amp; Spacious.
+              </div>
+
+              <h2>Milestone Verification Checklist</h2>
+              <div class="todo-item"><span class="todo-box done">✓</span><span>Render page emojis inside sidebar Pages tree &amp; Favorites</span></div>
+              <div class="todo-item"><span class="todo-box done">✓</span><span>Maintain ≥ 24px WCAG hit target floor across all 4 tiers</span></div>
+              <div class="todo-item"><span class="todo-box"></span><span>Confirm final tier values &amp; sidebar popover control UX</span></div>
+
+              <div class="db-card">
+                <div class="db-head">
+                  <span>Task Tracker · Embedded Database</span>
+                  <span style="color:var(--ink-secondary);font-weight:500">4 items</span>
+                </div>
+                <table class="db">
+                  <thead>
+                    <tr><th>Task</th><th>Owner</th><th>Status</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>Postgres replica pool</td><td>C. Rueber</td><td><span class="badge badge-ok">Review</span></td></tr>
+                    <tr><td>Sidebar page icon fix</td><td>C. Rueber</td><td><span class="badge badge-ok">Verified</span></td></tr>
+                    <tr><td>4-Tier Density Tokens</td><td>Design Round</td><td><span class="badge badge-prog">Reviewing</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <aside class="drawer" aria-label="Comments & Activity">
+          <div class="drawer-title">Thread Activity</div>
+          <div class="comment-card">
+            <div style="display:flex;justify-content:space-between;font-weight:600"><span>Alex Rivera</span><span style="color:var(--ink-muted)">2m</span></div>
+            <div>Comfortable at 15px / 1.60 feels much easier on my eyes on a 5K monitor.</div>
+          </div>
+          <div class="comment-card">
+            <div style="display:flex;justify-content:space-between;font-weight:600"><span>Samira Patel</span><span style="color:var(--ink-muted)">11m</span></div>
+            <div>Tight at 24px sidebar rows keeps our 200-page release tree visible without scrolling.</div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <!-- VIEW 2: 4-UP SIDE-BY-SIDE COMPARISON -->
+  <main id="compare-view" class="compare-wrap">
+    <div class="compare-grid">
+      <section class="density-col" data-density="tight">
+        <div class="col-head"><h3>1. Tight</h3><span class="col-meta">13px · 24px row · 5px gap</span></div>
+        <div class="col-body">
+          <div class="col-mini-sb">
+            <div class="nav-item active"><span class="nav-icon">✅</span>Definition of Software Eng…</div>
+            <div class="nav-item"><span class="nav-icon">📘</span>ADR-034 Scale Plan</div>
+            <div class="nav-item"><span class="nav-icon">📊</span>Q4 Release Checklist</div>
+          </div>
+          <h2 style="margin:2px 0 0;font-family:var(--font-display);font-size:var(--fs-h2)">Dense Scanning</h2>
+          <p style="margin:0">Built for triage, dense tables, and fitting maximum workspace tree height on smaller screens.</p>
+          <table class="db" style="border:1px solid var(--border);border-radius:4px">
+            <tr><td>Replica routing</td><td><span class="badge badge-ok">Ready</span></td></tr>
+            <tr><td>Density picker</td><td><span class="badge badge-prog">Draft</span></td></tr>
+          </table>
+        </div>
+      </section>
+
+      <section class="density-col" data-density="compact">
+        <div class="col-head"><h3>2. Compact (Default)</h3><span class="col-meta">14px · 27px row · 8px gap</span></div>
+        <div class="col-body">
+          <div class="col-mini-sb">
+            <div class="nav-item active"><span class="nav-icon">✅</span>Definition of Software Eng…</div>
+            <div class="nav-item"><span class="nav-icon">📘</span>ADR-034 Scale Plan</div>
+            <div class="nav-item"><span class="nav-icon">📊</span>Q4 Release Checklist</div>
+          </div>
+          <h2 style="margin:2px 0 0;font-family:var(--font-display);font-size:var(--fs-h2)">Balanced Everyday</h2>
+          <p style="margin:0">Current Metis default: crisp editorial proportions with fast navigation and moderate block rhythm.</p>
+          <table class="db" style="border:1px solid var(--border);border-radius:4px">
+            <tr><td>Replica routing</td><td><span class="badge badge-ok">Ready</span></td></tr>
+            <tr><td>Density picker</td><td><span class="badge badge-prog">Draft</span></td></tr>
+          </table>
+        </div>
+      </section>
+
+      <section class="density-col" data-density="comfortable">
+        <div class="col-head"><h3>3. Comfortable</h3><span class="col-meta">15px · 31px row · 12px gap</span></div>
+        <div class="col-body">
+          <div class="col-mini-sb">
+            <div class="nav-item active"><span class="nav-icon">✅</span>Definition of Software Eng…</div>
+            <div class="nav-item"><span class="nav-icon">📘</span>ADR-034 Scale Plan</div>
+            <div class="nav-item"><span class="nav-icon">📊</span>Q4 Release Checklist</div>
+          </div>
+          <h2 style="margin:2px 0 0;font-family:var(--font-display);font-size:var(--fs-h2)">Editorial Focus</h2>
+          <p style="margin:0">Generous 15px copy and 1.60 line height for all-day writing, reading, and desktop monitors.</p>
+          <table class="db" style="border:1px solid var(--border);border-radius:4px">
+            <tr><td>Replica routing</td><td><span class="badge badge-ok">Ready</span></td></tr>
+            <tr><td>Density picker</td><td><span class="badge badge-prog">Draft</span></td></tr>
+          </table>
+        </div>
+      </section>
+
+      <section class="density-col" data-density="spacious">
+        <div class="col-head"><h3>4. Spacious</h3><span class="col-meta">16px · 36px row · 16px gap</span></div>
+        <div class="col-body">
+          <div class="col-mini-sb">
+            <div class="nav-item active"><span class="nav-icon">✅</span>Definition of Software Eng…</div>
+            <div class="nav-item"><span class="nav-icon">📘</span>ADR-034 Scale Plan</div>
+            <div class="nav-item"><span class="nav-icon">📊</span>Q4 Release Checklist</div>
+          </div>
+          <h2 style="margin:2px 0 0;font-family:var(--font-display);font-size:var(--fs-h2)">Relaxed Reading</h2>
+          <p style="margin:0">Full 16px reading scale, airy 44px table rows, and generous click targets for effortless reading.</p>
+          <table class="db" style="border:1px solid var(--border);border-radius:4px">
+            <tr><td>Replica routing</td><td><span class="badge badge-ok">Ready</span></td></tr>
+            <tr><td>Density picker</td><td><span class="badge badge-prog">Draft</span></td></tr>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const specs = {
+      tight:       { name: 'Tight', body: '13px / 1.42', chrome: '12px', shell: '38px / 220px', rows: '24px / 27px', pad: '5px / 20×28px' },
+      compact:     { name: 'Compact (Default)', body: '14px / 1.50', chrome: '12.5px', shell: '44px / 240px', rows: '27px / 32px', pad: '8px / 28×40px' },
+      comfortable: { name: 'Comfortable', body: '15px / 1.60', chrome: '13px', shell: '48px / 256px', rows: '31px / 38px', pad: '12px / 36×48px' },
+      spacious:    { name: 'Spacious', body: '16px / 1.68', chrome: '14px', shell: '52px / 272px', rows: '36px / 44px', pad: '16px / 44×56px' },
+    };
+    const root = document.documentElement;
+    const setDensity = (d) => {
+      root.dataset.density = d;
+      document.querySelectorAll('[data-density-btn]').forEach((b) => b.classList.toggle('active', b.dataset.densityBtn === d));
+      const s = specs[d] || specs.compact;
+      document.getElementById('spec-name').textContent = s.name;
+      document.getElementById('spec-body').textContent = s.body;
+      document.getElementById('spec-chrome').textContent = s.chrome;
+      document.getElementById('spec-shell').textContent = s.shell;
+      document.getElementById('spec-rows').textContent = s.rows;
+      document.getElementById('spec-pad').textContent = s.pad;
+      document.getElementById('sb-density-pill').textContent = 'Density: ' + s.name.replace(' (Default)', '');
+    };
+    document.querySelectorAll('[data-density-btn]').forEach((b) => {
+      b.addEventListener('click', () => setDensity(b.dataset.densityBtn));
+    });
+    document.querySelectorAll('[data-view-btn]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const v = b.dataset.viewBtn;
+        root.dataset.view = v;
+        document.querySelectorAll('[data-view-btn]').forEach((x) => x.classList.toggle('active', x.dataset.viewBtn === v));
+      });
+    });
+    document.getElementById('theme-btn').addEventListener('click', () => {
+      const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+      root.dataset.theme = next;
+      const lbl = next === 'dark' ? 'Dark' : 'Light';
+      document.getElementById('theme-label').textContent = lbl;
+      document.getElementById('sb-theme-pill').textContent = lbl;
+    });
+  </script>
+</body>
+</html>

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -275,5 +276,163 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 	copiedBlocks, err := env.store.ListLiveBlocksByPage(ctx, dupResp.Page.ID)
 	if err != nil || len(copiedBlocks) != 1 || copiedBlocks[0].PlainText != "Cloned content check" {
 		t.Fatalf("expected cloned block, got %+v err=%v", copiedBlocks, err)
+	}
+}
+
+func TestSidebarPageIconSSR(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	base := "https://metis.example.com"
+
+	user, cookies, csrf := loginTestUser(t, env, "icon@acme.test", "Icon Owner", "CorrectHorseBattery1!")
+	ws, err := env.store.CreateWorkspace(ctx, "icon-ws", "Icon WS", user.ID)
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Custom Icon Page",
+		CreatedBy:   user.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreatePage: %v", err)
+	}
+
+	patchJSON := func(path string, body map[string]any) {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPatch, base+path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", base)
+		req.Header.Set("X-CSRF-Token", csrf)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PATCH %s got %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	patchJSON("/api/v1/pages/"+pg.ID, map[string]any{"icon": "✅"})
+	patchJSON("/api/v1/pages/"+pg.ID+"/state", map[string]any{"favorited": true})
+
+	fetchPage := func() string {
+		req := httptest.NewRequest(http.MethodGet, base+"/w/"+ws.Slug+"/p/"+pg.ID, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET page got %d", rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	htmlWithIcon := fetchPage()
+	wantSlot := `<span class="nav-icon" aria-hidden="true">✅</span>`
+	if got := strings.Count(htmlWithIcon, wantSlot); got < 2 {
+		t.Fatalf("expected sidebar Favorites and Pages tree to render %s (count=%d)", wantSlot, got)
+	}
+
+	patchJSON("/api/v1/pages/"+pg.ID, map[string]any{"icon": ""})
+	htmlCleared := fetchPage()
+	if strings.Contains(htmlCleared, wantSlot) {
+		t.Fatalf("expected cleared icon slot not to render emoji")
+	}
+	if !strings.Contains(htmlCleared, `<span class="nav-icon" aria-hidden="true"><svg`) {
+		t.Fatalf("expected cleared icon slot to fall back to default SVG icon")
+	}
+}
+
+func TestFourTierDensityPreferencesAndPicker(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	base := "https://metis.example.com"
+
+	user, cookies, csrf := loginTestUser(t, env, "density@acme.test", "Density Owner", "CorrectHorseBattery1!")
+	ws, err := env.store.CreateWorkspace(ctx, "density-ws", "Density WS", user.ID)
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Density Page",
+		CreatedBy:   user.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreatePage: %v", err)
+	}
+
+	getHTML := func(path string) string {
+		req := httptest.NewRequest(http.MethodGet, base+path, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s got %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	// Default renders compact + all 4 options in #density-menu
+	defaultHTML := getHTML("/w/" + ws.Slug + "/p/" + pg.ID)
+	for _, want := range []string{
+		`data-density="compact"`,
+		`id="density-menu"`,
+		`data-pick-density="tight"`,
+		`data-pick-density="compact"`,
+		`data-pick-density="comfortable"`,
+		`data-pick-density="spacious"`,
+	} {
+		if !strings.Contains(defaultHTML, want) {
+			t.Fatalf("default SSR missing %s", want)
+		}
+	}
+
+	// PATCH /api/v1/me/preferences supports comfortable and spacious, rejects invalid
+	patchPref := func(density string) int {
+		body, _ := json.Marshal(map[string]any{"density": density})
+		req := httptest.NewRequest(http.MethodPatch, base+"/api/v1/me/preferences", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", base)
+		req.Header.Set("X-CSRF-Token", csrf)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := patchPref("comfortable"); code != http.StatusOK {
+		t.Fatalf("PATCH comfortable got %d", code)
+	}
+	if html := getHTML("/w/" + ws.Slug + "/p/" + pg.ID); !strings.Contains(html, `data-density="comfortable"`) {
+		t.Fatalf("expected persisted data-density=comfortable in SSR")
+	}
+	if code := patchPref("giant"); code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for invalid density, got %d", code)
+	}
+
+	// POST /w/{ws}/settings/appearance accepts spacious, rejects invalid
+	postAppearance := func(density string) *httptest.ResponseRecorder {
+		form := url.Values{
+			"csrf_token": {csrf},
+			"density":    {density},
+		}
+		return doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/appearance", cookies, form)
+	}
+	if rec := postAppearance("spacious"); rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST appearance spacious got %d", rec.Code)
+	}
+	acctHTML := getHTML("/w/" + ws.Slug + "/settings/account")
+	if !strings.Contains(acctHTML, `value="spacious" selected`) || !strings.Contains(acctHTML, `data-density="spacious"`) {
+		t.Fatalf("expected spacious selected in Settings Account")
+	}
+	if rec := postAppearance("giant"); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for invalid settings density, got %d", rec.Code)
 	}
 }

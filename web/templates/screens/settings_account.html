@@ -84,8 +84,10 @@
               <div class="form-field">
                 <label for="pref_density">Density</label>
                 <select class="select-compact" id="pref_density" name="density">
-                  <option value="compact"{{if ne .Density "tight"}} selected{{end}}>Compact</option>
-                  <option value="tight"{{if eq .Density "tight"}} selected{{end}}>Tight</option>
+                  <option value="tight"{{if eq .Density "tight"}} selected{{end}}>Tight (13px · dense)</option>
+                  <option value="compact"{{if or (eq .Density "compact") (eq .Density "")}} selected{{end}}>Compact (14px · default)</option>
+                  <option value="comfortable"{{if eq .Density "comfortable"}} selected{{end}}>Comfortable (15px · relaxed)</option>
+                  <option value="spacious"{{if eq .Density "spacious"}} selected{{end}}>Spacious (16px · airy)</option>
                 </select>
               </div>
               {{end}}

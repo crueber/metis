@@ -552,7 +552,7 @@ export default {
         href: rPrefix + pageHref(wsSlug, pg.id),
         dataset: { pageId: pg.id, dropParent: pg.id },
         draggable: true,
-      }, el('span', { className: 'nav-item-left' }, makePageIcon(), el('span', { className: 'nav-label' }, pg.title || 'Untitled')));
+      }, el('span', { className: 'nav-item-left' }, el('span', { className: 'nav-icon', ariaHidden: 'true' }, pg.icon || makePageIcon()), el('span', { className: 'nav-label' }, pg.title || 'Untitled')));
       wrap.append(
         link,
         el('button', {

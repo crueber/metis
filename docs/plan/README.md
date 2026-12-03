@@ -41,6 +41,7 @@ is built, and how it ships.
 | 13 | [Decisions](13-decisions.md) | Why were the consequential choices made? |
 | 14 | [Pre-GA scale architecture](14-pre-ga-scale-architecture.md) | Dual-mode SQLite / Postgres + Valkey 8 + RustFS rollout (ADR-034) |
 | 15 | [UI design review](15-ui-design-review.md) | Critique, skinnable token contract, and [redesign prototypes](prototypes/index.html) |
+| 16 | [UI density design](16-ui-density-design.md) | 4-tier density token ladder (`tight`–`spacious`) and [interactive density preview](prototypes/density-round.html) |
 
 ## Wireframes
 

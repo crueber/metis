@@ -1725,7 +1725,7 @@ func (s *Server) handleAPIPreferencesPatch(w http.ResponseWriter, r *http.Reques
 			}
 		case "density":
 			str, ok := v.(string)
-			if !ok || (str != "compact" && str != "tight") {
+			if !ok || !store.IsValidDensity(str) {
 				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid density.", false, []FieldError{{Field: "density", Code: "invalid"}})
 				return
 			}

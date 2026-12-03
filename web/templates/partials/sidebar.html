@@ -7,7 +7,7 @@
   {{- end}}
   <a class="nav-item{{if $p.IsActive}} active{{end}}" href="/w/{{$ws}}/p/{{$p.ID}}" data-page-id="{{$p.ID}}" data-drop-parent="{{$p.ID}}" draggable="true">
     <span class="nav-item-left">
-      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+      <span class="nav-icon" aria-hidden="true">{{if $p.Icon}}{{$p.Icon}}{{else}}<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>{{end}}</span>
       <span class="nav-label">{{$p.Title}}</span>
     </span>
   </a>
@@ -107,7 +107,7 @@
         {{range .Favorites}}
           <a class="nav-item{{if .IsActive}} active{{end}}" href="/w/{{$.Workspace.Slug}}/p/{{.ID}}" data-page-id="{{.ID}}">
             <span class="nav-item-left">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
+              <span class="nav-icon" aria-hidden="true">{{if .Icon}}{{.Icon}}{{else}}<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>{{end}}</span>
               <span class="nav-label">{{.Title}}</span>
             </span>
           </a>
@@ -176,9 +176,15 @@
         <span id="theme-label">{{if eq .ResolvedTheme "dark"}}Dark{{else}}Light{{end}}</span>
       </button>
       {{if .TightDensityFlag}}
-      <button class="micro-toggle" id="toggle-density" type="button" aria-pressed="{{if eq .Density "tight"}}true{{else}}false{{end}}" title="Toggle Compact / Tight density">
-        <span id="density-label">{{if eq .Density "tight"}}Tight{{else}}Compact{{end}}</span>
+      <button class="micro-toggle" id="toggle-density" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="density-menu" title="Choose UI density">
+        <span id="density-label">{{if eq .Density "tight"}}Tight{{else if eq .Density "comfortable"}}Comfortable{{else if eq .Density "spacious"}}Spacious{{else}}Compact{{end}}</span>
       </button>
+      <div class="ws-menu" id="density-menu" role="menu" aria-label="UI density" hidden>
+        <button class="ws-menu-item{{if eq .Density "tight"}} active{{end}}" role="menuitemradio" aria-checked="{{if eq .Density "tight"}}true{{else}}false{{end}}" type="button" data-pick-density="tight"><span>Tight</span><span aria-hidden="true">{{if eq .Density "tight"}}✓{{end}}</span></button>
+        <button class="ws-menu-item{{if or (eq .Density "compact") (eq .Density "")}} active{{end}}" role="menuitemradio" aria-checked="{{if or (eq .Density "compact") (eq .Density "")}}true{{else}}false{{end}}" type="button" data-pick-density="compact"><span>Compact</span><span aria-hidden="true">{{if or (eq .Density "compact") (eq .Density "")}}✓{{end}}</span></button>
+        <button class="ws-menu-item{{if eq .Density "comfortable"}} active{{end}}" role="menuitemradio" aria-checked="{{if eq .Density "comfortable"}}true{{else}}false{{end}}" type="button" data-pick-density="comfortable"><span>Comfortable</span><span aria-hidden="true">{{if eq .Density "comfortable"}}✓{{end}}</span></button>
+        <button class="ws-menu-item{{if eq .Density "spacious"}} active{{end}}" role="menuitemradio" aria-checked="{{if eq .Density "spacious"}}true{{else}}false{{end}}" type="button" data-pick-density="spacious"><span>Spacious</span><span aria-hidden="true">{{if eq .Density "spacious"}}✓{{end}}</span></button>
+      </div>
       {{end}}
       <a class="micro-toggle" href="/w/{{.Workspace.Slug}}/settings/account">Settings</a>
     </div>
