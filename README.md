@@ -243,7 +243,7 @@ You can link any remote Metis server from **either** the Desktop app or the Host
 3. Leave the OAuth token blank for **OIDC sign-in (Recommended)** — Metis performs RFC 8414 discovery + Dynamic Client Registration, redirects through your server's OIDC login with PKCE `S256`, and seals an auto-refreshing `mts_at_` / `mts_rt_` token pair with XChaCha20-Poly1305 — or paste an `mts_at_...` OAuth Bearer token directly.
 4. Connected remote servers and all shared/private workspaces you can access on them appear directly inside your switcher and **Settings → Hosted Servers**, and open seamlessly via `/r/<connID>/...`.
 
-> **Self-hosted LAN/Docker testing:** Outbound federation blocks loopback/RFC1918/link-local targets by default to prevent SSRF. Only set `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=1` if you intentionally connect between servers on a private/local network.
+> **Self-hosted LAN/Docker testing:** Outbound federation in hosted `ModeServer` blocks loopback/RFC1918/link-local targets by default to prevent SSRF (set `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=1` only if you intentionally link private/LAN hosts). Standalone desktop (`metis-desktop`) and `metis mcp` default `--allow-private-network` to `true` so local/split-DNS servers work out of the box (opt out with `--allow-private-network=false` or `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=0`).
 
 ### Workspace Archive Export & Import
 
@@ -274,7 +274,7 @@ Example MCP client configuration (`claude_desktop_config.json`, Cursor, Zed, etc
 }
 ```
 
-Pass `--data-dir /custom/path` if using a non-default data directory, or `--allow-private-network` when reaching federated LAN/loopback hosts. Logs go strictly to `stderr`; `stdout` carries JSON-RPC only.
+Pass `--data-dir /custom/path` if using a non-default data directory. Outbound federation from `metis mcp` and the standalone desktop app defaults `--allow-private-network` to `true` so local/LAN/split-DNS hosted servers work out of the box (opt out with `--allow-private-network=false` or `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=0`). Logs go strictly to `stderr`; `stdout` carries JSON-RPC only.
 
 ### Option 2: Hosted Server (`/mcp` over OAuth 2.1 Streamable HTTP)
 
@@ -301,15 +301,18 @@ The `metis` binary provides server operations, offline/remote data workflows, an
 | Command | Purpose | Common flags |
 |---|---|---|
 | `metis serve` | Start hosted web UI, API, OAuth 2.1 AS, and `/mcp` listeners | `--config`, `--addr`, `--admin-addr`, `--no-migrate` |
-| `metis mcp` | Run local stdio MCP server (local + connected remote hosts) | `--data-dir`, `--db`, `--allow-private-network` |
-| `metis migrate` | Apply pending database migrations and verify FTS5 | `--data-dir`, `--db-url`, `--config` |
-| `metis backup` | Create `VACUUM INTO` snapshot + blob manifest | `--dest`, `--encrypt` |
-| `metis restore` | Restore database + blobs and run verification | `--db`, `--target`, `--blobs`, `--decrypt`, `--key`, `--key-file`, `--age-identity` |
+| `metis mcp` | Run local stdio MCP server (local + connected remote hosts) | `--data-dir`, `--db`, `--allow-private-network` (defaults `true`; opt out `=false`) |
+| `metis migrate` | Apply pending database migrations and verify search indexes | `--data-dir`, `--db-url`, `--config` |
+| `metis migrate-data` | Migrate SQLite/local blobs to PostgreSQL and S3/RustFS with row/hash verification | `--from-db`, `--to-db`, `--from-blobs`, `--to-s3-*`, `--dry-run`, `--verify` |
+| `metis backup` | Create `VACUUM INTO` snapshot + blob manifest (`METISENC2` when encrypted) | `--dest`, `--encrypt`, `--key-file`, `--key-env` |
+| `metis restore` | Verify manifest, decrypt, check blob SHA-256s, restore DB + blobs, and verify | `--db`, `--target`, `--blobs`, `--decrypt`, `--key`, `--key-file`, `--key-env`, `--age-identity` |
+| `metis user` | Create/manage local standalone users | `create`, `--email`, `--name`, `--password-stdin`, `--admin` |
 | `metis doctor` | Print redacted config (`--verify` checks integrity, schema, FTS5, audit hash chain) | `--verify`, `--data-dir`, `--db-url` |
+| `metis version` | Print build version and commit | none |
 | `metis auth` | Store/inspect OAuth Bearer token (`--token-stdin`), status, logout | `--url`, `--token-stdin`, `--workspace`, `--json` |
 | `metis workspaces` | List accessible workspaces | `--json`, `--workspace` |
 | `metis pages` | Read, create, append, update, or delete pages | `ls`, `get`, `create`, `append`, `update`, `delete` |
-| `metis search` | Full-text search across pages and blocks | `--scope`, `--in`, `--type`, `--limit` |
+| `metis search` | Full-text search across pages and blocks | `--scope`, `--type`, `--limit`, `--workspace` |
 | `metis db` | List collections, query rows, and add rows | `ls`, `rows`, `add-row` |
 | `metis comment` | List or create block-anchored comments | `ls`, `add` |
 | `metis --skill` | Print the complete Markdown manual for scripts & agents | none |
@@ -342,7 +345,7 @@ Run `metis serve` on `127.0.0.1:8080` and terminate TLS in front of it. Referenc
 
 ### Backups & restore drills
 
-The server snapshots every 15 minutes with `VACUUM INTO` plus a SHA-256 blob manifest and supports encrypted off-host shipping (`METIS_BACKUP_TARGET` + `METIS_BACKUP_AGE_RECIPIENT` or `METIS_BACKUP_ENCRYPTION_KEY`). See [`docs/OPERATIONS.md`](docs/OPERATIONS.md), [`docs/runbooks/restore-drill.md`](docs/runbooks/restore-drill.md), and [`docs/runbooks/restore-drill-record.md`](docs/runbooks/restore-drill-record.md).
+The server snapshots every 15 minutes with `VACUUM INTO` plus a SHA-256 blob manifest and supports encrypted off-host shipping (`METIS_BACKUP_TARGET` + `METIS_BACKUP_AGE_RECIPIENT` or dedicated `METIS_BACKUP_KEY` / `METIS_BACKUP_ENCRYPTION_KEY` using `METISENC2` manifest-authenticated XChaCha20-Poly1305; never falls back to `METIS_SECRET_KEY`). See [`docs/OPERATIONS.md`](docs/OPERATIONS.md), [`docs/runbooks/restore-drill.md`](docs/runbooks/restore-drill.md), and [`docs/runbooks/restore-drill-record.md`](docs/runbooks/restore-drill-record.md).
 
 ---
 

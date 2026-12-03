@@ -64,12 +64,12 @@ jobs:
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --label "org.opencontainers.image.version=${VERSION}" \
             -t "${IMG}:${GITHUB_SHA}" \
-            -t "${IMG}:latest" \
             .
 
           case "${GITHUB_REF}" in
             refs/tags/v*)
               SEMVER="${VERSION#v}"
+              buildah --storage-driver vfs tag "${IMG}:${GITHUB_SHA}" "${IMG}:latest"
               buildah --storage-driver vfs tag "${IMG}:${GITHUB_SHA}" "${IMG}:${VERSION}"
               buildah --storage-driver vfs tag "${IMG}:${GITHUB_SHA}" "${IMG}:${SEMVER}"
               ;;
@@ -89,11 +89,11 @@ jobs:
           IMG="git.packden.us/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           printf '%s' "${REGISTRY_TOKEN}" | buildah login -u "${REGISTRY_USER}" --password-stdin git.packden.us
           buildah --storage-driver vfs push "${IMG}:${GITHUB_SHA}"
-          buildah --storage-driver vfs push "${IMG}:latest"
           case "${GITHUB_REF}" in
             refs/tags/v*)
               VERSION="${GITHUB_REF#refs/tags/}"
               SEMVER="${VERSION#v}"
+              buildah --storage-driver vfs push "${IMG}:latest"
               buildah --storage-driver vfs push "${IMG}:${VERSION}"
               buildah --storage-driver vfs push "${IMG}:${SEMVER}"
               ;;

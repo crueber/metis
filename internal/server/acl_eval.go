@@ -24,7 +24,22 @@ func roleFromCaps(caps acl.CapabilitySet) acl.Role {
 	}
 }
 
+func (s *Server) ensureClusterHooks() {
+	if s == nil || s.hub == nil {
+		return
+	}
+	if s.aclCache != nil {
+		s.hub.SetOnACLChangedIfUnset(func(string, string, int64) {
+			s.aclCache.Clear()
+		})
+	}
+	if s.pageSvc != nil && s.pageSvc.Leases() != nil && s.hub.Broker() != nil {
+		s.pageSvc.Leases().SetBrokerIfUnset(s.hub.Broker())
+	}
+}
+
 func (s *Server) pageEffectiveDecision(ctx context.Context, w http.ResponseWriter, r *http.Request, ws store.Workspace, mem store.Membership, pg store.Page) acl.Decision {
+	s.ensureClusterHooks()
 	pageEpoch := pg.ACLEpoch
 	if pg.DeletedAt != nil {
 		pageEpoch ^= 0x777777
@@ -126,6 +141,7 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 	if snap != nil {
 		in.UserDisabled = snap.UserDisabled
 		in.IsInstanceAdmin = snap.UserIsInstanceAdmin
+		in.OIDCTier = snap.UserOIDCTier
 	} else if u, err := s.deps.Store.GetUserByID(ctx, mem.UserID); err == nil {
 		if u.DeactivatedAt != nil {
 			in.UserDisabled = true
@@ -133,6 +149,7 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 		if u.OIDCIssuer != nil && u.OIDCTier == "metis_admin" && u.IsInstanceAdmin {
 			in.IsInstanceAdmin = true
 		}
+		in.OIDCTier = u.OIDCTier
 	}
 
 	// Layer 1: Direct page grant (page_acl)
@@ -325,6 +342,17 @@ func (s *Server) canSharePageACL(ctx context.Context, w http.ResponseWriter, r *
 }
 
 func (s *Server) canCreatePageInContainer(ctx context.Context, w http.ResponseWriter, r *http.Request, ws store.Workspace, mem store.Membership, parentPageID *string) bool {
+	s.ensureClusterHooks()
+	batch := aclBatchFromContext(ctx)
+	if batch != nil && batch.snap != nil && batch.snap.WorkspaceID == ws.ID && batch.snap.UserID == mem.UserID {
+		if batch.snap.UserOIDCTier == "metis_guest" && !batch.snap.UserIsInstanceAdmin {
+			return false
+		}
+	} else if u, err := s.deps.Store.GetUserByID(ctx, mem.UserID); err == nil {
+		if u.OIDCTier == "metis_guest" && !(u.OIDCIssuer != nil && u.IsInstanceAdmin) {
+			return false
+		}
+	}
 	if isWorkspaceAdmin(mem.Role) {
 		return true
 	}

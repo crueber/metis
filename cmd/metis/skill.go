@@ -159,6 +159,32 @@ metis comment add <page-id> --body "Looks great — ready to publish." --json
 metis comment add <page-id> --block-id <block-id> --body "Should we clarify this step?" --json
 ` + "```" + `
 
+### 8. Migrate Data to PostgreSQL & S3 (` + "`metis migrate-data`" + `)
+
+Pass PostgreSQL DSNs and S3 credentials via files, stdin, or environment variables (` + "`METIS_TO_POSTGRES_DSN`" + `, ` + "`METIS_TO_S3_ACCESS_KEY`" + `, ` + "`METIS_TO_S3_SECRET_KEY`" + `) rather than process arguments:
+
+` + "```sh" + `
+# Dry-run SQLite (read-only) -> PostgreSQL and local blobs -> S3 migration using secret files
+metis migrate-data \
+  --from-sqlite /var/lib/metis/metis.db \
+  --to-postgres-file /run/secrets/metis-pg-dsn \
+  --from-blobs /var/lib/metis/blobs \
+  --to-s3-endpoint https://s3.internal:9000 \
+  --to-s3-bucket metis-blobs \
+  --to-s3-access-key-file /run/secrets/s3-access-key \
+  --to-s3-secret-key-file /run/secrets/s3-secret-key \
+  --dry-run
+
+# Or pass the S3 secret key via stdin / environment variables
+printf '%s' "$METIS_TO_S3_SECRET_KEY" | METIS_TO_POSTGRES_DSN="$PG_DSN" metis migrate-data \
+  --from-sqlite /var/lib/metis/metis.db \
+  --from-blobs /var/lib/metis/blobs \
+  --to-s3-endpoint https://s3.internal:9000 \
+  --to-s3-bucket metis-blobs \
+  --to-s3-access-key "$METIS_TO_S3_ACCESS_KEY" \
+  --to-s3-secret-key-stdin
+` + "```" + `
+
 ## Agent Best Practices
 
 1. Always pass ` + "`--json`" + ` so responses are deterministic and machine-parseable.

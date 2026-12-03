@@ -22,6 +22,30 @@ type migrationFile struct {
 	checksum string
 }
 
+// legacyMigrationChecksums records the historical pre-privacy-fix SHA-256 digests
+// of Migration 0006 so already-migrated databases continue to pass verification
+// while unapplied pre-0006 databases execute the corrected ownership remap.
+var legacyMigrationChecksums = map[string]map[int]string{
+	".pg.sql": {
+		6: "597f80aa48160c7fb9886918ae6e6765c229eb5787b1c7f629a21058306b8a99",
+	},
+	".sqlite.sql": {
+		6: "7cc6298d60b3e2f3c3d3102c98d29ff201c5ab17f53099104e0ff45fd783f92e",
+	},
+}
+
+func isAcceptableMigrationChecksum(suffix string, version int, existing, current string) bool {
+	if existing == current {
+		return true
+	}
+	if byVer, ok := legacyMigrationChecksums[suffix]; ok {
+		if legacy, ok2 := byVer[version]; ok2 && existing == legacy {
+			return true
+		}
+	}
+	return false
+}
+
 func loadEmbeddedSQLiteMigrations() ([]migrationFile, error) {
 	return loadEmbeddedMigrations(".sqlite.sql")
 }
@@ -88,7 +112,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		var existingChecksum string
 		err := s.writer.QueryRowContext(ctx, "SELECT checksum FROM schema_migration WHERE version = ?;", m.version).Scan(&existingChecksum)
 		if err == nil {
-			if existingChecksum != m.checksum {
+			if !isAcceptableMigrationChecksum(".sqlite.sql", m.version, existingChecksum, m.checksum) {
 				return fmt.Errorf("migration checksum mismatch for version %d (%s): database has %s, embedded has %s", m.version, m.name, existingChecksum, m.checksum)
 			}
 			continue
@@ -225,7 +249,7 @@ func migratePostgres(ctx context.Context, writer *sql.DB) error {
 		var existingChecksum string
 		err := conn.QueryRowContext(ctx, "SELECT checksum FROM schema_migration WHERE version = $1;", m.version).Scan(&existingChecksum)
 		if err == nil {
-			if existingChecksum != m.checksum {
+			if !isAcceptableMigrationChecksum(".pg.sql", m.version, existingChecksum, m.checksum) {
 				return fmt.Errorf("migration checksum mismatch for version %d (%s): database has %s, embedded has %s", m.version, m.name, existingChecksum, m.checksum)
 			}
 			continue
@@ -292,7 +316,7 @@ func (s *Store) VerifyMigrationChecksums(ctx context.Context) error {
 		if !ok {
 			return fmt.Errorf("unknown applied migration version %d (%s)", version, name)
 		}
-		if m.checksum != checksum {
+		if !isAcceptableMigrationChecksum(suffix, version, checksum, m.checksum) {
 			return fmt.Errorf("checksum mismatch for migration %d (%s): db=%s embedded=%s", version, name, checksum, m.checksum)
 		}
 	}

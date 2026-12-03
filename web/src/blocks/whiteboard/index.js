@@ -2,6 +2,7 @@
 // Interactive HiDPI HTML5 Canvas with pen, highlighter, shapes, sticky notes,
 // text, stroke width presets, selectable connector snapping, Expand modal,
 // >40 KiB blob overflow, and automatic PNG previews for zero-JS /pub/{slug}.
+import { scopeUrl } from '../../js/api.js';
 import {
   COLOR_KEYS,
   MAX_ELEMENTS,
@@ -21,12 +22,15 @@ import {
   renderWhiteboardCanvas,
   resolveConnectorEndpoints,
   resolvePalette,
+  sanitizeElements,
   simplifyPoints,
 } from './canvas.js';
 
 const DEFAULT_HEIGHT = 480;
 const MIN_HEIGHT = 240;
 const MAX_HEIGHT = 1200;
+const MAX_UNDO_SNAPSHOTS = 50;
+const MAX_UNDO_BYTES = 512 * 1024;
 
 const TOOLS = [
   ['select', 'Select', 'V'],
@@ -72,38 +76,44 @@ function nextElId(elements) {
   return `e${max + 1}`;
 }
 
+const hasMalformedProps = (raw) => raw != null && (typeof raw !== 'object' || Array.isArray(raw) || (raw.elements != null && !Array.isArray(raw.elements)));
+
 function makeEnvelope(elements, caption, previewFileId, sceneFileId) {
+  const hasEls = Array.isArray(elements) && elements.length > 0;
   const cap = String(caption || '').trim();
   const search = extractWhiteboardSearchText(elements, cap);
   const rawLabel = cap || (search ? search.slice(0, 60) : 'Whiteboard');
   const label = rawLabel.replace(/\s+/g, ' ').trim() || 'Whiteboard';
-  const md = previewFileId ? `![${label}](/f/${previewFileId})` : (cap || 'Whiteboard');
+  const prevId = hasEls ? (previewFileId || '') : '';
+  const md = prevId ? `![${label}](/f/${prevId})` : (hasEls ? (cap || 'Whiteboard') : cap);
   const fileIds = [];
-  if (previewFileId) fileIds.push(previewFileId);
-  if (sceneFileId && !fileIds.includes(sceneFileId)) fileIds.push(sceneFileId);
+  if (prevId) fileIds.push(prevId);
+  if (hasEls && sceneFileId && !fileIds.includes(sceneFileId)) fileIds.push(sceneFileId);
   return {
     _schema_version: 1,
     _search_text: search,
     _markdown: md,
-    _preview_file_id: previewFileId || '',
+    _preview_file_id: prevId,
     _file_ids: fileIds,
   };
 }
 
 function buildProps(raw, liveElements = null) {
-  const elements = Array.isArray(liveElements) ? liveElements : (Array.isArray(raw?.elements) ? raw.elements : []);
-  const height = clampHeight(raw?.height);
-  const caption = String(raw?.caption || '');
-  const grid = raw?.grid !== false;
-  const snap = raw?.snap !== false;
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const elements = sanitizeElements(Array.isArray(liveElements) ? liveElements : obj.elements);
+  const height = clampHeight(obj.height);
+  const caption = typeof obj.caption === 'string' ? obj.caption : (obj.caption == null ? '' : String(obj.caption));
+  const grid = obj.grid !== false;
+  const snap = obj.snap !== false;
   const view = {
-    x: r1(raw?.view?.x ?? 0),
-    y: r1(raw?.view?.y ?? 0),
-    zoom: clamp(r1(raw?.view?.zoom ?? 1) || 1, 0.25, 3),
+    x: r1(obj.view?.x ?? 0),
+    y: r1(obj.view?.y ?? 0),
+    zoom: clamp(r1(obj.view?.zoom ?? 1) || 1, 0.25, 3),
   };
-  const previewFileId = String(raw?._preview_file_id || '').trim();
-  const previewHash = String(raw?.preview_hash || '').trim();
-  const sceneFileId = String(raw?.scene_file_id || '').trim();
+  const hasEls = elements.length > 0;
+  const previewFileId = hasEls && typeof obj._preview_file_id === 'string' ? obj._preview_file_id.trim() : '';
+  const previewHash = hasEls && typeof obj.preview_hash === 'string' ? obj.preview_hash.trim() : '';
+  const sceneFileId = hasEls && typeof obj.scene_file_id === 'string' ? obj.scene_file_id.trim() : '';
   const storeInline = !sceneFileId;
   return {
     ...makeEnvelope(elements, caption, previewFileId, sceneFileId),
@@ -129,7 +139,7 @@ export default {
     const p = buildProps(props);
     if (p._preview_file_id) {
       return {
-        node: node('p', null, node('img', { src: `/f/${p._preview_file_id}`, alt: p.caption || 'Whiteboard' })),
+        node: node('p', null, node('img', { src: scopeUrl(`/f/${p._preview_file_id}`), alt: p.caption || 'Whiteboard' })),
         plain: p._markdown,
       };
     }
@@ -138,7 +148,8 @@ export default {
 
   mount(ctx) {
     let state = buildProps(ctx.props);
-    let elements = JSON.parse(JSON.stringify(Array.isArray(ctx.props?.elements) ? ctx.props.elements : []));
+    let elements = JSON.parse(JSON.stringify(state.elements));
+    let sceneError = hasMalformedProps(ctx.props) ? 'Unable to load whiteboard: invalid scene data.' : '';
     let readOnly = !!ctx.readOnly;
     let isDark = (ctx.theme || document.documentElement.dataset.theme) === 'dark';
     let destroyed = false;
@@ -148,6 +159,7 @@ export default {
     let strokeWidth = 4; // S=2, M=4, L=7, XL=12
     let fillOn = false;
     let expanded = false;
+    let preExpandFocus = null;
     let selectedIds = new Set();
     let draft = null;
     let marquee = null;
@@ -160,6 +172,7 @@ export default {
     let activeCleanup = null;
     let textEditEl = null;
     let resizeObs = null;
+    let expandKeyHandler = null;
 
     const wrap = node('div', 'wb-block');
     // Prevent ancestor .block[draggable="true"] from hijacking pointer drags inside the canvas.
@@ -251,9 +264,14 @@ export default {
 
     const commitScene = async (opts = {}) => {
       if (readOnly) return;
+      if (sceneError) { sceneError = ''; wrap.querySelector('.wb-error')?.remove(); }
+      if (!elements.length) {
+        clearTimeout(previewTimer);
+        previewTimer = null;
+      }
       const rawJSON = JSON.stringify(elements);
       let sceneFileId = '';
-      if (rawJSON.length > OVERFLOW_BYTES && ctx.files?.upload) {
+      if (elements.length && rawJSON.length > OVERFLOW_BYTES && ctx.files?.upload) {
         try {
           const blob = new Blob([rawJSON], { type: 'text/plain' });
           const up = await ctx.files.upload(blob, 'whiteboard-scene.txt');
@@ -264,7 +282,8 @@ export default {
           return;
         }
       }
-      const next = buildProps({ ...state, scene_file_id: sceneFileId }, elements);
+      const clearMeta = elements.length ? {} : { _preview_file_id: '', preview_hash: '' };
+      const next = buildProps({ ...state, ...clearMeta, scene_file_id: sceneFileId }, elements);
       state = next;
       ctx.commit(next, {
         searchText: next._search_text,
@@ -274,7 +293,7 @@ export default {
         coalesce: !!opts.coalesce,
         undo: opts.undo !== false,
       });
-      if (opts.preview !== false) schedulePreviewUpload();
+      if (elements.length && opts.preview !== false) schedulePreviewUpload();
     };
 
     const commitMeta = (patch, opts = {}) => {
@@ -291,17 +310,25 @@ export default {
       });
     };
 
+    const pushHistory = (stack, snap) => {
+      stack.push(snap);
+      let bytes = 0;
+      for (const s of stack) bytes += s.length;
+      while (stack.length > MAX_UNDO_SNAPSHOTS || (stack.length > 1 && bytes > MAX_UNDO_BYTES)) {
+        bytes -= stack.shift().length;
+      }
+    };
+
     const pushUndo = () => {
-      undoStack.push(JSON.stringify(elements));
-      if (undoStack.length > 50) undoStack.shift();
+      pushHistory(undoStack, JSON.stringify(elements));
       redoStack = [];
       syncToolbarStates();
     };
 
     const doUndo = () => {
       if (readOnly || !undoStack.length) return;
-      redoStack.push(JSON.stringify(elements));
-      elements = JSON.parse(undoStack.pop());
+      pushHistory(redoStack, JSON.stringify(elements));
+      elements = sanitizeElements(JSON.parse(undoStack.pop()));
       selectedIds.clear();
       commitScene();
       syncToolbarStates();
@@ -310,8 +337,8 @@ export default {
 
     const doRedo = () => {
       if (readOnly || !redoStack.length) return;
-      undoStack.push(JSON.stringify(elements));
-      elements = JSON.parse(redoStack.pop());
+      pushHistory(undoStack, JSON.stringify(elements));
+      elements = sanitizeElements(JSON.parse(redoStack.pop()));
       selectedIds.clear();
       commitScene();
       syncToolbarStates();
@@ -874,10 +901,46 @@ export default {
       }
     };
 
+    const detachExpandTrap = () => {
+      if (expandKeyHandler) {
+        document.removeEventListener('keydown', expandKeyHandler, true);
+        expandKeyHandler = null;
+      }
+    };
+
     const toggleExpand = () => {
       expanded = !expanded;
       wrap.classList.toggle('is-expanded', expanded);
       syncToolbarStates();
+      detachExpandTrap();
+      if (expanded) {
+        preExpandFocus = document.activeElement;
+        expandKeyHandler = (e) => {
+          if (!expanded) return;
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (textEditEl) closeTextEditor(false);
+            else toggleExpand();
+            return;
+          }
+          if (e.key !== 'Tab') return;
+          const focusables = [...wrap.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])')]
+            .filter((n) => !n.hidden && n.getClientRects().length > 0);
+          if (!focusables.length) return;
+          const first = focusables[0], last = focusables[focusables.length - 1];
+          if (e.shiftKey ? (document.activeElement === first || !wrap.contains(document.activeElement)) : (document.activeElement === last || !wrap.contains(document.activeElement))) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          }
+        };
+        document.addEventListener('keydown', expandKeyHandler, true);
+        if (!wrap.contains(document.activeElement)) (expandBtnEl || stageEl)?.focus();
+      } else {
+        const ret = preExpandFocus && preExpandFocus.isConnected && !wrap.contains(preExpandFocus) ? preExpandFocus : expandBtnEl;
+        preExpandFocus = null;
+        ret?.focus?.();
+      }
       requestAnimationFrame(draw);
     };
 
@@ -947,22 +1010,33 @@ export default {
       if (readOnly || expanded || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      const y0 = e.clientY;
+      const y0 = e.clientY, pid = e.pointerId, prevTA = handleEl ? handleEl.style.touchAction : '';
       const h0 = viewportEl?.getBoundingClientRect().height || state.height;
       wrap.dataset.resizing = 'true';
+      if (handleEl) {
+        handleEl.style.touchAction = 'none';
+        try { handleEl.setPointerCapture?.(pid); } catch {}
+      }
       let latest = clampHeight(h0);
       const onMove = (ev) => {
+        if (ev.pointerId !== pid) return;
         latest = clampHeight(h0 + (ev.clientY - y0));
         applyHeight(latest, false);
       };
-      const finish = () => {
+      const finish = (ev) => {
+        if (ev && ev.pointerId != null && ev.pointerId !== pid) return;
         delete wrap.dataset.resizing;
+        if (handleEl) {
+          handleEl.style.touchAction = prevTA;
+          try { handleEl.releasePointerCapture?.(pid); } catch {}
+        }
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', finish);
         document.removeEventListener('pointercancel', finish);
         window.removeEventListener('blur', finish);
         activeCleanup = null;
-        applyHeight(latest, true);
+        if (ev?.type === 'pointercancel') applyHeight(h0, false);
+        else applyHeight(latest, true);
       };
       activeCleanup = finish;
       document.addEventListener('pointermove', onMove);
@@ -1193,7 +1267,12 @@ export default {
         capWrap = node('div', 'wb-caption-wrap', node('p', 'wb-caption-text', state.caption));
       }
 
-      wrap.replaceChildren(headEl, styleBarEl, viewportEl, handleEl, capWrap);
+      const errBanner = sceneError ? node('div', { className: 'form-error wb-error', role: 'alert' },
+        node('span', null, sceneError),
+        !readOnly ? node('button', { type: 'button', className: 'btn btn-ghost btn-xs', onClick: () => { sceneError = ''; render(); } }, 'Dismiss') : null
+      ) : null;
+
+      wrap.replaceChildren(errBanner, headEl, styleBarEl, viewportEl, handleEl, capWrap);
       if (typeof ResizeObserver !== 'undefined') {
         resizeObs = new ResizeObserver(() => draw());
         resizeObs.observe(stageEl);
@@ -1205,15 +1284,24 @@ export default {
       if (!fileId || !ctx.files?.url) return;
       try {
         const res = await fetch(ctx.files.url(fileId), { credentials: 'same-origin' });
-        if (!res.ok || destroyed) return;
+        if (!res.ok) {
+          if (!destroyed) { sceneError = 'Unable to load whiteboard scene.'; render(); }
+          return;
+        }
+        if (destroyed) return;
         const parsed = await res.json();
-        if (Array.isArray(parsed) && !destroyed) {
-          elements = parsed;
+        if (!Array.isArray(parsed)) {
+          if (!destroyed) { sceneError = 'Unable to load whiteboard: invalid scene data.'; render(); }
+          return;
+        }
+        if (!destroyed) {
+          sceneError = '';
+          elements = sanitizeElements(parsed);
           draw();
           if (elements.length && !readOnly && !state._preview_file_id) schedulePreviewUpload(250);
         }
       } catch {
-        // Fallback silently if offline.
+        if (!destroyed && navigator.onLine) { sceneError = 'Unable to load whiteboard scene.'; render(); }
       }
     };
 
@@ -1227,7 +1315,8 @@ export default {
         const nextRO = !!meta?.readOnly;
         const nextDark = (meta?.theme || document.documentElement.dataset.theme) === 'dark';
         const prevSceneId = state.scene_file_id;
-        const incomingInline = Array.isArray(nextProps?.elements) ? nextProps.elements : null;
+        sceneError = hasMalformedProps(nextProps) ? 'Unable to load whiteboard: invalid scene data.' : '';
+        const incomingInline = Array.isArray(nextProps?.elements) ? sanitizeElements(nextProps.elements) : null;
         const next = buildProps(nextProps, nextProps?.scene_file_id ? elements : (incomingInline || elements));
         const roChanged = nextRO !== readOnly;
         state = next;
@@ -1238,7 +1327,7 @@ export default {
         } else if (!next.scene_file_id && incomingInline && JSON.stringify(incomingInline) !== JSON.stringify(elements)) {
           elements = JSON.parse(JSON.stringify(incomingInline));
         }
-        if (roChanged || !viewportEl) {
+        if (roChanged || sceneError || !viewportEl) {
           tool = readOnly ? 'pan' : (tool || 'pen');
           render();
           if (elements.length && !readOnly && !state._preview_file_id) schedulePreviewUpload(250);
@@ -1261,6 +1350,7 @@ export default {
       destroy() {
         destroyed = true;
         clearTimeout(previewTimer);
+        detachExpandTrap();
         closeTextEditor(false);
         if (resizeObs) resizeObs.disconnect();
         if (activeCleanup) activeCleanup();

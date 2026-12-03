@@ -45,7 +45,7 @@ Every route is exercised for success, unauthenticated, wrong-role, stale CSRF, b
 
 ### 2.4 Permission matrix tests
 
-The matrix is generated from the same role/capability table used by production code, so a role change cannot silently diverge from tests. Resource contexts: workspace baseline, teamspace, page grant (all four levels: Full, Edit, Comment, View), collection, share link, and guest. The guest row is generated only when `guest_access` is on and is excluded from the 546-cell v1 run; enabling the flag adds 42 cells. Each cell asserts allow/deny and the decision source (`direct`, `teamspace`, `workspace`, `link`, `admin_override`). Property tests assert three invariants: a grantor can never grant above their own role, a share link never exceeds its creator's current role, and `none` at a more specific layer always wins. Any change to `internal/acl` must keep 100% branch coverage and pass the full 546-cell v1 matrix.
+The matrix is generated from the same role/capability table used by production code, so a role change cannot silently diverge from tests. Resource contexts: workspace baseline (`owner`/`admin`/`member`/`guest`), page grant (all four levels: Full, Edit, Comment, View), collection, `edit_protected`/`protect_managers`, and share link (teamspaces removed per ADR-033). Each cell asserts allow/deny and the decision source (`direct`, `workspace`, `link`, `admin_override`, etc.). Property tests assert three invariants: a grantor can never grant above their own role, a share link never exceeds its creator's current role, and `none` at a more specific layer always wins. Any change to `internal/acl` must keep 100% statement coverage and pass the full ACL matrix.
 
 ### 2.5 Protocol and replay tests
 
@@ -69,7 +69,7 @@ Playwright drives the real binary with a seeded database and no external network
 
 ### 2.8 Test data and fixture management
 
-`testdata/seed.sql` is deterministic: fixed UUIDv7 sequence, fixed clock, 3 teamspaces, 20 users, 500 pages, 100k blocks, 200k FTS rows, and 10 files. Golden fixtures are small hand-written JSON; load fixtures are generated. A production-shaped anonymized snapshot is refreshed monthly for migration replay and query-plan tests; it is stored encrypted, access-controlled, and never used in screenshots or traces. Browser tests fix timezone to UTC and locale to `en-US`; font rendering is disabled in visual snapshots so a host font update cannot masquerade as a UI regression. Fixtures are versioned with the schema and fail loudly when a migration changes shape without updating them. The 1M-block design target is exercised by a generated nightly fixture, not the PR seed.
+`testdata/seed.sql` is deterministic: fixed UUIDv7 sequence, fixed clock, 20 users, 500 pages, 100k blocks, 200k FTS rows, and 10 files. Golden fixtures are small hand-written JSON; load fixtures are generated. A production-shaped anonymized snapshot is refreshed monthly for migration replay and query-plan tests; it is stored encrypted, access-controlled, and never used in screenshots or traces. Browser tests fix timezone to UTC and locale to `en-US`; font rendering is disabled in visual snapshots so a host font update cannot masquerade as a UI regression. Fixtures are versioned with the schema and fail loudly when a migration changes shape without updating them. The 1M-block design target is exercised by a generated nightly fixture, not the PR seed.
 
 ### 2.9 Test-to-requirement mapping (P0 stub)
 

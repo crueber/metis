@@ -159,12 +159,20 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if strings.TrimSpace(ident.Email) != "" && !ident.EmailVerified {
+		s.metrics.IncCounterWithLabels("metis_auth_login_total", metrics.Labels{"outcome": "denied"})
+		s.recordAudit(r.Context(), r, "", "anonymous", "oidc_login_denied", "user", "", "deny", "", map[string]any{"reason": "email_unverified"})
+		http.Redirect(w, r, "/login?error=email_unverified", http.StatusSeeOther)
+		return
+	}
+
 	user, err := s.deps.Store.UpsertOIDCUser(r.Context(), store.UpsertOIDCUserInput{
-		Issuer:      ident.Issuer,
-		Subject:     ident.Subject,
-		Email:       ident.Email,
-		DisplayName: ident.Name,
-		Tier:        ident.Tier,
+		Issuer:        ident.Issuer,
+		Subject:       ident.Subject,
+		Email:         ident.Email,
+		EmailVerified: ident.EmailVerified,
+		DisplayName:   ident.Name,
+		Tier:          ident.Tier,
 	})
 	if err != nil {
 		s.logger.Error("oidc callback upsert user failed", "request_id", RequestIDFromContext(r.Context()), "error", err)

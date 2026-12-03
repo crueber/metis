@@ -18,12 +18,12 @@ Metis is a compact, server-rendered workspace for individuals and small product/
 A new member can complete this path on day one without documentation:
 
 1. **Workspace** — sign in, land on Home, see recently visited pages, assigned tasks, and favorites `[wf: home]`.
-2. **Page** — create a page from the sidebar, give it a title, and see it appear in the owning teamspace `[wf: sidebar]`.
+2. **Page** — create a page from the sidebar, give it a title, and see it appear in the workspace Pages tree (or Private space) `[wf: sidebar]`.
 3. **Blocks** — write paragraphs, headings, to-dos, callouts, and code; insert anything from the `/` menu or the add-block row `[wf: slash menu]`.
 4. **Database** — embed a collection in the page, switch between Table, Board, and List, filter, sort, and edit cells inline `[wf: task tracker]`.
 5. **Comments** — open the drawer, reply to a block-anchored thread, resolve it, and jump to a page that links back `[wf: comment drawer]`.
 6. **Sharing** — invite a teammate at a specific access level, change general access, copy the page link, or publish a read-only public copy `[wf: share modal]`.
-7. **Search** — press ⌘K, filter by teamspace, author, recency, or title, and open a result with the keyboard `[wf: quick find]`.
+7. **Search** — press ⌘K, filter by scope (all/title), type, recency, or author, and open a result with the keyboard `[wf: quick find]`.
 8. **Inbox** — review mentions, replies, and access requests; approve or decline a request without leaving the inbox `[wf: inbox]`.
 
 ## Personas
@@ -32,7 +32,7 @@ A new member can complete this path on day one without documentation:
 |---|---|---|---|---|
 | **Author** | Maya, product engineer | Draft a spec quickly, embed the task database, get review, publish | Slow editor, layout jumps, losing text on a bad connection | Page editor, slash menu, region lease, share/publish |
 | **Reviewer / teammate** | Leo, staff engineer | Read without noise, comment on the exact block, see what changed | Hunting for context, comment threads detached from content | Comment drawer, backlinks, inbox, presence |
-| **Workspace admin** | Elena, engineering lead | Control access, keep teamspaces tidy, answer access requests | Permission ambiguity, silent over-sharing, orphaned content | Share modal, general access, inbox requests, settings |
+| **Workspace admin** | Elena, engineering lead | Control access, keep workspace pages tidy, answer access requests | Permission ambiguity, silent over-sharing, orphaned content | Share modal, general access, inbox requests, settings |
 | **Occasional reader** | Sam, adjacent team | Open a link, read, request edit access | Being forced into a full account or a dead end | Public page, access request, inbox approval |
 
 ## Product principles
@@ -90,28 +90,28 @@ A new member can complete this path on day one without documentation:
 | Surface | In v1 | Deliberately not in v1 |
 |---|---|---|
 | **Home** | Greeting, recently visited, my tasks (checklist + table), favorites, one editorial callout `[wf: home]` | Widgets, configurable dashboards, charts, activity feed |
-| **Sidebar** | Quick Find, Inbox, Home, Favorites, Teamspaces, Private, workspace switcher, theme (density is post-v1) `[wf: sidebar]` | Drag-reorder of the whole sidebar, custom sections, per-user sidebar layouts |
+| **Sidebar** | Quick Find, Inbox, Home, Favorites, Pages, Private, workspace switcher, theme (density is post-v1) `[wf: sidebar]` | Drag-reorder of the whole sidebar, custom sections, per-user sidebar layouts |
 | **Page editor** | Title, block stack, slash menu, to-dos, callouts, code, tables, embedded collections, page meta, presence `[wf: page editor]` | Synced blocks, transclusion, columns, embeds from other products, footnotes, formulas |
 | **Database** | One collection type, property types title/text/number/select/status/date/person/checkbox, Table/Board/List, filter, sort, saved views, row detail `[wf: task tracker]` | Relations/rollups, formulas, timeline/calendar/gallery views, automations, charts (all v2/deferred) |
 | **Comments** | Block-anchored threads, replies, resolve/reopen, backlinks `[wf: comment drawer]` | Inline text-range comments, reactions, attachments, guest commenters |
 | **Inbox** | Mentions, replies, access requests, system notices, filters, preview, approve/decline `[wf: inbox]` | Email notifications, push notifications, per-page mute rules, digest scheduling |
-| **Search** | FTS over titles/blocks/paths, four filter dimensions, recent, keyboard navigation `[wf: quick find]` | Saved searches, semantic search, cross-workspace search, search analytics UI |
-| **Sharing** | Four levels, invites, inherited rows, general access, copy link, publish, indexing; only page Full and workspace owner/admin can share `[wf: share modal]` | Guest accounts (v2), page Edit sharing, domain allowlists, SSO, custom domains, per-block sharing |
-| **Admin** | Workspace name/slug/timezone, members and roles, teamspace CRUD, export, delete `[wf: workspace footer]` | Billing, audit UI, SCIM, data residency, retention policies per teamspace |
+| **Search** | FTS over titles/blocks/paths, filter dimensions, recent, keyboard navigation `[wf: quick find]` | Saved searches, semantic search, cross-workspace search, search analytics UI |
+| **Sharing** | Four levels, invites, inherited rows, general access, copy link, publish, indexing; only page Full and workspace owner/admin can share `[wf: share modal]` | Page Edit sharing, domain allowlists, custom domains, per-block sharing |
+| **Admin** | Workspace name/slug/timezone, members and roles, export/import, delete `[wf: workspace footer]` | Billing, audit UI, SCIM, data residency, per-page retention policies |
 
 ## Assumptions
 
 | # | Assumption | Impact if wrong |
 |---|---|---|
 | A1 | One shared Go codebase builds both `cmd/metis-desktop` (Wails v3 standalone app, zero TCP port, in-process `http.Handler` + native events) and `cmd/metis` (`CGO_ENABLED=0` sharing server for browsers/Docker); native mobile apps remain out of v1 | Separating desktop and server codebases would create drift; keeping both over one `http.Handler` avoids duplication |
-| A2 | Authentication is email + password with verification; invites are email links | Magic-link or SSO-only auth changes onboarding and the invite flow in FR-089–FR-095 |
+| A2 | Authentication is email + password with verification; invites are email links (superseded in hosted `ModeServer` by OIDC-only auth per ADR-031) | Magic-link or SSO-only auth changes onboarding and the invite flow |
 | A3 | A workspace is addressed by subdomain, with a path fallback for single-domain installs | A shared host changes cookie scoping and every canonical URL |
 | A4 | Reference workspace is ≤250 members, 10k pages, 1M blocks, 50 concurrent editors | Larger workspaces force sharding or a different storage engine before launch |
 | A5 | English-only at launch, with externalized strings and logical CSS properties | A second locale at launch adds translation and QA to every screen |
 | A6 | Collections are both standalone pages and embedded blocks, backed by one record | Embed-only would simplify URLs; page-only would simplify permissions |
 | A7 | Files are capped at 25 MiB and stored beside SQLite, not inside it | Larger media forces streaming uploads and a different backup pairing |
 | A8 | Version history exists in storage but has no browsing UI | A restore UI adds diffing, retention rules, and a new permission surface |
-| A9 | Teamspaces are flat; page trees provide depth | Nested teamspaces change inheritance and the sidebar model |
+| A9 | Workspaces use a unified flat Pages hierarchy (teamspaces removed in Migration `0006` per ADR-033); page trees provide depth | Adding intermediate containers would reintroduce nested inheritance and extra sidebar routing |
 | A10 | Notifications are in-app only; no email digests or OS push. Transactional email covers verification, password reset, and workspace invites | Email notifications add deliverability, unsubscribe, and template work |
 | A11 | One workspace per deployment is the default, multi-workspace supported but not optimized | True multi-tenant hosting changes isolation, backups, and noisy-neighbor limits |
 | A12 | Deleting content is reversible for 30 days, then purged | A shorter window raises data-loss risk; a longer one raises storage and legal exposure |

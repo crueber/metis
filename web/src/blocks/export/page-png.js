@@ -1,6 +1,9 @@
 // Metis Whole-Page PNG Exporter (lazy-loaded ES module, zero external dependencies).
 // Composites the live page DOM (title + all core & plugin blocks) onto a HiDPI 2D <canvas>
 // in the active light/dark theme without SVG foreignObject tainting.
+import { get, scopeUrl } from '../../js/api.js';
+import { $, $$, aria, btn, clearChildren, el, focusElement, on, setTabActive } from '../../js/dom.js';
+import { spansPlainText } from '../../js/spans.js';
 
 const PAGE_W = 860;
 const PAD_X = 56;
@@ -220,60 +223,132 @@ function getInputText(el) {
   return ('value' in el ? el.value : el.textContent || '').trim();
 }
 
+async function ensureAllBlocksLoaded() {
+  const stack = document.querySelector('#page-blocks');
+  if (!stack || !document.querySelector('#load-more-blocks')) return [];
+  let guard = 0;
+  while (guard++ < 100) {
+    const curBtn = document.querySelector('#load-more-blocks');
+    if (!curBtn) return [];
+    const before = stack.querySelectorAll('.block[data-block-id]').length;
+    curBtn.click();
+    if (curBtn.disabled) {
+      const deadline = Date.now() + 15000;
+      while (curBtn.isConnected && curBtn.disabled && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      if (!curBtn.isConnected) continue;
+      if (stack.querySelectorAll('.block[data-block-id]').length > before) continue;
+    }
+    break;
+  }
+  const pageId = stack.dataset.pageId || document.querySelector('[data-page-id]')?.dataset?.pageId;
+  if (!pageId) return [];
+  const extra = [];
+  let offset = stack.querySelectorAll('.block[data-block-id]').length;
+  while (guard++ < 120) {
+    try {
+      const snap = await get(`/api/v1/pages/${encodeURIComponent(pageId)}/snapshot?limit=200&offset=${offset}`);
+      const batch = snap?.blocks || [];
+      if (!batch.length) break;
+      extra.push(...batch);
+      offset += batch.length;
+      if (!snap?.has_more) break;
+    } catch { break; }
+  }
+  return extra;
+}
+
+async function snapshotBlockToExportItem(b) {
+  const type = b.type || 'paragraph', depth = Math.max(0, Math.min(4, Number(b.depth) || 0)), p = b.props || {};
+  if (type === 'heading') return { type, depth, level: p.level === 1 ? 1 : p.level === 3 ? 3 : 2, runs: [{ text: spansPlainText(p.text || []) }] };
+  if (type === 'paragraph') return { type, depth, runs: [{ text: spansPlainText(p.text || []) }] };
+  if (type === 'bullet_list' || type === 'numbered_list' || type === 'todo') {
+    const src = Array.isArray(p.items) && p.items.length ? p.items : [{ text: p.text || [], checked: !!p.checked, depth: 0 }];
+    const rows = src.map((it, idx) => ({ depth: Math.max(0, Math.min(4, Number(it?.depth) || 0)), checked: !!it?.checked, marker: type === 'numbered_list' ? `${idx + 1}.` : '', runs: [{ text: spansPlainText(it?.text || []) }] }));
+    return { type, depth, rows };
+  }
+  if (type === 'callout') return { type, depth, tone: p.tone || 'neutral', icon: 'ℹ', runs: [{ text: spansPlainText(p.text || []) }] };
+  if (type === 'code') return { type, depth, lang: p.language || 'text', caption: p.caption || '', code: p.code || '' };
+  if (type === 'divider') return { type, depth };
+  if (type === 'table') {
+    const rows = (p.rows || []).map((r, ri) => (r || []).map((c) => ({ isHeader: p.header !== false && ri === 0, text: spansPlainText(c || []) }))).filter((r) => r.length > 0);
+    return rows.length ? { type, depth, rows } : null;
+  }
+  if (type === 'image' && p.file_id) return { type, depth, img: await loadImageEl(scopeUrl(`/f/${p.file_id}`)), caption: p.caption || '' };
+  if (type === 'file') return { type, depth, name: p.name || 'Attachment', meta: '' };
+  if (p._preview_file_id) return { type: 'plugin_img', depth, pluginType: type, img: await loadImageEl(scopeUrl(`/f/${p._preview_file_id}`)), caption: p.caption || '' };
+  const fb = p._markdown || p._search_text || '';
+  return fb ? { type: 'paragraph', depth, runs: [{ text: fb }] } : null;
+}
+
+function extractDatabaseItem(rootEl, depth = 0) {
+  const title = (rootEl.querySelector('.db-title-group .doc-h2, .db-title, .db-head-title')?.textContent || 'Database').trim();
+  const headers = [...rootEl.querySelectorAll('.db-table thead th')].map((th) => (th.textContent || '').trim()).filter(Boolean);
+  const rows = [...rootEl.querySelectorAll('.db-table tbody tr')].slice(0, 12).map((tr) =>
+    [...tr.querySelectorAll('td')].map((td) => (td.textContent || '').trim())
+  );
+  return { type: 'database', depth, title, headers, rows };
+}
+
 async function prepareBlocks() {
+  const extraSnap = await ensureAllBlocksLoaded();
   const items = [];
   const blockEls = [...document.querySelectorAll('#page-blocks .block[data-block-id]')];
   for (const bEl of blockEls) {
     const type = bEl.dataset.blockType || 'paragraph';
     const depth = Math.max(0, Math.min(4, Number(bEl.dataset.depth) || 0));
+    const content = bEl.querySelector(':scope > .block-body > .block-content') || bEl;
 
     if (type === 'heading') {
-      const ed = bEl.querySelector('.block-editable');
-      const level = Number(bEl.querySelector('[data-level]')?.dataset.level)
-        || (bEl.querySelector('h1') ? 1 : bEl.querySelector('h3') ? 3 : 2);
-      items.push({ type, depth, level, runs: collectRuns(ed) });
+      const hEl = content.querySelector('h1, h2, h3, [data-heading-level], [data-level], .block-editable');
+      const level = Number(hEl?.dataset?.headingLevel || hEl?.dataset?.level)
+        || (hEl?.classList?.contains('doc-h1') || hEl?.tagName === 'H1' ? 1
+          : (hEl?.classList?.contains('doc-h3') || hEl?.tagName === 'H3' ? 3 : 2));
+      items.push({ type, depth, level, runs: collectRuns(hEl) });
       continue;
     }
 
     if (type === 'paragraph') {
-      const ed = bEl.querySelector('.block-editable');
+      const ed = content.querySelector('.doc-paragraph, .block-editable');
       const runs = collectRuns(ed);
       items.push({ type, depth, runs });
       continue;
     }
 
     if (type === 'bullet_list' || type === 'numbered_list' || type === 'todo') {
-      const rowEls = [...bEl.querySelectorAll('.doc-list-item')];
+      const rowEls = [...content.querySelectorAll('li.list-item, li.todo-item, .doc-list-item')];
       if (rowEls.length) {
         const rows = rowEls.map((li) => ({
           depth: Math.max(0, Math.min(4, Number(li.dataset.itemDepth) || 0)),
           checked: !!li.querySelector('input[type="checkbox"]')?.checked,
-          marker: (li.querySelector('.doc-list-marker')?.textContent || '').trim(),
-          runs: collectRuns(li.querySelector('.block-editable')),
+          marker: (li.querySelector('span.list-marker, .doc-list-marker')?.textContent || '').trim(),
+          runs: collectRuns(li.querySelector('.list-item-text, .todo-text, .block-editable')),
         }));
         items.push({ type, depth, rows });
       } else {
         // Legacy single-item todo fallback
-        const cb = bEl.querySelector('input[type="checkbox"]');
-        const ed = bEl.querySelector('.block-editable');
+        const cb = content.querySelector('input[type="checkbox"]');
+        const ed = content.querySelector('.todo-text, .list-item-text, .block-editable');
         items.push({ type: 'todo', depth, rows: [{ depth: 0, checked: !!cb?.checked, marker: '', runs: collectRuns(ed) }] });
       }
       continue;
     }
 
     if (type === 'callout') {
-      const aside = bEl.querySelector('.doc-callout');
+      const aside = content.querySelector('.doc-callout');
       const tone = [...(aside?.classList || [])].find((c) => c.startsWith('tone-'))?.slice(5) || 'neutral';
-      const icon = (bEl.querySelector('.callout-icon')?.textContent || 'ℹ').trim();
-      const runs = collectRuns(bEl.querySelector('.callout-body'));
+      const iconMap = { info: 'ℹ', tip: '💡', warning: '⚠', note: '📝', check: '✓' };
+      const icon = (content.querySelector('.callout-icon')?.textContent || '').trim() || iconMap[aside?.dataset?.calloutIcon] || 'ℹ';
+      const runs = collectRuns(content.querySelector('.callout-body, .block-editable'));
       items.push({ type, depth, tone, icon, runs });
       continue;
     }
 
     if (type === 'code') {
-      const lang = (bEl.querySelector('.code-lang')?.textContent || 'text').trim();
-      const caption = getInputText(bEl.querySelector('.code-caption-inp, .code-caption'));
-      const code = bEl.querySelector('code.block-editable')?.textContent || '';
+      const lang = (content.querySelector('.code-lang')?.textContent || 'text').trim();
+      const caption = getInputText(content.querySelector('.code-caption-inp, .code-caption'));
+      const code = content.querySelector('pre code, code.block-editable')?.textContent || '';
       items.push({ type, depth, lang, caption, code });
       continue;
     }
@@ -284,7 +359,7 @@ async function prepareBlocks() {
     }
 
     if (type === 'table') {
-      const rows = [...bEl.querySelectorAll('table tr')].map((tr) =>
+      const rows = [...content.querySelectorAll('table tr')].map((tr) =>
         [...tr.querySelectorAll('th, td')].map((cell) => ({
           isHeader: cell.tagName.toLowerCase() === 'th',
           text: (cell.textContent || '').trim(),
@@ -295,39 +370,34 @@ async function prepareBlocks() {
     }
 
     if (type === 'image') {
-      const imgEl = bEl.querySelector('img.doc-image');
+      const imgEl = content.querySelector('img.doc-image');
       let img = null;
       if (imgEl?.complete && imgEl.naturalWidth > 0) img = imgEl;
       else if (imgEl?.src) img = await loadImageEl(imgEl.src);
-      const caption = getInputText(bEl.querySelector('.doc-figcaption'));
+      const caption = getInputText(content.querySelector('.doc-figcaption'));
       items.push({ type, depth, img, caption });
       continue;
     }
 
     if (type === 'file') {
-      const name = (bEl.querySelector('.doc-file-name')?.textContent || 'Attachment').trim();
-      const meta = (bEl.querySelector('.doc-file-meta')?.textContent || '').trim();
+      const name = (content.querySelector('.doc-file-name')?.textContent || 'Attachment').trim();
+      const meta = (content.querySelector('.doc-file-meta')?.textContent || '').trim();
       items.push({ type, depth, name, meta });
       continue;
     }
 
     if (type === 'database') {
-      const title = (bEl.querySelector('.db-title, .db-head-title')?.textContent || 'Database').trim();
-      const headers = [...bEl.querySelectorAll('.db-table thead th')].map((th) => (th.textContent || '').trim()).filter(Boolean);
-      const rows = [...bEl.querySelectorAll('.db-table tbody tr')].slice(0, 12).map((tr) =>
-        [...tr.querySelectorAll('td')].map((td) => (td.textContent || '').trim())
-      );
-      items.push({ type, depth, title, headers, rows });
+      items.push(extractDatabaseItem(content, depth));
       continue;
     }
 
     // Plugin blocks (diagram, whiteboard, pdf, or any custom plugin with _exportPNG or preview)
-    const pluginWrap = bEl.querySelector('.doc-plugin > div');
+    const pluginWrap = content.querySelector('.doc-plugin > div');
     if (typeof pluginWrap?._exportPNG === 'function') {
       try {
         const blob = await pluginWrap._exportPNG();
         const img = await blobToImage(blob);
-        const caption = getInputText(bEl.querySelector('.dia-caption-input, .dia-caption-text, .wb-caption-input, .wb-caption-text'));
+        const caption = getInputText(content.querySelector('.dia-caption-input, .dia-caption-text, .wb-caption-input, .wb-caption-text'));
         items.push({ type: 'plugin_img', depth, pluginType: type, img, caption });
         continue;
       } catch {
@@ -336,23 +406,29 @@ async function prepareBlocks() {
     }
 
     if (type === 'pdf') {
-      const name = (bEl.querySelector('.pdf-name')?.textContent || 'PDF Document').trim();
-      const size = (bEl.querySelector('.pdf-size')?.textContent || '').trim();
-      const caption = getInputText(bEl.querySelector('.pdf-caption-input, .pdf-caption-text'));
+      const name = (content.querySelector('.pdf-name')?.textContent || 'PDF Document').trim();
+      const size = (content.querySelector('.pdf-size')?.textContent || '').trim();
+      const caption = getInputText(content.querySelector('.pdf-caption-input, .pdf-caption-text'));
       items.push({ type: 'pdf', depth, name, size, caption });
       continue;
     }
 
-    const previewImg = bEl.querySelector('.doc-plugin img.doc-plugin-preview');
+    const previewImg = content.querySelector('.doc-plugin img.doc-plugin-preview');
     if (previewImg?.src) {
       const img = (previewImg.complete && previewImg.naturalWidth > 0) ? previewImg : await loadImageEl(previewImg.src);
       items.push({ type: 'plugin_img', depth, pluginType: type, img, caption: '' });
       continue;
     }
 
-    const fallback = (bEl.querySelector('.doc-plugin')?.textContent || '').trim();
+    const fallback = (content.querySelector('.doc-plugin')?.textContent || '').trim();
     if (fallback) items.push({ type: 'paragraph', depth, runs: [{ text: fallback }] });
   }
+  for (const sb of extraSnap) {
+    const it = await snapshotBlockToExportItem(sb);
+    if (it) items.push(it);
+  }
+  const pageDb = document.querySelector('.page-canvas > .db-section');
+  if (pageDb) items.push(extractDatabaseItem(pageDb, 0));
   return items;
 }
 
@@ -408,8 +484,11 @@ function renderDocument(ctx, theme, title, icon, items, dryRun) {
       for (const row of it.rows || []) {
         const subIndent = (row.depth || 0) * 20;
         const rx = x + subIndent;
-        const textX = rx + 22;
-        const rw = Math.max(160, w - subIndent - 22);
+        const mark = row.marker || bullets[(row.depth || 0) % bullets.length];
+        ctx.font = `500 13px ${theme.sans}`;
+        const markW = it.type === 'todo' ? 22 : Math.max(22, Math.ceil(ctx.measureText(mark).width) + 10);
+        const textX = rx + markW;
+        const rw = Math.max(160, w - subIndent - markW);
         const rowRuns = (row.runs || []).map((r) => (it.type === 'todo' && row.checked ? { ...r, strike: true } : r));
         const lines = layoutRuns(ctx, rowRuns.length ? rowRuns : [{ text: ' ' }], rw, 14, theme.sans, theme);
         if (!dryRun) {
@@ -431,7 +510,6 @@ function renderDocument(ctx, theme, title, icon, items, dryRun) {
               ctx.stroke();
             }
           } else {
-            const mark = row.marker || bullets[(row.depth || 0) % bullets.length];
             ctx.font = `500 13px ${theme.sans}`;
             ctx.fillStyle = theme.muted;
             ctx.textAlign = 'left';
@@ -682,35 +760,34 @@ async function renderCurrentPagePNGBlob() {
   const probe = document.createElement('canvas');
   const pCtx = probe.getContext('2d');
   if (!pCtx) throw new Error('Canvas 2D unavailable');
-  const totalH = Math.min(MAX_CANVAS_H, Math.max(240, Math.ceil(renderDocument(pCtx, theme, title, icon, items, true))));
+  const rawH = Math.max(240, Math.ceil(renderDocument(pCtx, theme, title, icon, items, true)));
+  const tiled = rawH > MAX_CANVAS_H;
+  const dpr = rawH > 6800 ? 1 : 2;
+  const blobs = [];
 
-  const dpr = totalH > 6800 ? 1 : 2;
-  const canvas = document.createElement('canvas');
-  canvas.width = PAGE_W * dpr;
-  canvas.height = totalH * dpr;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D unavailable');
-  ctx.scale(dpr, dpr);
-  ctx.fillStyle = theme.bg;
-  ctx.fillRect(0, 0, PAGE_W, totalH);
-  renderDocument(ctx, theme, title, icon, items, false);
-
-  const blob = await new Promise((resolve, reject) => {
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG export failed'))), 'image/png');
-  });
-  return { blob, filename: sanitizeFilename(title), width: PAGE_W, height: totalH };
+  for (let offsetY = 0; offsetY < rawH; offsetY += MAX_CANVAS_H) {
+    const sliceH = Math.min(MAX_CANVAS_H, rawH - offsetY);
+    const canvas = document.createElement('canvas');
+    canvas.width = PAGE_W * dpr;
+    canvas.height = sliceH * dpr;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D unavailable');
+    ctx.scale(dpr, dpr);
+    ctx.fillStyle = theme.bg;
+    ctx.fillRect(0, 0, PAGE_W, sliceH);
+    ctx.save();
+    ctx.translate(0, -offsetY);
+    renderDocument(ctx, theme, title, icon, items, false);
+    ctx.restore();
+    const b = await new Promise((resolve, reject) => {
+      canvas.toBlob((out) => (out ? resolve(out) : reject(new Error('PNG export failed'))), 'image/png');
+    });
+    blobs.push(b);
+  }
+  return { blob: blobs[0], blobs, filename: sanitizeFilename(title), width: PAGE_W, height: rawH, tiled, truncated: false };
 }
 
-async function exportCurrentPagePNG({ showToast } = {}) {
-  const { blob, filename } = await renderCurrentPagePNGBlob();
-  let copied = false;
-  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-    try {
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      copied = true;
-    } catch {}
-  }
-
+async function deliverPNGBlob(blob, filename) {
   if (location.protocol === 'wails:') {
     const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
     const resp = await fetch(`/_desktop/open-png?filename=${encodeURIComponent(filename)}`, {
@@ -719,14 +796,9 @@ async function exportCurrentPagePNG({ showToast } = {}) {
       body: blob,
       credentials: 'same-origin',
     });
-    if (!resp.ok) {
-      if (copied) { showToast?.('Copied page PNG to clipboard'); return; }
-      throw new Error(`Desktop PNG export failed (${resp.status})`);
-    }
-    showToast?.(copied ? `Opened ${filename} & copied PNG` : `Opened ${filename}`);
-    return;
+    if (!resp.ok) throw new Error(`Desktop PNG export failed (${resp.status})`);
+    return true;
   }
-
   const u = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = u;
@@ -736,7 +808,147 @@ async function exportCurrentPagePNG({ showToast } = {}) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(u), 2000);
-  showToast?.(copied ? `Downloaded ${filename} & copied PNG` : `Downloaded ${filename}`);
+  return false;
 }
 
-export default { renderCurrentPagePNGBlob, exportCurrentPagePNG };
+async function exportCurrentPagePNG({ showToast } = {}) {
+  const { blob, blobs, filename, height, tiled } = await renderCurrentPagePNGBlob();
+  let copied = false;
+  if (!tiled && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      copied = true;
+    } catch {}
+  }
+
+  if (tiled) {
+    const stem = filename.replace(/\.png$/i, '');
+    for (let i = 0; i < blobs.length; i++) {
+      await deliverPNGBlob(blobs[i], `${stem}-part-${i + 1}.png`);
+    }
+    showToast?.(`Page height (${height}px) exceeded ${MAX_CANVAS_H}px; exported ${blobs.length} PNG tiles`);
+    return;
+  }
+
+  try {
+    const isDesk = await deliverPNGBlob(blob, filename);
+    if (isDesk) showToast?.(copied ? `Opened ${filename} & copied PNG` : `Opened ${filename}`);
+    else showToast?.(copied ? `Downloaded ${filename} & copied PNG` : `Downloaded ${filename}`);
+  } catch (err) {
+    if (copied) { showToast?.('Copied page PNG to clipboard'); return; }
+    throw err;
+  }
+}
+
+export function initShareModal({ modal, openBtn, getLastTrigger, clearTrigger, bootstrap, pg, isOn, enc, patch, post, del, fail, showToast, copyMsg }) {
+  const pageId = modal.dataset.pageId || bootstrap.page_id, pageApi = pageId ? pg(pageId) : '';
+  const closeModal = () => {
+    if (modal.open) modal.close();
+    const trig = getLastTrigger();
+    if (trig) { focusElement(trig); clearTrigger(); }
+  };
+  on(modal, 'click', '#close-share,#done-share', closeModal);
+  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+  on(modal, 'click', '.modal-tab[data-share-tab]', (_e, tab) => {
+    setTabActive($$('.modal-tab', modal), tab);
+    const isShare = tab.dataset.shareTab !== 'publish';
+    $('#share-tab-share', modal)?.classList.toggle('hidden', !isShare);
+    $('#share-tab-publish', modal)?.classList.toggle('hidden', isShare);
+  });
+  $('#share-invite-form', modal)?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('#share-invite-email', modal), email = (input?.value || '').trim(), role = $('#share-invite-role', modal)?.value || 'edit';
+    if (!email || !pageApi) return;
+    try {
+      const res = await post(`${pageApi}/invite`, { email, role });
+      $('#share-access-list', modal)?.append(el('div', 'access-row',
+        el('div', 'access-person',
+          el('span', { className: 'avatar-pill av-h', 'aria-hidden': 'true', textContent: email[0].toUpperCase() }),
+          el('div', null, el('div', 'access-name', res?.grant ? email : `${email} (Invited)`), el('div', 'access-sub', 'Invited just now'))
+        ),
+        el('span', 'badge-neutral', role)
+      ));
+      if (input) input.value = '';
+      showToast(`Invited ${email}`);
+    } catch (err) { fail(err); }
+  });
+  on(modal, 'change', '[data-grant-select]', async (_e, sel) => {
+    const gid = sel.dataset.grantSelect, prev = sel.dataset.currentRole || sel.value, next = sel.value;
+    if (!gid || !pageApi) return;
+    sel.disabled = true;
+    try {
+      await patch(`${pageApi}/share/grants/${enc(gid)}`, { role: next === '__remove__' ? null : next });
+      if (next === '__remove__') { sel.closest('.access-row')?.remove(); showToast('Removed access'); }
+      else { sel.dataset.currentRole = next; showToast('Updated access'); }
+    } catch (err) { sel.value = prev; fail(err); }
+    finally { sel.disabled = false; }
+  });
+  const generalSel = $('#share-general-role', modal);
+  generalSel?.addEventListener('change', () => {
+    const prev = generalSel.dataset.currentRole || '', next = generalSel.value;
+    if (pageApi) patch(`${pageApi}/share`, { general_role: next || null }).then(() => { generalSel.dataset.currentRole = next; showToast('Updated access'); }).catch((err) => { generalSel.value = prev; fail(err); });
+  });
+  const pubToggle = $('#pub-toggle', modal), indexToggle = $('#index-toggle', modal), pubBox = $('#pub-url-box', modal), pubField = $('#pub-url-field', modal), copyPubBtn = $('#copy-pub-url', modal);
+  const savePublish = async (pubChecked, idxChecked) => {
+    const res = await patch(`${pageApi}/share`, { published: pubChecked, allow_index: idxChecked });
+    pubBox?.classList.toggle('is-suppressed', !pubChecked);
+    if (copyPubBtn) copyPubBtn.disabled = !pubChecked;
+    if (pubField) pubField.textContent = res?.publish?.url || (pubChecked ? pubField.textContent : 'Not published');
+  };
+  const bindSwitch = (b, key, onMsg) => b?.addEventListener('click', async () => {
+    const prev = isOn(b, 'aria-checked'), next = !prev;
+    aria(b, 'checked', next);
+    try {
+      await savePublish(key === 'pub' ? next : isOn(pubToggle, 'aria-checked'), key === 'idx' ? next : isOn(indexToggle, 'aria-checked'));
+      if (onMsg) showToast(onMsg(next));
+    } catch (err) { aria(b, 'checked', prev); fail(err); }
+  });
+  bindSwitch(pubToggle, 'pub', (n) => (n ? 'Page published' : 'Page unpublished'));
+  bindSwitch(indexToggle, 'idx');
+  $('#create-share-link-btn', modal)?.addEventListener('click', async () => {
+    if (!pageApi) return;
+    const role = $('#share-link-role', modal)?.value || 'view';
+    const expires_in_hours = Number($('#share-link-expiry', modal)?.value || 168);
+    const pwInp = $('#share-link-password', modal), password = (pwInp?.value || '').trim();
+    try {
+      const res = await post(`${pageApi}/share/links`, { role, expires_in_hours, ...(password ? { password } : {}) }), lid = res?.link?.id || '';
+      if (pwInp) pwInp.value = '';
+      if (res?.link?.url) $('#share-links-list', modal)?.append(el('div', { className: 'access-row', dataset: { linkId: lid } },
+        el('span', 'pub-url-field', res.link.url),
+        el('span', 'badge-neutral', role),
+        btn('btn-danger btn-xs', 'Revoke', { dataset: { revokeLink: lid } })
+      ));
+      showToast('Link created');
+    } catch (err) { fail(err); }
+  });
+  on(modal, 'click', '[data-revoke-link]', (_e, b) => {
+    const lid = b.dataset.revokeLink;
+    if (lid) del(`/api/v1/share-links/${enc(lid)}`).then(() => { b.closest('.access-row')?.remove(); showToast('Link revoked'); }).catch(fail);
+  });
+  const copyUrl = async (url, labelEl) => {
+    if (await copyMsg(url) && labelEl) { labelEl.textContent = 'Copied!'; setTimeout(() => { labelEl.textContent = 'Copy link'; }, 1500); }
+  };
+  const copyCanonicalBtn = $('#copy-share-link', modal);
+  copyCanonicalBtn?.addEventListener('click', () => copyUrl(copyCanonicalBtn.dataset.canonicalUrl || location.href, $('#copy-share-label', modal)));
+  copyPubBtn?.addEventListener('click', () => copyUrl(pubField?.textContent || ''));
+  if (!openBtn.dataset.boundShare) openBtn.dataset.boundShare = '1';
+}
+
+export async function exportWorkspace({ btn, bootstrap, isDesk, post, enc, scopeUrl, showToast, fail }) {
+  const wsId = btn.dataset.workspaceId || bootstrap.workspace_id;
+  if (!wsId) return;
+  btn.disabled = true;
+  try {
+    const res = await post(`/api/v1/workspaces/${enc(wsId)}/export`, {});
+    const dl = scopeUrl(res?.export?.download_url || res?.download_url);
+    if (!dl) throw new Error('Missing export URL');
+    if (isDesk) {
+      const u = new URL(dl, location.href);
+      const out = await post('/_desktop/open-file', { path: u.pathname + u.search, filename: `metis-export-${bootstrap.workspace_slug || 'workspace'}.zip`, save: true });
+      showToast(out?.cancelled ? 'Export cancelled' : 'Export saved');
+    } else location.assign(dl);
+  } catch (err) { fail(err); }
+  finally { btn.disabled = false; }
+}
+
+export default { renderCurrentPagePNGBlob, exportCurrentPagePNG, initShareModal, exportWorkspace };

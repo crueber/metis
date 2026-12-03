@@ -432,3 +432,108 @@ func TestPropertyTypeChangeLossyWarningAndViewConfig(t *testing.T) {
 	}
 	_ = ids.New()
 }
+
+func TestProjectViewCanViewRowACLEnforcement(t *testing.T) {
+	ctx := context.Background()
+	env := newDBTestEnv(t)
+
+	statusProp := env.props["Status"]
+	create := func(title, status string) store.CollectionRow {
+		r, err := env.svc.CreateRow(ctx, CreateRowInput{
+			WorkspaceID:  env.wsID,
+			CollectionID: env.coll.ID,
+			Title:        title,
+			ActorID:      env.userID,
+			InitialValues: map[string]json.RawMessage{
+				statusProp.ID: json.RawMessage(`"` + status + `"`),
+			},
+		})
+		if err != nil {
+			t.Fatalf("CreateRow(%q): %v", title, err)
+		}
+		return r
+	}
+
+	rVisible1 := create("Alpha Visible", "todo")
+	rHidden1 := create("Beta Hidden", "todo")
+	rHidden2 := create("Gamma Hidden", "done")
+	rVisible2 := create("Delta Visible", "doing")
+
+	canView := func(pg store.Page) bool {
+		return pg.ID != rHidden1.Page.ID && pg.ID != rHidden2.Page.ID
+	}
+
+	// Table view: TotalCount, Rows, and cursor pagination exclude hidden rows completely.
+	p1, err := env.svc.ProjectView(ctx, ProjectViewInput{
+		WorkspaceID:  env.wsID,
+		CollectionID: env.coll.ID,
+		ViewSlug:     "table",
+		Limit:        1,
+		CanViewRow:   canView,
+	})
+	if err != nil {
+		t.Fatalf("ProjectView table page 1: %v", err)
+	}
+	if p1.TotalCount != 2 || len(p1.Rows) != 1 || p1.Rows[0].PageID != rVisible1.Page.ID || p1.NextCursor == "" {
+		t.Fatalf("unexpected table page 1: total=%d rows=%+v cursor=%q", p1.TotalCount, p1.Rows, p1.NextCursor)
+	}
+	p2, err := env.svc.ProjectView(ctx, ProjectViewInput{
+		WorkspaceID:  env.wsID,
+		CollectionID: env.coll.ID,
+		ViewSlug:     "table",
+		Limit:        1,
+		Cursor:       p1.NextCursor,
+		CanViewRow:   canView,
+	})
+	if err != nil {
+		t.Fatalf("ProjectView table page 2: %v", err)
+	}
+	if p2.TotalCount != 2 || len(p2.Rows) != 1 || p2.Rows[0].PageID != rVisible2.Page.ID || p2.NextCursor != "" {
+		t.Fatalf("unexpected table page 2: total=%d rows=%+v cursor=%q", p2.TotalCount, p2.Rows, p2.NextCursor)
+	}
+
+	// Quick filter must not surface hidden rows even on status match.
+	qf, err := env.svc.ProjectView(ctx, ProjectViewInput{
+		WorkspaceID:  env.wsID,
+		CollectionID: env.coll.ID,
+		ViewSlug:     "table",
+		QuickFilter:  FilterDone,
+		CanViewRow:   canView,
+	})
+	if err != nil {
+		t.Fatalf("ProjectView quick filter: %v", err)
+	}
+	if qf.TotalCount != 2 || len(qf.Rows) != 0 {
+		t.Fatalf("expected TotalCount=2 visible rows and 0 done rows on quick filter, got total=%d rows=%+v", qf.TotalCount, qf.Rows)
+	}
+
+	// Board view & column counts must exclude hidden rows.
+	board, err := env.svc.ProjectView(ctx, ProjectViewInput{
+		WorkspaceID:  env.wsID,
+		CollectionID: env.coll.ID,
+		ViewSlug:     "board",
+		CanViewRow:   canView,
+	})
+	if err != nil {
+		t.Fatalf("ProjectView board: %v", err)
+	}
+	if board.TotalCount != 2 {
+		t.Fatalf("expected board TotalCount=2, got %d", board.TotalCount)
+	}
+	for _, col := range board.BoardColumns {
+		for _, row := range col.Rows {
+			if row.PageID == rHidden1.Page.ID || row.PageID == rHidden2.Page.ID {
+				t.Fatalf("hidden row %s leaked into board column %s", row.PageID, col.Key)
+			}
+		}
+		if col.Key == "todo" && col.Count != 1 {
+			t.Fatalf("expected todo count=1, got %d", col.Count)
+		}
+		if col.Key == "doing" && col.Count != 1 {
+			t.Fatalf("expected doing count=1, got %d", col.Count)
+		}
+		if col.Key == "done" && col.Count != 0 {
+			t.Fatalf("expected done count=0, got %d", col.Count)
+		}
+	}
+}

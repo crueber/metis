@@ -55,13 +55,13 @@ test-slow: ## Run full test suite with race detector
 	mkdir -p reports
 	$(GO) test -race -count=1 ./...
 
-test-pg: ## Run PostgreSQL store conformance tests (requires METIS_TEST_PG_DSN)
-	@if [ -z "$${METIS_TEST_PG_DSN:-}" ]; then \
-		echo "METIS_TEST_PG_DSN is not set; skipping PostgreSQL conformance tests."; \
-		echo "Set METIS_TEST_PG_DSN=postgres://... to run live PostgreSQL tests."; \
+test-pg: ## Run PostgreSQL and Valkey parity tests (requires METIS_TEST_PG_DSN / METIS_TEST_VALKEY_ADDR)
+	@if [ -z "$${METIS_TEST_PG_DSN:-}" ] && [ -z "$${METIS_TEST_VALKEY_ADDR:-}" ]; then \
+		echo "METIS_TEST_PG_DSN and METIS_TEST_VALKEY_ADDR are not set; skipping PostgreSQL/Valkey parity tests."; \
+		echo "Set METIS_TEST_PG_DSN=postgres://... and METIS_TEST_VALKEY_ADDR=127.0.0.1:6379 to run live parity tests."; \
 	else \
-		echo "==> Running PostgreSQL store conformance tests"; \
-		$(GO) test -race -count=1 ./internal/store; \
+		echo "==> Running PostgreSQL and Valkey parity tests"; \
+		$(GO) test -race -count=1 ./internal/store ./internal/server ./cmd/metis ./internal/realtime; \
 	fi
 
 cover-check: ## Run tests and enforce per-package coverage thresholds
@@ -152,11 +152,15 @@ repo-check: ## Verify repository baseline, workflows, and dependency licenses
 
 release: ## Build release archives, packages, SBOM, and SHA256SUMS (signed when RELEASE_SIGNING_KEY is set)
 	@echo "==> Building release artifacts"
-	@bash scripts/release.sh
+	@VERSION="$(VERSION)" RELEASE_VERSION="$(VERSION)" bash scripts/release.sh
 
-verify-release: ## Verify dist/SHA256SUMS against dist/SHA256SUMS.sig (ed25519)
+verify-release: ## Verify dist/SHA256SUMS against dist/SHA256SUMS.sig (ed25519; requires RELEASE_SIGNING_PUBKEY)
 	@echo "==> Verifying release checksums signature"
-	$(GO) run ./scripts/sign_release.go -verify dist/SHA256SUMS dist/SHA256SUMS.sig
+	@if [ -z "$${RELEASE_SIGNING_PUBKEY:-}" ]; then \
+		echo "ERROR: RELEASE_SIGNING_PUBKEY is required (will not derive from private key)" >&2; \
+		exit 1; \
+	fi
+	$(GO) run ./scripts/sign_release.go -verify -version "$(VERSION)" dist/SHA256SUMS dist/SHA256SUMS.sig
 
 publish: ## Dispatch GitHub mirror publish workflow from Forgejo
 	@echo "==> Dispatching publish-github workflow on Forgejo"

@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      GH_TOKEN: ${{ github.token }}
+      GOFLAGS: "-tags=gtk3"
       REQUIRE_NFPM: "1"
     steps:
       - name: Checkout tag
@@ -33,6 +33,14 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install Linux desktop build dependencies and PyYAML
+        run: |
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config python3-yaml
+
       - name: Gate release on full make check
         run: make check
 
@@ -43,6 +51,8 @@ jobs:
         env:
           SKIP_DESKTOP: "1"
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY }}
+          RELEASE_VERSION: ${{ github.ref_name }}
         run: make release
 
       - name: Run clean-install smoke test on built Linux binary and packages
@@ -55,21 +65,22 @@ jobs:
 
       - name: Verify optional ed25519 signature
         env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY }}
+          RELEASE_VERSION: ${{ github.ref_name }}
         run: |
           if [ ! -f dist/SHA256SUMS.sig ]; then
             echo "WARNING: release is UNSIGNED (RELEASE_SIGNING_KEY is not set)"
             exit 0
           fi
-          args=(-verify)
-          if [ -n "${RELEASE_SIGNING_PUBKEY:-}" ]; then
-            args+=(-pubkey "$RELEASE_SIGNING_PUBKEY")
+          if [ -z "${RELEASE_SIGNING_PUBKEY:-}" ]; then
+            echo "ERROR: dist/SHA256SUMS.sig exists but RELEASE_SIGNING_PUBKEY is not set" >&2
+            exit 1
           fi
-          args+=(dist/SHA256SUMS dist/SHA256SUMS.sig)
-          go run ./scripts/sign_release.go "${args[@]}"
+          go run ./scripts/sign_release.go -verify -version "$GITHUB_REF_NAME" -pubkey "$RELEASE_SIGNING_PUBKEY" dist/SHA256SUMS dist/SHA256SUMS.sig
 
       - name: Reset any previous release for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # Re-publishing a version force-pushes the tag, which re-runs this job for the SAME tag.
           # A release object outlives its tag, so drop it: otherwise assets from the previous run
@@ -78,6 +89,8 @@ jobs:
 
       - name: Create draft release with the server assets
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         with:
           # Draft on purpose: the desktop matrix attaches its bundles next, and the publish job
           # flips the release public only after every asset has been verified.
@@ -87,6 +100,8 @@ jobs:
           files: dist/*
 
       - name: Verify the draft lists every built asset
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           built="$(mktemp)"; uploaded="$(mktemp)"
           for f in dist/*; do if [ -f "$f" ]; then basename "$f"; fi; done | sort > "$built"
@@ -104,8 +119,6 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout tag
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -117,24 +130,36 @@ jobs:
 
       - name: Install Linux desktop headers
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libx11-dev pkg-config
+        run: |
+          SUDO=""
+          if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
+          $SUDO apt-get update -qq
+          $SUDO apt-get install -y -qq --no-install-recommends \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config
 
-      - name: Build and attach desktop bundle
+      - name: Build desktop bundle
         shell: bash
+        env:
+          GOFLAGS: ${{ runner.os == 'Linux' && '-tags=gtk3' || '' }}
+        run: VERSION="${GITHUB_REF_NAME}" bash scripts/package-desktop.sh
+
+      - name: Attach desktop bundle to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           host_os="$(go env GOOS)"
           host_arch="$(go env GOARCH)"
-          VERSION="${GITHUB_REF_NAME}" bash scripts/package-desktop.sh
           gh release upload "$GITHUB_REF_NAME" "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.tar.gz" --clobber
 
   publish:
     needs: desktop
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Verify draft assets before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           # SHA256SUMS lists every non-desktop artifact; the desktop bundles are host-specific and
           # are checked separately. Nothing is published unless both sets are complete.
@@ -163,4 +188,6 @@ jobs:
           PY
 
       - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: gh release edit "$GITHUB_REF_NAME" --draft=false

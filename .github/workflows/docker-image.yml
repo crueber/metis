@@ -2,9 +2,12 @@ name: docker-image
 
 on:
   push:
-    branches: [main, master]
     tags:
       - "v*"
+  workflow_run:
+    workflows: ["ci"]
+    branches: [main, master]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -12,21 +15,26 @@ permissions:
   packages: write
 
 concurrency:
-  group: docker-github-${{ github.head_ref || github.ref_name }}
+  group: docker-github-${{ github.event.workflow_run.head_branch || github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    env:
+      TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Build container image
         run: |
           set -euo pipefail
-          SHORT_SHA="${GITHUB_SHA:0:7}"
+          SHORT_SHA="${TARGET_SHA:0:7}"
           IMG="ghcr.io/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           case "${GITHUB_REF}" in
             refs/tags/v*) VERSION="${GITHUB_REF#refs/tags/}" ;;
@@ -36,16 +44,18 @@ jobs:
             --build-arg "VERSION=${VERSION}" \
             --build-arg "COMMIT=${SHORT_SHA}" \
             --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.revision=${TARGET_SHA}" \
             --label "org.opencontainers.image.version=${VERSION}" \
-            -t "${IMG}:${GITHUB_SHA}" \
-            -t "${IMG}:latest" \
+            -t "${IMG}:${TARGET_SHA}" \
             .
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
+            docker tag "${IMG}:${TARGET_SHA}" "${IMG}:latest"
+          fi
           case "${GITHUB_REF}" in
             refs/tags/v*)
               SEMVER="${VERSION#v}"
-              docker tag "${IMG}:${GITHUB_SHA}" "${IMG}:${VERSION}"
-              docker tag "${IMG}:${GITHUB_SHA}" "${IMG}:${SEMVER}"
+              docker tag "${IMG}:${TARGET_SHA}" "${IMG}:${VERSION}"
+              docker tag "${IMG}:${TARGET_SHA}" "${IMG}:${SEMVER}"
               ;;
           esac
 
@@ -56,8 +66,10 @@ jobs:
           set -euo pipefail
           IMG="ghcr.io/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "${IMG}:${GITHUB_SHA}"
-          docker push "${IMG}:latest"
+          docker push "${IMG}:${TARGET_SHA}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
+            docker push "${IMG}:latest"
+          fi
           case "${GITHUB_REF}" in
             refs/tags/v*)
               VERSION="${GITHUB_REF#refs/tags/}"

@@ -78,20 +78,100 @@ func TestGenerateSignVerifyRoundTrip(t *testing.T) {
 		t.Fatalf("signature = %q (err %v), want %d base64 bytes", rawSig, err, ed25519.SignatureSize)
 	}
 
-	// Verification with the explicit public key, the public-key env, and the derived key.
+	// Verification requires explicit -pubkey or RELEASE_SIGNING_PUBKEY (never derives from private key).
 	for name, args := range map[string][]string{
-		"flag":    {"-verify", sums, sums + ".sig", "-pubkey", pubB64},
-		"env":     {"-verify", sums, sums + ".sig"},
-		"derived": {"-verify", sums, sums + ".sig"},
+		"flag": {"-verify", sums, sums + ".sig", "-pubkey", pubB64},
+		"env":  {"-verify", sums, sums + ".sig"},
 	} {
-		values := map[string]string{KeyEnv: seedB64}
-		if name != "derived" {
+		values := map[string]string{}
+		if name == "env" {
 			values[PubKeyEnv] = pubB64
 		}
 		out.Reset()
 		if err := run(args, &out, &errOut, getenvFrom(values)); err != nil {
 			t.Fatalf("verify (%s): %v", name, err)
 		}
+	}
+}
+
+func TestVerifyFailsClosedWithoutPublicKey(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if err := run([]string{"-genkey"}, &out, &errOut, getenvFrom(nil)); err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	seedB64 := envValue(t, out.String(), KeyEnv)
+	sums := writeChecksums(t, t.TempDir(), "abc123  metis-linux-amd64\n")
+
+	out.Reset()
+	if err := run([]string{"-sign", sums}, &out, &errOut, getenvFrom(map[string]string{KeyEnv: seedB64})); err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+
+	// Even when RELEASE_SIGNING_KEY is set, -verify must fail closed if -pubkey / RELEASE_SIGNING_PUBKEY is absent.
+	for name, env := range map[string]map[string]string{
+		"empty":            {},
+		"private-key-only": {KeyEnv: seedB64},
+	} {
+		out.Reset()
+		err := run([]string{"-verify", sums, sums + ".sig"}, &out, &errOut, getenvFrom(env))
+		if err == nil {
+			t.Fatalf("%s: -verify succeeded without explicit public key", name)
+		}
+		if !strings.Contains(err.Error(), "no public key") {
+			t.Fatalf("%s: error = %v, want missing public key error", name, err)
+		}
+	}
+}
+
+func TestVersionBindingRoundTripAndMismatch(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if err := run([]string{"-genkey"}, &out, &errOut, getenvFrom(nil)); err != nil {
+		t.Fatalf("genkey: %v", err)
+	}
+	seedB64 := envValue(t, out.String(), KeyEnv)
+	pubB64 := envValue(t, out.String(), PubKeyEnv)
+
+	sums := writeChecksums(t, t.TempDir(), "abc123  metis-linux-amd64\n")
+	out.Reset()
+	if err := run([]string{"-sign", sums, "-version", "v1.2.3"}, &out, &errOut, getenvFrom(map[string]string{KeyEnv: seedB64})); err != nil {
+		t.Fatalf("sign with -version: %v", err)
+	}
+
+	// Matching version via flag or env succeeds.
+	out.Reset()
+	if err := run([]string{"-verify", sums, sums + ".sig", "-pubkey", pubB64, "-version", "v1.2.3"}, &out, &errOut, getenvFrom(nil)); err != nil {
+		t.Fatalf("verify matching flag version: %v", err)
+	}
+	out.Reset()
+	if err := run([]string{"-verify", sums, sums + ".sig"}, &out, &errOut, getenvFrom(map[string]string{
+		PubKeyEnv:  pubB64,
+		VersionEnv: "v1.2.3",
+	})); err != nil {
+		t.Fatalf("verify matching env version: %v", err)
+	}
+
+	// Mismatched or missing version must fail closed.
+	for name, args := range map[string][]string{
+		"wrong-version":   {"-verify", sums, sums + ".sig", "-pubkey", pubB64, "-version", "v1.2.4"},
+		"missing-version": {"-verify", sums, sums + ".sig", "-pubkey", pubB64},
+	} {
+		out.Reset()
+		if err := run(args, &out, &errOut, getenvFrom(nil)); err == nil {
+			t.Fatalf("%s: -verify succeeded despite version mismatch", name)
+		}
+	}
+
+	// Invalid control chars in version must be rejected.
+	out.Reset()
+	if err := run([]string{"-sign", sums, "-version", "v1.2.3\ninjected"}, &out, &errOut, getenvFrom(map[string]string{KeyEnv: seedB64})); err == nil {
+		t.Fatal("accepted newline in -version")
+	}
+
+	// --help exits cleanly without error.
+	out.Reset()
+	errOut.Reset()
+	if err := run([]string{"--help"}, &out, &errOut, getenvFrom(nil)); err != nil {
+		t.Fatalf("--help failed: %v", err)
 	}
 }
 

@@ -5,6 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,7 +25,11 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
-const backupEncMagic = "METISENC1"
+const (
+	backupEncMagicV1 = "METISENC1"
+	backupEncMagicV2 = "METISENC2"
+	backupEncKIDSize = 8
+)
 
 // RetentionPolicy defines tiered snapshot retention (defaults: 48 quarter-hourly, 14 daily, 8 weekly, 12 monthly).
 type RetentionPolicy struct {
@@ -190,11 +198,81 @@ func PruneBackups(destDir string, policy RetentionPolicy) int {
 	return removed
 }
 
-func deriveBackupAEADKey(secret string) ([]byte, error) {
-	if strings.TrimSpace(secret) == "" {
+func normalizeBackupKeyMaterial(secret string) ([]byte, string, error) {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return nil, "", errors.New("backup encryption key is required")
+	}
+	var decoded []byte
+	switch {
+	case len(trimmed) == 64:
+		if b, err := hex.DecodeString(trimmed); err == nil && len(b) == 32 {
+			decoded = b
+		}
+	case len(trimmed) == 43 || len(trimmed) == 44:
+		for _, enc := range []*base64.Encoding{
+			base64.StdEncoding,
+			base64.RawStdEncoding,
+			base64.URLEncoding,
+			base64.RawURLEncoding,
+		} {
+			if b, err := enc.DecodeString(trimmed); err == nil && len(b) == 32 {
+				decoded = b
+				break
+			}
+		}
+	}
+	if decoded == nil {
+		if len(trimmed) < 32 {
+			return nil, "", errors.New("backup encryption key must decode to 32 bytes (64 hex or 44 base64 chars) or be at least 32 bytes")
+		}
+		decoded = []byte(trimmed)
+	}
+	if !hasSufficientBackupKeyEntropy(decoded) {
+		return nil, "", errors.New("backup encryption key has insufficient entropy (must not be repeated/trivial bytes)")
+	}
+	return decoded, trimmed, nil
+}
+
+func hasSufficientBackupKeyEntropy(b []byte) bool {
+	var seen [256]bool
+	distinct := 0
+	for _, v := range b {
+		if !seen[v] {
+			seen[v] = true
+			distinct++
+			if distinct >= 8 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func deriveBackupAEADKeyWithKID(secret string) (aeadKey []byte, kid []byte, keyIDHex string, err error) {
+	ikm, _, err := normalizeBackupKeyMaterial(secret)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	rKey := hkdf.New(sha256.New, ikm, []byte("metis-backup-v2"), []byte("xchacha20poly1305"))
+	aeadKey = make([]byte, chacha20poly1305.KeySize)
+	if _, err := io.ReadFull(rKey, aeadKey); err != nil {
+		return nil, nil, "", err
+	}
+	rKID := hkdf.New(sha256.New, ikm, []byte("metis-backup-v2"), []byte("key-id"))
+	kid = make([]byte, backupEncKIDSize)
+	if _, err := io.ReadFull(rKID, kid); err != nil {
+		return nil, nil, "", err
+	}
+	return aeadKey, kid, hex.EncodeToString(kid), nil
+}
+
+func deriveBackupAEADKeyV1(secret string) ([]byte, error) {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
 		return nil, errors.New("backup encryption key is required")
 	}
-	r := hkdf.New(sha256.New, []byte(secret), []byte("metis-backup-v1"), []byte("xchacha20poly1305"))
+	r := hkdf.New(sha256.New, []byte(trimmed), []byte("metis-backup-v1"), []byte("xchacha20poly1305"))
 	key := make([]byte, chacha20poly1305.KeySize)
 	if _, err := io.ReadFull(r, key); err != nil {
 		return nil, err
@@ -202,9 +280,75 @@ func deriveBackupAEADKey(secret string) ([]byte, error) {
 	return key, nil
 }
 
+type manifestAADPayload struct {
+	DBFile    string              `json:"db_file"`
+	Timestamp time.Time           `json:"timestamp"`
+	SHA256    string              `json:"sha256"`
+	SizeBytes int64               `json:"size_bytes"`
+	Blobs     []BlobManifestEntry `json:"blobs,omitempty"`
+}
+
+func canonicalManifestAAD(m BackupManifest) ([]byte, error) {
+	blobs := make([]BlobManifestEntry, len(m.Blobs))
+	copy(blobs, m.Blobs)
+	for i := range blobs {
+		blobs[i].SHA256 = strings.ToLower(strings.TrimSpace(blobs[i].SHA256))
+		blobs[i].RelPath = filepath.ToSlash(blobs[i].RelPath)
+	}
+	sort.Slice(blobs, func(i, j int) bool {
+		return blobs[i].RelPath < blobs[j].RelPath
+	})
+	payload := manifestAADPayload{
+		DBFile:    m.DBFile,
+		Timestamp: m.Timestamp.UTC(),
+		SHA256:    strings.ToLower(strings.TrimSpace(m.SHA256)),
+		SizeBytes: m.SizeBytes,
+		Blobs:     blobs,
+	}
+	return json.Marshal(payload)
+}
+
+func resolveBackupManifestForAAD(filePath string, manifest *BackupManifest) (*BackupManifest, error) {
+	if manifest != nil && strings.TrimSpace(manifest.SHA256) != "" {
+		return manifest, nil
+	}
+	candidates := []string{SnapshotManifestPath(filePath)}
+	if ext := filepath.Ext(filePath); ext != "" {
+		alt := strings.TrimSuffix(filePath, ext) + ".manifest.json"
+		if alt != candidates[0] {
+			candidates = append(candidates, alt)
+		}
+	}
+	for _, cand := range candidates {
+		// #nosec G304 -- cand is derived from the operator backup path
+		mb, err := os.ReadFile(cand)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, fmt.Errorf("read backup manifest %s: %w", cand, err)
+		}
+		var parsed BackupManifest
+		if err := json.Unmarshal(mb, &parsed); err != nil {
+			return nil, fmt.Errorf("corrupt backup manifest %s: %w", cand, err)
+		}
+		if strings.TrimSpace(parsed.SHA256) == "" {
+			return nil, fmt.Errorf("corrupt backup manifest %s: missing sha256", cand)
+		}
+		return &parsed, nil
+	}
+	return nil, nil
+}
+
 // EncryptBackupFile encrypts srcPath using the `age` CLI when ageRecipient is set and `age` is on PATH,
 // or built-in XChaCha20-Poly1305 AEAD (from golang.org/x/crypto) otherwise.
 func EncryptBackupFile(ctx context.Context, srcPath, backupKey, ageRecipient string) (outPath, cipherName, sha256Hex string, err error) {
+	return EncryptBackupFileWithManifest(ctx, srcPath, backupKey, ageRecipient, nil)
+}
+
+// EncryptBackupFileWithManifest encrypts srcPath, binding the full snapshot manifest (when present)
+// into the AEAD AAD and recording the derived key fingerprint (KeyID) on manifest.
+func EncryptBackupFileWithManifest(ctx context.Context, srcPath, backupKey, ageRecipient string, manifest *BackupManifest) (outPath, cipherName, sha256Hex string, err error) {
 	ageRecipient = strings.TrimSpace(ageRecipient)
 	if ageRecipient != "" {
 		if ageBin, lerr := exec.LookPath("age"); lerr == nil {
@@ -226,7 +370,7 @@ func EncryptBackupFile(ctx context.Context, srcPath, backupKey, ageRecipient str
 		}
 	}
 
-	key, err := deriveBackupAEADKey(backupKey)
+	key, kid, keyIDHex, err := deriveBackupAEADKeyWithKID(backupKey)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -234,6 +378,24 @@ func EncryptBackupFile(ctx context.Context, srcPath, backupKey, ageRecipient str
 	if err != nil {
 		return "", "", "", err
 	}
+
+	aadManifest, err := resolveBackupManifestForAAD(srcPath, manifest)
+	if err != nil {
+		return "", "", "", err
+	}
+	var aad []byte
+	if aadManifest != nil {
+		aad, err = canonicalManifestAAD(*aadManifest)
+		if err != nil {
+			return "", "", "", fmt.Errorf("encode backup manifest AAD: %w", err)
+		}
+	} else {
+		aad = []byte(filepath.Base(srcPath))
+	}
+	if manifest != nil {
+		manifest.KeyID = keyIDHex
+	}
+
 	// #nosec G304 -- srcPath is the local backup snapshot selected by the operator
 	plaintext, err := os.ReadFile(srcPath)
 	if err != nil {
@@ -243,12 +405,13 @@ func EncryptBackupFile(ctx context.Context, srcPath, backupKey, ageRecipient str
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", "", "", err
 	}
-	ciphertext := aead.Seal(nil, nonce, plaintext, []byte(filepath.Base(srcPath)))
+	ciphertext := aead.Seal(nil, nonce, plaintext, aad)
 
 	outPath = srcPath + ".enc"
 	var buf bytes.Buffer
-	buf.Grow(len(backupEncMagic) + len(nonce) + len(ciphertext))
-	buf.WriteString(backupEncMagic)
+	buf.Grow(len(backupEncMagicV2) + len(kid) + len(nonce) + len(ciphertext))
+	buf.WriteString(backupEncMagicV2)
+	buf.Write(kid)
 	buf.Write(nonce)
 	buf.Write(ciphertext)
 
@@ -264,7 +427,21 @@ func EncryptBackupFile(ctx context.Context, srcPath, backupKey, ageRecipient str
 
 // DecryptBackupFile decrypts an encrypted .age or .enc backup archive to dstPath.
 func DecryptBackupFile(ctx context.Context, srcPath, dstPath, backupKey, ageIdentityFile string) error {
-	if strings.HasSuffix(srcPath, ".age") {
+	return DecryptBackupFileWithManifest(ctx, srcPath, dstPath, backupKey, ageIdentityFile, nil)
+}
+
+// DecryptBackupFileWithManifest decrypts an encrypted backup archive to dstPath, verifying
+// key fingerprint (when METISENC2) and authenticating the bound snapshot manifest in AEAD AAD.
+func DecryptBackupFileWithManifest(ctx context.Context, srcPath, dstPath, backupKey, ageIdentityFile string, manifest *BackupManifest) error {
+	// #nosec G304 -- srcPath is the encrypted backup archive selected by the operator
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		return err
+	}
+	isAge := strings.HasSuffix(srcPath, ".age") ||
+		(manifest != nil && manifest.Cipher == "age") ||
+		bytes.HasPrefix(raw, []byte("age-encryption.org/"))
+	if isAge {
 		ageBin, err := exec.LookPath("age")
 		if err != nil {
 			return fmt.Errorf("age CLI required to decrypt %s: %w", filepath.Base(srcPath), err)
@@ -280,34 +457,79 @@ func DecryptBackupFile(ctx context.Context, srcPath, dstPath, backupKey, ageIden
 		return os.Chmod(dstPath, 0600)
 	}
 
-	// #nosec G304 -- srcPath is the encrypted backup archive selected by the operator
-	raw, err := os.ReadFile(srcPath)
-	if err != nil {
-		return err
+	if bytes.HasPrefix(raw, []byte(backupEncMagicV2)) {
+		minLen := len(backupEncMagicV2) + backupEncKIDSize + chacha20poly1305.NonceSizeX + chacha20poly1305.Overhead
+		if len(raw) < minLen {
+			return errors.New("invalid encrypted backup header")
+		}
+		key, gotKID, gotKeyIDHex, err := deriveBackupAEADKeyWithKID(backupKey)
+		if err != nil {
+			return err
+		}
+		kidStart := len(backupEncMagicV2)
+		kidEnd := kidStart + backupEncKIDSize
+		fileKID := raw[kidStart:kidEnd]
+		if subtle.ConstantTimeCompare(fileKID, gotKID) != 1 {
+			return fmt.Errorf("backup decryption failed: wrong key (archive key_id=%s, provided key_id=%s)", hex.EncodeToString(fileKID), gotKeyIDHex)
+		}
+		aead, err := chacha20poly1305.NewX(key)
+		if err != nil {
+			return err
+		}
+		nonceStart := kidEnd
+		nonceEnd := nonceStart + chacha20poly1305.NonceSizeX
+		nonce := raw[nonceStart:nonceEnd]
+		ciphertext := raw[nonceEnd:]
+
+		aadManifest, err := resolveBackupManifestForAAD(srcPath, manifest)
+		if err != nil {
+			return err
+		}
+		var aad []byte
+		if aadManifest != nil {
+			aad, err = canonicalManifestAAD(*aadManifest)
+			if err != nil {
+				return fmt.Errorf("encode backup manifest AAD: %w", err)
+			}
+		} else {
+			aad = []byte(strings.TrimSuffix(filepath.Base(srcPath), ".enc"))
+		}
+
+		plaintext, err := aead.Open(nil, nonce, ciphertext, aad)
+		if err != nil {
+			return fmt.Errorf("backup decryption/authentication failed: %w", err)
+		}
+		// #nosec G703 -- dstPath is the operator-supplied restore destination, not request input
+		return os.WriteFile(dstPath, plaintext, 0600)
 	}
-	minLen := len(backupEncMagic) + chacha20poly1305.NonceSizeX + chacha20poly1305.Overhead
-	if len(raw) < minLen || string(raw[:len(backupEncMagic)]) != backupEncMagic {
-		return errors.New("invalid encrypted backup header")
+
+	if bytes.HasPrefix(raw, []byte(backupEncMagicV1)) {
+		minLen := len(backupEncMagicV1) + chacha20poly1305.NonceSizeX + chacha20poly1305.Overhead
+		if len(raw) < minLen {
+			return errors.New("invalid encrypted backup header")
+		}
+		key, err := deriveBackupAEADKeyV1(backupKey)
+		if err != nil {
+			return err
+		}
+		aead, err := chacha20poly1305.NewX(key)
+		if err != nil {
+			return err
+		}
+		nonceStart := len(backupEncMagicV1)
+		nonceEnd := nonceStart + chacha20poly1305.NonceSizeX
+		nonce := raw[nonceStart:nonceEnd]
+		ciphertext := raw[nonceEnd:]
+		aad := []byte(strings.TrimSuffix(filepath.Base(srcPath), ".enc"))
+		plaintext, err := aead.Open(nil, nonce, ciphertext, aad)
+		if err != nil {
+			return fmt.Errorf("backup decryption/authentication failed: %w", err)
+		}
+		// #nosec G703 -- dstPath is the operator-supplied restore destination, not request input
+		return os.WriteFile(dstPath, plaintext, 0600)
 	}
-	key, err := deriveBackupAEADKey(backupKey)
-	if err != nil {
-		return err
-	}
-	aead, err := chacha20poly1305.NewX(key)
-	if err != nil {
-		return err
-	}
-	nonceStart := len(backupEncMagic)
-	nonceEnd := nonceStart + chacha20poly1305.NonceSizeX
-	nonce := raw[nonceStart:nonceEnd]
-	ciphertext := raw[nonceEnd:]
-	aad := []byte(strings.TrimSuffix(filepath.Base(srcPath), ".enc"))
-	plaintext, err := aead.Open(nil, nonce, ciphertext, aad)
-	if err != nil {
-		return fmt.Errorf("backup decryption/authentication failed: %w", err)
-	}
-	// #nosec G703 -- dstPath is the operator-supplied restore destination, not request input
-	return os.WriteFile(dstPath, plaintext, 0600)
+
+	return errors.New("invalid encrypted backup header")
 }
 
 // ShipBackupOffhost encrypts localDBPath and ships the encrypted artifact + per-snapshot manifest
@@ -318,7 +540,7 @@ func ShipBackupOffhost(ctx context.Context, localDBPath string, manifest *Backup
 		return nil
 	}
 
-	encPath, cipherName, encSum, err := EncryptBackupFile(ctx, localDBPath, backupKey, ageRecipient)
+	encPath, cipherName, encSum, err := EncryptBackupFileWithManifest(ctx, localDBPath, backupKey, ageRecipient, manifest)
 	if err != nil {
 		return fmt.Errorf("encrypt backup for off-host shipping: %w", err)
 	}

@@ -3,9 +3,11 @@ package config
 import (
 	"bufio"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -134,6 +136,7 @@ var validEnvKeys = map[string]bool{
 	"METIS_MAILER":                           true,
 	"METIS_CLAMAV_ADDR":                      true,
 	"METIS_BACKUP_TARGET":                    true,
+	"METIS_BACKUP_KEY":                       true,
 	"METIS_BACKUP_ENCRYPTION_KEY":            true,
 	"METIS_BACKUP_AGE_RECIPIENT":             true,
 	"METIS_OIDC_ISSUER":                      true,
@@ -320,6 +323,9 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 	resolveString("clamav-addr", &cfg.ClamAVAddr, "METIS_CLAMAV_ADDR")
 	resolveString("backup-target", &cfg.BackupTarget, "METIS_BACKUP_TARGET")
 	resolveString("backup-encryption-key", &cfg.BackupEncryptionKey, "METIS_BACKUP_ENCRYPTION_KEY")
+	if strings.TrimSpace(cfg.BackupEncryptionKey) == "" {
+		resolveString("backup-key", &cfg.BackupEncryptionKey, "METIS_BACKUP_KEY")
+	}
 	resolveString("backup-age-recipient", &cfg.BackupAgeRecipient, "METIS_BACKUP_AGE_RECIPIENT")
 	resolveString("oidc-issuer", &cfg.OIDCIssuer, "METIS_OIDC_ISSUER")
 	resolveString("oidc-client-id", &cfg.OIDCClientID, "METIS_OIDC_CLIENT_ID")
@@ -397,7 +403,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("invalid log_level: %s", c.LogLevel)
 	}
 
-	if err := validateSMTPTLS(c.SMTPTLS); err != nil {
+	if err := validateSMTPTLS(c.SMTPTLS, c.SMTPAddr); err != nil {
 		return err
 	}
 	if err := c.validateBlobConfig(); err != nil {
@@ -408,6 +414,12 @@ func (c *Config) Validate() error {
 	}
 	if c.ValkeyDB < 0 {
 		return fmt.Errorf("invalid valkey_db: %d (must be >= 0)", c.ValkeyDB)
+	}
+	c.BackupEncryptionKey = strings.TrimSpace(c.BackupEncryptionKey)
+	if c.BackupEncryptionKey != "" {
+		if err := ValidateBackupKey(c.BackupEncryptionKey); err != nil {
+			return err
+		}
 	}
 
 	if c.Mode == ModeStandalone {
@@ -494,13 +506,35 @@ func validateMailerName(m string) error {
 	}
 }
 
-func validateSMTPTLS(v string) error {
+func validateSMTPTLS(v, smtpAddr string) error {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", "auto", "implicit", "tls", "smtps", "starttls", "none", "plain":
+	case "", "auto", "implicit", "tls", "smtps", "starttls":
+		return nil
+	case "none", "plain":
+		if strings.TrimSpace(smtpAddr) != "" && !isLoopbackSMTPAddr(smtpAddr) {
+			return fmt.Errorf("invalid smtp_tls=%q for non-loopback smtp_addr %q (none is allowed only for localhost, 127.0.0.1, or ::1)", v, smtpAddr)
+		}
 		return nil
 	default:
 		return fmt.Errorf("invalid smtp_tls: %s (must be auto, implicit, starttls, or none)", v)
 	}
+}
+
+func isLoopbackSMTPAddr(addr string) bool {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return false
+	}
+	host := trimmed
+	if h, _, err := net.SplitHostPort(trimmed); err == nil {
+		host = h
+	}
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (c *Config) validateBlobConfig() error {
@@ -722,4 +756,64 @@ func parseFlags(args []string) (map[string]string, error) {
 		}
 	}
 	return res, nil
+}
+
+// NormalizeBackupKey trims leading/trailing whitespace once and validates that the
+// backup encryption key decodes to 32 bytes (64 hex chars or 43/44 base64 chars) or
+// is at least 32 non-trivial bytes with sufficient distinct-byte entropy.
+func NormalizeBackupKey(raw string) ([]byte, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, "", errors.New("backup encryption key is required")
+	}
+	var decoded []byte
+	switch {
+	case len(trimmed) == 64:
+		if b, err := hex.DecodeString(trimmed); err == nil && len(b) == 32 {
+			decoded = b
+		}
+	case len(trimmed) == 43 || len(trimmed) == 44:
+		for _, enc := range []*base64.Encoding{
+			base64.StdEncoding,
+			base64.RawStdEncoding,
+			base64.URLEncoding,
+			base64.RawURLEncoding,
+		} {
+			if b, err := enc.DecodeString(trimmed); err == nil && len(b) == 32 {
+				decoded = b
+				break
+			}
+		}
+	}
+	if decoded == nil {
+		if len(trimmed) < 32 {
+			return nil, "", errors.New("backup encryption key must decode to 32 bytes (64 hex or 44 base64 chars) or be at least 32 bytes")
+		}
+		decoded = []byte(trimmed)
+	}
+	if !hasSufficientKeyEntropy(decoded) {
+		return nil, "", errors.New("backup encryption key has insufficient entropy (must not be repeated/trivial bytes)")
+	}
+	return decoded, trimmed, nil
+}
+
+// ValidateBackupKey reports whether raw is a valid, non-trivial backup encryption key.
+func ValidateBackupKey(raw string) error {
+	_, _, err := NormalizeBackupKey(raw)
+	return err
+}
+
+func hasSufficientKeyEntropy(b []byte) bool {
+	var seen [256]bool
+	distinct := 0
+	for _, v := range b {
+		if !seen[v] {
+			seen[v] = true
+			distinct++
+			if distinct >= 8 {
+				return true
+			}
+		}
+	}
+	return false
 }

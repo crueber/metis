@@ -2,9 +2,49 @@
 -- Preserves all existing pages (converting any teamspace-scoped pages to normal
 -- workspace pages with parent/hierarchy/blocks/comments/ACLs intact).
 
--- Clear any dangling owner references and drop teamspace-scoped memberships.
+-- Remap pages owned by a teamspace-scoped membership to the same user's
+-- workspace-level membership (when present), otherwise preserve privacy with
+-- restricted=1 and an explicit page_acl full grant rather than NULLing owner.
 UPDATE page
-  SET owner_member_id = NULL
+  SET owner_member_id = (
+    SELECT m_ws.id
+    FROM membership m_old
+    JOIN membership m_ws
+      ON m_ws.workspace_id = m_old.workspace_id
+     AND m_ws.user_id = m_old.user_id
+     AND m_ws.teamspace_id IS NULL
+    WHERE m_old.id = page.owner_member_id
+      AND m_old.teamspace_id IS NOT NULL
+    LIMIT 1
+  )
+  WHERE owner_member_id IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+      FROM membership m_old
+      JOIN membership m_ws
+        ON m_ws.workspace_id = m_old.workspace_id
+       AND m_ws.user_id = m_old.user_id
+       AND m_ws.teamspace_id IS NULL
+      WHERE m_old.id = page.owner_member_id
+        AND m_old.teamspace_id IS NOT NULL
+    );
+
+INSERT INTO page_acl (id, workspace_id, page_id, user_id, role, created_by)
+  SELECT
+    lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
+    p.workspace_id,
+    p.id,
+    m.user_id,
+    'full',
+    m.user_id
+  FROM page p
+  JOIN membership m ON m.id = p.owner_member_id
+  WHERE m.teamspace_id IS NOT NULL
+  ON CONFLICT (page_id, user_id) DO NOTHING;
+
+UPDATE page
+  SET restricted = 1,
+      owner_member_id = NULL
   WHERE owner_member_id IS NOT NULL
     AND EXISTS (
       SELECT 1 FROM membership m

@@ -1,5 +1,5 @@
 // D5 Inbox Two-Pane Island (<= 4 KiB gzip, zero innerHTML).
-import { errMsg, get, patch, post } from '../js/api.js';
+import { errMsg, get, patch, post, scopeUrl } from '../js/api.js';
 import { $, $$, btn, clearChildren, el, enc, hit, readBootstrap, setTabActive, skeletons } from '../js/dom.js';
 import { subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
@@ -14,15 +14,17 @@ function initInbox() {
     if (t) t.textContent = n;
   };
   const setUnread = (r, fb) => updateBadge(typeof r?.unread === 'number' ? r.unread : fb);
-  const fetchNotifs = (q) => get(`/api/v1/notifications?${q}`);
+  const wsQ = bootstrap.workspace_id ? `workspace_id=${enc(bootstrap.workspace_id)}` : '';
+  const withWs = (u) => (wsQ ? `${u}${u.includes('?') ? '&' : '?'}${wsQ}` : u);
+  const fetchNotifs = (q) => get(withWs(`/api/v1/notifications?${q}`));
   if (bootstrap.user_id) {
     subscribeRealtime([`inbox:${bootstrap.user_id}`], async (f) => {
-      if (f.type === 'inv' && f.topic === `inbox:${bootstrap.user_id}` && !root.dataset.selectedId) await reloadFilter(activeFilter);
+      if (f.topic === `inbox:${bootstrap.user_id}` && (f.type === 'inv' || f.type === 'page_edited')) await reloadFilter(activeFilter, true);
     });
   }
 
   const listEl = $('#inbox-list', root), previewEl = $('#inbox-preview', root), wsSlug = root.dataset.wsSlug || '';
-  const inboxUrl = (q) => `/w/${enc(wsSlug)}/inbox?${q}`;
+  const inboxUrl = (q) => scopeUrl(`/w/${enc(wsSlug)}/inbox?${q}`);
   const reqPill = (ok, role) => el('span', `status-pill ${ok ? 'st-done' : 'st-todo'}`, ok ? `Approved · ${role || 'Can edit'}` : 'Declined');
   const caughtUp = () => el('div', 'empty-state', "You're all caught up.");
   let activeFilter = root.dataset.filter || 'all', selectedId = root.dataset.selectedId || '';
@@ -52,7 +54,7 @@ function initInbox() {
         el('div', 'breadcrumbs', btn('btn-ghost btn-xs inbox-back-btn', '← Back', { id: 'inbox-back-btn' }), el('span', null, it.breadcrumb || '')),
         el('div', 'settings-inline-row',
           btn('btn-xs', it.unread ? 'Mark as read' : 'Mark unread', { id: 'preview-toggle-read', dataset: { notifId: it.id, unread: !!it.unread } }),
-          it.page_href ? el('a', { className: 'btn btn-accent btn-xs', href: it.page_href, textContent: 'Open page ↗' }) : null)),
+          it.page_href ? el('a', { className: 'btn btn-accent btn-xs', href: scopeUrl(it.page_href), textContent: 'Open page ↗' }) : null)),
       el('div', 'preview-card',
         el('div', 'section-kicker', 'Referenced block'),
         el('h2', 'doc-h2', it.page_title || 'Page'),
@@ -83,12 +85,12 @@ function initInbox() {
     return row;
   };
 
-  async function reloadFilter(filter) {
+  async function reloadFilter(filter, keepSel = false) {
+    const prevSel = keepSel ? selectedId : '';
     activeFilter = root.dataset.filter = filter;
     const hf = $('#mark-all-read-filter', root); if (hf) hf.value = filter;
     setTabActive($$('.inbox-tab', root), $(`.inbox-tab[data-inbox-filter="${filter}"]`, root));
-    clearPreview();
-    history.replaceState(null, '', inboxUrl(`filter=${enc(filter)}`));
+    if (!prevSel) { clearPreview(); history.replaceState(null, '', inboxUrl(`filter=${enc(filter)}`)); }
     clearChildren(listEl);
     listEl?.append(skeletons(4));
     try {
@@ -96,13 +98,16 @@ function initInbox() {
       if (typeof res?.unread === 'number') updateBadge(res.unread);
       clearChildren(listEl);
       const items = res?.items || [];
-      if (!items.length) listEl.append(filter === 'unread' ? caughtUp() : el('div', 'empty-state', 'No notifications in this view.'));
-      else for (const it of items) { itemCache.set(it.id, it); listEl.append(renderRow(it)); }
+      if (!items.length) { clearPreview(); listEl.append(filter === 'unread' ? caughtUp() : el('div', 'empty-state', 'No notifications in this view.')); }
+      else {
+        selectedId = root.dataset.selectedId = prevSel;
+        for (const it of items) { itemCache.set(it.id, it); listEl.append(renderRow(it)); }
+      }
       if (res?.next_cursor) listEl.append(el('div', 'inbox-load-more-wrap', btn('btn-secondary btn-xs', 'Load more', { id: 'inbox-load-more', dataset: { nextCursor: res.next_cursor } })));
     } catch (err) {
       clearChildren(listEl);
-      listEl?.append(el('div', 'empty-state', el('span', null, `${errMsg(err, 'Unable to load notifications')} `), btn('btn-xs', 'Retry', { onClick: () => reloadFilter(filter) })));
-      fail(err);
+      listEl?.append(el('div', 'empty-state', el('span', null, `${errMsg(err, 'Unable to load notifications')} `), btn('btn-xs', 'Retry', { onClick: () => reloadFilter(filter, keepSel) })));
+      if (!keepSel) fail(err);
     }
   }
 
@@ -133,7 +138,7 @@ function initInbox() {
     if (readBtn) {
       const id = readBtn.dataset.notifId, nextRead = readBtn.dataset.unread === 'true';
       try {
-        const res = await patch(`/api/v1/notifications/${enc(id)}`, { read: nextRead });
+        const res = await patch(withWs(`/api/v1/notifications/${enc(id)}`), { read: nextRead });
         const row = $(`.notif-item[data-notif-id="${CSS.escape(id)}"]`, listEl);
         syncRowUnread(row, nextRead);
         readBtn.dataset.unread = !nextRead;
@@ -176,7 +181,7 @@ function initInbox() {
   $('#mark-all-read-form', root)?.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      const res = await post('/api/v1/notifications/read-all', { filter: activeFilter });
+      const res = await post(withWs('/api/v1/notifications/read-all'), { filter: activeFilter });
       $$('.notif-item', listEl).forEach((n) => syncRowUnread(n, true));
       const tog = $('#preview-toggle-read', previewEl);
       if (tog) { tog.dataset.unread = 'false'; tog.textContent = 'Mark unread'; }

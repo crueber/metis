@@ -170,6 +170,7 @@ func startFakeSMTP(t *testing.T) (string, <-chan string) {
 func TestSMTPMailerDeliveryVariants(t *testing.T) {
 	addr, gotCh := startFakeSMTP(t)
 	sm := NewSMTPMailer(addr, "noreply@metis.local", "", "")
+	sm.TLSMode = TLSModeNone
 
 	// Multipart text + HTML
 	if err := sm.Send(context.Background(), Message{To: "u@metis.local", Subject: "Multi", TextBody: "plain", HTMLBody: "<p>html</p>"}); err != nil {
@@ -428,12 +429,33 @@ func TestSMTPMailerImplicitTLSAndStartTLS(t *testing.T) {
 		t.Fatalf("unexpected STARTTLS auth: %+v", gotStart)
 	}
 
-	// 4. TLSModeStartTLS fails closed against a server without STARTTLS
+	// 4. TLSModeAuto and TLSModeStartTLS both fail closed against a plaintext server without STARTTLS
 	addrPlain, _ := startFakeSMTP(t)
+	autoFail := NewSMTPMailer(addrPlain, "noreply@metis.local", "", "")
+	autoFail.TLSMode = TLSModeAuto
+	if err := autoFail.Send(context.Background(), Message{To: "u@example.org", Subject: "Fail", TextBody: "hi"}); err == nil {
+		t.Fatal("expected TLSModeAuto to fail closed when server does not advertise STARTTLS")
+	}
 	strict := NewSMTPMailer(addrPlain, "noreply@metis.local", "", "")
 	strict.TLSMode = TLSModeStartTLS
 	if err := strict.Send(context.Background(), Message{To: "u@example.org", Subject: "Fail", TextBody: "hi"}); err == nil {
 		t.Fatal("expected TLSModeStartTLS to fail when server does not advertise STARTTLS")
+	}
+
+	// 4b. TLSModeNone rejected for non-loopback relays (both constructor and Send)
+	if _, err := NewFromConfigWithTLS("smtp", "smtp.example.com:25", "from@example.com", "", "", "none"); err == nil {
+		t.Fatal("expected NewFromConfigWithTLS to reject smtp_tls=none for non-loopback host")
+	}
+	nonLoopbackNone := NewSMTPMailer("smtp.example.com:25", "from@example.com", "", "")
+	nonLoopbackNone.TLSMode = TLSModeNone
+	if err := nonLoopbackNone.Send(context.Background(), Message{To: "u@example.org", Subject: "Fail", TextBody: "hi"}); err == nil {
+		t.Fatal("expected Send to reject TLSModeNone for non-loopback host")
+	}
+	if _, err := NewFromConfigWithTLS("smtp", "[::1]:1025", "from@example.com", "", "", "none"); err != nil {
+		t.Fatalf("expected [::1] loopback to allow TLSModeNone, got %v", err)
+	}
+	if _, err := NewFromConfigWithTLS("smtp", "localhost:1025", "from@example.com", "", "", "none"); err != nil {
+		t.Fatalf("expected localhost loopback to allow TLSModeNone, got %v", err)
 	}
 
 	// 5. TLSModeImplicit fails against a plain non-TLS listener
@@ -512,9 +534,9 @@ func TestSMTPMailerHelpersAndErrorPaths(t *testing.T) {
 		t.Fatalf("expected parsed address from envelopeAddress, got %q", got)
 	}
 
-	cfg := (&SMTPMailer{TLSConfig: &tls.Config{MinVersion: tls.VersionTLS10}}).clientTLSConfig("smtp.example.com")
-	if cfg.ServerName != "smtp.example.com" || cfg.MinVersion < tls.VersionTLS12 {
-		t.Fatalf("unexpected clientTLSConfig: server=%q min=%v", cfg.ServerName, cfg.MinVersion)
+	cfg := (&SMTPMailer{TLSConfig: &tls.Config{MinVersion: tls.VersionTLS10, InsecureSkipVerify: true}}).clientTLSConfig("smtp.example.com")
+	if cfg.ServerName != "smtp.example.com" || cfg.MinVersion < tls.VersionTLS12 || cfg.InsecureSkipVerify {
+		t.Fatalf("unexpected clientTLSConfig: server=%q min=%v skipVerify=%v", cfg.ServerName, cfg.MinVersion, cfg.InsecureSkipVerify)
 	}
 
 	if err := NewSMTPMailer("missing-port", "from@example.com", "", "").Send(context.Background(), Message{To: "u@example.com", TextBody: "hi"}); err == nil {

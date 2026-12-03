@@ -2,6 +2,7 @@ package blob
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"hash/crc32"
 	"image"
@@ -9,12 +10,18 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"git.packden.us/crueber/metis/internal/store"
 )
 
 func makePNG(t *testing.T, w, h int, withTextChunk bool) []byte {
@@ -329,5 +336,206 @@ func TestBlobImageReencodeStripsMetadataAndChecksBounds(t *testing.T) {
 	ServingHeaders(badRec, "text/html", "..", "")
 	if badRec.Header().Get("Content-Type") != "application/octet-stream" || !strings.Contains(badRec.Header().Get("Content-Disposition"), "download") {
 		t.Fatalf("disallowed ServingHeaders fallback failed: %+v", badRec.Header())
+	}
+}
+
+type yieldingBackend struct {
+	inner    Backend
+	onExists func(key string)
+	onDelete func(key string)
+}
+
+func (b *yieldingBackend) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
+	return b.inner.Put(ctx, key, r)
+}
+
+func (b *yieldingBackend) Open(ctx context.Context, key string) (ReadSeekCloser, ObjectInfo, error) {
+	return b.inner.Open(ctx, key)
+}
+
+func (b *yieldingBackend) Delete(ctx context.Context, key string) error {
+	if b.onDelete != nil {
+		b.onDelete(key)
+	}
+	return b.inner.Delete(ctx, key)
+}
+
+func (b *yieldingBackend) Exists(ctx context.Context, key string) (bool, error) {
+	if b.onExists != nil {
+		b.onExists(key)
+	}
+	return b.inner.Exists(ctx, key)
+}
+
+func TestBlobGCAndDeleteConcurrentReuploadSameSHANeverLosesBlob(t *testing.T) {
+	ctx := context.Background()
+	stDir := t.TempDir()
+	st, err := store.Open(ctx, stDir, filepath.Join(stDir, "metis.db"), store.Options{NoLock: true})
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	u, err := st.CreateUser(ctx, "gc-race@example.com", "hash", "GC Race", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := st.CreateWorkspace(ctx, "gc-race-ws", "GC Race WS", u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	localBackend, err := NewLocalFSBackend(filepath.Join(t.TempDir(), "remote-objects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &yieldingBackend{
+		inner: localBackend,
+		onExists: func(string) {
+			runtime.Gosched()
+			time.Sleep(1 * time.Millisecond)
+		},
+		onDelete: func(string) {
+			runtime.Gosched()
+			time.Sleep(1 * time.Millisecond)
+		},
+	}
+	bs, err := NewStoreWithBackend(t.TempDir(), backend, DefaultMaxFileBytes, DefaultWorkspaceQuota)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	svc := NewService(st, bs, func() time.Time { return now })
+	payload := []byte("deterministic content-addressed payload for GC race regression test")
+
+	// Part 1: GCOrphanedBlobs vs concurrent Upload with identical SHA-256.
+	for i := 0; i < 12; i++ {
+		oldRec, err := svc.Upload(ctx, UploadInput{
+			WorkspaceID:  ws.ID,
+			UploaderID:   u.ID,
+			Filename:     "reupload.txt",
+			DeclaredMIME: "text/plain",
+			Body:         bytes.NewReader(payload),
+		})
+		if err != nil {
+			t.Fatalf("iter %d initial upload: %v", i, err)
+		}
+		if err := st.SoftDeleteFile(ctx, ws.ID, oldRec.ID, now.Add(-31*24*time.Hour)); err != nil {
+			t.Fatalf("iter %d soft delete: %v", i, err)
+		}
+
+		var (
+			wg        sync.WaitGroup
+			newRec    store.FileRecord
+			uploadErr error
+			gcErr     error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, gcErr = svc.GCOrphanedBlobs(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			newRec, uploadErr = svc.Upload(ctx, UploadInput{
+				WorkspaceID:  ws.ID,
+				UploaderID:   u.ID,
+				Filename:     "reupload.txt",
+				DeclaredMIME: "text/plain",
+				Body:         bytes.NewReader(payload),
+			})
+		}()
+		wg.Wait()
+
+		if gcErr != nil {
+			t.Fatalf("iter %d GCOrphanedBlobs error: %v", i, gcErr)
+		}
+		if uploadErr != nil {
+			t.Fatalf("iter %d Upload error: %v", i, uploadErr)
+		}
+
+		rc, _, oerr := svc.OpenStream(ctx, newRec.SHA256)
+		if oerr != nil {
+			t.Fatalf("iter %d blob lost after concurrent GC + Upload: %v", i, oerr)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("iter %d blob payload corrupted: got %q", i, string(got))
+		}
+		if err := st.SoftDeleteFile(ctx, ws.ID, newRec.ID, now); err != nil {
+			t.Fatalf("iter %d cleanup soft delete: %v", i, err)
+		}
+		if _, err := st.HardDeleteExpiredFiles(ctx, now.Add(time.Second)); err != nil {
+			t.Fatalf("iter %d cleanup hard delete: %v", i, err)
+		}
+	}
+
+	// Part 2: DeleteUnreferencedBlob (after trash purge) vs concurrent Upload with identical SHA-256.
+	for i := 0; i < 12; i++ {
+		seedRec, err := svc.Upload(ctx, UploadInput{
+			WorkspaceID:  ws.ID,
+			UploaderID:   u.ID,
+			Filename:     "purge-reupload.txt",
+			DeclaredMIME: "text/plain",
+			Body:         bytes.NewReader(payload),
+		})
+		if err != nil {
+			t.Fatalf("purge iter %d initial upload: %v", i, err)
+		}
+		if err := st.SoftDeleteFile(ctx, ws.ID, seedRec.ID, now.Add(-35*24*time.Hour)); err != nil {
+			t.Fatalf("purge iter %d soft delete: %v", i, err)
+		}
+		if _, err := st.HardDeleteExpiredFiles(ctx, now); err != nil {
+			t.Fatalf("purge iter %d hard delete: %v", i, err)
+		}
+
+		var (
+			wg        sync.WaitGroup
+			newRec    store.FileRecord
+			uploadErr error
+			delErr    error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			delErr = svc.DeleteUnreferencedBlob(ctx, seedRec.SHA256)
+		}()
+		go func() {
+			defer wg.Done()
+			newRec, uploadErr = svc.Upload(ctx, UploadInput{
+				WorkspaceID:  ws.ID,
+				UploaderID:   u.ID,
+				Filename:     "purge-reupload.txt",
+				DeclaredMIME: "text/plain",
+				Body:         bytes.NewReader(payload),
+			})
+		}()
+		wg.Wait()
+
+		if delErr != nil {
+			t.Fatalf("purge iter %d DeleteUnreferencedBlob error: %v", i, delErr)
+		}
+		if uploadErr != nil {
+			t.Fatalf("purge iter %d Upload error: %v", i, uploadErr)
+		}
+
+		rc, _, oerr := svc.OpenStream(ctx, newRec.SHA256)
+		if oerr != nil {
+			t.Fatalf("purge iter %d blob lost after concurrent DeleteUnreferencedBlob + Upload: %v", i, oerr)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("purge iter %d blob payload corrupted: got %q", i, string(got))
+		}
+		if err := st.SoftDeleteFile(ctx, ws.ID, newRec.ID, now); err != nil {
+			t.Fatalf("purge iter %d cleanup soft delete: %v", i, err)
+		}
+		if _, err := st.HardDeleteExpiredFiles(ctx, now.Add(time.Second)); err != nil {
+			t.Fatalf("purge iter %d cleanup hard delete: %v", i, err)
+		}
+		_ = svc.DeleteUnreferencedBlob(ctx, newRec.SHA256)
 	}
 }

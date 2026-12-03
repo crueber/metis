@@ -23,13 +23,14 @@ import (
 )
 
 type mockPassageServer struct {
-	srv    *httptest.Server
-	key    *rsa.PrivateKey
-	kid    string
-	sub    string
-	email  string
-	name   string
-	groups []string
+	srv           *httptest.Server
+	key           *rsa.PrivateKey
+	kid           string
+	sub           string
+	email         string
+	emailVerified bool
+	name          string
+	groups        []string
 }
 
 func newMockPassage(t *testing.T) *mockPassageServer {
@@ -39,12 +40,13 @@ func newMockPassage(t *testing.T) *mockPassageServer {
 		t.Fatal(err)
 	}
 	m := &mockPassageServer{
-		key:    key,
-		kid:    "passage-k1",
-		sub:    "sub-passage-user",
-		email:  "user@example.org",
-		name:   "Passage User",
-		groups: []string{"metis_user"},
+		key:           key,
+		kid:           "passage-k1",
+		sub:           "sub-passage-user",
+		email:         "user@example.org",
+		emailVerified: true,
+		name:          "Passage User",
+		groups:        []string{"metis_user"},
 	}
 	nonces := map[string]string{}
 	mux := http.NewServeMux()
@@ -84,7 +86,7 @@ func newMockPassage(t *testing.T) *mockPassageServer {
 			"iat":            time.Now().Add(-5 * time.Second).Unix(),
 			"nonce":          nonce,
 			"email":          m.email,
-			"email_verified": true,
+			"email_verified": m.emailVerified,
 			"name":           m.name,
 			"groups":         m.groups,
 		}
@@ -197,7 +199,7 @@ func newMockPassageDynamic(t *testing.T) *mockPassageServer {
 			"iat":            time.Now().Add(-5 * time.Second).Unix(),
 			"nonce":          nonce,
 			"email":          m.email,
-			"email_verified": true,
+			"email_verified": m.emailVerified,
 			"name":           m.name,
 			"groups":         m.groups,
 		}
@@ -288,6 +290,17 @@ func TestOIDCLoginTiersAndFailClosedGroups(t *testing.T) {
 	if recBad := env.serve(reqBadState); recBad.Code != http.StatusSeeOther || !strings.Contains(recBad.Header().Get("Location"), "error=oidc_error") {
 		t.Fatalf("expected oidc_error for missing/bad state cookie, got %d loc=%q", recBad.Code, recBad.Header().Get("Location"))
 	}
+
+	// 5. Unverified email claim -> denied before provisioning
+	idp.sub, idp.email, idp.emailVerified, idp.groups = "sub-unverified", "unverified@example.org", false, []string{"metis_user"}
+	recUnverif := oidcRoundTrip(t, env, idp, base, "")
+	if recUnverif.Code != http.StatusSeeOther || !strings.Contains(recUnverif.Header().Get("Location"), "error=email_unverified") {
+		t.Fatalf("unverified email expected email_unverified redirect, got %d loc=%q", recUnverif.Code, recUnverif.Header().Get("Location"))
+	}
+	if _, err := env.store.GetUserByOIDC(ctx, idp.srv.URL, "sub-unverified"); err == nil {
+		t.Fatal("unverified email identity must not be provisioned in app_user")
+	}
+	idp.emailVerified = true
 }
 
 func TestOAuth21FlowDiscoveryDCRPKCEAndBearerMiddleware(t *testing.T) {
@@ -313,14 +326,20 @@ func TestOAuth21FlowDiscoveryDCRPKCEAndBearerMiddleware(t *testing.T) {
 		t.Fatalf("expected 401 + WWW-Authenticate header, got %d hdr=%q", recUnauthAPI.Code, recUnauthAPI.Header().Get("WWW-Authenticate"))
 	}
 
-	// 2. Dynamic Client Registration (reject bad redirect URI, accept loopback)
+	// 2. Dynamic Client Registration (reject bad/unauthenticated non-loopback URIs, accept loopback/metis, allow https when authenticated)
 	reqBadDCR := httptest.NewRequest(http.MethodPost, base+"/oauth/register", strings.NewReader(`{"client_name":"bad","redirect_uris":["http://evil.example/cb"]}`))
 	reqBadDCR.Header.Set("Content-Type", "application/json")
 	if rec := env.serve(reqBadDCR); rec.Code != http.StatusBadRequest {
 		t.Fatalf("insecure non-loopback http redirect expected 400, got %d", rec.Code)
 	}
 
-	reqDCR := httptest.NewRequest(http.MethodPost, base+"/oauth/register", strings.NewReader(`{"client_name":"Metis Desktop","redirect_uris":["metis://oauth/callback","http://127.0.0.1:43210/cb"]}`))
+	reqUnauthHTTPSDCR := httptest.NewRequest(http.MethodPost, base+"/oauth/register", strings.NewReader(`{"client_name":"evil","redirect_uris":["https://evil.example/cb"]}`))
+	reqUnauthHTTPSDCR.Header.Set("Content-Type", "application/json")
+	if rec := env.serve(reqUnauthHTTPSDCR); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated non-loopback https redirect expected 401, got %d", rec.Code)
+	}
+
+	reqDCR := httptest.NewRequest(http.MethodPost, base+"/oauth/register", strings.NewReader(`{"client_name":"Metis Desktop","redirect_uris":["metis://oauth/callback","http://127.0.0.1:43210/cb","http://[::1]:43210/cb","http://localhost:43210/cb"]}`))
 	reqDCR.Header.Set("Content-Type", "application/json")
 	recDCR := env.serve(reqDCR)
 	if recDCR.Code != http.StatusCreated {
@@ -334,37 +353,116 @@ func TestOAuth21FlowDiscoveryDCRPKCEAndBearerMiddleware(t *testing.T) {
 		t.Fatal("missing client_id in DCR response")
 	}
 
-	// 3. Unauthenticated GET /oauth/authorize -> 302 to /auth/oidc/login?next=...
+	// 3. Unknown scope rejected on /oauth/authorize; unauthenticated valid GET /oauth/authorize -> 302 /auth/oidc/login?next=...
 	verifier, challenge, err := oidc.GeneratePKCE()
 	if err != nil {
 		t.Fatal(err)
 	}
+	badScopePath := "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(dcrResp.ClientID) +
+		"&redirect_uri=" + url.QueryEscape("metis://oauth/callback") +
+		"&code_challenge=" + url.QueryEscape(challenge) +
+		"&code_challenge_method=S256&state=st-bad&scope=admin:all"
+	if rec := env.serve(httptest.NewRequest(http.MethodGet, base+badScopePath, nil)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown scope expected 400, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
 	authzPath := "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(dcrResp.ClientID) +
 		"&redirect_uri=" + url.QueryEscape("metis://oauth/callback") +
 		"&code_challenge=" + url.QueryEscape(challenge) +
-		"&code_challenge_method=S256&state=st-oauth-1&scope=mcp"
+		"&code_challenge_method=S256&state=st-oauth-1&scope=" + url.QueryEscape("mcp metis:read metis:write")
 	recAnonAuthz := env.serve(httptest.NewRequest(http.MethodGet, base+authzPath, nil))
 	if recAnonAuthz.Code != http.StatusFound || !strings.HasPrefix(recAnonAuthz.Header().Get("Location"), "/auth/oidc/login?next=") {
 		t.Fatalf("unauthed /oauth/authorize expected 302 /auth/oidc/login, got %d loc=%q", recAnonAuthz.Code, recAnonAuthz.Header().Get("Location"))
 	}
 
-	// 4. Sign in via Passage mock OIDC -> then re-request /oauth/authorize -> get code
+	// 4. Sign in via Passage mock OIDC -> GET /oauth/authorize renders consent page (never auto-issues code!)
 	idp.sub, idp.email, idp.name, idp.groups = "sub-oauth-1", "oauth@example.org", "OAuth User", []string{"metis_admin"}
 	recLogin := oidcRoundTrip(t, env, idp, base, authzPath)
 	if recLogin.Code != http.StatusSeeOther || recLogin.Header().Get("Location") != authzPath {
 		t.Fatalf("OIDC callback next mismatch: %d loc=%q", recLogin.Code, recLogin.Header().Get("Location"))
 	}
 	sessCookie := cookieByName(recLogin.Result().Cookies(), auth.SessionCookieName)
+	csrfCookie := cookieByName(recLogin.Result().Cookies(), auth.CSRFCookieName)
 
 	reqAuthz := httptest.NewRequest(http.MethodGet, base+authzPath, nil)
 	reqAuthz.AddCookie(sessCookie)
+	reqAuthz.AddCookie(csrfCookie)
 	recAuthz := env.serve(reqAuthz)
-	if recAuthz.Code != http.StatusFound {
-		t.Fatalf("authed /oauth/authorize failed: %d (%s)", recAuthz.Code, recAuthz.Body.String())
+	if recAuthz.Code != http.StatusOK {
+		t.Fatalf("authed GET /oauth/authorize expected 200 consent page, got %d (%s)", recAuthz.Code, recAuthz.Body.String())
 	}
-	redirURL, err := url.Parse(recAuthz.Header().Get("Location"))
+	consentBody := recAuthz.Body.String()
+	if !strings.Contains(consentBody, "Metis Desktop") || !strings.Contains(consentBody, "metis://oauth") || !strings.Contains(consentBody, "metis:write") {
+		t.Fatalf("consent page missing client/redirect/scope details:\n%s", consentBody)
+	}
+
+	// 4b. Consent POST without CSRF or with Sec-Fetch-Site: cross-site is rejected 403.
+	consentForm := url.Values{
+		"csrf_token":            {csrfCookie.Value},
+		"response_type":         {"code"},
+		"client_id":             {dcrResp.ClientID},
+		"redirect_uri":          {"metis://oauth/callback"},
+		"scope":                 {"mcp metis:read metis:write"},
+		"state":                 {"st-oauth-1"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"decision":              {"approve"},
+	}
+	reqNoCSRF := httptest.NewRequest(http.MethodPost, base+"/oauth/authorize", strings.NewReader(consentForm.Encode()))
+	reqNoCSRF.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqNoCSRF.Header.Set("Origin", base)
+	reqNoCSRF.AddCookie(sessCookie)
+	if rec := env.serve(reqNoCSRF); rec.Code != http.StatusForbidden {
+		t.Fatalf("consent POST without CSRF cookie expected 403, got %d", rec.Code)
+	}
+
+	reqCrossSite := httptest.NewRequest(http.MethodPost, base+"/oauth/authorize", strings.NewReader(consentForm.Encode()))
+	reqCrossSite.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqCrossSite.Header.Set("Origin", base)
+	reqCrossSite.Header.Set("Sec-Fetch-Site", "cross-site")
+	reqCrossSite.AddCookie(sessCookie)
+	reqCrossSite.AddCookie(csrfCookie)
+	if rec := env.serve(reqCrossSite); rec.Code != http.StatusForbidden {
+		t.Fatalf("consent POST with Sec-Fetch-Site=cross-site expected 403, got %d", rec.Code)
+	}
+
+	// 4c. Deny decision redirects with error=access_denied
+	denyForm := url.Values{
+		"csrf_token":            {csrfCookie.Value},
+		"response_type":         {"code"},
+		"client_id":             {dcrResp.ClientID},
+		"redirect_uri":          {"metis://oauth/callback"},
+		"scope":                 {"mcp metis:read metis:write"},
+		"state":                 {"st-oauth-1"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"decision":              {"deny"},
+	}
+	reqDeny := httptest.NewRequest(http.MethodPost, base+"/oauth/authorize", strings.NewReader(denyForm.Encode()))
+	reqDeny.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqDeny.Header.Set("Origin", base)
+	reqDeny.Header.Set("Sec-Fetch-Site", "same-origin")
+	reqDeny.AddCookie(sessCookie)
+	reqDeny.AddCookie(csrfCookie)
+	recDeny := env.serve(reqDeny)
+	if recDeny.Code != http.StatusFound || !strings.Contains(recDeny.Header().Get("Location"), "error=access_denied") {
+		t.Fatalf("consent deny expected access_denied redirect, got %d loc=%q", recDeny.Code, recDeny.Header().Get("Location"))
+	}
+
+	// 4d. Approve decision issues code + redirects to redirect_uri
+	reqApprove := httptest.NewRequest(http.MethodPost, base+"/oauth/authorize", strings.NewReader(consentForm.Encode()))
+	reqApprove.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqApprove.Header.Set("Origin", base)
+	reqApprove.Header.Set("Sec-Fetch-Site", "same-origin")
+	reqApprove.AddCookie(sessCookie)
+	reqApprove.AddCookie(csrfCookie)
+	recApprove := env.serve(reqApprove)
+	if recApprove.Code != http.StatusFound {
+		t.Fatalf("authed consent POST /oauth/authorize failed: %d (%s)", recApprove.Code, recApprove.Body.String())
+	}
+	redirURL, err := url.Parse(recApprove.Header().Get("Location"))
 	if err != nil || redirURL.Scheme != "metis" || redirURL.Query().Get("state") != "st-oauth-1" {
-		t.Fatalf("unexpected oauth code redirect: %q", recAuthz.Header().Get("Location"))
+		t.Fatalf("unexpected oauth code redirect: %q", recApprove.Header().Get("Location"))
 	}
 	authCode := redirURL.Query().Get("code")
 	if authCode == "" {
@@ -458,6 +556,81 @@ func TestOAuth21FlowDiscoveryDCRPKCEAndBearerMiddleware(t *testing.T) {
 	if rec := env.serve(reqNew); rec.Code != http.StatusOK {
 		t.Fatalf("rotated access token expected 200, got %d (%s)", rec.Code, rec.Body.String())
 	}
+
+	// 8. Authenticated DCR with non-loopback https:// succeeds with Bearer metis:write.
+	reqAuthDCR := httptest.NewRequest(http.MethodPost, base+"/oauth/register", strings.NewReader(`{"client_name":"Fed Peer","redirect_uris":["https://peer.example.org/api/v1/remotes/oauth/callback"]}`))
+	reqAuthDCR.Header.Set("Authorization", "Bearer "+tokResp2.AccessToken)
+	reqAuthDCR.Header.Set("Content-Type", "application/json")
+	if rec := env.serve(reqAuthDCR); rec.Code != http.StatusCreated {
+		t.Fatalf("authenticated non-loopback https DCR expected 201, got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 9. Scope & Resource/Audience enforcement on Bearer tokens.
+	ctx := context.Background()
+	oauthUser, err := env.store.GetUserByEmail(ctx, "oauth@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedBearer := func(rawTok, scope, resource string) {
+		if err := env.store.CreateOAuthToken(ctx, store.OAuthToken{
+			ClientID:        dcrResp.ClientID,
+			UserID:          oauthUser.ID,
+			AccessTokenHash: auth.HashToken(rawTok),
+			Scope:           scope,
+			Resource:        resource,
+			AccessExpiresAt: time.Now().UTC().Add(time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 9a. mcp-only token: accepted on /mcp, rejected (403) on /api/v1/workspaces
+	seedBearer("mts_at_mcp_only", "mcp", "")
+	reqMCPAPI := httptest.NewRequest(http.MethodGet, base+"/api/v1/workspaces", nil)
+	reqMCPAPI.Header.Set("Authorization", "Bearer mts_at_mcp_only")
+	if rec := env.serve(reqMCPAPI); rec.Code != http.StatusForbidden {
+		t.Fatalf("mcp-only token on /api/v1/workspaces expected 403, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	reqMCPCall := httptest.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`))
+	reqMCPCall.Header.Set("Authorization", "Bearer mts_at_mcp_only")
+	reqMCPCall.Header.Set("Content-Type", "application/json")
+	reqMCPCall.Header.Set("Accept", "application/json, text/event-stream")
+	if rec := env.serve(reqMCPCall); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Fatalf("mcp-only token on /mcp expected accepted (non-401/403), got %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 9b. metis:read token: GET /api/v1/workspaces -> 200, POST /api/v1/workspaces -> 403, POST /mcp -> 403
+	seedBearer("mts_at_read_only", "metis:read", "")
+	reqReadGET := httptest.NewRequest(http.MethodGet, base+"/api/v1/workspaces", nil)
+	reqReadGET.Header.Set("Authorization", "Bearer mts_at_read_only")
+	if rec := env.serve(reqReadGET); rec.Code != http.StatusOK {
+		t.Fatalf("metis:read GET /api/v1/workspaces expected 200, got %d", rec.Code)
+	}
+	reqReadPOST := httptest.NewRequest(http.MethodPost, base+"/api/v1/workspaces", strings.NewReader(`{"name":"Denied","kind":"shared"}`))
+	reqReadPOST.Header.Set("Authorization", "Bearer mts_at_read_only")
+	reqReadPOST.Header.Set("Content-Type", "application/json")
+	if rec := env.serve(reqReadPOST); rec.Code != http.StatusForbidden {
+		t.Fatalf("metis:read POST /api/v1/workspaces expected 403, got %d", rec.Code)
+	}
+	reqReadMCP := httptest.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(`{}`))
+	reqReadMCP.Header.Set("Authorization", "Bearer mts_at_read_only")
+	if rec := env.serve(reqReadMCP); rec.Code != http.StatusForbidden {
+		t.Fatalf("metis:read POST /mcp expected 403, got %d", rec.Code)
+	}
+
+	// 9c. Resource-restricted tokens: /mcp resource rejected on /api/v1/*; base resource rejected on /mcp.
+	seedBearer("mts_at_res_mcp", "mcp metis:read metis:write", base+"/mcp")
+	reqResMCPAPI := httptest.NewRequest(http.MethodGet, base+"/api/v1/workspaces", nil)
+	reqResMCPAPI.Header.Set("Authorization", "Bearer mts_at_res_mcp")
+	if rec := env.serve(reqResMCPAPI); rec.Code != http.StatusForbidden {
+		t.Fatalf("/mcp-resource token on /api/v1/workspaces expected 403, got %d", rec.Code)
+	}
+	seedBearer("mts_at_res_api", "mcp metis:read metis:write", base)
+	reqResAPIMCP := httptest.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(`{}`))
+	reqResAPIMCP.Header.Set("Authorization", "Bearer mts_at_res_api")
+	if rec := env.serve(reqResAPIMCP); rec.Code != http.StatusForbidden {
+		t.Fatalf("base-resource token on /mcp expected 403, got %d", rec.Code)
+	}
 }
 
 func TestSharedWorkspaceGovernanceAndPageProtection(t *testing.T) {
@@ -467,11 +640,12 @@ func TestSharedWorkspaceGovernanceAndPageProtection(t *testing.T) {
 
 	mkOIDCSession := func(sub, email, name, tier string) (store.User, []*http.Cookie, string) {
 		u, err := env.store.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
-			Issuer:      "https://passage.example.org",
-			Subject:     sub,
-			Email:       email,
-			DisplayName: name,
-			Tier:        tier,
+			Issuer:        "https://passage.example.org",
+			Subject:       sub,
+			Email:         email,
+			EmailVerified: true,
+			DisplayName:   name,
+			Tier:          tier,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -512,14 +686,19 @@ func TestSharedWorkspaceGovernanceAndPageProtection(t *testing.T) {
 	_ = json.Unmarshal(recWS.Body.Bytes(), &wsResp)
 	wsID := wsResp.Workspace.ID
 
-	// User directory: accessible to metis_user, forbidden to metis_guest.
+	// User directory: forbidden to metis_guest; non-admin metis_user only sees shared workspace peers; instance admin sees all users.
 	recDirGuest := doAuthedJSON(env, http.MethodGet, base+"/api/v1/users/directory", gstCookies, gstCSRF, nil)
 	if recDirGuest.Code != http.StatusForbidden {
 		t.Fatalf("guest /api/v1/users/directory expected 403, got %d", recDirGuest.Code)
 	}
-	recDirOwner := doAuthedJSON(env, http.MethodGet, base+"/api/v1/users/directory", ownerCookies, ownerCSRF, nil)
-	if recDirOwner.Code != http.StatusOK || !strings.Contains(recDirOwner.Body.String(), mgr.Email) {
-		t.Fatalf("owner directory failed: %d (%s)", recDirOwner.Code, recDirOwner.Body.String())
+	recDirOwnerBefore := doAuthedJSON(env, http.MethodGet, base+"/api/v1/users/directory", ownerCookies, ownerCSRF, nil)
+	if recDirOwnerBefore.Code != http.StatusOK || strings.Contains(recDirOwnerBefore.Body.String(), mgr.Email) {
+		t.Fatalf("non-admin directory must not leak unrelated users before sharing a workspace: %d (%s)", recDirOwnerBefore.Code, recDirOwnerBefore.Body.String())
+	}
+	_, instAdminCookies, instAdminCSRF := mkOIDCSession("sub-inst-adm", "inst-adm@example.org", "Instance Admin", "metis_admin")
+	recDirAdmin := doAuthedJSON(env, http.MethodGet, base+"/api/v1/users/directory", instAdminCookies, instAdminCSRF, nil)
+	if recDirAdmin.Code != http.StatusOK || !strings.Contains(recDirAdmin.Body.String(), mgr.Email) {
+		t.Fatalf("instance admin directory failed: %d (%s)", recDirAdmin.Code, recDirAdmin.Body.String())
 	}
 
 	// Owner grants Manager, User, and Guest roles on shared workspace.
@@ -542,6 +721,44 @@ func TestSharedWorkspaceGovernanceAndPageProtection(t *testing.T) {
 	mgrMemID := assign(mgr.ID, "manager")
 	usrMemID := assign(usr.ID, "user")
 	_ = assign(gst.ID, "guest")
+
+	// Reject adding/promoting metis_guest user as member or manager in workspace governance.
+	for _, disallowed := range []string{"user", "member", "manager", "admin"} {
+		recDenyUpsert := doAuthedJSON(env, http.MethodPost, base+"/api/v1/workspaces/"+wsID+"/members", ownerCookies, ownerCSRF, map[string]any{
+			"user_id": gst.ID,
+			"role":    disallowed,
+		})
+		if recDenyUpsert.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("assigning metis_guest role %q expected 422, got %d (%s)", disallowed, recDenyUpsert.Code, recDenyUpsert.Body.String())
+		}
+	}
+
+	// Even if a metis_guest user accepts an invite minted with WorkspaceRole="member", POST /invites/{token} must reject 403.
+	rawInvTok, invTokHash, err := auth.GenerateOpaqueToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateWorkspaceInvite(ctx, store.CreateWorkspaceInviteInput{
+		WorkspaceID:   wsID,
+		Email:         gst.Email,
+		WorkspaceRole: "member",
+		TokenHash:     invTokHash,
+		InvitedBy:     owner.ID,
+		ExpiresAt:     env.now.Add(24 * time.Hour),
+		Now:           env.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	invForm := url.Values{"csrf_token": {gstCSRF}}
+	reqInvAccept := httptest.NewRequest(http.MethodPost, base+"/invites/"+rawInvTok, strings.NewReader(invForm.Encode()))
+	reqInvAccept.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqInvAccept.Header.Set("Origin", base)
+	for _, c := range gstCookies {
+		reqInvAccept.AddCookie(c)
+	}
+	if rec := env.serve(reqInvAccept); rec.Code != http.StatusForbidden {
+		t.Fatalf("metis_guest accepting member invite expected 403, got %d (%s)", rec.Code, rec.Body.String())
+	}
 
 	ownerMem, _ := env.store.GetWorkspaceMembership(ctx, wsID, owner.ID)
 

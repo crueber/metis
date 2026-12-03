@@ -401,13 +401,14 @@ type CommentItem struct {
 
 // ThreadItem holds a flat discussion thread in the Comments drawer.
 type ThreadItem struct {
-	ID          string
-	BlockID     string
-	AnchorLabel string
-	Status      string // "open" | "resolved"
-	IsResolved  bool
-	IsOrphaned  bool
-	Comments    []CommentItem
+	ID           string
+	BlockID      string
+	AnchorLabel  string
+	Status       string // "open" | "resolved"
+	IsResolved   bool
+	IsOrphaned   bool
+	CommentCount int
+	Comments     []CommentItem
 }
 
 // BacklinkItem holds a backlink card in the Backlinks drawer tab.
@@ -623,6 +624,25 @@ type InviteAcceptData struct {
 	Expired       bool
 	Notice        string
 	Error         string
+}
+
+// OAuthConsentData is the ViewModel for screens/oauth_consent.html.
+type OAuthConsentData struct {
+	CSRFToken           string
+	ClientID            string
+	ClientName          string
+	RedirectURI         string
+	RedirectHost        string
+	Scope               string
+	Scopes              []string
+	Resource            string
+	State               string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	ResponseType        string
+	UserEmail           string
+	UserName            string
+	Error               string
 }
 
 // TimezoneOption is a selectable timezone entry in Account/Workspace settings.

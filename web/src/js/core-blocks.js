@@ -1,10 +1,12 @@
 // Built-in Core Blocks registered onto Metis's unified BlockPlugin interface (ADR-030).
+import { scopeUrl } from './api.js';
 import { registerBlock } from './block-registry.js';
 import { $, $$, btn, clearChildren, el, focusElement } from './dom.js';
 import { normalizeTableRows, readSpansFromDOM, renderSpansToElement, setCaretOffset, spansLength, spansPlainText } from './spans.js';
 
 export const LIST_TYPES = new Set(['bullet_list', 'numbered_list', 'todo']);
 export const isListType = (t) => LIST_TYPES.has(t);
+export const ownContent = (b) => b?.querySelector(':scope>.block-body>.block-content') || $('.block-content', b) || b;
 
 export function normalizeListItems(type, props) {
   if (Array.isArray(props?.items) && props.items.length) {
@@ -51,49 +53,40 @@ function computeOrderedMarkers(items, start = 1) {
 }
 
 export function renderListContent(content, type, props, { id, canEdit }) {
-  const items = normalizeListItems(type, props);
-  const start = Math.max(1, Number(props?.start) || 1);
+  const items = normalizeListItems(type, props), isTodo = type === 'todo', start = Math.max(1, Number(props?.start) || 1);
   const markers = type === 'numbered_list' ? computeOrderedMarkers(items, start) : null;
   const tag = type === 'numbered_list' ? 'ol' : 'ul';
-  const cls = type === 'todo' ? 'todo-list doc-list' : (type === 'numbered_list' ? 'doc-list doc-numbered-list' : 'doc-list doc-bullet-list');
-  const label = type === 'todo' ? 'To-do item' : (type === 'numbered_list' ? 'Numbered list item' : 'Bulleted list item');
+  const cls = isTodo ? 'todo-list doc-list' : (type === 'numbered_list' ? 'doc-list doc-numbered-list' : 'doc-list doc-bullet-list');
+  const label = isTodo ? 'To-do item' : (type === 'numbered_list' ? 'Numbered list item' : 'Bulleted list item');
   const listEl = el(tag, { className: cls, ...(tag === 'ul' ? { role: 'list' } : (start > 1 ? { start } : {})) });
   items.forEach((it, idx) => {
     const li = el('li', {
-      className: type === 'todo' ? `todo-item list-item${it.checked ? ' done' : ''}` : 'list-item',
+      className: isTodo ? `todo-item list-item${it.checked ? ' done' : ''}` : 'list-item',
       dataset: { itemIndex: idx, itemDepth: it.depth || 0 },
     });
-    if (type === 'todo') {
-      const tid = `todo-txt-${id}-${idx}`;
-      li.append(el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-labelledby': tid, checked: !!it.checked, disabled: !canEdit }));
-      const span = el('span', { id: tid, className: 'todo-text list-item-text block-editable', ...edAttrs(canEdit, label) });
-      renderSpansToElement(span, it.text || []);
-      li.append(span);
-    } else {
-      li.append(el('span', { className: 'list-marker', 'aria-hidden': 'true' }, markers ? markers[idx] : ''));
-      const span = el('span', { className: 'list-item-text block-editable', ...edAttrs(canEdit, label) });
-      renderSpansToElement(span, it.text || []);
-      li.append(span);
-    }
+    const tid = isTodo ? `todo-txt-${id}-${idx}` : null;
+    const span = el('span', { ...(tid ? { id: tid } : {}), className: `${isTodo ? 'todo-text ' : ''}list-item-text block-editable`, ...edAttrs(canEdit, label) });
+    renderSpansToElement(span, it.text || []);
+    li.append(isTodo
+      ? el('input', { type: 'checkbox', className: 'todo-checkbox', 'aria-labelledby': tid, checked: !!it.checked, disabled: !canEdit })
+      : el('span', { className: 'list-marker', 'aria-hidden': 'true' }, markers ? markers[idx] : ''), span);
     listEl.append(li);
   });
   content.append(listEl);
 }
 
 export function readListPropsFromDOM(blockEl, type, prevProps = {}) {
-  const lis = $$('.todo-item, .list-item', blockEl);
-  const items = lis.map((li) => {
+  const items = $$('.todo-item, .list-item', ownContent(blockEl)).map((li) => {
     const ed = $('.block-editable', li);
     const depth = Math.max(0, Math.min(4, Number(li.dataset.itemDepth || 0)));
     const text = ed ? readSpansFromDOM(ed) : [];
     return type === 'todo' ? { text, checked: !!$('.todo-checkbox', li)?.checked, depth } : { text, depth };
   });
-  const safe = items.length ? items : [type === 'todo' ? { text: [], checked: false, depth: 0 } : { text: [], depth: 0 }];
-  return makeListProps(type, safe, prevProps?.start);
+  return makeListProps(type, items.length ? items : normalizeListItems(type, {}), prevProps?.start);
 }
 
 export function rebuildListBlockDOM(blockEl, type, props, canEdit) {
-  const content = $('.block-content', blockEl);
+  const content = ownContent(blockEl);
   if (!content) return;
   blockEl.dataset.rebuilding = '1';
   try {
@@ -217,18 +210,17 @@ const edAttrs = (canEdit, label, field = 'text') => ({
 
 const withSpans = (tag, spans) => { const n = el(tag); renderSpansToElement(n, spans || []); return n; };
 
-const focusTextBlock = (blockEl, dir) => {
-  const ed = $('.block-editable', blockEl);
+const putCaret = (ed, dir) => {
   if (!ed) return false;
   focusElement(ed);
   setCaretOffset(ed, dir < 0 ? spansLength(readSpansFromDOM(ed)) : 0);
   return true;
 };
 
-const reconcileText = (blockEl, props) => {
-  const ed = $('.block-editable', blockEl);
-  if (ed) renderSpansToElement(ed, props?.text || []);
-};
+const edIn = (b) => $('.block-editable', ownContent(b));
+const focusSel = (sel) => (b) => { const t = $(sel, ownContent(b)); return t ? (focusElement(t), true) : false; };
+const focusTextBlock = (blockEl, dir) => putCaret(edIn(blockEl), dir);
+const reconcileText = (blockEl, props) => { const ed = edIn(blockEl); if (ed) renderSpansToElement(ed, props?.text || []); };
 
 let coreRegistered = false;
 
@@ -263,7 +255,7 @@ export function registerCoreBlocks() {
     defaultProps: () => ({ level: 2, text: [] }),
     render: (content, props, { canEdit }) => {
       const lvl = props.level === 1 ? 1 : props.level === 3 ? 3 : 2;
-      const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, ...edAttrs(canEdit, `Heading ${lvl}`) });
+      const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, ...edAttrs(canEdit, `Heading ${lvl}`), dataset: { field: 'text', headingLevel: lvl } });
       renderSpansToElement(h, props.text || []);
       content.append(h);
     },
@@ -291,12 +283,8 @@ export function registerCoreBlocks() {
       },
       readProps: (blockEl, prev) => readListPropsFromDOM(blockEl, type, prev),
       focus: (blockEl, dir) => {
-        const eds = $$('.block-editable', blockEl);
-        if (!eds.length) return false;
-        const ed = eds[dir < 0 ? eds.length - 1 : 0];
-        focusElement(ed);
-        setCaretOffset(ed, dir < 0 ? spansLength(readSpansFromDOM(ed)) : 0);
-        return true;
+        const eds = $$('.block-editable', ownContent(blockEl));
+        return putCaret(eds[dir < 0 ? eds.length - 1 : 0], dir);
       },
       serialize: (p) => serializeListBlock(type, p),
     });
@@ -335,7 +323,7 @@ export function registerCoreBlocks() {
       content.append(el('div', 'code-block', el('div', 'code-header', el('span', 'code-header-left', langNode, capNode), btn('btn-xs', 'Copy', { dataset: { action: 'copy-code' } })), el('pre', 'code-pre', codeEl)));
       highlightCodeEl(codeEl);
     },
-    reconcile: (blockEl, props) => { const ed = $('.block-editable', blockEl); if (ed) ed.textContent = props?.code || ''; },
+    reconcile: (blockEl, props) => { const ed = edIn(blockEl); if (ed) ed.textContent = props?.code || ''; },
     focus: focusTextBlock,
     serialize: (p) => { const lang = p.language || 'text', code = p.code || ''; return { node: el('pre', null, el('code', null, code)), plain: `\`\`\`${lang}\n${code}\n\`\`\`` }; },
   });
@@ -346,7 +334,7 @@ export function registerCoreBlocks() {
     trailingParagraph: true,
     defaultProps: () => ({}),
     render: (content) => content.append(el('hr', { className: 'doc-divider', role: 'separator' })),
-    focus: (blockEl) => { const hr = $('.doc-divider', blockEl); if (!hr) return false; hr.setAttribute('tabindex', '-1'); focusElement(hr); return true; },
+    focus: (blockEl) => { const hr = $('.doc-divider', ownContent(blockEl)); if (!hr) return false; hr.setAttribute('tabindex', '-1'); focusElement(hr); return true; },
     serialize: () => ({ node: el('hr'), plain: '---' }),
   });
 
@@ -358,7 +346,7 @@ export function registerCoreBlocks() {
     render: (content, props, { canEdit }) => {
       const fig = el('figure', 'doc-figure');
       if (props.file_id) {
-        const img = el('img', { className: 'doc-image', src: `/f/${props.file_id}`, alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' });
+        const img = el('img', { className: 'doc-image', src: scopeUrl(`/f/${props.file_id}`), alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' });
         if (canEdit) {
           fig.append(
             el('span', 'doc-img-wrap', img, el('button', { className: 'img-resize-handle', type: 'button', 'aria-label': 'Resize image', dataset: { imgResize: '' } })),
@@ -374,7 +362,7 @@ export function registerCoreBlocks() {
       } else fig.append(el('div', 'doc-media-empty', 'No image attached'));
       content.append(fig);
     },
-    focus: (blockEl) => { const t = $('[data-image-caption]', blockEl); if (!t) return false; focusElement(t); return true; },
+    focus: focusSel('[data-image-caption]'),
     serialize: (p) => { const lbl = p.caption || p.alt || ''; return { node: lbl ? el('p', null, lbl) : null, plain: lbl }; },
   });
 
@@ -386,14 +374,14 @@ export function registerCoreBlocks() {
     render: (content, props) => {
       const box = el('div', 'doc-file');
       if (props.file_id) {
-        box.append(el('a', { className: 'doc-file-link', href: `/f/${props.file_id}`, download: props.name || 'file' },
+        box.append(el('a', { className: 'doc-file-link', href: scopeUrl(`/f/${props.file_id}`), download: props.name || 'file' },
           svgIcon(['M4 2.5h5.5L12.5 5.5v8h-8.5z', 'M9.5 2.5v3h3'], 13),
           el('span', 'doc-file-name', props.name || 'Attachment'),
           el('span', 'doc-file-meta', formatByteSize(props.size_bytes))));
       } else box.append(el('span', 'doc-file-empty', 'Missing file attachment'));
       content.append(box);
     },
-    focus: (blockEl) => { const t = $('.doc-file-link', blockEl); if (!t) return false; focusElement(t); return true; },
+    focus: focusSel('.doc-file-link'),
     serialize: (p) => { const lbl = p.name || ''; return { node: lbl ? el('p', null, lbl) : null, plain: lbl }; },
   });
 
@@ -406,7 +394,7 @@ export function registerCoreBlocks() {
       content.append(el('div', { className: 'empty-card', textContent: 'Loading database…', dataset: { collectionId: props.collection_id || '', viewId: props.view_id || '' } }));
     },
     focus: (blockEl, dir) => {
-      const db = $('[data-island="dbview"]', blockEl);
+      const db = $('[data-island="dbview"]', ownContent(blockEl));
       if (!db) return false;
       const cells = $$('.db-cell-editable', db);
       const t = cells.length ? cells[dir < 0 ? cells.length - 1 : 0] : $('[data-db-add-row], .view-tab', db);
@@ -425,7 +413,7 @@ export function registerCoreBlocks() {
       for (const part of buildStaticTableWrap(props, canEdit)) content.append(part);
     },
     focus: (blockEl, dir) => {
-      const cells = $$('.table-cell-editable', blockEl);
+      const cells = $$('.table-cell-editable', ownContent(blockEl));
       if (!cells.length) return false;
       focusElement(cells[dir < 0 ? cells.length - 1 : 0]);
       return true;

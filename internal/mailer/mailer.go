@@ -19,14 +19,16 @@ import (
 )
 
 const (
-	// TLSModeAuto uses implicit TLS on port 465 and upgrades via STARTTLS on other ports when advertised.
+	// TLSModeAuto uses implicit TLS on port 465 and requires STARTTLS on other ports.
 	TLSModeAuto = "auto"
 	// TLSModeImplicit dials TLS directly on connect (SMTPS / RFC 8314 submission).
 	TLSModeImplicit = "implicit"
 	// TLSModeStartTLS connects over plain TCP and requires STARTTLS before auth/sending.
 	TLSModeStartTLS = "starttls"
-	// TLSModeNone disables TLS (intended only for trusted local relays such as Mailpit).
+	// TLSModeNone disables TLS (allowed only for loopback relays such as localhost, 127.0.0.1, ::1).
 	TLSModeNone = "none"
+
+	defaultSMTPSendTimeout = 30 * time.Second
 )
 
 // NormalizeTLSMode validates and canonicalizes an SMTP TLS mode string.
@@ -71,6 +73,9 @@ func NewFromConfigWithTLS(kind, smtpAddr, smtpFrom, smtpUser, smtpPass, smtpTLS 
 		mode, err := NormalizeTLSMode(smtpTLS)
 		if err != nil {
 			return nil, err
+		}
+		if mode == TLSModeNone && !IsLoopbackAddr(smtpAddr) {
+			return nil, fmt.Errorf("smtp_tls=none is only allowed for loopback hosts (got %q)", smtpAddr)
 		}
 		m := NewSMTPMailer(smtpAddr, smtpFrom, smtpUser, smtpPass)
 		m.TLSMode = mode
@@ -123,6 +128,8 @@ func (s *SMTPMailer) clientTLSConfig(host string) *tls.Config {
 	} else {
 		cfg = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
+	// Always enforce certificate verification; never inherit InsecureSkipVerify from caller structs.
+	cfg.InsecureSkipVerify = false
 	if cfg.ServerName == "" {
 		cfg.ServerName = host
 	}
@@ -183,6 +190,14 @@ func (s *SMTPMailer) sendSMTP(ctx context.Context, addr, fromHeader, toHeader st
 		return err
 	}
 	effMode := resolveEffectiveTLSMode(port, mode)
+	if effMode == TLSModeNone && !isLoopbackHost(host) {
+		return fmt.Errorf("smtp_tls=none is only allowed for loopback hosts (got %q)", host)
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultSMTPSendTimeout)
+		defer cancel()
+	}
 	tlsCfg := s.clientTLSConfig(host)
 
 	dialer := &net.Dialer{Timeout: 15 * time.Second}
@@ -224,12 +239,11 @@ func (s *SMTPMailer) sendSMTP(ctx context.Context, addr, fromHeader, toHeader st
 
 	if effMode != TLSModeImplicit && effMode != TLSModeNone {
 		hasStartTLS, _ := client.Extension("STARTTLS")
-		if hasStartTLS {
-			if err := client.StartTLS(tlsCfg); err != nil {
-				return fmt.Errorf("smtp starttls: %w", err)
-			}
-		} else if effMode == TLSModeStartTLS {
+		if !hasStartTLS {
 			return errors.New("smtp server does not advertise STARTTLS")
+		}
+		if err := client.StartTLS(tlsCfg); err != nil {
+			return fmt.Errorf("smtp starttls: %w", err)
 		}
 	}
 
@@ -305,6 +319,19 @@ func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unexpected SMTP LOGIN challenge: %q", string(fromServer))
 	}
+}
+
+// IsLoopbackAddr reports whether an SMTP host or host:port points to a loopback host.
+func IsLoopbackAddr(addr string) bool {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return false
+	}
+	host := trimmed
+	if h, _, err := net.SplitHostPort(trimmed); err == nil {
+		host = h
+	}
+	return isLoopbackHost(host)
 }
 
 func isLoopbackHost(host string) bool {

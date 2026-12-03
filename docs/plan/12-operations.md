@@ -113,18 +113,20 @@ Staging runs the exact artifact and migration set as production, at 10% data sca
 | `METIS_SMTP_USERNAME` / `_PASSWORD` | — | No | Relay auth when required |
 | `METIS_MAILER` | `smtp` | No | `console` in dev/tests writes messages to the log |
 | `METIS_CLAMAV_ADDR` | — | No | Reserved; no scanner in v1 (ADR-017) |
-| `METIS_BACKUP_TARGET` | — | Yes | `s3://…` or restic repo |
+| `METIS_BACKUP_TARGET` | — | Yes | Local dir, `file://`, or `http(s)://` PUT sink |
+| `METIS_BACKUP_KEY` | — | Yes (when encrypting) | Separate XChaCha20-Poly1305 key (`METIS_BACKUP_ENCRYPTION_KEY` alias; never falls back to `METIS_SECRET_KEY`) |
+| `METIS_BACKUP_AGE_RECIPIENT` | — | No | Optional `age` public recipient (`age1...`) for `.db.age` off-host snapshots |
 | `METIS_DEV` | `0` | Yes (`0`) | Enables console mailer default and relaxed CSP only locally |
 
 | Secret | Purpose | Storage | Rotation | Blast radius |
 |---|---|---|---|---|
-| `METIS_SECRET_KEY` | WS tickets, CSRF binding | Env or `0600` file; never flags/logs | 90 days, `kid` overlap 24h | Open tickets invalid; sessions unaffected |
-| Backup `age` key | Encrypt off-host snapshots | Off-host KMS/HSM; not on app host | Annual or staff change | Backups unreadable without it |
+| `METIS_SECRET_KEY` | WS tickets, CSRF binding, sealed `remote_connection` tokens | Env or `0600` file; never flags/logs | Manual rotation (90 days recommended) | Open tickets/CSRF invalid; remote connections require re-auth |
+| `METIS_BACKUP_KEY` / `age` identity | Encrypt/decrypt off-host snapshots (`METISENC2` with 8-byte `kid`, or `.age`) | Off-host KMS/HSM; not beside ciphertext | Manual rotation; retain prior key offline until old snapshots expire | Backups unreadable without matching key |
 | TLS private key | Proxy certificate | Proxy host, ACME-managed | Auto at 30 days remaining | HTTPS outage |
-| SMTP credentials | Verification/reset/invite | Secret manager | 90 days | Mail delivery stops; no data loss |
-| `METIS_DB_KEY` | SQLCipher (optional) | Secret manager | Offline re-encrypt only | Database unreadable if lost |
+| SMTP credentials | Invite/system relay auth | Secret manager | 90 days | Mail delivery stops; no data loss |
+| `METIS_DB_KEY` | SQLCipher (reserved) | Secret manager | Offline re-encrypt only | Database unreadable if lost |
 
-Backups use a separate key from the app. Losing `METIS_SECRET_KEY` logs users out of in-flight WS tickets; losing the backup key loses the backups. Neither is stored beside the ciphertext.
+Backups use a separate key (`METIS_BACKUP_KEY` / `METIS_BACKUP_ENCRYPTION_KEY` or `METIS_BACKUP_AGE_RECIPIENT`) from `METIS_SECRET_KEY` (no silent fallback to `METIS_SECRET_KEY`). Losing `METIS_SECRET_KEY` invalidates in-flight WS tickets/CSRF and sealed remote tokens; losing the backup key loses the backups. Neither is stored beside the ciphertext.
 
 ## 6. Migrations and rollback
 
@@ -163,15 +165,15 @@ Retention is **48 quarter-hour (12 h) + 14 daily + 8 weekly + 12 monthly** resto
 | Weekly | 56 days | 8 | Slow corruption, legal |
 | Monthly | 12 months | 12 | Disaster, audit |
 
-Off-host storage is versioned with object-lock for 30 days. Snapshots are `age`-encrypted; the key is held outside the app host. Backups on the same disk are **not** disaster recovery and do not satisfy the GA gate.
+Off-host storage is versioned with object-lock for 30 days. Encrypted snapshots use either the `age` CLI (`METIS_BACKUP_AGE_RECIPIENT`) or built-in `METISENC2` XChaCha20-Poly1305 AEAD (`METIS_BACKUP_KEY` / `METIS_BACKUP_ENCRYPTION_KEY`, never `METIS_SECRET_KEY`), prefixing `"METISENC2"` + 8-byte HKDF `kid` + 24-byte nonce and binding the canonical per-snapshot manifest JSON (`db_file`, `timestamp`, `sha256`, `size_bytes`, sorted `blobs[]`) in AEAD AAD. The encryption key is held outside the app host; backups on the same disk are **not** disaster recovery and do not satisfy the GA gate.
 
-**RPO/RTO.** RPO ≤15 min (last quarter-hour snapshot); RTO ≤60 min from decision to serving, including download, decrypt, restore, verify, and DNS/proxy switch. The 30-minute restore in 05 §5.2 is a goal, not the commitment.
+**RPO/RTO.** RPO ≤15 min (last quarter-hour snapshot); RTO ≤60 min from decision to serving, including download, decrypt, staged SHA-256 verification, restore, `doctor --verify`, and DNS/proxy switch. The 30-minute restore in 05 §5.2 is a goal, not the commitment.
 
 **Drill procedure (quarterly, signed).**
 1. Pick the newest off-host snapshot and its manifest; record timestamps.
 2. Provision a scratch host with the same binary and no production access.
-3. Download, decrypt, and restore DB + blobs to a new `data/` dir.
-4. Run `metis doctor --verify` (schema checksum, FTS5, orphan scan, manifest sample).
+3. Download and run `metis restore --db <snapshot> --decrypt (--key-file <file> | --age-identity <file>) --blobs <dir> --target <dir>`. `metis restore` checks `encrypted_sha256`, verifies the `METISENC2` `kid` and manifest AEAD AAD, checks plaintext DB SHA-256/size, and stages and verifies the SHA-256 + byte size of every manifested blob (failing closed on missing, tampered, or unmanifested blobs) before atomically swapping into `--target`.
+4. Run `metis doctor --verify` (schema checksum, integrity, FTS5, audit hash chain).
 5. Compare page, block, comment, membership, and audit counts against the audit digest.
 6. Open 5 random pages; run 3 searches; download 1 file and verify SHA-256.
 7. Log in as a test member; confirm ACL denies a private page.
@@ -245,18 +247,16 @@ Off-host storage is versioned with object-lock for 30 days. Snapshots are `age`-
 ### 9.3 Restore
 1. Declare the incident and freeze writes; record the chosen snapshot timestamp.
 2. Provision a clean `data/` dir on a host with the matching binary version.
-3. Download + decrypt the DB snapshot and blob manifest; verify SHA-256.
-4. Run `metis restore --db <file> --blobs <dir> --target <dir>`; then `doctor --verify`.
+3. Download the snapshot (`.db`, `.db.enc`, or `.db.age`), its per-snapshot `.manifest.json`, and blobs.
+4. Run `metis restore --db <file> --blobs <dir> --target <dir> [--decrypt --key-file <file> | --age-identity <file>]` (which verifies `encrypted_sha256`, `METISENC2` `kid`/AAD, DB SHA-256/size, and every blob's SHA-256/size in staging before swapping, then runs `doctor --verify`); run `metis doctor --verify` on the target dir.
 5. Compare counts to the audit digest; run 3 searches and open 5 pages.
 6. Switch the proxy to the restored host; re-enable writes; keep the old host read-only for 24h.
 7. Record actual RPO/RTO and notify customers if the loss window exceeds 15 min.
 
 ### 9.4 Rotate secrets
-1. Generate the new key with a new `kid`; add it alongside the old key.
-2. Deploy; new tickets/signatures use the new key; old keys verify for 24h.
-3. Confirm no verification failures for 24h; remove the old key.
-4. For the backup `age` key, re-encrypt the newest full + incremental set before retiring the old key.
-5. Record rotation in the audit log and secret inventory.
+1. **App secret (`METIS_SECRET_KEY`)**: Rotation is manual (there is no multi-`kid` overlap window). Generate a new >=32-byte key (`openssl rand -hex 32`), update the secret store, and restart `metis serve` (active WS/CSRF tickets invalidate and re-issue on page reload; sealed `remote_connection` tokens require re-authenticating remotes).
+2. **Backup key (`METIS_BACKUP_KEY` / `METIS_BACKUP_AGE_RECIPIENT`)**: Rotation is manual. Generate a new key/recipient, update the server secret store, and trigger an immediate verified `metis backup --encrypt`. Retain the previous decryption key or `age` identity offline (labelled by `key_id` from `.manifest.json`) until all retained snapshots encrypted under it age out (or manually decrypt and re-encrypt retained snapshots offline before retiring the old key).
+3. Record every key rotation in the audit log and secret inventory.
 
 ### 9.5 Disk full
 1. Alert fires at 80%; identify growth: blobs, WAL, backups, logs.

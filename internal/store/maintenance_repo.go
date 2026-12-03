@@ -94,26 +94,23 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			args := stringsToAny(pageIDs)
 
 			// Collect SHAs for files tied to purged pages (by page_id or media block reference) and hard-delete those file rows.
-			if err := collectFileSHAs(`
+			collectFileSQL := `
 				SELECT DISTINCT sha256 FROM file
-				WHERE page_id IN (`+ph+`)
+				WHERE page_id IN (` + ph + `)
 				   OR id IN (
 				     SELECT json_extract(b.props, '$.file_id')
 				     FROM block b
-				     WHERE b.page_id IN (`+ph+`) AND b.type IN ('image', 'file')
+				     WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
 				       AND json_extract(b.props, '$.file_id') IS NOT NULL
-				   );`, append(append([]any{}, args...), args...)...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			fRes, err := tx.ExecContext(ctx, `
+				   );`
+			deleteFileSQL := `
 				DELETE FROM file
-				WHERE page_id IN (`+ph+`)
+				WHERE page_id IN (` + ph + `)
 				   OR (
 				     id IN (
 				       SELECT json_extract(b.props, '$.file_id')
 				       FROM block b
-				       WHERE b.page_id IN (`+ph+`) AND b.type IN ('image', 'file')
+				       WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
 				         AND json_extract(b.props, '$.file_id') IS NOT NULL
 				     )
 				     AND NOT EXISTS (
@@ -121,11 +118,47 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 				       JOIN page lp ON lp.id = lb.page_id AND lp.workspace_id = lb.workspace_id
 				       WHERE lb.workspace_id = file.workspace_id
 				         AND lb.deleted_at IS NULL AND lp.deleted_at IS NULL
-				         AND lb.page_id NOT IN (`+ph+`)
+				         AND lb.page_id NOT IN (` + ph + `)
 				         AND lb.type IN ('image', 'file')
 				         AND json_extract(lb.props, '$.file_id') = file.id
 				     )
-				   );`, append(append(append([]any{}, args...), args...), args...)...)
+				   );`
+			if s.isPostgres() {
+				collectFileSQL = `
+				SELECT DISTINCT sha256 FROM file
+				WHERE page_id IN (` + ph + `)
+				   OR id::text IN (
+				     SELECT b.props->>'file_id'
+				     FROM block b
+				     WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
+				       AND NULLIF(b.props->>'file_id', '') IS NOT NULL
+				   );`
+				deleteFileSQL = `
+				DELETE FROM file
+				WHERE page_id IN (` + ph + `)
+				   OR (
+				     id::text IN (
+				       SELECT b.props->>'file_id'
+				       FROM block b
+				       WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
+				         AND NULLIF(b.props->>'file_id', '') IS NOT NULL
+				     )
+				     AND NOT EXISTS (
+				       SELECT 1 FROM block lb
+				       JOIN page lp ON lp.id = lb.page_id AND lp.workspace_id = lb.workspace_id
+				       WHERE lb.workspace_id = file.workspace_id
+				         AND lb.deleted_at IS NULL AND lp.deleted_at IS NULL
+				         AND lb.page_id NOT IN (` + ph + `)
+				         AND lb.type IN ('image', 'file')
+				         AND lb.props->>'file_id' = file.id::text
+				     )
+				   );`
+			}
+			if err := collectFileSHAs(collectFileSQL, append(append([]any{}, args...), args...)...); err != nil {
+				return err
+			}
+			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+			fRes, err := tx.ExecContext(ctx, deleteFileSQL, append(append(append([]any{}, args...), args...), args...)...)
 			if err != nil {
 				return err
 			}
@@ -339,7 +372,7 @@ func (s *Store) PruneOldRevisions(ctx context.Context, olderThan time.Time) (int
 			SELECT id FROM (
 				SELECT id, ROW_NUMBER() OVER (PARTITION BY block_id ORDER BY block_version DESC, id DESC) AS rn
 				FROM block_revision
-			) WHERE rn = 1
+			) AS latest WHERE rn = 1
 		);`, formatTime(olderThan))
 	if err != nil {
 		return 0, err

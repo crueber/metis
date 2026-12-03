@@ -37,6 +37,7 @@ func (s *Server) resolveWatchPage(w http.ResponseWriter, r *http.Request) (auth.
 		return p, store.Workspace{}, store.Page{}, false
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		_ = s.deps.Store.UnwatchPage(r.Context(), ws.ID, pg.ID, p.UserID)
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
 		return p, store.Workspace{}, store.Page{}, false
@@ -107,11 +108,25 @@ func (s *Server) notifyPageWatchers(ctx context.Context, workspaceID, pageID, pa
 	if err != nil || len(watchers) == 0 {
 		return
 	}
+	ws, werr := s.deps.Store.GetWorkspaceByID(ctx, workspaceID)
+	if werr != nil || ws.DeletedAt != nil {
+		return
+	}
+	pg, perr := s.deps.Store.GetPageByID(ctx, workspaceID, pageID)
+	if perr != nil || pg.DeletedAt != nil {
+		return
+	}
 	if strings.TrimSpace(actorName) == "" {
 		actorName = "Someone"
 	}
+	var staleWatchers []string
 	for _, watcherID := range watchers {
 		if watcherID == "" || watcherID == actorID {
+			continue
+		}
+		mem, merr := s.deps.Store.GetWorkspaceMembership(ctx, workspaceID, watcherID)
+		if merr != nil || !s.canViewPageACL(ctx, nil, nil, ws, mem, pg) {
+			staleWatchers = append(staleWatchers, watcherID)
 			continue
 		}
 		allowed, err := s.hub.AllowWatchNotify(ctx, pageID, watcherID, watchNotifyCooldown)
@@ -129,5 +144,8 @@ func (s *Server) notifyPageWatchers(ctx context.Context, workspaceID, pageID, pa
 			Changed:     []string{"watch", pageTitle},
 			UpdatedBy:   actorName,
 		})
+	}
+	if len(staleWatchers) > 0 {
+		_ = s.deps.Store.DeletePageWatches(ctx, workspaceID, pageID, staleWatchers)
 	}
 }

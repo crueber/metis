@@ -25,6 +25,7 @@ const (
 	NotificationRetention      = 90 * 24 * time.Hour
 	AuditPseudonymizeRetention = 90 * 24 * time.Hour
 	AuditPruneRetention        = 400 * 24 * time.Hour
+	exportBlobReadTimeout      = 30 * time.Second
 )
 
 type maintenanceCadence struct {
@@ -81,18 +82,22 @@ func (p *Pool) EnqueueDueMaintenance(ctx context.Context, now time.Time) ([]stri
 			continue
 		}
 
-		// Avoid flooding the queue (and race-duplicating across replicas) if an instance is already pending/running.
-		_, created, err := p.store.EnqueueSingletonJob(ctx, nil, item.kind, "{}", now, 5)
+		// Avoid flooding the queue (and race-duplicating across replicas or rolling restarts) if an instance
+		// is already pending/running or finished within its cadence interval.
+		_, lastDone, created, err := p.store.EnqueueDueSingletonJob(ctx, nil, item.kind, "{}", now, item.interval, 5)
 		if err != nil {
 			return enqueued, err
 		}
 		if created {
 			enqueued = append(enqueued, item.kind)
+			p.schedMu.Lock()
+			p.lastRun[item.kind] = now
+			p.schedMu.Unlock()
+		} else if !lastDone.IsZero() {
+			p.schedMu.Lock()
+			p.lastRun[item.kind] = lastDone
+			p.schedMu.Unlock()
 		}
-
-		p.schedMu.Lock()
-		p.lastRun[item.kind] = now
-		p.schedMu.Unlock()
 	}
 	return enqueued, nil
 }
@@ -358,24 +363,29 @@ func BuildWorkspaceExportZipWithOptions(ctx context.Context, st *store.Store, bl
 				included = true
 			} else if !seenSHA[ref.SHA256] {
 				seenSHA[ref.SHA256] = true
-				bf, _, err := blobSvc.Store().Open(ref.SHA256)
-				if err == nil {
-					bw, createErr := zw.CreateHeader(&zip.FileHeader{
-						Name:   "blobs/" + ref.SHA256,
-						Method: zip.Store,
-					})
-					if createErr != nil {
-						_ = bf.Close()
-						return "", createErr
-					}
-					_, copyErr := io.Copy(bw, bf)
-					_ = bf.Close()
-					if copyErr != nil {
-						return "", copyErr
-					}
-					includedSHA[ref.SHA256] = true
-					included = true
+				blobCtx, cancel := context.WithTimeout(ctx, exportBlobReadTimeout)
+				bf, _, err := blobSvc.OpenStream(blobCtx, ref.SHA256)
+				if err != nil {
+					cancel()
+					return "", fmt.Errorf("read export blob %s: %w", ref.SHA256, err)
 				}
+				bw, createErr := zw.CreateHeader(&zip.FileHeader{
+					Name:   "blobs/" + ref.SHA256,
+					Method: zip.Store,
+				})
+				if createErr != nil {
+					_ = bf.Close()
+					cancel()
+					return "", createErr
+				}
+				_, copyErr := io.Copy(bw, bf)
+				_ = bf.Close()
+				cancel()
+				if copyErr != nil {
+					return "", copyErr
+				}
+				includedSHA[ref.SHA256] = true
+				included = true
 			}
 		}
 

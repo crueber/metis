@@ -12,7 +12,7 @@ import (
 // CountActiveJobsByKind returns the number of pending or running jobs of the given kind.
 func (s *Store) CountActiveJobsByKind(ctx context.Context, kind string) (int, error) {
 	var cnt int
-	err := s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM job WHERE kind = ? AND status IN ('pending', 'running');`, kind).Scan(&cnt)
+	err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM job WHERE kind = ? AND status IN ('pending', 'running');`, kind).Scan(&cnt)
 	return cnt, err
 }
 
@@ -161,7 +161,7 @@ func (s *Store) CountUnreadNotificationsForUser(ctx context.Context, userID stri
 // IsSessionActive reports whether a session ID belongs to an active, non-deactivated user with matching session_version.
 func (s *Store) IsSessionActive(ctx context.Context, sessionID, userID string, now time.Time) bool {
 	var valid int
-	err := s.reader.QueryRowContext(ctx, `
+	err := s.writer.QueryRowContext(ctx, `
 		SELECT 1
 		FROM session s
 		JOIN app_user u ON u.id = s.user_id
@@ -200,22 +200,8 @@ func (s *Store) GetRowPageCollectionTx(ctx context.Context, tx *sql.Tx, workspac
 }
 
 // UpsertRowCellValueTx atomically checks expected version (when > 0) and upserts a single row cell value,
-// optionally syncing title into page and page_fts.
+// optionally syncing title into page and page_fts / Postgres search tsvector.
 func (s *Store) UpsertRowCellValueTx(ctx context.Context, tx *sql.Tx, workspaceID, rowPageID, propertyID, normVal string, sortText *string, sortNum *float64, sortTS *string, expectedVersion int64, syncTitle, actorID string, now time.Time) (int64, error) {
-	var curVer int64
-	err := tx.QueryRowContext(ctx,
-		`SELECT version FROM row_values WHERE workspace_id = ? AND row_page_id = ? AND property_id = ?;`,
-		workspaceID, rowPageID, propertyID,
-	).Scan(&curVer)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		curVer = 0
-	}
-	if expectedVersion > 0 && curVer != expectedVersion {
-		return curVer, ErrConflict
-	}
 	var st, sn, sts any
 	if sortText != nil {
 		st = *sortText
@@ -226,29 +212,66 @@ func (s *Store) UpsertRowCellValueTx(ctx context.Context, tx *sql.Tx, workspaceI
 	if sortTS != nil {
 		sts = *sortTS
 	}
-	nextVer := curVer + 1
 	nowStr := formatTime(now)
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(row_page_id, property_id) DO UPDATE SET
-			value = excluded.value,
-			sort_text = excluded.sort_text,
-			sort_num = excluded.sort_num,
-			sort_ts = excluded.sort_ts,
-			version = excluded.version,
-			updated_at = excluded.updated_at;`,
-		workspaceID, rowPageID, propertyID, normVal, st, sn, sts, nextVer, nowStr,
-	); err != nil {
-		return 0, err
+
+	var nextVer int64
+	if expectedVersion > 0 {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE row_values
+			SET value = ?, sort_text = ?, sort_num = ?, sort_ts = ?, version = version + 1, updated_at = ?
+			WHERE workspace_id = ? AND row_page_id = ? AND property_id = ? AND version = ?;`,
+			normVal, st, sn, sts, nowStr, workspaceID, rowPageID, propertyID, expectedVersion,
+		)
+		if err != nil {
+			return 0, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if affected == 0 {
+			var curVer int64
+			err := tx.QueryRowContext(ctx,
+				`SELECT version FROM row_values WHERE workspace_id = ? AND row_page_id = ? AND property_id = ?;`,
+				workspaceID, rowPageID, propertyID,
+			).Scan(&curVer)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return 0, err
+			}
+			return curVer, ErrConflict
+		}
+		nextVer = expectedVersion + 1
+	} else {
+		if err := tx.QueryRowContext(ctx, `
+			INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+			ON CONFLICT(row_page_id, property_id) DO UPDATE SET
+				value = excluded.value,
+				sort_text = excluded.sort_text,
+				sort_num = excluded.sort_num,
+				sort_ts = excluded.sort_ts,
+				version = row_values.version + 1,
+				updated_at = excluded.updated_at
+			RETURNING version;`,
+			workspaceID, rowPageID, propertyID, normVal, st, sn, sts, nowStr,
+		).Scan(&nextVer); err != nil {
+			return 0, err
+		}
 	}
+
 	if strings.TrimSpace(syncTitle) != "" {
 		t := strings.TrimSpace(syncTitle)
-		_, _ = tx.ExecContext(ctx, `UPDATE page SET title = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, t, actorID, nowStr, workspaceID, rowPageID)
+		if _, err := tx.ExecContext(ctx, `UPDATE page SET title = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, t, actorID, nowStr, workspaceID, rowPageID); err != nil {
+			return 0, err
+		}
 		if !s.isPostgres() {
-			_, _ = tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, t, rowPageID, workspaceID)
+			if _, err := tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, t, rowPageID, workspaceID); err != nil {
+				return 0, err
+			}
 		} else {
-			_, _ = tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A') WHERE workspace_id = ? AND id = ?;`, workspaceID, rowPageID)
+			if _, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A') WHERE workspace_id = ? AND id = ?;`, workspaceID, rowPageID); err != nil {
+				return 0, err
+			}
 		}
 	}
 	return nextVer, nil
@@ -321,25 +344,69 @@ func (s *Store) ShiftBlockDescendantsDepthTx(ctx context.Context, tx *sql.Tx, pa
 	return err
 }
 
-// SoftDeleteUnreferencedFileTx marks a file deleted if no live image/file block references it.
-func (s *Store) SoftDeleteUnreferencedFileTx(ctx context.Context, tx *sql.Tx, workspaceID, fileID string, now time.Time) {
+// SoftDeleteUnreferencedFileTx marks a file deleted if no live core or plugin block references it.
+func (s *Store) SoftDeleteUnreferencedFileTx(ctx context.Context, tx *sql.Tx, workspaceID, fileID string, now time.Time) error {
 	if fileID == "" {
-		return
+		return nil
 	}
 	var liveRefs int
-	if err := tx.QueryRowContext(ctx, `
+	var err error
+	if s.Dialect() == DialectPostgres {
+		err = tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM block b
+		JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
+		WHERE b.workspace_id = $1
+		  AND b.deleted_at IS NULL
+		  AND p.deleted_at IS NULL
+		  AND (
+		    b.props->>'file_id' = $2
+		    OR b.props->>'_preview_file_id' = $2
+		    OR EXISTS (
+		      SELECT 1
+		      FROM jsonb_array_elements_text(
+		        CASE
+		          WHEN jsonb_typeof(b.props->'_file_ids') = 'array' THEN b.props->'_file_ids'
+		          ELSE '[]'::jsonb
+		        END
+		      ) AS fid(val)
+		      WHERE fid.val = $2
+		    )
+		  );`,
+			workspaceID, fileID).Scan(&liveRefs)
+	} else {
+		err = tx.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM block b
 		JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
 		WHERE b.workspace_id = ?
 		  AND b.deleted_at IS NULL
 		  AND p.deleted_at IS NULL
-		  AND b.type IN ('image','file')
-		  AND json_extract(b.props, '$.file_id') = ?;`,
-		workspaceID, fileID).Scan(&liveRefs); err == nil && liveRefs == 0 {
-		_, _ = tx.ExecContext(ctx, `UPDATE file SET status = 'deleted', deleted_at = ? WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
-			formatTime(now), workspaceID, fileID)
+		  AND (
+		    json_extract(b.props, '$.file_id') = ?
+		    OR json_extract(b.props, '$._preview_file_id') = ?
+		    OR EXISTS (
+		      SELECT 1
+		      FROM json_each(
+		        CASE
+		          WHEN json_type(b.props, '$._file_ids') = 'array' THEN json_extract(b.props, '$._file_ids')
+		          ELSE '[]'
+		        END
+		      ) je
+		      WHERE je.value = ?
+		    )
+		  );`,
+			workspaceID, fileID, fileID, fileID).Scan(&liveRefs)
 	}
+	if err != nil {
+		return err
+	}
+	if liveRefs == 0 {
+		_, err = tx.ExecContext(ctx, s.rebind(`UPDATE file SET status = 'deleted', deleted_at = ? WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`),
+			formatTime(now), workspaceID, fileID)
+		return err
+	}
+	return nil
 }
 
 // ListAllPageBlocksTx returns all blocks (live and soft-deleted) for a page in tree order inside a transaction.

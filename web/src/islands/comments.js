@@ -1,13 +1,15 @@
 // D4 Comments & Backlinks Drawer Island (<= 5 KiB gzip, zero innerHTML).
 
 import { errMsg, get, patch, post, uuidv7 } from '../js/api.js';
-import { $, $$, aria, ask, btn, clearChildren, el, enc, focusElement, hit, setCE, setTabActive, skeletons } from '../js/dom.js';
+import { $, $$, aria, ask, btn, el, enc, focusElement, hit, setCE, setTabActive } from '../js/dom.js';
+import { subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
 function initCommentsDrawer() {
   const drawer = $('#right-drawer'), toggleBtn = $('#toggle-drawer'), fail = (e) => showToast(errMsg(e, 'Request failed'));
   if (!drawer) return;
-  let targetThreadId = '', pendingBlockId = '';
+  let targetThreadId = '', pendingBlockId = '', liveMod = null;
+  const loadLive = () => (liveMod ??= import('/static/blocks/drawer/live.js').then((m) => m.default));
 
   const setDrawerOpen = (open) => {
     drawer.classList.toggle('hidden', !open);
@@ -22,46 +24,8 @@ function initCommentsDrawer() {
     for (const t of ['comments', 'backlinks', 'history']) $(`#drawer-panel-${t}`, drawer)?.classList.toggle('hidden', name !== t);
     $('#drawer-reply-footer', drawer)?.classList.toggle('hidden', name !== 'comments');
     if (name === 'comments') autoSizeReply($('#comment-reply-input', drawer));
-    if (name === 'history') loadHistory();
+    if (name === 'history') loadLive().then((m) => m.loadHistory(drawer, getPageId())).catch(fail);
   };
-  async function loadHistory() {
-    const panel = $('#drawer-panel-history', drawer), pageId = getPageId();
-    if (!panel || !pageId) return;
-    clearChildren(panel);
-    panel.append(skeletons(3));
-    try {
-      const res = await get(`/api/v1/pages/${enc(pageId)}/history`);
-      const list = res?.sessions || [];
-      clearChildren(panel);
-      if (!list.length) { panel.append(el('div', 'empty-card', 'No revision history yet.')); return; }
-      const wrap = el('div', { className: 'history-list', id: 'page-history-list' });
-      for (const s of list) {
-        const edits = `${s.op_count} ${s.op_count === 1 ? 'edit' : 'edits'} · ${s.block_count} ${s.block_count === 1 ? 'block' : 'blocks'}`;
-        wrap.append(el('article', { className: 'history-card', dataset: { historyVersion: s.end_page_version } },
-          el('div', 'history-head',
-            el('span', 'history-ver', `v${s.version}`),
-            s.is_current ? el('span', 'meta-pill sync-synced', 'Current') : null,
-            el('span', 'comment-time', s.time_label || '')
-          ),
-          el('div', 'history-meta',
-            el('span', 'comment-author',
-              el('span', { className: 'owner-mini av-l', 'aria-hidden': 'true', textContent: s.actor_initials || '?' }),
-              el('span', null, s.actor_name || 'Member')
-            ),
-            el('span', 'history-summary', edits)
-          ),
-          el('div', 'history-actions',
-            btn('btn-ghost btn-xs', 'Preview', { dataset: { historyPreview: s.end_page_version } }),
-            res.can_edit && !s.is_current ? btn('btn-xs', 'Restore', { dataset: { historyRestore: s.end_page_version } }) : null
-          )
-        ));
-      }
-      panel.append(wrap);
-    } catch (err) {
-      clearChildren(panel);
-      panel.append(el('div', 'empty-card', el('span', null, `${errMsg(err, 'Unable to load history')} `), btn('btn-xs', 'Retry', { onClick: loadHistory })));
-    }
-  }
   toggleBtn?.addEventListener('click', () => setDrawerOpen(drawer.classList.contains('hidden')));
 
   document.addEventListener('keydown', (e) => {
@@ -83,6 +47,12 @@ function initCommentsDrawer() {
 
   const updateOpenCount = (delta) => {
     for (const c of [$('#topbar-comment-count'), $('#drawer-open-count')]) if (c) c.textContent = Math.max(0, Number(c.textContent || 0) + delta);
+  };
+  const syncThreadCount = (group) => {
+    const n = group ? $$('.comment-card:not(.is-deleted)', group).length : 0;
+    const cntEl = group && $('[data-thread-count]', group);
+    if (cntEl) cntEl.textContent = `${n} ${n === 1 ? 'comment' : 'comments'}`;
+    return n;
   };
   const autoSizeReply = (inp) => {
     if (!inp) return;
@@ -179,13 +149,16 @@ function initCommentsDrawer() {
     }
     const delBtn = hit(e, '[data-comment-delete]');
     if (delBtn) {
-      const card = delBtn.closest('.comment-card'), cid = delBtn.dataset.commentDelete;
+      const card = delBtn.closest('.comment-card'), cid = delBtn.dataset.commentDelete, group = card?.closest('.thread-group');
       if (!card || !cid) return;
       try {
         await patch(`/api/v1/comments/${enc(cid)}`, { delete: true });
+        card.classList.add('is-deleted');
         const txtEl = $('.comment-text', card);
         if (txtEl) { txtEl.textContent = 'Comment deleted'; txtEl.classList.add('is-muted'); }
         $('.comment-actions', card)?.remove();
+        syncThreadCount(group);
+        if (group?.dataset.threadStatus === 'open') updateOpenCount(-1);
         showToast('Comment deleted');
       } catch (err) { fail(err); }
       return;
@@ -198,12 +171,12 @@ function initCommentsDrawer() {
       resolveBtn.disabled = true;
       try {
         await patch(`/api/v1/threads/${enc(tid)}`, { status: next });
-        const isRes = next === 'resolved';
+        const isRes = next === 'resolved', cnt = syncThreadCount(group);
         group.classList.toggle('is-resolved', isRes);
         group.dataset.threadStatus = next;
         resolveBtn.textContent = isRes ? 'Reopen' : 'Resolve';
         resolveBtn.classList.toggle('btn-accent', isRes);
-        updateOpenCount(isRes ? -1 : 1);
+        updateOpenCount(isRes ? -cnt : cnt);
         showToast(isRes ? 'Discussion resolved' : 'Discussion reopened');
       } catch (err) { fail(err); }
       finally { resolveBtn.disabled = false; }
@@ -222,10 +195,9 @@ function initCommentsDrawer() {
       const openThread = pendingBlockId ? null : (targetThreadId ? $(`.thread-group[data-thread-id="${CSS.escape(targetThreadId)}"][data-thread-status="open"]`, drawer) : $('.thread-group[data-thread-status="open"]', drawer));
       if (openThread) {
         const res = await post(`/api/v1/threads/${enc(openThread.dataset.threadId)}/comments`, { body: [{ t: 'text', v: text }], client_op_id: clientOpId });
-        const list = $('.comment-thread', openThread);
-        list?.append(buildCommentCard(res?.comment, text));
-        const cntEl = $('[data-thread-count]', openThread), n = list ? list.children.length : 1;
-        if (cntEl) cntEl.textContent = `${n} ${n === 1 ? 'comment' : 'comments'}`;
+        $('.comment-thread', openThread)?.append(buildCommentCard(res?.comment, text));
+        syncThreadCount(openThread);
+        if (!res?.replayed) updateOpenCount(1);
       } else {
         const payload = { body: [{ t: 'text', v: text }], client_op_id: clientOpId, ...(pendingBlockId ? { block_id: pendingBlockId } : {}) };
         const res = await post(`/api/v1/pages/${enc(pageId)}/threads`, payload);
@@ -263,6 +235,12 @@ function initCommentsDrawer() {
         btn('btn-ghost btn-xs', 'Delete', { dataset: { commentDelete: cid } })
       ) : null
     );
+  }
+  const initPageId = getPageId();
+  if (initPageId) {
+    subscribeRealtime([`page:${initPageId}`], (f) => {
+      if (f.type === 'inv' && f.changed?.includes('comments')) loadLive().then((m) => m.syncCommentsDrawer(drawer, initPageId)).catch(() => {});
+    });
   }
   syncSendDisabled();
 }

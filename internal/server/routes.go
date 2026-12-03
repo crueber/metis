@@ -467,6 +467,7 @@ func (s *Server) registerRoutes() error {
 		{"GET /.well-known/oauth-authorization-server", CapPublic, s.handleOAuthServerMetadata},
 		{"POST /oauth/register", CapPublic, s.handleOAuthRegister},
 		{"GET /oauth/authorize", CapPublic, s.handleOAuthAuthorize},
+		{"POST /oauth/authorize", CapSession, s.handleOAuthAuthorizePost},
 		{"POST /oauth/token", CapPublic, s.handleOAuthToken},
 
 		{"GET /mcp", CapSession, s.handleMCP},

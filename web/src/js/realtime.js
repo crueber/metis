@@ -1,15 +1,18 @@
 // Dual Realtime Client Adapter (Wails v3 Events in standalone, WebSocket metis.v1 on server).
 // Zero frameworks, zero external dependencies, single connection per tab.
 
-import { post } from './api.js';
+import { post, remotePrefix } from './api.js';
 import { btn, clearChildren, el, enc, readBootstrap } from './dom.js';
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 const handlers = new Set(), statusHandlers = new Set(), activeTopics = new Set();
 let initialized = false, mode = 'idle';
-let ws = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false;
+let ws = null, rdesk = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false;
 
-const sendWS = (obj) => { if (mode === 'ws' && ws?.readyState === WebSocket.OPEN) try { ws.send(JSON.stringify(obj)); } catch {} };
+const sendMsg = (o) => {
+  if (rdesk) rdesk(o);
+  else if (mode === 'ws' && ws?.readyState === WebSocket.OPEN) try { ws.send(JSON.stringify(o)); } catch {}
+};
 
 function notifyStatus(next) {
   for (const fn of statusHandlers) { try { fn(next, mode); } catch {} }
@@ -31,7 +34,7 @@ function matchesEntry(topics, f) {
     || ['hello', 'subscribed', 'acl.changed', 'error'].includes(f.type);
 }
 
-const sendSub = () => { if (activeTopics.size) sendWS({ type: 'sub', topics: [...activeTopics], since: maxSince, ...(epoch ? { epoch } : {}) }); };
+const sendSub = () => { if (activeTopics.size) sendMsg({ type: 'sub', topics: [...activeTopics], since: maxSince, ...(epoch ? { epoch } : {}) }); };
 
 function scheduleReconnect() {
   if (mode !== 'ws' || reconnectTimer) return;
@@ -46,9 +49,9 @@ async function connectWebSocket() {
   connecting = true;
   notifyStatus('connecting');
   try {
-    const ticket = (await post('/api/v1/ws-ticket', {}))?.ticket;
-    if (!ticket) throw 0;
-    const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/api/v1/ws?ticket=${enc(ticket)}&since=${maxSince}`, 'metis.v1');
+    const q = remotePrefix ? `workspace_id=${enc(readBootstrap().workspace_id || '')}` : `ticket=${enc((await post('/api/v1/ws-ticket', {}))?.ticket || '')}`;
+    if (!remotePrefix && q === 'ticket=') throw 0;
+    const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${remotePrefix}/api/v1/ws?${q}&since=${maxSince}`, 'metis.v1');
     sock.onopen = () => { reconnectIdx = 0; notifyStatus('connected'); };
     sock.onmessage = (ev) => { if (typeof ev.data === 'string') try { dispatchFrame(JSON.parse(ev.data)); } catch {} };
     sock.onclose = () => { if (ws === sock) ws = null; scheduleReconnect(); };
@@ -62,10 +65,14 @@ function ensureStarted() {
   initialized = true;
   const b = readBootstrap();
   if (!b.user_id && !b.workspace_id) return;
-  if (typeof window.wails?.Events?.On === 'function') {
+  if (window.wails?.Events?.On) {
     mode = 'wails';
-    window.wails.Events.On('metis:realtime', (ev) => dispatchFrame(ev?.data ?? ev));
-    notifyStatus('connected');
+    if (remotePrefix) {
+      import('/static/blocks/federation/index.js').then((m) => { rdesk = m.default.initRemoteRealtime(dispatchFrame, notifyStatus, sendSub); sendSub(); }).catch(() => notifyStatus('offline'));
+    } else {
+      window.wails.Events.On('metis:realtime', (ev) => dispatchFrame(ev?.data ?? ev));
+      notifyStatus('connected');
+    }
     return;
   }
   if (b.is_standalone) { mode = 'wails'; notifyStatus(navigator.onLine ? 'connected' : 'offline'); return; }
@@ -84,7 +91,7 @@ export function subscribeRealtime(topics, fn) {
   if (added) sendSub();
 }
 
-export const sendPresence = (topic, blockId = '') => { if (topic) sendWS({ type: 'presence', topic, ...(blockId ? { block_id: blockId } : {}) }); };
+export const sendPresence = (topic, blockId = '') => { if (topic) sendMsg({ type: 'presence', topic, ...(blockId ? { block_id: blockId } : {}) }); };
 
 const ss = sessionStorage, capOps = (o) => o.slice(0, 100);
 export const onRealtimeStatus = (fn) => { statusHandlers.add(fn); };

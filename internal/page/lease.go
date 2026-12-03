@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/realtime"
 	"git.packden.us/crueber/metis/internal/store"
 )
 
@@ -67,15 +68,53 @@ type leaseKey struct {
 	field   string
 }
 
-// LeaseManager coordinates 15s single-writer text leases with an in-memory fast path
-// and SQLite lease table fallback for reconnects and restarts.
+// LeaseManager coordinates 15s single-writer text leases with an in-memory fast path,
+// optional distributed realtime.Broker mutual exclusion, and SQL writer lease fallback.
 type LeaseManager struct {
 	Now   func() time.Time
 	store *store.Store
 
 	mu       sync.Mutex
+	broker   realtime.Broker
 	leases   map[leaseKey]Lease
 	onExpire func(Lease)
+}
+
+// SetBroker attaches or replaces the distributed realtime.Broker used for cross-replica mutual exclusion.
+func (m *LeaseManager) SetBroker(b realtime.Broker) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.broker = b
+	m.mu.Unlock()
+}
+
+// SetBrokerIfUnset attaches b if no Broker has been configured yet.
+func (m *LeaseManager) SetBrokerIfUnset(b realtime.Broker) {
+	if m == nil || b == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.broker == nil {
+		m.broker = b
+	}
+	m.mu.Unlock()
+}
+
+// Broker returns the configured distributed Broker, if any.
+func (m *LeaseManager) Broker() realtime.Broker {
+	if m == nil {
+		return nil
+	}
+	return m.getBroker()
+}
+
+func (m *LeaseManager) getBroker() realtime.Broker {
+	m.mu.Lock()
+	b := m.broker
+	m.mu.Unlock()
+	return b
 }
 
 // SetOnExpire registers a callback invoked whenever SweepExpired expires a lease.
@@ -92,6 +131,7 @@ func (m *LeaseManager) SweepExpired(ctx context.Context) []Lease {
 	var expired []Lease
 	m.mu.Lock()
 	cb := m.onExpire
+	broker := m.broker
 	for k, l := range m.leases {
 		if !now.Before(l.ExpiresAt) {
 			expired = append(expired, l)
@@ -102,7 +142,10 @@ func (m *LeaseManager) SweepExpired(ctx context.Context) []Lease {
 
 	for _, l := range expired {
 		if m.store != nil {
-			_ = m.store.DeleteLease(ctx, l.PageID, l.BlockID, l.Field, l.HolderID)
+			_ = m.store.DeleteExpiredLease(ctx, l.PageID, l.BlockID, l.Field, l.ID, now)
+		}
+		if broker != nil && !now.Before(l.ExpiresAt.Add(LeaseGrace)) {
+			_ = broker.ReleaseLease(ctx, brokerLeaseKey(l.PageID, l.BlockID, l.Field), brokerLeaseOwner(l.HolderID, l.ConnID))
 		}
 		if cb != nil {
 			cb(l)
@@ -113,12 +156,18 @@ func (m *LeaseManager) SweepExpired(ctx context.Context) []Lease {
 
 // NewLeaseManager constructs a LeaseManager with an optional store fallback and injectable clock.
 func NewLeaseManager(st *store.Store, now func() time.Time) *LeaseManager {
+	return NewLeaseManagerWithBroker(st, nil, now)
+}
+
+// NewLeaseManagerWithBroker constructs a LeaseManager backed by st and distributed broker.
+func NewLeaseManagerWithBroker(st *store.Store, broker realtime.Broker, now func() time.Time) *LeaseManager {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	return &LeaseManager{
 		Now:    now,
 		store:  st,
+		broker: broker,
 		leases: make(map[leaseKey]Lease),
 	}
 }
@@ -137,6 +186,14 @@ func normalizeLeaseField(field string) string {
 	return field
 }
 
+func brokerLeaseKey(pageID, blockID, field string) string {
+	return pageID + ":" + blockID + ":" + normalizeLeaseField(field)
+}
+
+func brokerLeaseOwner(holderID, connID string) string {
+	return fmt.Sprintf("%d:%s:%s", len(holderID), holderID, connID)
+}
+
 // AcquireOrRenew acquires a new lease or renews an existing lease held by the same (holderID, connID).
 // Live leases and leases within the 3s post-expiry grace window cannot be stolen.
 // Same-user requests from a different connID/tab are denied with ErrLeaseHeld.
@@ -147,6 +204,11 @@ func (m *LeaseManager) AcquireOrRenew(ctx context.Context, wsID, pageID, blockID
 	field = normalizeLeaseField(field)
 	now := m.nowUTC()
 	key := leaseKey{pageID: pageID, blockID: blockID, field: field}
+	broker := m.getBroker()
+
+	if broker != nil {
+		return m.acquireOrRenewWithBroker(ctx, broker, key, wsID, pageID, blockID, field, holderID, holderName, connID, now)
+	}
 
 	m.mu.Lock()
 	cur, found := m.lookupLocked(ctx, key, now)
@@ -167,6 +229,9 @@ func (m *LeaseManager) AcquireOrRenew(ctx context.Context, wsID, pageID, blockID
 					m.leases[key] = prev
 				}
 				m.mu.Unlock()
+				if errors.Is(err, store.ErrConflict) {
+					return Lease{}, m.buildConflictError(ctx, key, holderID, connID, now)
+				}
 				return Lease{}, err
 			}
 			return cur, nil
@@ -201,8 +266,125 @@ func (m *LeaseManager) AcquireOrRenew(ctx context.Context, wsID, pageID, blockID
 			delete(m.leases, key)
 		}
 		m.mu.Unlock()
+		if errors.Is(err, store.ErrConflict) {
+			return Lease{}, m.buildConflictError(ctx, key, holderID, connID, now)
+		}
 		return Lease{}, err
 	}
+	return lease, nil
+}
+
+func (m *LeaseManager) acquireOrRenewWithBroker(
+	ctx context.Context,
+	broker realtime.Broker,
+	key leaseKey,
+	wsID, pageID, blockID, field, holderID, holderName, connID string,
+	now time.Time,
+) (Lease, error) {
+	bKey := brokerLeaseKey(pageID, blockID, field)
+	bOwner := brokerLeaseOwner(holderID, connID)
+	brokerTTL := LeaseTTL + LeaseGrace
+
+	var cur Lease
+	var found bool
+	if m.store != nil {
+		var err error
+		cur, found, err = m.lookupAuthoritative(ctx, key, now)
+		if err != nil {
+			return Lease{}, err
+		}
+	} else {
+		m.mu.Lock()
+		if l, ok := m.leases[key]; ok && now.Before(l.ExpiresAt.Add(LeaseGrace)) {
+			cur = l
+			found = true
+		} else {
+			delete(m.leases, key)
+		}
+		m.mu.Unlock()
+	}
+
+	if found && now.Before(cur.ExpiresAt.Add(LeaseGrace)) {
+		if cur.HolderID != holderID || cur.ConnID != connID {
+			return Lease{}, &LeaseConflictError{
+				HolderID:         cur.HolderID,
+				HolderName:       cur.HolderName,
+				ExpiresAt:        cur.ExpiresAt,
+				SameUserOtherTab: cur.HolderID == holderID && cur.ConnID != connID,
+			}
+		}
+
+		ok, err := broker.RenewLease(ctx, bKey, bOwner, brokerTTL)
+		if err != nil {
+			return Lease{}, err
+		}
+		reacquired := false
+		if !ok {
+			ok, err = broker.AcquireLease(ctx, bKey, bOwner, brokerTTL)
+			if err != nil {
+				return Lease{}, err
+			}
+			if !ok {
+				return Lease{}, m.buildConflictError(ctx, key, holderID, connID, now)
+			}
+			reacquired = true
+		}
+
+		cur.WorkspaceID = wsID
+		if holderName != "" {
+			cur.HolderName = holderName
+		}
+		cur.ExpiresAt = now.Add(LeaseTTL)
+		cur.UpdatedAt = now
+		if reacquired {
+			cur.ID = ids.New()
+		}
+		if err := m.persistLease(ctx, cur); err != nil {
+			if reacquired {
+				_ = broker.ReleaseLease(context.Background(), bKey, bOwner)
+			}
+			if errors.Is(err, store.ErrConflict) {
+				return Lease{}, m.buildConflictError(ctx, key, holderID, connID, now)
+			}
+			return Lease{}, err
+		}
+		m.mu.Lock()
+		m.leases[key] = cur
+		m.mu.Unlock()
+		return cur, nil
+	}
+
+	ok, err := broker.AcquireLease(ctx, bKey, bOwner, brokerTTL)
+	if err != nil {
+		return Lease{}, err
+	}
+	if !ok {
+		return Lease{}, m.buildConflictError(ctx, key, holderID, connID, now)
+	}
+
+	lease := Lease{
+		ID:          ids.New(),
+		WorkspaceID: wsID,
+		PageID:      pageID,
+		BlockID:     blockID,
+		Field:       field,
+		HolderID:    holderID,
+		HolderName:  holderName,
+		ConnID:      connID,
+		ExpiresAt:   now.Add(LeaseTTL),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := m.persistLease(ctx, lease); err != nil {
+		_ = broker.ReleaseLease(context.Background(), bKey, bOwner)
+		if errors.Is(err, store.ErrConflict) {
+			return Lease{}, m.buildConflictError(ctx, key, holderID, connID, now)
+		}
+		return Lease{}, err
+	}
+	m.mu.Lock()
+	m.leases[key] = lease
+	m.mu.Unlock()
 	return lease, nil
 }
 
@@ -211,16 +393,33 @@ func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, hold
 	field = normalizeLeaseField(field)
 	now := m.nowUTC()
 	key := leaseKey{pageID: pageID, blockID: blockID, field: field}
+	broker := m.getBroker()
 
-	m.mu.Lock()
-	cur, found := m.lookupLocked(ctx, key, now)
-	if !found {
+	var cur Lease
+	var found bool
+	if broker != nil && m.store != nil {
+		var err error
+		cur, found, err = m.lookupAuthoritative(ctx, key, now)
+		if err != nil {
+			return err
+		}
+	} else {
+		m.mu.Lock()
+		cur, found = m.lookupLocked(ctx, key, now)
 		m.mu.Unlock()
+	}
+
+	if !found {
+		m.mu.Lock()
+		delete(m.leases, key)
+		m.mu.Unlock()
+		if broker != nil && holderID != "" {
+			return broker.ReleaseLease(ctx, brokerLeaseKey(pageID, blockID, field), brokerLeaseOwner(holderID, connID))
+		}
 		return nil
 	}
 	if cur.HolderID != holderID || (connID != "" && cur.ConnID != connID) {
 		if now.Before(cur.ExpiresAt.Add(LeaseGrace)) {
-			m.mu.Unlock()
 			return &LeaseConflictError{
 				HolderID:         cur.HolderID,
 				HolderName:       cur.HolderName,
@@ -229,29 +428,54 @@ func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, hold
 			}
 		}
 	}
+	m.mu.Lock()
 	delete(m.leases, key)
 	m.mu.Unlock()
 	if m.store != nil {
-		return m.store.DeleteLease(ctx, pageID, blockID, field, cur.HolderID)
+		if err := m.store.DeleteLease(ctx, pageID, blockID, field, cur.HolderID); err != nil {
+			return err
+		}
+	}
+	if broker != nil {
+		return broker.ReleaseLease(ctx, brokerLeaseKey(pageID, blockID, field), brokerLeaseOwner(cur.HolderID, cur.ConnID))
 	}
 	return nil
 }
 
 // ReleaseByBlock drops any lease for blockID (used when a block is deleted).
 func (m *LeaseManager) ReleaseByBlock(ctx context.Context, pageID, blockID string) {
+	now := m.nowUTC()
+	broker := m.getBroker()
+
 	m.mu.Lock()
-	var toDelete []Lease
+	byKey := make(map[leaseKey]Lease)
 	for k, l := range m.leases {
 		if k.pageID == pageID && k.blockID == blockID {
-			toDelete = append(toDelete, l)
+			byKey[k] = l
 			delete(m.leases, k)
 		}
 	}
 	m.mu.Unlock()
 
 	if m.store != nil {
-		for _, l := range toDelete {
+		if rows, err := m.store.ListActiveLeases(ctx, pageID, now.Add(-LeaseGrace)); err == nil {
+			for _, r := range rows {
+				if r.BlockID != blockID {
+					continue
+				}
+				k := leaseKey{pageID: r.PageID, blockID: r.BlockID, field: r.Field}
+				if _, exists := byKey[k]; !exists {
+					byKey[k] = leaseFromRow(r)
+				}
+			}
+		}
+		for _, l := range byKey {
 			_ = m.store.DeleteLease(ctx, l.PageID, l.BlockID, l.Field, l.HolderID)
+		}
+	}
+	if broker != nil {
+		for _, l := range byKey {
+			_ = broker.ReleaseLease(ctx, brokerLeaseKey(l.PageID, l.BlockID, l.Field), brokerLeaseOwner(l.HolderID, l.ConnID))
 		}
 	}
 }
@@ -267,11 +491,22 @@ func (m *LeaseManager) ValidateHeldForConn(ctx context.Context, pageID, blockID,
 	field = normalizeLeaseField(field)
 	now := m.nowUTC()
 	key := leaseKey{pageID: pageID, blockID: blockID, field: field}
+	broker := m.getBroker()
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	var cur Lease
+	var found bool
+	if broker != nil && m.store != nil {
+		var err error
+		cur, found, err = m.lookupAuthoritative(ctx, key, now)
+		if err != nil {
+			return err
+		}
+	} else {
+		m.mu.Lock()
+		cur, found = m.lookupLocked(ctx, key, now)
+		m.mu.Unlock()
+	}
 
-	cur, found := m.lookupLocked(ctx, key, now)
 	if !found || !now.Before(cur.ExpiresAt) {
 		return ErrLeaseRequired
 	}
@@ -309,18 +544,29 @@ func (m *LeaseManager) ValidateHeldForConn(ctx context.Context, pageID, blockID,
 func (m *LeaseManager) ListActive(ctx context.Context, pageID string) []Lease {
 	now := m.nowUTC()
 
+	var rows []store.LeaseRow
+	var rowsErr error
+	if m.store != nil {
+		rows, rowsErr = m.store.ListActiveLeases(ctx, pageID, now)
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Hydrate any live DB fallback rows not yet in memory.
-	if m.store != nil {
-		rows, err := m.store.ListActiveLeases(ctx, pageID, now)
-		if err == nil {
-			for _, r := range rows {
-				k := leaseKey{pageID: r.PageID, blockID: r.BlockID, field: r.Field}
-				if _, exists := m.leases[k]; !exists {
-					m.leases[k] = leaseFromRow(r)
-				}
+	if m.store != nil && rowsErr == nil {
+		liveKeys := make(map[leaseKey]bool, len(rows))
+		for _, r := range rows {
+			k := leaseKey{pageID: r.PageID, blockID: r.BlockID, field: r.Field}
+			liveKeys[k] = true
+			l := leaseFromRow(r)
+			if existing, exists := m.leases[k]; exists && existing.ID == l.ID && existing.HolderName != "" {
+				l.HolderName = existing.HolderName
+			}
+			m.leases[k] = l
+		}
+		for k, l := range m.leases {
+			if k.pageID == pageID && !liveKeys[k] && now.Before(l.ExpiresAt) {
+				delete(m.leases, k)
 			}
 		}
 	}
@@ -335,6 +581,61 @@ func (m *LeaseManager) ListActive(ctx context.Context, pageID string) []Lease {
 		}
 	}
 	return active
+}
+
+func (m *LeaseManager) lookupAuthoritative(ctx context.Context, key leaseKey, now time.Time) (Lease, bool, error) {
+	r, err := m.store.GetLease(ctx, key.pageID, key.blockID, key.field)
+	if errors.Is(err, store.ErrNotFound) {
+		m.mu.Lock()
+		delete(m.leases, key)
+		m.mu.Unlock()
+		return Lease{}, false, nil
+	}
+	if err != nil {
+		return Lease{}, false, err
+	}
+	l := leaseFromRow(r)
+	if !now.Before(l.ExpiresAt.Add(LeaseGrace)) {
+		m.mu.Lock()
+		delete(m.leases, key)
+		m.mu.Unlock()
+		return Lease{}, false, nil
+	}
+	m.mu.Lock()
+	if existing, exists := m.leases[key]; exists && existing.ID == l.ID && existing.HolderName != "" {
+		l.HolderName = existing.HolderName
+	}
+	m.leases[key] = l
+	m.mu.Unlock()
+	return l, true, nil
+}
+
+func (m *LeaseManager) buildConflictError(ctx context.Context, key leaseKey, holderID, connID string, now time.Time) error {
+	if m.store != nil {
+		if cur, found, err := m.lookupAuthoritative(ctx, key, now); err == nil && found {
+			return &LeaseConflictError{
+				HolderID:         cur.HolderID,
+				HolderName:       cur.HolderName,
+				ExpiresAt:        cur.ExpiresAt,
+				SameUserOtherTab: cur.HolderID == holderID && cur.ConnID != connID,
+			}
+		}
+	}
+	m.mu.Lock()
+	cur, ok := m.leases[key]
+	m.mu.Unlock()
+	if ok && now.Before(cur.ExpiresAt.Add(LeaseGrace)) {
+		return &LeaseConflictError{
+			HolderID:         cur.HolderID,
+			HolderName:       cur.HolderName,
+			ExpiresAt:        cur.ExpiresAt,
+			SameUserOtherTab: cur.HolderID == holderID && cur.ConnID != connID,
+		}
+	}
+	return &LeaseConflictError{
+		HolderID:  "remote",
+		ExpiresAt: now.Add(LeaseTTL),
+	}
 }
 
 func (m *LeaseManager) lookupLocked(ctx context.Context, key leaseKey, now time.Time) (Lease, bool) {

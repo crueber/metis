@@ -25,6 +25,7 @@ const (
 var (
 	ErrMaxDepth    = errors.New("maximum page nesting depth (10) exceeded")
 	ErrInvalidMove = errors.New("invalid page move")
+	ErrForbidden   = errors.New("forbidden")
 )
 
 type Page struct {
@@ -202,7 +203,7 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 }
 
 func (s *Store) GetPageByID(ctx context.Context, workspaceID, pageID string) (Page, error) {
-	p, err := scanPage(s.reader.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ?;`, workspaceID, pageID))
+	p, err := scanPage(s.writer.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ?;`, workspaceID, pageID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Page{}, ErrNotFound
 	}
@@ -435,6 +436,63 @@ type SidebarWindow struct {
 // ListSidebarChildPages lists a bounded page of live, non-archived child pages (or root pages
 // when parentPageID is nil/empty) visible to viewerUserID, plus whether each returned page has children.
 func (s *Store) ListSidebarChildPages(ctx context.Context, workspaceID, viewerUserID string, parentPageID *string, limit, offset int) (SidebarPageList, error) {
+	return s.ListSidebarChildPagesACL(ctx, workspaceID, viewerUserID, parentPageID, "", limit, offset, nil)
+}
+
+func (s *Store) viewerIsWorkspaceAdmin(ctx context.Context, workspaceID, viewerUserID string) (isMember bool, isAdmin bool, err error) {
+	var mRole, oidcTier string
+	var oidcIssuer sql.NullString
+	var isInstAdmin SQLBool
+	var deactivated SQLNullTime
+	err = s.writer.QueryRowContext(ctx, `
+		SELECT m.role, u.oidc_issuer, u.oidc_tier, u.is_instance_admin, u.deactivated_at
+		FROM membership m
+		JOIN app_user u ON u.id = m.user_id
+		WHERE m.workspace_id = ? AND m.user_id = ?;`, workspaceID, viewerUserID).
+		Scan(&mRole, &oidcIssuer, &oidcTier, &isInstAdmin, &deactivated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if deactivated.Valid {
+		return false, false, nil
+	}
+	instAdmin := oidcIssuer.Valid && oidcIssuer.String != "" && oidcTier == "metis_admin" && bool(isInstAdmin)
+	return true, instAdmin || mRole == "owner" || mRole == "admin", nil
+}
+
+func (s *Store) sidebarVisibilityPred(alias string, isAdmin bool, workspaceID, viewerUserID string) (string, []any) {
+	if isAdmin {
+		pred := ` AND (
+			` + alias + `.owner_member_id IS NULL
+			OR ` + alias + `.owner_member_id IN (SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?)
+			OR ` + alias + `.id IN (SELECT page_id FROM page_acl WHERE workspace_id = ? AND user_id = ? AND role != 'none')
+		)`
+		args := []any{workspaceID, viewerUserID, workspaceID, viewerUserID}
+		return pred, args
+	}
+	pred := ` AND (
+		(` + alias + `.owner_member_id IS NULL AND ` + alias + `.restricted = ?)
+		OR ` + alias + `.owner_member_id IN (SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?)
+		OR ` + alias + `.id IN (SELECT page_id FROM page_acl WHERE workspace_id = ? AND user_id = ? AND role != 'none')
+	)
+	AND ` + alias + `.id NOT IN (SELECT page_id FROM page_acl WHERE workspace_id = ? AND user_id = ? AND role = 'none')`
+	args := []any{s.boolParam(false), workspaceID, viewerUserID, workspaceID, viewerUserID, workspaceID, viewerUserID}
+	return pred, args
+}
+
+// ListSidebarChildPagesACL lists a bounded page of live, non-archived child pages (or root pages)
+// filtered by ACL visibility before applying offset/limit and computing exact has_children.
+func (s *Store) ListSidebarChildPagesACL(
+	ctx context.Context,
+	workspaceID, viewerUserID string,
+	parentPageID *string,
+	kindFilter string,
+	limit, offset int,
+	canView func(Page) bool,
+) (SidebarPageList, error) {
 	if limit <= 0 {
 		limit = DefaultSidebarWindowPerParent
 	}
@@ -445,70 +503,255 @@ func (s *Store) ListSidebarChildPages(ctx context.Context, workspaceID, viewerUs
 		offset = 0
 	}
 
-	parentCond := `p.parent_page_id IS NULL`
-	args := []any{workspaceID, viewerUserID, workspaceID}
-	if parentPageID != nil && *parentPageID != "" {
-		parentCond = `p.parent_page_id = ?`
-		args = append(args, *parentPageID)
-	}
-	args = append(args, workspaceID, viewerUserID, limit+1, offset)
-
-	// #nosec G202 -- constant column list and static parent predicate; all values bound via ?
-	query := `SELECT ` + pageColumnsList("p") + `,
-		EXISTS (
-			SELECT 1 FROM page c
-			WHERE c.workspace_id = p.workspace_id
-			  AND c.parent_page_id = p.id
-			  AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.kind != 'row'
-			  AND (
-				c.owner_member_id IS NULL
-				OR c.owner_member_id IN (
-					SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?
-				)
-			  )
-		) AS has_children
-		FROM page p
-		WHERE p.workspace_id = ?
-		  AND ` + parentCond + `
-		  AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.kind != 'row'
-		  AND (
-			p.owner_member_id IS NULL
-			OR p.owner_member_id IN (
-				SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?
-			)
-		  )
-		ORDER BY p.order_key ASC, p.id ASC
-		LIMIT ? OFFSET ?;`
-
-	rows, err := s.reader.QueryContext(ctx, query, args...)
+	isMember, isAdmin, err := s.viewerIsWorkspaceAdmin(ctx, workspaceID, viewerUserID)
 	if err != nil {
 		return SidebarPageList{}, err
 	}
-	defer rows.Close()
-
 	out := SidebarPageList{
 		HasChildren: make(map[string]bool),
 	}
-	for rows.Next() {
-		var hasChildInt int
-		p, err := scanPageWithExtras(rows, &hasChildInt)
+	if !isMember {
+		return out, nil
+	}
+
+	parentCond := `p.parent_page_id IS NULL`
+	baseArgs := []any{workspaceID}
+	if parentPageID != nil && *parentPageID != "" {
+		parentCond = `p.parent_page_id = ?`
+		baseArgs = append(baseArgs, *parentPageID)
+	}
+	kindCond := ""
+	if kindFilter != "" {
+		kindCond = ` AND p.kind = ?`
+		baseArgs = append(baseArgs, kindFilter)
+	}
+	visPred, visArgs := s.sidebarVisibilityPred("p", isAdmin, workspaceID, viewerUserID)
+	baseArgs = append(baseArgs, visArgs...)
+
+	chunkSize := limit * 2
+	if chunkSize < 32 {
+		chunkSize = 32
+	}
+	if chunkSize > DefaultSidebarInlineLimit {
+		chunkSize = DefaultSidebarInlineLimit
+	}
+
+	// #nosec G202 -- static column list and parameterized predicates only
+	chunkQuery := `SELECT ` + pageColumnsList("p") + `
+		FROM page p
+		WHERE p.workspace_id = ?
+		  AND ` + parentCond + `
+		  AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.kind != 'row'` + kindCond + visPred + `
+		ORDER BY p.order_key ASC, p.id ASC
+		LIMIT ? OFFSET ?;`
+
+	visibleSeen := 0
+	sqlOffset := 0
+	for {
+		args := append(append([]any(nil), baseArgs...), chunkSize, sqlOffset)
+		rows, err := s.reader.QueryContext(ctx, chunkQuery, args...)
 		if err != nil {
 			return SidebarPageList{}, err
 		}
-		out.Pages = append(out.Pages, p)
-		if hasChildInt != 0 {
-			out.HasChildren[p.ID] = true
+		scanned := 0
+		for rows.Next() {
+			scanned++
+			p, serr := scanPage(rows)
+			if serr != nil {
+				_ = rows.Close()
+				return SidebarPageList{}, serr
+			}
+			if canView != nil && !canView(p) {
+				continue
+			}
+			if visibleSeen < offset {
+				visibleSeen++
+				continue
+			}
+			if len(out.Pages) < limit {
+				out.Pages = append(out.Pages, p)
+				visibleSeen++
+			} else {
+				out.HasMore = true
+				out.NextOffset = offset + limit
+				break
+			}
 		}
+		if rerr := rows.Err(); rerr != nil {
+			_ = rows.Close()
+			return SidebarPageList{}, rerr
+		}
+		_ = rows.Close()
+		if out.HasMore || scanned < chunkSize {
+			break
+		}
+		sqlOffset += scanned
 	}
-	if err := rows.Err(); err != nil {
+
+	if err := s.populateHasChildren(ctx, workspaceID, viewerUserID, isAdmin, out.Pages, out.HasChildren, canView); err != nil {
 		return SidebarPageList{}, err
 	}
-	if len(out.Pages) > limit {
-		out.HasMore = true
-		out.NextOffset = offset + limit
-		out.Pages = out.Pages[:limit]
+	return out, nil
+}
+
+// ListWorkspacePagesPaginated lists a bounded ACL-filtered slice of live, non-archived workspace pages.
+func (s *Store) ListWorkspacePagesPaginated(
+	ctx context.Context,
+	workspaceID, viewerUserID, kindFilter string,
+	limit, offset int,
+	needHasChildren bool,
+	canView func(Page) bool,
+) (SidebarPageList, error) {
+	if limit <= 0 {
+		limit = DefaultSidebarWindowPerParent
+	}
+	if limit > DefaultSidebarInlineLimit {
+		limit = DefaultSidebarInlineLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	isMember, isAdmin, err := s.viewerIsWorkspaceAdmin(ctx, workspaceID, viewerUserID)
+	if err != nil {
+		return SidebarPageList{}, err
+	}
+	out := SidebarPageList{
+		HasChildren: make(map[string]bool),
+	}
+	if !isMember {
+		return out, nil
+	}
+
+	baseArgs := []any{workspaceID}
+	kindCond := ""
+	if kindFilter != "" {
+		kindCond = ` AND p.kind = ?`
+		baseArgs = append(baseArgs, kindFilter)
+	}
+	visPred, visArgs := s.sidebarVisibilityPred("p", isAdmin, workspaceID, viewerUserID)
+	baseArgs = append(baseArgs, visArgs...)
+
+	orderClause := `p.depth ASC, p.parent_page_id ASC, p.order_key ASC, p.id ASC`
+	if s.isPostgres() {
+		orderClause = `p.depth ASC, p.parent_page_id ASC NULLS FIRST, p.order_key ASC, p.id ASC`
+	}
+
+	chunkSize := limit * 2
+	if chunkSize < 64 {
+		chunkSize = 64
+	}
+	if chunkSize > DefaultSidebarInlineLimit {
+		chunkSize = DefaultSidebarInlineLimit
+	}
+
+	// #nosec G202 -- static column list, static dialect order clause, and parameterized predicates only
+	chunkQuery := `SELECT ` + pageColumnsList("p") + `
+		FROM page p
+		WHERE p.workspace_id = ?
+		  AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.kind != 'row'` + kindCond + visPred + `
+		ORDER BY ` + orderClause + `
+		LIMIT ? OFFSET ?;`
+
+	visibleSeen := 0
+	sqlOffset := 0
+	for {
+		args := append(append([]any(nil), baseArgs...), chunkSize, sqlOffset)
+		rows, err := s.reader.QueryContext(ctx, chunkQuery, args...)
+		if err != nil {
+			return SidebarPageList{}, err
+		}
+		scanned := 0
+		for rows.Next() {
+			scanned++
+			p, serr := scanPage(rows)
+			if serr != nil {
+				_ = rows.Close()
+				return SidebarPageList{}, serr
+			}
+			if canView != nil && !canView(p) {
+				continue
+			}
+			if visibleSeen < offset {
+				visibleSeen++
+				continue
+			}
+			if len(out.Pages) < limit {
+				out.Pages = append(out.Pages, p)
+				visibleSeen++
+			} else {
+				out.HasMore = true
+				out.NextOffset = offset + limit
+				break
+			}
+		}
+		if rerr := rows.Err(); rerr != nil {
+			_ = rows.Close()
+			return SidebarPageList{}, rerr
+		}
+		_ = rows.Close()
+		if out.HasMore || scanned < chunkSize {
+			break
+		}
+		sqlOffset += scanned
+	}
+
+	if needHasChildren {
+		if err := s.populateHasChildren(ctx, workspaceID, viewerUserID, isAdmin, out.Pages, out.HasChildren, canView); err != nil {
+			return SidebarPageList{}, err
+		}
 	}
 	return out, nil
+}
+
+func (s *Store) populateHasChildren(
+	ctx context.Context,
+	workspaceID, viewerUserID string,
+	isAdmin bool,
+	pages []Page,
+	hasChildren map[string]bool,
+	canView func(Page) bool,
+) error {
+	if len(pages) == 0 {
+		return nil
+	}
+	parentIDs := make([]string, 0, len(pages))
+	for _, p := range pages {
+		parentIDs = append(parentIDs, p.ID)
+	}
+	inPH, inArgs := inClauseArgs(parentIDs)
+	visPred, visArgs := s.sidebarVisibilityPred("c", isAdmin, workspaceID, viewerUserID)
+	args := make([]any, 0, 1+len(inArgs)+len(visArgs))
+	args = append(args, workspaceID)
+	args = append(args, inArgs...)
+	args = append(args, visArgs...)
+
+	// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
+	q := `SELECT ` + pageColumnsList("c") + `
+		FROM page c
+		WHERE c.workspace_id = ?
+		  AND c.parent_page_id IN (` + inPH + `)
+		  AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.kind != 'row'` + visPred + `
+		ORDER BY c.parent_page_id ASC, c.order_key ASC, c.id ASC;`
+	rows, err := s.reader.QueryContext(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		child, err := scanPage(rows)
+		if err != nil {
+			return err
+		}
+		if child.ParentPageID == nil || *child.ParentPageID == "" || hasChildren[*child.ParentPageID] {
+			continue
+		}
+		if canView == nil || canView(child) {
+			hasChildren[*child.ParentPageID] = true
+		}
+	}
+	return rows.Err()
 }
 
 // ListSidebarWindow loads root sidebar pages plus the active page's ancestor chain and
@@ -627,7 +870,7 @@ func (s *Store) GetPageAncestry(ctx context.Context, workspaceID, pageID string)
 		WHERE p.workspace_id = ?
 		ORDER BY c.lvl DESC;`
 
-	rows, err := s.reader.QueryContext(ctx, query, workspaceID, pageID, workspaceID, workspaceID)
+	rows, err := s.writer.QueryContext(ctx, query, workspaceID, pageID, workspaceID, workspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -850,6 +1093,340 @@ func (s *Store) MovePage(ctx context.Context, workspaceID, pageID string, newPar
 	return moved, err
 }
 
+// ValidateMovePageToWorkspace checks whether updatedBy is authorized to move pageID and its
+// entire descendant subtree from srcWorkspaceID to dstWorkspaceID without mutating state.
+func (s *Store) ValidateMovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWorkspaceID, pageID, updatedBy string) error {
+	if srcWorkspaceID == "" || dstWorkspaceID == "" || pageID == "" || updatedBy == "" {
+		return fmt.Errorf("%w: workspace and page IDs are required", ErrInvalidMove)
+	}
+	if srcWorkspaceID == dstWorkspaceID {
+		return fmt.Errorf("%w: source and destination workspaces are identical", ErrInvalidMove)
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		cur, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, srcWorkspaceID, pageID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if cur.Kind == "row" {
+			return fmt.Errorf("%w: database rows cannot be moved across workspaces independently", ErrInvalidMove)
+		}
+		var dstKind string
+		if err := tx.QueryRowContext(ctx, `SELECT kind FROM workspace WHERE id = ? AND deleted_at IS NULL;`, dstWorkspaceID).Scan(&dstKind); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		var dstMemID string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?;`, dstWorkspaceID, updatedBy).Scan(&dstMemID); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		pageSet, _, err := collectMoveSubtreeTx(ctx, tx, srcWorkspaceID, pageID)
+		if err != nil {
+			return err
+		}
+		return s.checkMoveSubtreeACLTx(ctx, tx, srcWorkspaceID, dstWorkspaceID, dstKind, cur, updatedBy, pageSet)
+	})
+}
+
+func collectMoveSubtreeTx(ctx context.Context, tx *sql.Tx, srcWorkspaceID, pageID string) (map[string]struct{}, map[string]struct{}, error) {
+	pageSet := map[string]struct{}{pageID: {}}
+	collSet := map[string]struct{}{}
+	expandParents := func() error {
+		for {
+			added := false
+			inPH, inArgs := inClauseArgs(sortedKeys(pageSet))
+			args := append([]any{srcWorkspaceID}, inArgs...)
+			// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
+			rows, err := tx.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND parent_page_id IN (`+inPH+`);`, args...)
+			if err != nil {
+				return err
+			}
+			var found []string
+			for rows.Next() {
+				var id string
+				if err := rows.Scan(&id); err != nil {
+					_ = rows.Close()
+					return err
+				}
+				found = append(found, id)
+			}
+			_ = rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			for _, id := range found {
+				if _, ok := pageSet[id]; !ok {
+					pageSet[id] = struct{}{}
+					added = true
+				}
+			}
+			if !added {
+				return nil
+			}
+		}
+	}
+
+	for {
+		beforePages, beforeColls := len(pageSet), len(collSet)
+		if err := expandParents(); err != nil {
+			return nil, nil, err
+		}
+		inPH, inArgs := inClauseArgs(sortedKeys(pageSet))
+		args := append([]any{srcWorkspaceID}, inArgs...)
+		// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
+		cRows, err := tx.QueryContext(ctx, `SELECT id FROM collection WHERE workspace_id = ? AND page_id IN (`+inPH+`);`, args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		for cRows.Next() {
+			var cid string
+			if err := cRows.Scan(&cid); err != nil {
+				_ = cRows.Close()
+				return nil, nil, err
+			}
+			collSet[cid] = struct{}{}
+		}
+		_ = cRows.Close()
+		if err := cRows.Err(); err != nil {
+			return nil, nil, err
+		}
+
+		if len(collSet) > 0 {
+			cPH, cArgs := inClauseArgs(sortedKeys(collSet))
+			rpArgs := append([]any{srcWorkspaceID}, cArgs...)
+			// #nosec G202 -- cPH only expands fixed "?,?" placeholders for parameterized IDs
+			rpRows, err := tx.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND collection_id IN (`+cPH+`);`, rpArgs...)
+			if err != nil {
+				return nil, nil, err
+			}
+			for rpRows.Next() {
+				var pid string
+				if err := rpRows.Scan(&pid); err != nil {
+					_ = rpRows.Close()
+					return nil, nil, err
+				}
+				pageSet[pid] = struct{}{}
+			}
+			_ = rpRows.Close()
+			if err := rpRows.Err(); err != nil {
+				return nil, nil, err
+			}
+		}
+		if len(pageSet) == beforePages && len(collSet) == beforeColls {
+			break
+		}
+	}
+	return pageSet, collSet, nil
+}
+
+func (s *Store) checkMoveSubtreeACLTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	srcWorkspaceID, dstWorkspaceID, dstKind string,
+	root Page,
+	updatedBy string,
+	pageSet map[string]struct{},
+) error {
+	var srcMemID, srcRole string
+	if err := tx.QueryRowContext(ctx, `SELECT id, role FROM membership WHERE workspace_id = ? AND user_id = ?;`, srcWorkspaceID, updatedBy).Scan(&srcMemID, &srcRole); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+
+	var oidcIssuer sql.NullString
+	var oidcTier string
+	var isInstAdmin SQLBool
+	var deactivated SQLNullTime
+	if err := tx.QueryRowContext(ctx, `SELECT oidc_issuer, oidc_tier, is_instance_admin, deactivated_at FROM app_user WHERE id = ?;`, updatedBy).
+		Scan(&oidcIssuer, &oidcTier, &isInstAdmin, &deactivated); errors.Is(err, sql.ErrNoRows) {
+		return ErrForbidden
+	} else if err != nil {
+		return err
+	}
+	if deactivated.Valid {
+		return fmt.Errorf("%w: user is disabled", ErrForbidden)
+	}
+	isInstanceAdmin := oidcIssuer.Valid && oidcIssuer.String != "" && oidcTier == "metis_admin" && bool(isInstAdmin)
+	if !isInstanceAdmin && (oidcTier == "metis_guest" || srcRole == "guest") {
+		return fmt.Errorf("%w: guests cannot move pages across workspaces", ErrForbidden)
+	}
+	var dstRole string
+	if err := tx.QueryRowContext(ctx, `SELECT role FROM membership WHERE workspace_id = ? AND user_id = ?;`, dstWorkspaceID, updatedBy).Scan(&dstRole); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	if !isInstanceAdmin && dstRole == "guest" {
+		return fmt.Errorf("%w: guests cannot move pages into destination workspace", ErrForbidden)
+	}
+	if isInstanceAdmin || srcRole == "owner" || srcRole == "admin" {
+		return nil
+	}
+
+	// Non-admin caller: verify visibility, edit, and share-safe rights across EVERY page in pageSet.
+	if !root.Restricted && root.ParentPageID != nil && *root.ParentPageID != "" {
+		ancs, aerr := listPageAncestorsTx(ctx, tx, srcWorkspaceID, *root.ParentPageID)
+		if aerr != nil {
+			return aerr
+		}
+		for _, anc := range ancs {
+			if !anc.Restricted {
+				continue
+			}
+			var ancRole string
+			gErr := tx.QueryRowContext(ctx, `SELECT role FROM page_acl WHERE workspace_id = ? AND page_id = ? AND user_id = ?;`, srcWorkspaceID, anc.ID, updatedBy).Scan(&ancRole)
+			if errors.Is(gErr, sql.ErrNoRows) {
+				if anc.OwnerMemberID == nil || *anc.OwnerMemberID != srcMemID {
+					return fmt.Errorf("%w: missing full access on restricted ancestor", ErrForbidden)
+				}
+			} else if gErr != nil {
+				return gErr
+			} else if ancRole != "full" {
+				return fmt.Errorf("%w: missing full access on restricted ancestor", ErrForbidden)
+			}
+		}
+	}
+
+	dstMembers := make(map[string]bool)
+	dmRows, err := tx.QueryContext(ctx, `SELECT user_id FROM membership WHERE workspace_id = ?;`, dstWorkspaceID)
+	if err != nil {
+		return err
+	}
+	for dmRows.Next() {
+		var uid string
+		if serr := dmRows.Scan(&uid); serr != nil {
+			_ = dmRows.Close()
+			return serr
+		}
+		dstMembers[uid] = true
+	}
+	if serr := dmRows.Close(); serr != nil {
+		return serr
+	}
+	if err := dmRows.Err(); err != nil {
+		return err
+	}
+
+	pageIDs := sortedKeys(pageSet)
+	pagePH, pageArgs := inClauseArgs(pageIDs)
+
+	type subPageACLInfo struct {
+		id            string
+		ownerMemberID *string
+		restricted    bool
+		editProtected bool
+	}
+	pages := make([]subPageACLInfo, 0, len(pageIDs))
+	pRows, err := tx.QueryContext(ctx, `SELECT id, owner_member_id, restricted, edit_protected FROM page WHERE workspace_id = ? AND id IN (`+pagePH+`);`,
+		append([]any{srcWorkspaceID}, pageArgs...)...)
+	if err != nil {
+		return err
+	}
+	for pRows.Next() {
+		var info subPageACLInfo
+		var ownerID sql.NullString
+		var restr, editProt SQLBool
+		if serr := pRows.Scan(&info.id, &ownerID, &restr, &editProt); serr != nil {
+			_ = pRows.Close()
+			return serr
+		}
+		if ownerID.Valid && ownerID.String != "" {
+			v := ownerID.String
+			info.ownerMemberID = &v
+		}
+		info.restricted = bool(restr)
+		info.editProtected = bool(editProt)
+		pages = append(pages, info)
+	}
+	if serr := pRows.Close(); serr != nil {
+		return serr
+	}
+	if err := pRows.Err(); err != nil {
+		return err
+	}
+
+	grantsByPage := make(map[string]map[string]string, len(pageIDs))
+	aclRows, err := tx.QueryContext(ctx, `SELECT page_id, user_id, role FROM page_acl WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`,
+		append([]any{srcWorkspaceID}, pageArgs...)...)
+	if err != nil {
+		return err
+	}
+	for aclRows.Next() {
+		var pid, uid, role string
+		if serr := aclRows.Scan(&pid, &uid, &role); serr != nil {
+			_ = aclRows.Close()
+			return serr
+		}
+		m := grantsByPage[pid]
+		if m == nil {
+			m = make(map[string]string)
+			grantsByPage[pid] = m
+		}
+		m[uid] = role
+	}
+	if serr := aclRows.Close(); serr != nil {
+		return serr
+	}
+	if err := aclRows.Err(); err != nil {
+		return err
+	}
+
+	for _, pg := range pages {
+		grants := grantsByPage[pg.id]
+		callerRole := grants[updatedBy]
+		if pg.editProtected {
+			return fmt.Errorf("%w: cannot move edit-protected page across workspaces", ErrForbidden)
+		}
+		isOwnPrivate := pg.ownerMemberID != nil && *pg.ownerMemberID == srcMemID
+		if pg.ownerMemberID != nil && *pg.ownerMemberID != "" && !isOwnPrivate && callerRole != "full" {
+			return fmt.Errorf("%w: cannot move another user's private page", ErrForbidden)
+		}
+		if pg.id == root.ID {
+			if callerRole != "" && callerRole != "full" {
+				return fmt.Errorf("%w: moving page across workspaces requires full access", ErrForbidden)
+			}
+			if pg.restricted && !isOwnPrivate && callerRole != "full" {
+				return fmt.Errorf("%w: moving restricted page requires full access", ErrForbidden)
+			}
+			if !pg.restricted && !isOwnPrivate && callerRole != "full" {
+				return fmt.Errorf("%w: moving shared page across workspaces requires full access or admin role", ErrForbidden)
+			}
+			continue
+		}
+
+		// Any descendant page or collection row (live or soft-deleted):
+		if pg.restricted {
+			return fmt.Errorf("%w: cannot move subtree containing restricted descendant page", ErrForbidden)
+		}
+		if callerRole != "" && callerRole != "full" {
+			return fmt.Errorf("%w: insufficient permission on descendant page", ErrForbidden)
+		}
+		if len(grants) > 0 {
+			if callerRole != "full" {
+				return fmt.Errorf("%w: descendant page has explicit ACL grants without mover full access", ErrForbidden)
+			}
+			for uid, role := range grants {
+				if role != "full" {
+					return fmt.Errorf("%w: descendant page carries narrower ACL grant", ErrForbidden)
+				}
+				if dstKind != "shared" && uid != updatedBy {
+					return fmt.Errorf("%w: descendant page ACL grant would be stripped in private destination", ErrForbidden)
+				}
+				if dstKind == "shared" && !dstMembers[uid] {
+					return fmt.Errorf("%w: descendant page ACL grant user is not in destination workspace", ErrForbidden)
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // MovePageToWorkspace atomically moves a page, its descendant subpages, embedded collections/rows,
 // blocks, comments, files, share links, and FTS index entries from srcWorkspaceID into dstWorkspaceID.
 func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWorkspaceID, pageID, updatedBy string, now time.Time) (Page, error) {
@@ -871,6 +1448,10 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys = ON;`); err != nil {
 				return err
 			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `SET CONSTRAINTS ALL DEFERRED;`); err != nil {
+				return err
+			}
 		}
 
 		cur, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, srcWorkspaceID, pageID))
@@ -884,107 +1465,34 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			return fmt.Errorf("%w: database rows cannot be moved across workspaces independently", ErrInvalidMove)
 		}
 
-		var dstKind string
-		if err := tx.QueryRowContext(ctx, `SELECT kind FROM workspace WHERE id = ? AND deleted_at IS NULL;`, dstWorkspaceID).Scan(&dstKind); errors.Is(err, sql.ErrNoRows) {
+		var srcSlug string
+		if err := tx.QueryRowContext(ctx, `SELECT slug FROM workspace WHERE id = ? AND deleted_at IS NULL;`, srcWorkspaceID).Scan(&srcSlug); errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
 			return err
 		}
 
-		var dstMemID string
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?;`, dstWorkspaceID, updatedBy).Scan(&dstMemID); errors.Is(err, sql.ErrNoRows) {
+		var dstKind, dstSlug string
+		if err := tx.QueryRowContext(ctx, `SELECT kind, slug FROM workspace WHERE id = ? AND deleted_at IS NULL;`, dstWorkspaceID).Scan(&dstKind, &dstSlug); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+
+		var dstMemID, dstRole string
+		if err := tx.QueryRowContext(ctx, `SELECT id, role FROM membership WHERE workspace_id = ? AND user_id = ?;`, dstWorkspaceID, updatedBy).Scan(&dstMemID, &dstRole); errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
 			return err
 		}
 
 		// Collect full subtree of pages and hosted collections (fixed point).
-		pageSet := map[string]struct{}{pageID: {}}
-		collSet := map[string]struct{}{}
-		expandParents := func() error {
-			for {
-				added := false
-				inPH, inArgs := inClauseArgs(sortedKeys(pageSet))
-				args := append([]any{srcWorkspaceID}, inArgs...)
-				// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
-				rows, err := tx.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND parent_page_id IN (`+inPH+`);`, args...)
-				if err != nil {
-					return err
-				}
-				var found []string
-				for rows.Next() {
-					var id string
-					if err := rows.Scan(&id); err != nil {
-						_ = rows.Close()
-						return err
-					}
-					found = append(found, id)
-				}
-				_ = rows.Close()
-				if err := rows.Err(); err != nil {
-					return err
-				}
-				for _, id := range found {
-					if _, ok := pageSet[id]; !ok {
-						pageSet[id] = struct{}{}
-						added = true
-					}
-				}
-				if !added {
-					return nil
-				}
-			}
+		pageSet, collSet, err := collectMoveSubtreeTx(ctx, tx, srcWorkspaceID, pageID)
+		if err != nil {
+			return err
 		}
-
-		for {
-			beforePages, beforeColls := len(pageSet), len(collSet)
-			if err := expandParents(); err != nil {
-				return err
-			}
-			inPH, inArgs := inClauseArgs(sortedKeys(pageSet))
-			args := append([]any{srcWorkspaceID}, inArgs...)
-			// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
-			cRows, err := tx.QueryContext(ctx, `SELECT id FROM collection WHERE workspace_id = ? AND page_id IN (`+inPH+`);`, args...)
-			if err != nil {
-				return err
-			}
-			for cRows.Next() {
-				var cid string
-				if err := cRows.Scan(&cid); err != nil {
-					_ = cRows.Close()
-					return err
-				}
-				collSet[cid] = struct{}{}
-			}
-			_ = cRows.Close()
-			if err := cRows.Err(); err != nil {
-				return err
-			}
-
-			if len(collSet) > 0 {
-				cPH, cArgs := inClauseArgs(sortedKeys(collSet))
-				rpArgs := append([]any{srcWorkspaceID}, cArgs...)
-				// #nosec G202 -- cPH only expands fixed "?,?" placeholders for parameterized IDs
-				rpRows, err := tx.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND collection_id IN (`+cPH+`);`, rpArgs...)
-				if err != nil {
-					return err
-				}
-				for rpRows.Next() {
-					var pid string
-					if err := rpRows.Scan(&pid); err != nil {
-						_ = rpRows.Close()
-						return err
-					}
-					pageSet[pid] = struct{}{}
-				}
-				_ = rpRows.Close()
-				if err := rpRows.Err(); err != nil {
-					return err
-				}
-			}
-			if len(pageSet) == beforePages && len(collSet) == beforeColls {
-				break
-			}
+		if err := s.checkMoveSubtreeACLTx(ctx, tx, srcWorkspaceID, dstWorkspaceID, dstKind, cur, updatedBy, pageSet); err != nil {
+			return err
 		}
 
 		pageIDs := sortedKeys(pageSet)
@@ -1063,6 +1571,7 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			`DELETE FROM page_acl WHERE workspace_id = ? AND page_id IN (` + pagePH + `) AND user_id NOT IN (SELECT user_id FROM membership WHERE workspace_id = ?);`,
 			`DELETE FROM user_page_state WHERE workspace_id = ? AND page_id IN (` + pagePH + `) AND user_id NOT IN (SELECT user_id FROM membership WHERE workspace_id = ?);`,
 			`DELETE FROM notification WHERE workspace_id = ? AND page_id IN (` + pagePH + `) AND user_id NOT IN (SELECT user_id FROM membership WHERE workspace_id = ?);`,
+			`DELETE FROM page_watch WHERE workspace_id = ? AND page_id IN (` + pagePH + `) AND user_id NOT IN (SELECT user_id FROM membership WHERE workspace_id = ?);`,
 		} {
 			qArgs := append(append([]any{srcWorkspaceID}, pageArgs...), dstWorkspaceID)
 			if _, err := tx.ExecContext(ctx, stmt, qArgs...); err != nil {
@@ -1095,6 +1604,10 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 		}
 
 		// Reparent all moved pages to dstWorkspaceID; root resets parent & depth, descendants shift depth.
+		ownerExpr := `CASE WHEN owner_member_id IS NOT NULL THEN ? ELSE NULL END`
+		if s.isPostgres() {
+			ownerExpr = `CASE WHEN owner_member_id IS NOT NULL THEN CAST(? AS uuid) ELSE NULL END`
+		}
 		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE page
@@ -1102,7 +1615,7 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 				parent_page_id = CASE WHEN id = ? THEN NULL ELSE parent_page_id END,
 				depth = CASE WHEN id = ? THEN 0 WHEN kind = 'row' THEN 0 WHEN depth - ? < 0 THEN 0 ELSE depth - ? END,
 				order_key = CASE WHEN id = ? THEN ? ELSE order_key END,
-				owner_member_id = CASE WHEN owner_member_id IS NOT NULL THEN ? ELSE NULL END,
+				owner_member_id = `+ownerExpr+`,
 				version = version + 1,
 				acl_epoch = acl_epoch + 1,
 				updated_by = ?,
@@ -1112,57 +1625,15 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			return err
 		}
 
-		// Disambiguate any share_link slugs on moved pages that already exist in dstWorkspaceID.
-		type movedShareSlug struct {
-			id   string
-			slug string
-		}
-		var movedShareSlugs []movedShareSlug
-		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
-		slRows, err := tx.QueryContext(ctx, `SELECT id, slug FROM share_link WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`,
-			append([]any{srcWorkspaceID}, pageArgs...)...)
-		if err != nil {
+		// Rewrite internal span/prop page links on moved blocks to target dstSlug cleanly.
+		if err := rewriteMovedBlockLinksTx(ctx, tx, srcWorkspaceID, srcSlug, dstSlug, pageSet, pagePH, pageArgs, nowStr); err != nil {
 			return err
 		}
-		for slRows.Next() {
-			var row movedShareSlug
-			if serr := slRows.Scan(&row.id, &row.slug); serr != nil {
-				_ = slRows.Close()
-				return serr
-			}
-			movedShareSlugs = append(movedShareSlugs, row)
-		}
-		if serr := slRows.Close(); serr != nil {
-			return serr
-		}
-		if err := slRows.Err(); err != nil {
+
+		// Preserve /pub/{oldWS}/{oldSlug} aliases, disambiguate slug collisions in dstWorkspaceID,
+		// and transfer link creator ownership if the original creator is not a destination member.
+		if err := s.migrateMovedShareLinksTx(ctx, tx, srcWorkspaceID, dstWorkspaceID, dstRole, updatedBy, pagePH, pageArgs, nowUTC); err != nil {
 			return err
-		}
-		for _, ms := range movedShareSlugs {
-			var exists int
-			err := tx.QueryRowContext(ctx, `SELECT 1 FROM share_link WHERE workspace_id = ? AND slug = ?;`, dstWorkspaceID, ms.slug).Scan(&exists)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			candidate := ms.slug
-			for i := 2; i < 1000; i++ {
-				cand := fmt.Sprintf("%s-%d", truncateSlugBase(ms.slug, 50), i)
-				var taken int
-				cerr := tx.QueryRowContext(ctx, `SELECT 1 FROM share_link WHERE workspace_id IN (?, ?) AND slug = ?;`, srcWorkspaceID, dstWorkspaceID, cand).Scan(&taken)
-				if errors.Is(cerr, sql.ErrNoRows) {
-					candidate = cand
-					break
-				}
-				if cerr != nil {
-					return cerr
-				}
-			}
-			if _, uerr := tx.ExecContext(ctx, `UPDATE share_link SET slug = ? WHERE workspace_id = ? AND id = ?;`, candidate, srcWorkspaceID, ms.id); uerr != nil {
-				return uerr
-			}
 		}
 
 		for _, stmt := range []string{
@@ -1176,6 +1647,7 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			`UPDATE notification SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE page_link SET workspace_id = ? WHERE workspace_id = ? AND source_page_id IN (` + pagePH + `);`,
 			`UPDATE user_page_state SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
+			`UPDATE page_watch SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE row_values SET workspace_id = ? WHERE workspace_id = ? AND row_page_id IN (` + pagePH + `);`,
 		} {
 			qArgs := append([]any{dstWorkspaceID, srcWorkspaceID}, pageArgs...)
@@ -1201,6 +1673,11 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 					return err
 				}
 			}
+		}
+
+		// Prune watches for any destination member who no longer has canView access on the moved page.
+		if err := pruneUnauthorizedMovedWatchesTx(ctx, tx, dstWorkspaceID, dstKind, pageIDs, collIDs); err != nil {
+			return err
 		}
 
 		// Rebuild FTS5 entries under dstWorkspaceID for live moved pages & blocks (SQLite only).
@@ -1335,7 +1812,7 @@ func (s *Store) DeletePageSoft(ctx context.Context, workspaceID, pageID, updated
 		}
 
 		// Soft-delete files attached to trashed pages unless still referenced by a live block on another live page.
-		if _, err := tx.ExecContext(ctx, targetCTE+`
+		softDelFileSQL := targetCTE + `
 			UPDATE file
 			SET status = 'deleted', deleted_at = ?
 			WHERE workspace_id = ? AND deleted_at IS NULL
@@ -1357,7 +1834,33 @@ func (s *Store) DeletePageSoft(ctx context.Context, workspaceID, pageID, updated
 			      AND lp.deleted_at IS NULL
 			      AND lb.type IN ('image', 'file')
 			      AND json_extract(lb.props, '$.file_id') = file.id
-			  );`,
+			  );`
+		if s.isPostgres() {
+			softDelFileSQL = targetCTE + `
+			UPDATE file
+			SET status = 'deleted', deleted_at = ?
+			WHERE workspace_id = ? AND deleted_at IS NULL
+			  AND (
+			    page_id IN (SELECT id FROM affected)
+			    OR id::text IN (
+			      SELECT b.props->>'file_id'
+			      FROM block b
+			      WHERE b.workspace_id = ? AND b.page_id IN (SELECT id FROM affected)
+			        AND b.type IN ('image', 'file')
+			        AND NULLIF(b.props->>'file_id', '') IS NOT NULL
+			    )
+			  )
+			  AND NOT EXISTS (
+			    SELECT 1 FROM block lb
+			    JOIN page lp ON lp.id = lb.page_id AND lp.workspace_id = lb.workspace_id
+			    WHERE lb.workspace_id = file.workspace_id
+			      AND lb.deleted_at IS NULL
+			      AND lp.deleted_at IS NULL
+			      AND lb.type IN ('image', 'file')
+			      AND lb.props->>'file_id' = file.id::text
+			  );`
+		}
+		if _, err := tx.ExecContext(ctx, softDelFileSQL,
 			workspaceID, pageID, workspaceID, workspaceID, nowStr, workspaceID, workspaceID); err != nil {
 			return err
 		}
@@ -1408,7 +1911,7 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 		// so restoring a child never widens its visibility beyond its trashed parent chain.
 		var inheritedRestrictedAncID string
 		if cur.ParentPageID != nil && *cur.ParentPageID != "" {
-			var parentDeleted sql.NullString
+			var parentDeleted SQLNullTime
 			var parentDepth int
 			err := tx.QueryRowContext(ctx, `SELECT deleted_at, depth FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, *cur.ParentPageID).Scan(&parentDeleted, &parentDepth)
 			if errors.Is(err, sql.ErrNoRows) || parentDeleted.Valid {
@@ -1509,9 +2012,14 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 			_ = descRows.Close()
 
 			if len(restoredIDs) > 1 {
+				depthClampExpr := `MAX(0, depth + ?)`
+				if s.isPostgres() {
+					depthClampExpr = `GREATEST(0, depth + ?)`
+				}
 				for _, did := range restoredIDs[1:] {
+					// #nosec G202 -- depthClampExpr is a constant dialect-selected SQL expression
 					if _, err := tx.ExecContext(ctx, `UPDATE page
-						SET depth = MAX(0, depth + ?), deleted_at = NULL, archived_at = NULL,
+						SET depth = `+depthClampExpr+`, deleted_at = NULL, archived_at = NULL,
 							version = version + 1, acl_epoch = acl_epoch + 1, updated_by = ?, updated_at = ?
 						WHERE workspace_id = ? AND id = ?;`,
 						depthDelta, updatedBy, nowStr, workspaceID, did); err != nil {
@@ -1558,19 +2066,34 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 
 		// Restore files soft-deleted alongside any restored page at origDeletedAt.
 		if origDeletedAt != "" {
+			restoreFileSQL := `UPDATE file SET status = 'ready', deleted_at = NULL
+				WHERE workspace_id = ? AND deleted_at = ?
+				  AND (
+				    page_id = ?
+				    OR id IN (
+				      SELECT json_extract(b.props, '$.file_id')
+				      FROM block b
+				      WHERE b.workspace_id = ? AND b.page_id = ? AND b.deleted_at IS NULL
+				        AND b.type IN ('image', 'file')
+				        AND json_extract(b.props, '$.file_id') IS NOT NULL
+				    )
+				  );`
+			if s.isPostgres() {
+				restoreFileSQL = `UPDATE file SET status = 'ready', deleted_at = NULL
+				WHERE workspace_id = ? AND deleted_at = ?
+				  AND (
+				    page_id = ?
+				    OR id::text IN (
+				      SELECT b.props->>'file_id'
+				      FROM block b
+				      WHERE b.workspace_id = ? AND b.page_id = ? AND b.deleted_at IS NULL
+				        AND b.type IN ('image', 'file')
+				        AND NULLIF(b.props->>'file_id', '') IS NOT NULL
+				    )
+				  );`
+			}
 			for _, pid := range restoredIDs {
-				if _, err := tx.ExecContext(ctx, `UPDATE file SET status = 'ready', deleted_at = NULL
-					WHERE workspace_id = ? AND deleted_at = ?
-					  AND (
-					    page_id = ?
-					    OR id IN (
-					      SELECT json_extract(b.props, '$.file_id')
-					      FROM block b
-					      WHERE b.workspace_id = ? AND b.page_id = ? AND b.deleted_at IS NULL
-					        AND b.type IN ('image', 'file')
-					        AND json_extract(b.props, '$.file_id') IS NOT NULL
-					    )
-					  );`, workspaceID, origDeletedAt, pid, workspaceID, pid); err != nil {
+				if _, err := tx.ExecContext(ctx, restoreFileSQL, workspaceID, origDeletedAt, pid, workspaceID, pid); err != nil {
 					return err
 				}
 			}
@@ -1939,4 +2462,1198 @@ func scanPageWithExtras(row rowScanner, extras ...any) (Page, error) {
 	p.ArchivedAt = archived.Ptr()
 	p.DeletedAt = deleted.Ptr()
 	return p, nil
+}
+
+// DuplicatePageInput configures atomic duplication of a doc or collection page.
+type DuplicatePageInput struct {
+	WorkspaceID        string
+	SourcePageID       string
+	ParentPageID       *string
+	OwnerMemberID      *string
+	Title              string
+	Icon               *string
+	Restricted         bool
+	GeneralRole        *string
+	CopyACLFromPageIDs []string
+	ActorID            string
+	Now                time.Time
+	CanViewRow         func(Page) bool
+}
+
+// DuplicatePage atomically duplicates a page (doc or collection with properties, views,
+// visible rows, row values, and blocks) inside a single transaction.
+func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page, error) {
+	if in.WorkspaceID == "" || in.SourcePageID == "" || in.ActorID == "" {
+		return Page{}, errors.New("workspace_id, source_page_id, and actor_id are required")
+	}
+	now := in.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	var allowedRowIDs map[string]bool
+	if in.CanViewRow != nil {
+		srcPre, perr := s.GetPageByID(ctx, in.WorkspaceID, in.SourcePageID)
+		if perr != nil {
+			return Page{}, perr
+		}
+		if srcPre.DeletedAt != nil {
+			return Page{}, ErrNotFound
+		}
+		if srcPre.Kind == "collection" {
+			var preCollID string
+			cerr := s.writer.QueryRowContext(ctx, `SELECT id FROM collection WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL;`,
+				in.WorkspaceID, srcPre.ID).Scan(&preCollID)
+			if cerr == nil && preCollID != "" {
+				rRows, qerr := s.writer.QueryContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND collection_id = ? AND kind = 'row' AND deleted_at IS NULL;`,
+					in.WorkspaceID, preCollID)
+				if qerr != nil {
+					return Page{}, qerr
+				}
+				allowedRowIDs = make(map[string]bool)
+				var preRows []Page
+				for rRows.Next() {
+					rp, serr := scanPage(rRows)
+					if serr != nil {
+						_ = rRows.Close()
+						return Page{}, serr
+					}
+					preRows = append(preRows, rp)
+				}
+				if serr := rRows.Close(); serr != nil {
+					return Page{}, serr
+				}
+				if err := rRows.Err(); err != nil {
+					return Page{}, err
+				}
+				for _, rp := range preRows {
+					if in.CanViewRow(rp) {
+						allowedRowIDs[rp.ID] = true
+					}
+				}
+			}
+		}
+	}
+
+	var created Page
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		src, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, in.WorkspaceID, in.SourcePageID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if src.Kind == "row" {
+			return fmt.Errorf("%w: row pages cannot be duplicated as standalone pages", ErrInvalidMove)
+		}
+
+		depth := 0
+		if in.ParentPageID != nil && *in.ParentPageID != "" {
+			parent, perr := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, in.WorkspaceID, *in.ParentPageID))
+			if errors.Is(perr, sql.ErrNoRows) {
+				return fmt.Errorf("%w: parent page not found", ErrNotFound)
+			}
+			if perr != nil {
+				return perr
+			}
+			depth = parent.Depth + 1
+			if depth > MaxPageDepth {
+				return ErrMaxDepth
+			}
+		}
+
+		title := strings.TrimSpace(in.Title)
+		if title == "" {
+			title = "Untitled (Copy)"
+		}
+		baseSlug := normalizeSlug(title, "untitled")
+		slug, err := uniquePageSlugTx(ctx, tx, in.WorkspaceID, baseSlug, "")
+		if err != nil {
+			return err
+		}
+		orderKey, err := nextSiblingPageOrderKeyTx(ctx, tx, in.WorkspaceID, in.ParentPageID, nil, "")
+		if err != nil {
+			return err
+		}
+
+		created = Page{
+			ID:            ids.New(),
+			WorkspaceID:   in.WorkspaceID,
+			ParentPageID:  in.ParentPageID,
+			OwnerMemberID: in.OwnerMemberID,
+			GeneralRole:   in.GeneralRole,
+			Kind:          src.Kind,
+			Title:         title,
+			Icon:          in.Icon,
+			Slug:          slug,
+			Depth:         depth,
+			Restricted:    in.Restricted,
+			OrderKey:      orderKey,
+			Version:       1,
+			ACLEpoch:      1,
+			CreatedBy:     in.ActorID,
+			UpdatedBy:     in.ActorID,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
+				id, workspace_id, parent_page_id, collection_id, owner_member_id,
+				kind, title, icon, slug, depth, restricted, general_role, order_key, version, acl_epoch,
+				created_by, updated_by, created_at, updated_at
+			) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?);`,
+			created.ID, created.WorkspaceID, nullStringPtr(created.ParentPageID), nullStringPtr(created.OwnerMemberID),
+			created.Kind, created.Title, nullStringPtr(created.Icon), created.Slug, created.Depth,
+			s.boolParam(created.Restricted), nullStringPtr(created.GeneralRole),
+			created.OrderKey, created.CreatedBy, created.UpdatedBy, nowStr, nowStr); err != nil {
+			return err
+		}
+
+		for _, srcACLPageID := range in.CopyACLFromPageIDs {
+			if srcACLPageID == "" {
+				continue
+			}
+			if err := copyPageACLTx(ctx, tx, created.WorkspaceID, srcACLPageID, created.ID, in.ActorID, nowStr); err != nil {
+				return err
+			}
+		}
+		if !s.isPostgres() {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
+				created.ID, created.WorkspaceID, created.Title); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A') WHERE id = ?;`, created.ID); err != nil {
+				return err
+			}
+		}
+
+		var oldCollID, newCollID string
+		var propMap map[string]string
+		var viewMap map[string]string
+		if src.Kind == "collection" {
+			var schemaVer int
+			var rowPrefix string
+			err := tx.QueryRowContext(ctx, `SELECT id, schema_version, row_id_prefix FROM collection WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL;`,
+				in.WorkspaceID, src.ID).Scan(&oldCollID, &schemaVer, &rowPrefix)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			newCollID = ids.New()
+			if _, err := tx.ExecContext(ctx, `INSERT INTO collection (id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?);`,
+				newCollID, in.WorkspaceID, created.ID, created.Title, schemaVer, rowPrefix, nowStr, nowStr); err != nil {
+				return err
+			}
+
+			propRows, err := tx.QueryContext(ctx, `SELECT id, name, type, config, position FROM property WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL ORDER BY position ASC, id ASC;`,
+				in.WorkspaceID, oldCollID)
+			if err != nil {
+				return err
+			}
+			type srcProp struct {
+				id, name, typ, cfg, pos string
+			}
+			var props []srcProp
+			for propRows.Next() {
+				var sp srcProp
+				if serr := propRows.Scan(&sp.id, &sp.name, &sp.typ, &sp.cfg, &sp.pos); serr != nil {
+					_ = propRows.Close()
+					return serr
+				}
+				props = append(props, sp)
+			}
+			if serr := propRows.Close(); serr != nil {
+				return serr
+			}
+			if err := propRows.Err(); err != nil {
+				return err
+			}
+
+			propMap = make(map[string]string, len(props))
+			for _, sp := range props {
+				npID := ids.New()
+				propMap[sp.id] = npID
+				if _, err := tx.ExecContext(ctx, `INSERT INTO property (id, workspace_id, collection_id, name, type, config, position, created_at, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+					npID, in.WorkspaceID, newCollID, sp.name, sp.typ, sp.cfg, sp.pos, nowStr, nowStr); err != nil {
+					return err
+				}
+			}
+
+			viewRows, err := tx.QueryContext(ctx, selectViewJoinConfig+` WHERE v.workspace_id = ? AND v.collection_id = ? AND v.deleted_at IS NULL ORDER BY v.position ASC, v.id ASC;`,
+				in.WorkspaceID, oldCollID)
+			if err != nil {
+				return err
+			}
+			var srcViews []View
+			for viewRows.Next() {
+				sv, serr := scanView(viewRows)
+				if serr != nil {
+					_ = viewRows.Close()
+					return serr
+				}
+				srcViews = append(srcViews, sv)
+			}
+			if serr := viewRows.Close(); serr != nil {
+				return serr
+			}
+			if err := viewRows.Err(); err != nil {
+				return err
+			}
+
+			viewMap = make(map[string]string, len(srcViews))
+			for _, sv := range srcViews {
+				nvID := ids.New()
+				viewMap[sv.ID] = nvID
+				if _, err := tx.ExecContext(ctx, `INSERT INTO view (id, workspace_id, collection_id, name, slug, kind, position, created_by, created_at, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+					nvID, in.WorkspaceID, newCollID, sv.Name, sv.Slug, sv.Kind, sv.Position, in.ActorID, nowStr, nowStr); err != nil {
+					return err
+				}
+				var remappedGroup *string
+				if sv.GroupByPropertyID != nil {
+					if mp, ok := propMap[*sv.GroupByPropertyID]; ok {
+						remappedGroup = &mp
+					}
+				}
+				var remappedCover *string
+				if sv.CoverPropertyID != nil {
+					if mp, ok := propMap[*sv.CoverPropertyID]; ok {
+						remappedCover = &mp
+					}
+				}
+				remappedVis := remapJSONIDList(sv.VisiblePropertyIDs, propMap)
+				remappedFilters := remapJSONPropertyFieldList(sv.Filters, propMap)
+				remappedSorts := remapJSONPropertyFieldList(sv.Sorts, propMap)
+				if _, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, cover_property_id, row_height, version, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?);`,
+					nvID, in.WorkspaceID, remappedFilters, remappedSorts, nullStringPtr(remappedGroup), remappedVis, nullStringPtr(remappedCover), sv.RowHeight, nowStr); err != nil {
+					return err
+				}
+			}
+
+			// Duplicate live visible collection rows and their cell values + blocks.
+			rRows, err := tx.QueryContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND collection_id = ? AND kind = 'row' AND deleted_at IS NULL ORDER BY COALESCE(row_number, 0) ASC, id ASC;`,
+				in.WorkspaceID, oldCollID)
+			if err != nil {
+				return err
+			}
+			var srcRows []Page
+			for rRows.Next() {
+				rp, serr := scanPage(rRows)
+				if serr != nil {
+					_ = rRows.Close()
+					return serr
+				}
+				srcRows = append(srcRows, rp)
+			}
+			if serr := rRows.Close(); serr != nil {
+				return serr
+			}
+			if err := rRows.Err(); err != nil {
+				return err
+			}
+
+			rowSeq := 0
+			for _, sr := range srcRows {
+				if allowedRowIDs != nil && !allowedRowIDs[sr.ID] {
+					continue
+				}
+				rowSeq++
+				newRowID := ids.New()
+				rowSlugBase := strings.ToLower(fmt.Sprintf("%s-%03d", rowPrefix, rowSeq))
+				rowSlug, serr := uniquePageSlugTx(ctx, tx, in.WorkspaceID, rowSlugBase, "")
+				if serr != nil {
+					return serr
+				}
+				rowOwner := created.OwnerMemberID
+				if sr.OwnerMemberID != nil {
+					rowOwner = sr.OwnerMemberID
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO page (
+						id, workspace_id, collection_id, owner_member_id, general_role,
+						kind, title, icon, slug, depth, restricted, row_number, order_key, version, acl_epoch,
+						created_by, updated_by, created_at, updated_at, edit_protected, protect_managers
+					) VALUES (?, ?, ?, ?, ?, 'row', ?, ?, ?, 0, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?);`,
+					newRowID, in.WorkspaceID, newCollID, nullStringPtr(rowOwner), nullStringPtr(sr.GeneralRole),
+					sr.Title, nullStringPtr(sr.Icon), rowSlug, s.boolParam(sr.Restricted), rowSeq, sr.OrderKey,
+					in.ActorID, in.ActorID, nowStr, nowStr, s.boolParam(sr.EditProtected), s.boolParam(sr.ProtectManagers)); err != nil {
+					return err
+				}
+				if err := copyPageACLTx(ctx, tx, in.WorkspaceID, sr.ID, newRowID, in.ActorID, nowStr); err != nil {
+					return err
+				}
+				if !s.isPostgres() {
+					if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
+						newRowID, in.WorkspaceID, sr.Title); err != nil {
+						return err
+					}
+				} else {
+					if _, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A') WHERE id = ?;`, newRowID); err != nil {
+						return err
+					}
+				}
+
+				rvRows, err := tx.QueryContext(ctx, `SELECT property_id, value, sort_text, sort_num, sort_ts FROM row_values WHERE workspace_id = ? AND row_page_id = ?;`,
+					in.WorkspaceID, sr.ID)
+				if err != nil {
+					return err
+				}
+				type rvRec struct {
+					propID, value string
+					st, sts       sql.NullString
+					sn            sql.NullFloat64
+				}
+				var rvs []rvRec
+				for rvRows.Next() {
+					var r rvRec
+					if serr := rvRows.Scan(&r.propID, &r.value, &r.st, &r.sn, &r.sts); serr != nil {
+						_ = rvRows.Close()
+						return serr
+					}
+					rvs = append(rvs, r)
+				}
+				if serr := rvRows.Close(); serr != nil {
+					return serr
+				}
+				if err := rvRows.Err(); err != nil {
+					return err
+				}
+				for _, rv := range rvs {
+					mappedPropID, ok := propMap[rv.propID]
+					if !ok {
+						continue
+					}
+					var stPtr, stsPtr *string
+					if rv.st.Valid {
+						v := rv.st.String
+						stPtr = &v
+					}
+					if rv.sts.Valid {
+						v := rv.sts.String
+						stsPtr = &v
+					}
+					var snPtr *float64
+					if rv.sn.Valid {
+						v := rv.sn.Float64
+						snPtr = &v
+					}
+					if _, err := tx.ExecContext(ctx, `INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
+						VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?);`,
+						in.WorkspaceID, newRowID, mappedPropID, rv.value, nullStringPtr(stPtr), snPtr, nullStringPtr(stsPtr), nowStr); err != nil {
+						return err
+					}
+				}
+
+				if err := s.duplicatePageBlocksTx(ctx, tx, in.WorkspaceID, sr.ID, newRowID, sr.Title, in.ActorID, now, "", "", nil); err != nil {
+					return err
+				}
+				if err := s.RebuildPageFTSBodyTx(ctx, tx, in.WorkspaceID, newRowID); err != nil {
+					return err
+				}
+			}
+
+			if _, err := tx.ExecContext(ctx, `UPDATE collection SET row_seq = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+				rowSeq, nowStr, in.WorkspaceID, newCollID); err != nil {
+				return err
+			}
+		}
+
+		if err := s.duplicatePageBlocksTx(ctx, tx, in.WorkspaceID, src.ID, created.ID, created.Title, in.ActorID, now, oldCollID, newCollID, viewMap); err != nil {
+			return err
+		}
+		if err := s.RebuildPageFTSBodyTx(ctx, tx, in.WorkspaceID, created.ID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, updated_at = ? WHERE id = ?;`, nowStr, in.WorkspaceID)
+		return err
+	})
+	return created, err
+}
+
+func (s *Store) duplicatePageBlocksTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	workspaceID, srcPageID, dstPageID, dstTitle, actorID string,
+	now time.Time,
+	oldCollID, newCollID string,
+	viewMap map[string]string,
+) error {
+	srcBlocks, err := s.ListLiveBlocksByPageTx(ctx, tx, srcPageID)
+	if err != nil {
+		return err
+	}
+	if len(srcBlocks) == 0 {
+		return nil
+	}
+	if _, err := s.BumpPageVersionTx(ctx, tx, workspaceID, dstPageID, actorID, nil, now); err != nil {
+		return err
+	}
+	batchID := ids.New()
+	idMap := make(map[string]string, len(srcBlocks))
+	for _, b := range srcBlocks {
+		idMap[b.ID] = ids.New()
+	}
+	for _, b := range srcBlocks {
+		var newParent *string
+		if b.ParentBlockID != nil {
+			if mapped, ok := idMap[*b.ParentBlockID]; ok {
+				v := mapped
+				newParent = &v
+			}
+		}
+		props := b.Props
+		if b.Type == "database" && oldCollID != "" && newCollID != "" {
+			props = rewriteDatabaseBlockProps(props, oldCollID, newCollID, viewMap)
+		}
+		nb := Block{
+			ID:            idMap[b.ID],
+			WorkspaceID:   workspaceID,
+			PageID:        dstPageID,
+			ParentBlockID: newParent,
+			Depth:         b.Depth,
+			OrderKey:      b.OrderKey,
+			Type:          b.Type,
+			Props:         props,
+			PlainText:     b.PlainText,
+			Version:       1,
+			CreatedBy:     actorID,
+			UpdatedBy:     actorID,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		inserted, err := s.InsertBlockTx(ctx, tx, nb)
+		if err != nil {
+			return err
+		}
+		rawAfter, _ := json.Marshal(inserted)
+		afterStr := string(rawAfter)
+		if _, err := s.AppendBlockRevisionTx(ctx, tx, BlockRevision{
+			WorkspaceID:  workspaceID,
+			PageID:       dstPageID,
+			BlockID:      inserted.ID,
+			PageVersion:  2,
+			BlockVersion: 1,
+			Op:           "insert",
+			OpID:         ids.New(),
+			BatchID:      batchID,
+			ActorID:      actorID,
+			After:        &afterStr,
+			CreatedAt:    now,
+		}); err != nil {
+			return err
+		}
+		if err := s.UpsertBlockFTSTx(ctx, tx, workspaceID, dstPageID, inserted.ID, dstTitle, inserted.PlainText); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func remapJSONIDList(raw string, idMap map[string]string) string {
+	if strings.TrimSpace(raw) == "" || len(idMap) == 0 {
+		return raw
+	}
+	var items []string
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return raw
+	}
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if m, ok := idMap[it]; ok {
+			out = append(out, m)
+		} else {
+			out = append(out, it)
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return raw
+	}
+	return string(b)
+}
+
+func remapJSONPropertyFieldList(raw string, propMap map[string]string) string {
+	if strings.TrimSpace(raw) == "" || len(propMap) == 0 {
+		return raw
+	}
+	var items []map[string]any
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		return raw
+	}
+	for _, it := range items {
+		if pid, ok := it["property_id"].(string); ok {
+			if np, found := propMap[pid]; found {
+				it["property_id"] = np
+			}
+		}
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return raw
+	}
+	return string(b)
+}
+
+func rewriteDatabaseBlockProps(rawProps, oldCollID, newCollID string, viewMap map[string]string) string {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(rawProps), &m); err != nil {
+		return rawProps
+	}
+	cid, _ := m["collection_id"].(string)
+	if cid != oldCollID {
+		return rawProps
+	}
+	m["collection_id"] = newCollID
+	if vid, ok := m["view_id"].(string); ok && vid != "" {
+		if nv, found := viewMap[vid]; found {
+			m["view_id"] = nv
+		}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return rawProps
+	}
+	return string(b)
+}
+
+// GetCollectionETagState returns a durable DB-backed fingerprint covering collection schema,
+// views, row pages, and row_values so ETags invalidate cleanly across restarts and replicas.
+func (s *Store) GetCollectionETagState(ctx context.Context, workspaceID, collectionID string) (string, error) {
+	if workspaceID == "" || collectionID == "" {
+		return "", nil
+	}
+	var schemaVer, rowSeq int
+	var collUpdated SQLTime
+	var collDeleted SQLNullTime
+	err := s.writer.QueryRowContext(ctx, `SELECT schema_version, row_seq, updated_at, deleted_at FROM collection WHERE workspace_id = ? AND id = ?;`,
+		workspaceID, collectionID).Scan(&schemaVer, &rowSeq, &collUpdated, &collDeleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "missing", nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	var propCount int
+	var propMaxUpd, propMaxDel SQLNullTime
+	if err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*), MAX(updated_at), MAX(deleted_at) FROM property WHERE workspace_id = ? AND collection_id = ?;`,
+		workspaceID, collectionID).Scan(&propCount, &propMaxUpd, &propMaxDel); err != nil {
+		return "", err
+	}
+
+	var viewCount, viewCfgVerSum int
+	var viewMaxUpd, vcMaxUpd SQLNullTime
+	if err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(vc.version), 0), MAX(v.updated_at), MAX(vc.updated_at)
+		FROM view v LEFT JOIN view_config vc ON vc.view_id = v.id
+		WHERE v.workspace_id = ? AND v.collection_id = ? AND v.deleted_at IS NULL;`,
+		workspaceID, collectionID).Scan(&viewCount, &viewCfgVerSum, &viewMaxUpd, &vcMaxUpd); err != nil {
+		return "", err
+	}
+
+	var rowCount, rowVerSum, rowEpochSum int
+	var rowMaxUpd, rowMaxDel SQLNullTime
+	if err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(version), 0), COALESCE(SUM(acl_epoch), 0), MAX(updated_at), MAX(deleted_at)
+		FROM page WHERE workspace_id = ? AND collection_id = ? AND kind = 'row';`,
+		workspaceID, collectionID).Scan(&rowCount, &rowVerSum, &rowEpochSum, &rowMaxUpd, &rowMaxDel); err != nil {
+		return "", err
+	}
+
+	var cellCount, cellVerSum int
+	var cellMaxUpd SQLNullTime
+	if err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(rv.version), 0), MAX(rv.updated_at)
+		FROM row_values rv
+		JOIN page p ON p.id = rv.row_page_id AND p.workspace_id = rv.workspace_id
+		WHERE rv.workspace_id = ? AND p.collection_id = ?;`,
+		workspaceID, collectionID).Scan(&cellCount, &cellVerSum, &cellMaxUpd); err != nil {
+		return "", err
+	}
+
+	ns := func(t SQLNullTime) int64 {
+		if !t.Valid {
+			return 0
+		}
+		return t.Time.UTC().UnixNano()
+	}
+	return fmt.Sprintf("c=%d:%d:%d:%d|p=%d:%d:%d|v=%d:%d:%d:%d|r=%d:%d:%d:%d:%d|rv=%d:%d:%d",
+		schemaVer, rowSeq, collUpdated.Time().UTC().UnixNano(), ns(collDeleted),
+		propCount, ns(propMaxUpd), ns(propMaxDel),
+		viewCount, viewCfgVerSum, ns(viewMaxUpd), ns(vcMaxUpd),
+		rowCount, rowVerSum, rowEpochSum, ns(rowMaxUpd), ns(rowMaxDel),
+		cellCount, cellVerSum, ns(cellMaxUpd),
+	), nil
+}
+
+// ListSharedWorkspacePeers lists active users who share at least one live 'shared' workspace with userID.
+func (s *Store) ListSharedWorkspacePeers(ctx context.Context, userID string, limit int) ([]User, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	rows, err := s.writer.QueryContext(ctx, `SELECT `+userColumnsU+`
+		FROM app_user u
+		WHERE u.deactivated_at IS NULL
+		  AND u.id IN (
+			SELECT m2.user_id
+			FROM membership m1
+			JOIN workspace w ON w.id = m1.workspace_id
+			JOIN membership m2 ON m2.workspace_id = m1.workspace_id
+			WHERE m1.user_id = ? AND w.kind = 'shared' AND w.deleted_at IS NULL
+		  )
+		ORDER BY lower(u.display_name) ASC, lower(u.email) ASC
+		LIMIT ?;`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func rewriteMovedBlockLinksTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	srcWorkspaceID, srcSlug, dstSlug string,
+	pageSet map[string]struct{},
+	pagePH string,
+	pageArgs []any,
+	nowStr string,
+) error {
+	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+	rows, err := tx.QueryContext(ctx, `SELECT id, props FROM block WHERE workspace_id = ? AND page_id IN (`+pagePH+`) AND deleted_at IS NULL;`,
+		append([]any{srcWorkspaceID}, pageArgs...)...)
+	if err != nil {
+		return err
+	}
+	type blkUpdate struct {
+		id    string
+		props string
+	}
+	maps := PropsRewriteMaps{
+		SrcWorkspaceSlug: srcSlug,
+		DstWorkspaceSlug: dstSlug,
+		MovedPageSet:     pageSet,
+	}
+	var updates []blkUpdate
+	for rows.Next() {
+		var id, props string
+		if serr := rows.Scan(&id, &props); serr != nil {
+			_ = rows.Close()
+			return serr
+		}
+		if rw, changed := RewritePropsLinksAndIDs(props, maps); changed {
+			updates = append(updates, blkUpdate{id: id, props: rw})
+		}
+	}
+	if serr := rows.Close(); serr != nil {
+		return serr
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, u := range updates {
+		if _, err := tx.ExecContext(ctx, `UPDATE block SET props = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+			u.props, nowStr, srcWorkspaceID, u.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) migrateMovedShareLinksTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	srcWorkspaceID, dstWorkspaceID, dstRole, updatedBy string,
+	pagePH string,
+	pageArgs []any,
+	nowUTC time.Time,
+) error {
+	type movedShareRow struct {
+		id        string
+		pageID    *string
+		kind      string
+		slug      string
+		createdBy string
+		revoked   bool
+	}
+	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+	slRows, err := tx.QueryContext(ctx, `
+		SELECT id, page_id, kind, slug, created_by, CASE WHEN revoked_at IS NOT NULL THEN 1 ELSE 0 END
+		FROM share_link
+		WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`,
+		append([]any{srcWorkspaceID}, pageArgs...)...)
+	if err != nil {
+		return err
+	}
+	var movedShareSlugs []movedShareRow
+	for slRows.Next() {
+		var row movedShareRow
+		var pid sql.NullString
+		var revInt int
+		if serr := slRows.Scan(&row.id, &pid, &row.kind, &row.slug, &row.createdBy, &revInt); serr != nil {
+			_ = slRows.Close()
+			return serr
+		}
+		if pid.Valid && pid.String != "" {
+			v := pid.String
+			row.pageID = &v
+		}
+		row.revoked = revInt == 1
+		movedShareSlugs = append(movedShareSlugs, row)
+	}
+	if serr := slRows.Close(); serr != nil {
+		return serr
+	}
+	if err := slRows.Err(); err != nil {
+		return err
+	}
+	if len(movedShareSlugs) == 0 {
+		return nil
+	}
+
+	var moverTier string
+	var moverDeactivated SQLNullTime
+	_ = tx.QueryRowContext(ctx, `SELECT oidc_tier, deactivated_at FROM app_user WHERE id = ?;`, updatedBy).Scan(&moverTier, &moverDeactivated)
+	moverCanOwn := !moverDeactivated.Valid && dstRole != "guest" && moverTier != "metis_guest"
+
+	nowStr := formatTime(nowUTC)
+	expStr := formatTime(nowUTC.Add(slugAliasDuration))
+
+	for _, ms := range movedShareSlugs {
+		origSlug := ms.slug
+		finalSlug := ms.slug
+
+		// Resolve creator membership attenuation when an active destination member moves a published/shared page
+		// whose original link creator is active but not a member of dstWorkspaceID.
+		if !ms.revoked && ms.pageID != nil && moverCanOwn && ms.createdBy != updatedBy {
+			var cDeactivated SQLNullTime
+			cErr := tx.QueryRowContext(ctx, `SELECT deactivated_at FROM app_user WHERE id = ?;`, ms.createdBy).Scan(&cDeactivated)
+			if cErr == nil && !cDeactivated.Valid {
+				var dstCreatorMem string
+				mErr := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?;`, dstWorkspaceID, ms.createdBy).Scan(&dstCreatorMem)
+				if errors.Is(mErr, sql.ErrNoRows) {
+					if _, uerr := tx.ExecContext(ctx, `UPDATE share_link SET created_by = ? WHERE workspace_id = ? AND id = ?;`,
+						updatedBy, srcWorkspaceID, ms.id); uerr != nil {
+						return uerr
+					}
+				} else if mErr != nil {
+					return mErr
+				}
+			}
+		}
+
+		// Disambiguate colliding share_link slugs in dstWorkspaceID deterministically.
+		var exists int
+		err := tx.QueryRowContext(ctx, `SELECT 1 FROM share_link WHERE workspace_id = ? AND slug = ?;`, dstWorkspaceID, ms.slug).Scan(&exists)
+		if err == nil {
+			candidate := ""
+			for i := 2; i < 1000; i++ {
+				cand := fmt.Sprintf("%s-%d", truncateSlugBase(ms.slug, 50), i)
+				var taken int
+				cerr := tx.QueryRowContext(ctx, `SELECT 1 FROM share_link WHERE workspace_id IN (?, ?) AND slug = ?;`, srcWorkspaceID, dstWorkspaceID, cand).Scan(&taken)
+				if errors.Is(cerr, sql.ErrNoRows) {
+					candidate = cand
+					break
+				}
+				if cerr != nil {
+					return cerr
+				}
+			}
+			if candidate == "" {
+				candidate = fmt.Sprintf("%s-%s", truncateSlugBase(ms.slug, 44), ids.New()[:8])
+			}
+			finalSlug = candidate
+			if _, uerr := tx.ExecContext(ctx, `UPDATE share_link SET slug = ? WHERE workspace_id = ? AND id = ?;`, finalSlug, srcWorkspaceID, ms.id); uerr != nil {
+				return uerr
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+
+		// Record forwarding alias so already-distributed /pub/{oldWS}/{origSlug} URLs keep resolving.
+		if ms.kind == "publish" && !ms.revoked && ms.pageID != nil && origSlug != "" {
+			if _, aerr := tx.ExecContext(ctx, `
+				INSERT INTO publish_slug_alias (id, old_workspace_id, old_slug, share_link_id, created_at, expires_at)
+				VALUES (?, ?, ?, ?, ?, ?)
+				ON CONFLICT (old_workspace_id, old_slug) DO UPDATE SET
+					share_link_id = excluded.share_link_id,
+					expires_at = excluded.expires_at;`,
+				ids.New(), srcWorkspaceID, origSlug, ms.id, nowStr, expStr); aerr != nil {
+				return aerr
+			}
+			// Remove any stale reverse alias on (dstWorkspaceID, finalSlug) to prevent redirect loops.
+			if _, derr := tx.ExecContext(ctx, `DELETE FROM publish_slug_alias WHERE old_workspace_id = ? AND old_slug = ?;`,
+				dstWorkspaceID, finalSlug); derr != nil {
+				return derr
+			}
+		}
+	}
+	return nil
+}
+
+func pruneUnauthorizedMovedWatchesTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	dstWorkspaceID, dstKind string,
+	pageIDs, collIDs []string,
+) error {
+	if len(pageIDs) == 0 {
+		return nil
+	}
+	pagePH, pageArgs := inClauseArgs(pageIDs)
+	type watchPair struct {
+		pageID string
+		userID string
+	}
+	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+	wRows, err := tx.QueryContext(ctx, `SELECT page_id, user_id FROM page_watch WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`,
+		append([]any{dstWorkspaceID}, pageArgs...)...)
+	if err != nil {
+		return err
+	}
+	var watches []watchPair
+	watcherUsers := make(map[string]struct{})
+	for wRows.Next() {
+		var wp watchPair
+		if serr := wRows.Scan(&wp.pageID, &wp.userID); serr != nil {
+			_ = wRows.Close()
+			return serr
+		}
+		watches = append(watches, wp)
+		watcherUsers[wp.userID] = struct{}{}
+	}
+	if serr := wRows.Close(); serr != nil {
+		return serr
+	}
+	if err := wRows.Err(); err != nil {
+		return err
+	}
+	if len(watches) == 0 {
+		return nil
+	}
+
+	type watcherMember struct {
+		memID           string
+		role            string
+		isGuest         bool
+		isInstanceAdmin bool
+		deactivated     bool
+	}
+	userIDs := sortedKeys(watcherUsers)
+	userPH, userArgs := inClauseArgs(userIDs)
+	membersByUser := make(map[string]watcherMember, len(userIDs))
+	// #nosec G202 -- userPH only expands fixed "?,?" placeholders for parameterized IDs
+	mRows, err := tx.QueryContext(ctx, `
+		SELECT m.user_id, m.id, m.role, u.oidc_issuer, u.oidc_tier, u.is_instance_admin, u.deactivated_at
+		FROM membership m
+		JOIN app_user u ON u.id = m.user_id
+		WHERE m.workspace_id = ? AND m.user_id IN (`+userPH+`);`,
+		append([]any{dstWorkspaceID}, userArgs...)...)
+	if err != nil {
+		return err
+	}
+	for mRows.Next() {
+		var uid, mid, role, oidcTier string
+		var oidcIssuer sql.NullString
+		var isInstAdmin SQLBool
+		var deactivated SQLNullTime
+		if serr := mRows.Scan(&uid, &mid, &role, &oidcIssuer, &oidcTier, &isInstAdmin, &deactivated); serr != nil {
+			_ = mRows.Close()
+			return serr
+		}
+		isInst := oidcIssuer.Valid && oidcIssuer.String != "" && oidcTier == "metis_admin" && bool(isInstAdmin)
+		membersByUser[uid] = watcherMember{
+			memID:           mid,
+			role:            role,
+			isGuest:         !isInst && (role == "guest" || oidcTier == "metis_guest"),
+			isInstanceAdmin: isInst,
+			deactivated:     deactivated.Valid,
+		}
+	}
+	if serr := mRows.Close(); serr != nil {
+		return serr
+	}
+	if err := mRows.Err(); err != nil {
+		return err
+	}
+
+	type movedPageInfo struct {
+		id            string
+		parentPageID  string
+		collectionID  string
+		ownerMemberID string
+		restricted    bool
+	}
+	pagesByID := make(map[string]movedPageInfo, len(pageIDs))
+	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+	pRows, err := tx.QueryContext(ctx, `SELECT id, parent_page_id, collection_id, owner_member_id, restricted FROM page WHERE workspace_id = ? AND id IN (`+pagePH+`);`,
+		append([]any{dstWorkspaceID}, pageArgs...)...)
+	if err != nil {
+		return err
+	}
+	for pRows.Next() {
+		var info movedPageInfo
+		var parentID, collID, ownerID sql.NullString
+		var restr SQLBool
+		if serr := pRows.Scan(&info.id, &parentID, &collID, &ownerID, &restr); serr != nil {
+			_ = pRows.Close()
+			return serr
+		}
+		if parentID.Valid {
+			info.parentPageID = parentID.String
+		}
+		if collID.Valid {
+			info.collectionID = collID.String
+		}
+		if ownerID.Valid {
+			info.ownerMemberID = ownerID.String
+		}
+		info.restricted = bool(restr)
+		pagesByID[info.id] = info
+	}
+	if serr := pRows.Close(); serr != nil {
+		return serr
+	}
+	if err := pRows.Err(); err != nil {
+		return err
+	}
+
+	collHostByID := make(map[string]string, len(collIDs))
+	if len(collIDs) > 0 {
+		collPH, collArgs := inClauseArgs(collIDs)
+		// #nosec G202 -- collPH only expands fixed "?,?" placeholders for parameterized IDs
+		cRows, err := tx.QueryContext(ctx, `SELECT id, page_id FROM collection WHERE workspace_id = ? AND id IN (`+collPH+`);`,
+			append([]any{dstWorkspaceID}, collArgs...)...)
+		if err != nil {
+			return err
+		}
+		for cRows.Next() {
+			var cid, pid string
+			if serr := cRows.Scan(&cid, &pid); serr != nil {
+				_ = cRows.Close()
+				return serr
+			}
+			collHostByID[cid] = pid
+		}
+		if serr := cRows.Close(); serr != nil {
+			return serr
+		}
+		if err := cRows.Err(); err != nil {
+			return err
+		}
+	}
+
+	aclByPageUser := make(map[string]string) // pageID + ":" + userID -> role
+	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+	aRows, err := tx.QueryContext(ctx, `SELECT page_id, user_id, role FROM page_acl WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`,
+		append([]any{dstWorkspaceID}, pageArgs...)...)
+	if err != nil {
+		return err
+	}
+	for aRows.Next() {
+		var pid, uid, role string
+		if serr := aRows.Scan(&pid, &uid, &role); serr != nil {
+			_ = aRows.Close()
+			return serr
+		}
+		aclByPageUser[pid+":"+uid] = role
+	}
+	if serr := aRows.Close(); serr != nil {
+		return serr
+	}
+	if err := aRows.Err(); err != nil {
+		return err
+	}
+
+	canViewMoved := func(pageID, userID string) bool {
+		wm, ok := membersByUser[userID]
+		if !ok || wm.deactivated {
+			return false
+		}
+		if wm.isInstanceAdmin || wm.role == "owner" || wm.role == "admin" {
+			return true
+		}
+		pg, ok := pagesByID[pageID]
+		if !ok {
+			return false
+		}
+		var hostPage *movedPageInfo
+		if pg.collectionID != "" {
+			if hostID, hok := collHostByID[pg.collectionID]; hok {
+				if hp, pok := pagesByID[hostID]; pok {
+					hostPage = &hp
+				}
+			}
+		}
+		if dstKind != "shared" && wm.isGuest {
+			return false
+		}
+		directRole := aclByPageUser[pg.id+":"+userID]
+		if directRole == "none" {
+			return false
+		}
+		var collRole string
+		if hostPage != nil {
+			collRole = aclByPageUser[hostPage.id+":"+userID]
+			if directRole == "" && collRole == "none" {
+				return false
+			}
+		}
+
+		isOwnPrivate := (pg.ownerMemberID != "" && pg.ownerMemberID == wm.memID) ||
+			(hostPage != nil && hostPage.ownerMemberID != "" && hostPage.ownerMemberID == wm.memID)
+		isWorkspacePage := pg.ownerMemberID == "" && (hostPage == nil || hostPage.ownerMemberID == "")
+		if !isOwnPrivate && !isWorkspacePage && directRole == "" && collRole == "" {
+			return false
+		}
+
+		// Verify restriction across page, its ancestors in the moved subtree, and collection host chain.
+		visited := make(map[string]bool)
+		checkChain := func(start movedPageInfo) bool {
+			cur := start
+			for i := 0; i < 12; i++ {
+				if visited[cur.id] {
+					break
+				}
+				visited[cur.id] = true
+				if cur.restricted {
+					r := aclByPageUser[cur.id+":"+userID]
+					if r == "none" {
+						return false
+					}
+					if r == "" && cur.ownerMemberID != wm.memID {
+						return false
+					}
+				}
+				if cur.parentPageID == "" {
+					break
+				}
+				parent, pok := pagesByID[cur.parentPageID]
+				if !pok {
+					break
+				}
+				cur = parent
+			}
+			return true
+		}
+		if !checkChain(pg) {
+			return false
+		}
+		if hostPage != nil && !checkChain(*hostPage) {
+			return false
+		}
+		return true
+	}
+
+	for _, wp := range watches {
+		if !canViewMoved(wp.pageID, wp.userID) {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM page_watch WHERE workspace_id = ? AND page_id = ? AND user_id = ?;`,
+				dstWorkspaceID, wp.pageID, wp.userID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// PublishSlugAliasResolution holds a cross-workspace /pub/{oldWS}/{oldSlug} forwarding target.
+type PublishSlugAliasResolution struct {
+	Link             ShareLink
+	Page             Page
+	NewWorkspaceSlug string
+}
+
+// GetPublishedPageAliasByWorkspaceAndSlug resolves an active publish_slug_alias created when
+// a published page moved out of oldWorkspaceSlug into another workspace.
+func (s *Store) GetPublishedPageAliasByWorkspaceAndSlug(ctx context.Context, oldWorkspaceSlug, oldSlug string, now time.Time) (PublishSlugAliasResolution, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+	sl, err := scanShareLink(s.reader.QueryRowContext(ctx, selectShareLinkColsJoined+`
+		JOIN publish_slug_alias psa ON psa.share_link_id = sl.id
+		JOIN workspace w_old ON w_old.id = psa.old_workspace_id
+		JOIN workspace w_new ON w_new.id = sl.workspace_id
+		WHERE w_old.slug = ? AND w_old.deleted_at IS NULL
+			AND psa.old_slug = ? AND psa.expires_at > ?
+			AND sl.kind = 'publish' AND sl.revoked_at IS NULL
+			AND (sl.expires_at IS NULL OR sl.expires_at > ?)
+			AND w_new.deleted_at IS NULL
+		LIMIT 1;`, oldWorkspaceSlug, oldSlug, nowStr, nowStr))
+	if errors.Is(err, sql.ErrNoRows) {
+		return PublishSlugAliasResolution{}, ErrNotFound
+	}
+	if err != nil {
+		return PublishSlugAliasResolution{}, err
+	}
+	if sl.PageID == nil {
+		return PublishSlugAliasResolution{}, ErrNotFound
+	}
+	pg, err := s.GetPageByID(ctx, sl.WorkspaceID, *sl.PageID)
+	if err != nil || pg.DeletedAt != nil {
+		return PublishSlugAliasResolution{}, ErrNotFound
+	}
+	ws, err := s.GetWorkspaceByID(ctx, sl.WorkspaceID)
+	if err != nil || ws.DeletedAt != nil {
+		return PublishSlugAliasResolution{}, ErrNotFound
+	}
+	return PublishSlugAliasResolution{
+		Link:             sl,
+		Page:             pg,
+		NewWorkspaceSlug: ws.Slug,
+	}, nil
+}
+
+// SetPageArchived sets or clears archived_at on a live page and updates FTS/tree_version accordingly.
+func (s *Store) SetPageArchived(ctx context.Context, workspaceID, pageID string, archived bool, updatedBy string, now time.Time) (Page, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now.UTC())
+	var out Page
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var archVal any
+		if archived {
+			archVal = nowStr
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE page SET archived_at = ?, updated_by = ?, updated_at = ?, version = version + 1 WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
+			archVal, updatedBy, nowStr, workspaceID, pageID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if !s.isPostgres() {
+			if archived {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE workspace_id = ? AND page_id = ?;`, workspaceID, pageID); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE workspace_id = ? AND page_id = ?;`, workspaceID, pageID); err != nil {
+					return err
+				}
+			} else {
+				if err := s.RebuildPageFTSBodyTx(ctx, tx, workspaceID, pageID); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID); err != nil {
+			return err
+		}
+		out, err = scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ?;`, workspaceID, pageID))
+		return err
+	})
+	return out, err
 }

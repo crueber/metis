@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"git.packden.us/crueber/metis/internal/ids"
 )
@@ -64,6 +65,11 @@ type StoredBlob struct {
 	Height     *int
 }
 
+type shaLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Store manages content-addressed blobs under <dataDir>/blobs/<aa>/<bb>/<sha256>.
 type Store struct {
 	dataDir        string
@@ -72,6 +78,37 @@ type Store struct {
 	backend        Backend
 	maxFileBytes   int64
 	workspaceQuota int64
+	shaMu          sync.Mutex
+	shaLocks       map[string]*shaLockEntry
+}
+
+func (s *Store) lockSHA(sha256Hex string) func() {
+	norm := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if norm == "" {
+		return func() {}
+	}
+	s.shaMu.Lock()
+	if s.shaLocks == nil {
+		s.shaLocks = make(map[string]*shaLockEntry)
+	}
+	entry, ok := s.shaLocks[norm]
+	if !ok {
+		entry = &shaLockEntry{}
+		s.shaLocks[norm] = entry
+	}
+	entry.refs++
+	s.shaMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.shaMu.Lock()
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(s.shaLocks, norm)
+		}
+		s.shaMu.Unlock()
+	}
 }
 
 // NewStore initializes a content-addressed blob store rooted at dataDir.
@@ -130,6 +167,10 @@ func (s *Store) Backend() Backend {
 // validates and re-encodes images to strip EXIF/GPS/ICC metadata, and atomically moves
 // the final content-addressed file into data/blobs/<aa>/<bb>/<sha256>.
 func (s *Store) Ingest(r io.Reader, declaredMIME string, currentWorkspaceUsageBytes int64) (StoredBlob, error) {
+	return s.ingestWithCommit(r, declaredMIME, currentWorkspaceUsageBytes, nil)
+}
+
+func (s *Store) ingestWithCommit(r io.Reader, declaredMIME string, currentWorkspaceUsageBytes int64, onCommit func(StoredBlob, func() error) error) (StoredBlob, error) {
 	if currentWorkspaceUsageBytes >= s.workspaceQuota {
 		return StoredBlob{}, ErrWorkspaceQuotaExceeded
 	}
@@ -187,6 +228,18 @@ func (s *Store) Ingest(r io.Reader, declaredMIME string, currentWorkspaceUsageBy
 		return StoredBlob{}, err
 	}
 
+	commitWithLock := func(tmpPath string, sb StoredBlob) error {
+		unlock := s.lockSHA(sb.SHA256)
+		defer unlock()
+		commit := func() error {
+			return s.commitTempFileLocked(tmpPath, sb.SHA256)
+		}
+		if onCommit != nil {
+			return onCommit(sb, commit)
+		}
+		return commit()
+	}
+
 	// Non-image types (PDF, text/plain, text/markdown) can move directly after fsync.
 	if !strings.HasPrefix(finalMIME, "image/") {
 		if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
@@ -201,16 +254,17 @@ func (s *Store) Ingest(r io.Reader, declaredMIME string, currentWorkspaceUsageBy
 			return StoredBlob{}, fmt.Errorf("fsync temp file: %w", err)
 		}
 		_ = tmpFile.Close()
-		if err := s.commitTempFile(tmpRawPath, sum); err != nil {
-			return StoredBlob{}, err
-		}
-		cleanupRaw = false
-		return StoredBlob{
+		sb := StoredBlob{
 			SHA256:     sum,
 			StorageKey: StorageKey(sum),
 			MIME:       finalMIME,
 			SizeBytes:  rawSize,
-		}, nil
+		}
+		if err := commitWithLock(tmpRawPath, sb); err != nil {
+			return StoredBlob{}, err
+		}
+		cleanupRaw = false
+		return sb, nil
 	}
 
 	// Images: decode, check <= 40 MP and <= 8192 px/side, re-encode to strip EXIF/GPS/ICC.
@@ -254,22 +308,23 @@ func (s *Store) Ingest(r io.Reader, declaredMIME string, currentWorkspaceUsageBy
 	}
 	_ = sanFile.Close()
 
-	if err := s.commitTempFile(tmpSanPath, sum); err != nil {
-		return StoredBlob{}, err
-	}
-	cleanupSan = false
-
-	return StoredBlob{
+	sb := StoredBlob{
 		SHA256:     sum,
 		StorageKey: StorageKey(sum),
 		MIME:       finalMIME,
 		SizeBytes:  sanitizedSize,
 		Width:      &width,
 		Height:     &height,
-	}, nil
+	}
+	if err := commitWithLock(tmpSanPath, sb); err != nil {
+		return StoredBlob{}, err
+	}
+	cleanupSan = false
+
+	return sb, nil
 }
 
-func (s *Store) commitTempFile(tmpPath, sha256Hex string) error {
+func (s *Store) commitTempFileLocked(tmpPath, sha256Hex string) error {
 	key := StorageKey(sha256Hex)
 	if key == "" {
 		return ErrInvalidSHA256
@@ -389,6 +444,12 @@ func (s *Store) OpenStream(ctx context.Context, sha256Hex string) (ReadSeekClose
 
 // Delete removes a blob file (and any cached image variants) by SHA-256 digest (used by 30-day GC).
 func (s *Store) Delete(sha256Hex string) error {
+	unlock := s.lockSHA(sha256Hex)
+	defer unlock()
+	return s.deleteLocked(sha256Hex)
+}
+
+func (s *Store) deleteLocked(sha256Hex string) error {
 	key := StorageKey(sha256Hex)
 	if key == "" {
 		return ErrInvalidSHA256

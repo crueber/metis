@@ -1,10 +1,23 @@
 // Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
 
-import { get, post } from './api.js';
+import { get, post, scopeUrl, uuidv7 } from './api.js';
+import { renderConflictCard } from './realtime.js';
 import { focusBlockEdge, getBlock, getManifest, matchPasteTarget, mountBlockInstance, resolvePluginPaste, unmountBlockInstance, updateBlockInstance } from './block-registry.js';
-import { buildStaticTableWrap, CALLOUT_ICONS, calloutIconSvg, isListType, makeListProps, normalizeListItems, readListPropsFromDOM, rebuildListBlockDOM } from './core-blocks.js';
+import { buildStaticTableWrap, CALLOUT_ICONS, calloutIconSvg, isListType, makeListProps, normalizeListItems, ownContent, readListPropsFromDOM, rebuildListBlockDOM } from './core-blocks.js';
 import { $, $$, aria, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
 import { focusElementAtEnd, getCaretOffset, isCaretAtEdge, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, snapGraphemeOffset, spansLength, spansPlainText, splitSpansAt } from './spans.js';
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const isIME = (e) => !!(e.isComposing || e.keyCode === 229);
+
+export function unmountSubtree(bEl, blockMap) {
+  if (!bEl) return;
+  for (const ch of $$('.block[data-block-id]', bEl)) {
+    unmountBlockInstance(ch);
+    blockMap?.delete(ch.dataset.blockId);
+  }
+  unmountBlockInstance(bEl);
+}
 
 export function showPickerPopover(popover, anchor, items, render, onPick, up = false) {
   if (!popover) return;
@@ -33,26 +46,38 @@ export function cycleCodeLangDOM(langEl, bEl, mod, onPatch) {
 }
 
 export function startImageResize(e, bEl, onPatch) {
-  const img = bEl && $('img.doc-image', bEl);
-  if (!img) return false;
+  const img = bEl && $('img.doc-image', ownContent(bEl)), h = hit(e, '[data-img-resize]');
+  if (!img || !h) return false;
   e.preventDefault();
-  const x0 = e.clientX, w0 = img.getBoundingClientRect().width || 420;
+  const x0 = e.clientX, w0 = img.getBoundingClientRect().width || 420, prev = img.getAttribute('width'), pid = e.pointerId, ta = h.style.touchAction;
   let w = w0 | 0;
-  document.onpointermove = (ev) => { w = Math.max(160, Math.min(720, w0 + ev.clientX - x0)) | 0; img.setAttribute('width', w); };
-  document.onpointerup = () => { document.onpointermove = document.onpointerup = null; onPatch(bEl.dataset.blockId, { width: w }); };
+  h.style.touchAction = 'none';
+  const bind = (on) => {
+    try { h[`${on ? 'set' : 'release'}PointerCapture`]?.(pid); } catch {}
+    ['pointermove', 'pointerup', 'pointercancel'].forEach((t, i) => document[`${on ? 'add' : 'remove'}EventListener`](t, i ? end : move));
+  };
+  const move = (ev) => { if (ev.pointerId === pid) { w = clamp(w0 + ev.clientX - x0, 160, 720) | 0; img.setAttribute('width', w); } };
+  const end = (ev) => {
+    if (ev.pointerId !== pid) return;
+    h.style.touchAction = ta;
+    bind(0);
+    if (ev.type === 'pointercancel') prev ? img.setAttribute('width', prev) : img.removeAttribute('width');
+    else if (w !== (w0 | 0)) onPatch(bEl.dataset.blockId, { width: w });
+  };
+  bind(1);
   return true;
 }
 
 export function syncImageMetaDOM(bEl, mod, onPatch) {
-  const id = bEl?.dataset?.blockId;
+  const id = bEl?.dataset?.blockId, root = ownContent(bEl);
   if (!id || !mod) return;
-  const cap = $('[data-image-caption]', bEl)?.textContent || '', altTxt = $('[data-image-alt]', bEl)?.value || '';
-  $('img.doc-image', bEl)?.setAttribute('alt', altTxt);
+  const cap = $('[data-image-caption]', root)?.textContent || '', altTxt = $('[data-image-alt]', root)?.value || '';
+  $('img.doc-image', root)?.setAttribute('alt', altTxt);
   if ((mod.props?.caption || '') !== cap || (mod.props?.alt || '') !== altTxt) onPatch(id, { caption: cap, alt: altTxt });
 }
 
 export function syncCodeCaptionDOM(bEl, mod, onPatch) {
-  const id = bEl?.dataset?.blockId, inp = bEl && $('[data-code-caption]', bEl);
+  const id = bEl?.dataset?.blockId, inp = bEl && $('[data-code-caption]', ownContent(bEl));
   if (id && mod && inp && (mod.props?.caption || '') !== (inp.value || '')) onPatch(id, { caption: inp.value || '' });
 }
 
@@ -83,7 +108,7 @@ export async function uploadPluginBlob(blob, name, pageId) {
   const f = blob instanceof File ? blob : new File([blob], name || 'asset.bin', { type: blob?.type || 'application/octet-stream' });
   const res = (await uploadEditorFile(f, pageId))?.file;
   if (!res) throw new Error('upload failed');
-  return { id: res.id, url: `/f/${res.id}`, size_bytes: res.size_bytes || f.size };
+  return { id: res.id, url: scopeUrl(`/f/${res.id}`), size_bytes: res.size_bytes || f.size };
 }
 
 export function mountEditorPlugin(bEl, type, props, ctx) {
@@ -100,17 +125,14 @@ export function mountEditorPlugin(bEl, type, props, ctx) {
       const mod = ctx.blockMap.get(id);
       if (!mod) return;
       const fp = { ...(patch || {}) };
-      if (opts.searchText !== undefined) fp._search_text = opts.searchText;
-      if (opts.markdown !== undefined) fp._markdown = opts.markdown;
-      if (opts.previewFileId !== undefined) fp._preview_file_id = opts.previewFileId;
-      if (opts.fileIds !== undefined) fp._file_ids = opts.fileIds;
+      for (const [k, p] of [['searchText', '_search_text'], ['markdown', '_markdown'], ['previewFileId', '_preview_file_id'], ['fileIds', '_file_ids']]) if (opts[k] !== undefined) fp[p] = opts[k];
       const before = JSON.parse(JSON.stringify(mod.props || {})), after = { ...mod.props, ...fp };
       if (JSON.stringify(before) === JSON.stringify(after)) return;
       mod.props = after;
       if (opts.undo !== false) ctx.pushUndo({ kind: 'plugin-props', blockId: id, before, after, coalesce: !!opts.coalesce });
       ctx.queueOp({ op: 'update_props', block_id: id, patch: fp });
     },
-    files: { upload, url: (fid) => `/f/${fid}` },
+    files: { upload, url: (fid) => scopeUrl(`/f/${fid}`) },
     exit: (dir) => ctx.exit(bEl, dir === 'up' ? -1 : 1),
     toast: ctx.toast,
     announce: ctx.announce,
@@ -152,7 +174,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
   } else {
     const mount = el('div', { className: 'doc-plugin', dataset: { pluginType: type, blockId: id, canEdit: canEdit ? 'true' : 'false' } });
     const fb = props._markdown || props._search_text || '';
-    if (props._preview_file_id) mount.append(el('img', { className: 'doc-plugin-preview', src: `/f/${props._preview_file_id}`, alt: fb || type, loading: 'lazy' }));
+    if (props._preview_file_id) mount.append(el('img', { className: 'doc-plugin-preview', src: scopeUrl(`/f/${props._preview_file_id}`), alt: fb || type, loading: 'lazy' }));
     else if (fb) mount.append(el('pre', 'doc-plugin-fallback', fb));
     else mount.append(el('div', 'doc-plugin-placeholder', `Loading ${type}…`));
     content.append(mount);
@@ -162,15 +184,9 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
 }
 
 export function readTablePropsFromDOM(blockEl, prevProps = {}, bumpRowIdx = -1) {
-  const rows = [];
-  for (const tr of $$('tr', blockEl)) {
-    const rowCells = [];
-    for (const cell of $$('th, td', tr)) rowCells.push(readSpansFromDOM(cell));
-    if (rowCells.length > 0) rows.push(rowCells);
-  }
+  const rows = $$('tr', ownContent(blockEl)).map((tr) => $$('th, td', tr).map(readSpansFromDOM)).filter((r) => r.length > 0);
   const prevVers = Array.isArray(prevProps?.row_versions) ? prevProps.row_versions : [];
-  const rv = rows.map((_, i) => (Number(prevVers[i]) || 1) + (i === bumpRowIdx ? 1 : 0));
-  return { header: prevProps?.header !== false, rows: rows, row_versions: rv };
+  return { header: prevProps?.header !== false, rows, row_versions: rows.map((_, i) => (Number(prevVers[i]) || 1) + (i === bumpRowIdx ? 1 : 0)) };
 }
 
 export function mutateTableStructure(blockEl, mod, kind, canEdit) {
@@ -189,7 +205,7 @@ export function mutateTableStructure(blockEl, mod, kind, canEdit) {
   } else if (kind === 'del-col') {
     if (cols > 1) nextProps.rows.forEach((r) => { if (r.length > 1) r.pop(); });
   }
-  const content = $('.block-content', blockEl);
+  const content = ownContent(blockEl);
   if (content) {
     clearChildren(content);
     for (const part of buildStaticTableWrap(nextProps, canEdit)) content.append(part);
@@ -198,9 +214,10 @@ export function mutateTableStructure(blockEl, mod, kind, canEdit) {
 }
 
 export function handleTableCellKeydown(e, blockEl, blocksContainer, opts = {}) {
-  const cell = hit(e, '.table-cell-editable');
-  if (!cell) return false;
-  const cells = $$('.table-cell-editable', blockEl), idx = cells.indexOf(cell);
+  if (isIME(e)) return false;
+  const cell = hit(e, '.table-cell-editable'), root = ownContent(blockEl);
+  if (!cell || cell.closest('[data-block-id]') !== blockEl) return false;
+  const cells = $$('.table-cell-editable', root), idx = cells.indexOf(cell);
   if (idx === -1) return false;
   if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === 'Enter')) { e.preventDefault(); opts.onExitBelow?.(); return true; }
   if (e.key === 'Tab') {
@@ -210,7 +227,7 @@ export function handleTableCellKeydown(e, blockEl, blocksContainer, opts = {}) {
     return false;
   }
   if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    const tr = cell.closest('tr'), col = Number(cell.dataset.cellCol || 0), rows = $$('tr', blockEl), delta = e.key === 'ArrowUp' ? -1 : 1;
+    const tr = cell.closest('tr'), col = Number(cell.dataset.cellCol || 0), rows = $$('tr', root), delta = e.key === 'ArrowUp' ? -1 : 1;
     const nextTr = rows[rows.indexOf(tr) + delta], target = nextTr && $(`[data-cell-col="${col}"]`, nextTr);
     if (target) { e.preventDefault(); focusElement(target); return true; }
     if (e.key !== 'Enter' && blocksContainer && stepBlockFocus(blocksContainer, blockEl, delta, delta > 0 ? opts.onExitBelow : null)) { e.preventDefault(); return true; }
@@ -258,7 +275,7 @@ export function filterSlashItems(pop, query, targetBlockEl) {
 }
 
 export async function mountInlineDatabase(contentEl, collId, viewId, pageId) {
-  const resp = await fetch(`/api/v1/collections/${enc(collId)}/fragment?view_id=${enc(viewId || '')}&page_id=${enc(pageId || '')}`, { headers: { Accept: 'text/html' }, credentials: 'same-origin' });
+  const resp = await fetch(scopeUrl(`/api/v1/collections/${enc(collId)}/fragment?view_id=${enc(viewId || '')}&page_id=${enc(pageId || '')}`), { headers: { Accept: 'text/html' }, credentials: 'same-origin' });
   if (!resp.ok) throw new Error('Unable to load embedded database');
   const parsed = new DOMParser().parseFromString(await resp.text(), 'text/html').querySelector('section[data-island="dbview"]');
   if (!parsed) throw new Error('Invalid database fragment');
@@ -300,11 +317,8 @@ export function buildConvertedProps(fromType, fromProps, targetType, extraProps,
   if (isListType(targetType)) {
     let items;
     if (Array.isArray(extraItems) && extraItems.some((it) => spansLength(it?.text || []) > 0)) items = extraItems;
-    else if (srcItems) items = srcItems.map((it) => (targetType === 'todo' ? { checked: !!it.checked, text: it.text || [], depth: it.depth || 0 } : { text: it.text || [], depth: it.depth || 0 }));
-    else {
-      const sp = text?.length ? text : (liveSpans || []);
-      items = [targetType === 'todo' ? { checked: !!meta.checked, text: sp, depth: 0 } : { text: sp, depth: 0 }];
-    }
+    else if (srcItems) items = normalizeListItems(targetType, { items: srcItems });
+    else items = normalizeListItems(targetType, { text: text?.length ? text : (liveSpans || []), checked: !!meta.checked });
     const nextProps = makeListProps(targetType, items, meta.start);
     return { nextProps, opProps: targetType === 'numbered_list' ? { start: nextProps.start } : (targetType === 'todo' ? { checked: nextProps.checked } : {}) };
   }
@@ -318,13 +332,14 @@ export function buildConvertedProps(fromType, fromProps, targetType, extraProps,
 }
 
 export function handleListKeydown(e, blockEl, ed, ctx) {
-  const type = blockEl?.dataset?.blockType;
-  if (!isListType(type) || !ed) return false;
-  const li = ed.closest('.todo-item, .list-item'), lis = $$('.todo-item, .list-item', blockEl), idx = lis.indexOf(li);
-  if (idx < 0) return false;
-  const mod = e.metaKey || e.ctrlKey;
+  if (isIME(e)) return false;
+  const type = blockEl?.dataset?.blockType, root = ownContent(blockEl);
+  if (!isListType(type) || !ed || ed.closest('[data-block-id]') !== blockEl) return false;
+  const li = ed.closest('.todo-item, .list-item'), lis = $$('.todo-item, .list-item', root), idx = lis.indexOf(li);
+  if (!li || idx < 0) return false;
+  const mod = e.metaKey || e.ctrlKey, readProps = () => readListPropsFromDOM(blockEl, type, ctx.getProps(blockEl));
   const focusItem = (i, caretPos = 0) => {
-    const eds = $$('.block-editable', blockEl), target = eds[Math.max(0, Math.min(eds.length - 1, i))];
+    const eds = $$('.block-editable', root), target = eds[clamp(i, 0, eds.length - 1)];
     if (!target) return;
     focusElement(target);
     setCaretOffset(target, caretPos < 0 ? spansLength(readSpansFromDOM(target)) : caretPos);
@@ -342,7 +357,8 @@ export function handleListKeydown(e, blockEl, ed, ctx) {
   }
   if (e.key === 'Tab') {
     e.preventDefault();
-    const props = readListPropsFromDOM(blockEl, type, ctx.getProps()), curD = props.items[idx].depth || 0, pos = getCaretOffset(ed).anchor;
+    const props = readProps(), curD = props.items[idx]?.depth || 0, pos = getCaretOffset(ed).anchor;
+    if (!props.items[idx]) return false;
     if (e.shiftKey) {
       if (curD > 0) { props.items[idx].depth = curD - 1; apply(props, idx, pos); }
     } else {
@@ -361,7 +377,9 @@ export function handleListKeydown(e, blockEl, ed, ctx) {
   }
   if (e.key === 'Enter' && !e.shiftKey && !mod) {
     e.preventDefault();
-    const props = readListPropsFromDOM(blockEl, type, ctx.getProps()), item = props.items[idx], len = spansLength(item.text);
+    const props = readProps(), item = props.items[idx];
+    if (!item) return false;
+    const len = spansLength(item.text);
     if (len === 0) {
       if ((item.depth || 0) > 0) { item.depth -= 1; apply(props, idx, 0); return true; }
       if (props.items.length === 1) { ctx.convertToParagraph(blockEl); return true; }
@@ -371,7 +389,7 @@ export function handleListKeydown(e, blockEl, ed, ctx) {
         const pDom = ctx.ensureBelow(blockEl, true, true);
         if (after.length && pDom) {
           ctx.insertAfter(type, pDom.dataset.blockId, makeListProps(type, after, 1));
-          focusElement($('.block-editable', pDom));
+          focusElement($('.block-editable', ownContent(pDom)));
         }
       } else {
         apply(makeListProps(type, after, props.start), null);
@@ -390,7 +408,8 @@ export function handleListKeydown(e, blockEl, ed, ctx) {
     const { anchor, collapsed } = getCaretOffset(ed);
     if (!collapsed || anchor !== 0) return false;
     e.preventDefault();
-    const props = readListPropsFromDOM(blockEl, type, ctx.getProps());
+    const props = readProps();
+    if (!props.items[idx]) return false;
     if ((props.items[idx].depth || 0) > 0) { props.items[idx].depth -= 1; apply(props, idx, 0); return true; }
     if (idx > 0) {
       const prev = props.items[idx - 1], joinPos = spansLength(prev.text);
@@ -410,8 +429,9 @@ export function handleListKeydown(e, blockEl, ed, ctx) {
   if (e.key === 'Delete') {
     const { anchor, collapsed } = getCaretOffset(ed), len = spansLength(readSpansFromDOM(ed));
     if (!collapsed || anchor < len || idx >= lis.length - 1) return false;
+    const props = readProps();
+    if (!props.items[idx] || !props.items[idx + 1]) return false;
     e.preventDefault();
-    const props = readListPropsFromDOM(blockEl, type, ctx.getProps());
     props.items[idx].text = [...props.items[idx].text, ...props.items[idx + 1].text];
     props.items.splice(idx + 1, 1);
     apply(props, idx, len);
@@ -450,10 +470,39 @@ export function showDraftBanner(banner, msg, ops, actionLabel, onAction) {
   banner.classList.remove('hidden');
 }
 
+export function showEditorConflictCard(conflictCard, batch, opts) {
+  if (!conflictCard) { opts.showReloadBanner('Page changed elsewhere.'); return []; }
+  renderConflictCard(conflictCard,
+    async () => {
+      try {
+        const snap = await get(opts.snapUrl()), ver = new Map((snap?.blocks || []).map((b) => [b.id, b.version || 1]));
+        if (typeof snap?.page_version === 'number') opts.setPageVersion(snap.page_version);
+        const retry = opts.getBatch().map((o) => ({ ...o, op_id: uuidv7(), ...(o.block_id && ver.has(o.block_id) ? { block_version: ver.get(o.block_id) } : {}) }));
+        opts.hideConflictCard();
+        opts.retryOps(retry);
+      } catch { opts.showToast('Unable to retry edit'); }
+    },
+    async () => {
+      opts.hideConflictCard(); opts.clearOps();
+      try { await opts.applySnapshot(await get(opts.snapUrl()), false); opts.hideStatusBanner(); } catch { opts.reload(); }
+    },
+    async () => {
+      try {
+        const cur = opts.getBatch(), snap = await get(opts.snapUrl()), ids = new Set(cur.map((o) => o.block_id).filter(Boolean));
+        return {
+          mine: cur.map((o) => spansPlainText(o.text) || o.patch?.code || o.op).join('\n'),
+          theirs: (snap?.blocks || []).filter((b) => !ids.size || ids.has(b.id)).map((b) => spansPlainText(b.props?.text) || b.props?.code || '').join('\n'),
+        };
+      } catch { opts.showToast('Unable to load comparison'); return null; }
+    }
+  );
+  return batch;
+}
+
 const mentionCache = new Map();
 
 export function stepPopoverKeydown(e, popover, activeIdx, onIdx, onSelect, onClose, ed) {
-  if (!popover || popover.hidden) return false;
+  if (!popover || popover.hidden || isIME(e)) return false;
   const items = $$('.slash-item', popover).filter((i) => !i.hidden);
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
@@ -467,22 +516,28 @@ export function stepPopoverKeydown(e, popover, activeIdx, onIdx, onSelect, onClo
     return true;
   }
   if (e.key === 'Enter' && items[activeIdx]) { e.preventDefault(); onSelect(items[activeIdx]); return true; }
-  if (e.key === 'Escape') { e.preventDefault(); onClose(); return true; }
+  if (e.key === 'Escape') { e.preventDefault(); onClose(true); return true; }
   return false;
 }
 
-export function stripSlashQueryDOM(tEl, startOff, blockMap, syncEmpty, queueOp) {
-  const ed = tEl && ((document.activeElement?.closest?.('.block-editable') && tEl.contains(document.activeElement)) ? document.activeElement.closest('.block-editable') : $('.block-editable', tEl));
+export function stripSlashQueryDOM(tEl, startOff, blockMap, syncEmpty, queueOp, activeEd = null, endOff = null) {
+  const actEd = document.activeElement?.closest?.('.block-editable');
+  const ed = tEl && (activeEd?.closest?.('[data-block-id]') === tEl ? activeEd : (actEd?.closest('[data-block-id]') === tEl ? actEd : $('.block-editable', ownContent(tEl))));
   if (!ed) return false;
-  const { anchor } = getCaretOffset(ed);
-  const [left, , right] = sliceSpans(readSpansFromDOM(ed), startOff, anchor);
+  const cur = document.activeElement === ed ? getCaretOffset(ed).anchor : (endOff ?? spansLength(readSpansFromDOM(ed)));
+  const [left, , right] = sliceSpans(readSpansFromDOM(ed), startOff, Math.max(startOff, cur));
   const cleaned = [...left, ...right];
   renderSpansToElement(ed, cleaned);
   setCaretOffset(ed, startOff);
-  const mod = blockMap.get(tEl.dataset.blockId);
-  if (mod && !isListType(mod.type)) {
-    mod.props = { ...mod.props, text: cleaned };
-    if (spansLength(cleaned) > 0 || syncEmpty) queueOp({ op: 'update_text', block_id: tEl.dataset.blockId, text: cleaned });
+  const id = tEl.dataset.blockId, mod = blockMap.get(id);
+  if (mod) {
+    if (isListType(mod.type)) {
+      mod.props = readListPropsFromDOM(tEl, mod.type, mod.props);
+      queueOp({ op: 'update_props', block_id: id, patch: mod.props });
+    } else {
+      mod.props = { ...mod.props, text: cleaned };
+      if (spansLength(cleaned) > 0 || syncEmpty) queueOp({ op: 'update_text', block_id: id, text: cleaned });
+    }
   }
   return spansLength(cleaned) === 0;
 }
@@ -537,13 +592,20 @@ export function openBlockMenu(menu, trigger) {
     const btn = $(`[data-baction="${act}"]`, menu);
     if (btn) btn.hidden = !isCallout;
   }
+  menu._trig = trigger;
   menu.hidden = false;
   positionPopover(menu, trigger);
   focusElement($('[role="menuitem"]:not([hidden])', menu));
 }
 
+export function closeBlockMenu(menu, restore = true) {
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  if (restore === true || (restore?.target && menu.contains(document.activeElement) && !hit(restore, 'a,button,input,select,textarea,[tabindex],[contenteditable]'))) focusElement(menu._trig);
+}
+
 export function handleBlockMenuKeydown(e, menu) {
-  if (!menu || menu.hidden || !menu.contains(e.target)) return false;
+  if (!menu || menu.hidden || !menu.contains(e.target) || isIME(e)) return false;
   const items = $$('[role="menuitem"]:not([hidden])', menu), idx = items.indexOf(e.target);
   if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
     e.preventDefault();
@@ -551,7 +613,7 @@ export function handleBlockMenuKeydown(e, menu) {
     if (items.length) focusElement(items[(idx + step + items.length) % items.length]);
     return true;
   }
-  if (e.key === 'Escape') { e.preventDefault(); menu.hidden = true; return true; }
+  if (e.key === 'Escape') { e.preventDefault(); closeBlockMenu(menu, true); return true; }
   return false;
 }
 
@@ -571,34 +633,39 @@ export function handleCodeTab(e, ed) {
   return true;
 }
 
+const appendSnapBlock = (b, blockMap, blocksContainer, canEdit, onMountPlugin) => {
+  const props = b.props || {};
+  blockMap.set(b.id, { ...b, props });
+  const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
+  blocksContainer.append(dom);
+  if ($('.doc-plugin', ownContent(dom))) onMountPlugin?.(dom, b.type, props);
+};
+
 export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit, userId, renderLease, onMountPlugin) {
   const byId = (id) => $(`[data-block-id="${CSS.escape(id)}"]`, blocksContainer);
   for (const id of snap.deleted_block_ids || []) {
     blockMap.delete(id);
     const old = byId(id);
-    if (old) { unmountBlockInstance(old); old.remove(); }
+    if (old) { unmountSubtree(old, blockMap); old.remove(); }
   }
   for (const b of snap.blocks || []) {
     if (!b?.id) continue;
-    const props = b.props || {};
-    blockMap.set(b.id, { ...b, props });
-    const ex = byId(b.id);
+    const props = b.props || {}, ex = byId(b.id);
     if (ex) {
+      blockMap.set(b.id, { ...b, props });
       ex.dataset.blockVersion = b.version || 1;
       ex.dataset.depth = b.depth || 0;
       if (ex.dataset.blockType !== b.type) {
-        unmountBlockInstance(ex);
+        unmountSubtree(ex, blockMap);
         const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
         ex.replaceWith(dom);
-        if ($('.doc-plugin', dom)) onMountPlugin?.(dom, b.type, props);
+        if ($('.doc-plugin', ownContent(dom))) onMountPlugin?.(dom, b.type, props);
       } else {
         updateBlockInstance(ex, props, { readOnly: !canEdit });
       }
     } else {
       $('#page-empty-hint', blocksContainer)?.remove();
-      const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
-      blocksContainer.append(dom);
-      if ($('.doc-plugin', dom)) onMountPlugin?.(dom, b.type, props);
+      appendSnapBlock(b, blockMap, blocksContainer, canEdit, onMountPlugin);
     }
   }
   const leaseMap = new Map((snap.leases || []).filter((l) => l.block_id && l.holder_id !== userId).map((l) => [l.block_id, l]));
@@ -619,7 +686,7 @@ export function bindLinkPageSearch(linkPopover, bootstrap) {
       try {
         const res = await get(`/api/v1/search?q=${enc(q)}&limit=5&workspace_id=${enc(bootstrap.workspace_id || '')}`);
         clearChildren(box);
-        for (const h of res?.results || []) box.append(el('button', { className: 'fp-opt', type: 'button', role: 'option', dataset: { linkPageHref: h.href || `/w/${bootstrap.workspace_slug}/p/${h.page_id}` } },
+        for (const h of res?.results || []) box.append(el('button', { className: 'fp-opt', type: 'button', role: 'option', dataset: { linkPageHref: scopeUrl(h.href || `/w/${bootstrap.workspace_slug}/p/${h.page_id}`) } },
           el('span', 'fp-opt-title', h.title || 'Untitled'),
           h.container_name ? el('span', 'fp-opt-meta', h.container_name) : null
         ));
@@ -634,12 +701,7 @@ export async function loadMorePageBlocks(btn, pageId, blockMap, blocksContainer,
   try {
     const snap = await get(`/api/v1/pages/${enc(pageId)}/snapshot?limit=200&offset=${blockMap.size}`);
     for (const b of snap?.blocks || []) {
-      if (!b?.id || blockMap.has(b.id)) continue;
-      const props = b.props || {};
-      blockMap.set(b.id, { ...b, props });
-      const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
-      blocksContainer.append(dom);
-      if ($('.doc-plugin', dom)) onMountPlugin?.(dom, b.type, props);
+      if (b?.id && !blockMap.has(b.id)) appendSnapBlock(b, blockMap, blocksContainer, canEdit, onMountPlugin);
     }
     if (!snap?.has_more) btn.parentElement?.remove();
     return true;
@@ -649,11 +711,12 @@ export async function loadMorePageBlocks(btn, pageId, blockMap, blocksContainer,
 
 export function renderRemoteLeaseDOM(bEl, holder, leased, editableNow) {
   if (!bEl) return;
-  $('.lease-pill', bEl)?.remove();
+  const body = $('.block-body', bEl) || bEl;
+  $('.lease-pill', ownContent(bEl))?.remove();
+  $('.lease-pill', body)?.remove();
   bEl.classList.toggle('is-leased', leased);
-  for (const ed of $$('.block-editable', bEl)) setCE(ed, !leased && editableNow);
+  for (const ed of $$('.block-editable', ownContent(bEl))) setCE(ed, !leased && editableNow);
   if (leased && holder) {
-    const body = $('.block-body', bEl) || bEl;
     body.insertBefore(el('div', 'lease-pill', el('span', { className: 'lease-dot', 'aria-hidden': 'true' }), el('span', null, `${holder.name || 'Someone'} is editing`)), body.firstChild);
   }
 }
@@ -694,6 +757,11 @@ export function mountBlockDOM(blocksContainer, dom, parentId, afterId) {
   else container.append(dom);
 }
 
+const hydrateBlock = (dom, tp, pr, ctx) => {
+  if (tp === 'database' && pr.collection_id) mountInlineDatabase(ownContent(dom), pr.collection_id, pr.view_id || '', ctx.pageId).catch(() => {});
+  else if ($('.doc-plugin', ownContent(dom))) ctx.mountPlugin?.(dom, tp, pr);
+};
+
 export function insertBlocksBatchDOM(blocks, baseLoc, ctx) {
   if (!ctx.canEdit || !blocks?.length) return { items: [], lastDom: null };
   $('#page-empty-hint', ctx.container)?.remove();
@@ -701,7 +769,7 @@ export function insertBlocksBatchDOM(blocks, baseLoc, ctx) {
   const pStack = [baseP], aStack = [baseLoc?.afterId ?? null], items = [];
   let prevRel = 0, lastDom = null;
   for (const mb of blocks) {
-    const rel = Math.max(0, Math.min(4 - baseD, Math.min(prevRel + 1, Number(mb.depth) || 0)));
+    const rel = clamp(Number(mb.depth) || 0, 0, Math.min(4 - baseD, prevRel + 1));
     const pId = rel === 0 ? baseP : pStack[rel - 1];
     const aId = aStack[rel] ?? null, isPrepend = aId === '__start__', exactAfter = isPrepend ? null : aId;
     const newId = ctx.uuid(), absD = baseD + rel, props = JSON.parse(JSON.stringify(mb.props || { text: [] }));
@@ -709,16 +777,15 @@ export function insertBlocksBatchDOM(blocks, baseLoc, ctx) {
     mountBlockDOM(ctx.container, dom, pId, aId);
     ctx.blockMap.set(newId, { id: newId, type: mb.type, depth: absD, version: 1, props });
     ctx.queueOp({ op: 'insert', client_block_id: newId, ...(pId ? { parent_id: pId } : {}), after_id: exactAfter, type: mb.type, props, ...(exactAfter ? {} : { prepend: isPrepend }) });
-    if (mb.type === 'database' && props.collection_id) mountInlineDatabase($('.block-content', dom), props.collection_id, props.view_id || '', ctx.pageId).catch(() => {});
-    else if ($('.doc-plugin', dom)) ctx.mountPlugin?.(dom, mb.type, props);
+    hydrateBlock(dom, mb.type, props, ctx);
     pStack[rel] = newId; aStack[rel] = newId; aStack[rel + 1] = null; prevRel = rel; lastDom = dom;
     items.push({ blockId: newId, parentId: pId, afterId: exactAfter, prepend: isPrepend, type: mb.type, depth: absD, props });
   }
   if (lastDom) {
-    const ed = $('.block-editable', lastDom) || $('.table-cell-editable', lastDom);
+    const ed = $('.block-editable', ownContent(lastDom)) || $('.table-cell-editable', ownContent(lastDom));
     if (ed) { focusElement(ed); if (ed.classList.contains('block-editable')) setCaretOffset(ed, spansLength(readSpansFromDOM(ed))); }
     else {
-      const tp = lastDom.dataset.blockType, isPlug = !!$('.doc-plugin', lastDom);
+      const tp = lastDom.dataset.blockType, isPlug = !!$('.doc-plugin', ownContent(lastDom));
       if (isPlug ? getManifest(tp)?.trailing_paragraph !== false : (getBlock(tp)?.trailingParagraph !== false)) ctx.ensureBelow(lastDom, !isPlug);
     }
   }
@@ -733,8 +800,7 @@ export function restoreBlockItemsDOM(list, ctx) {
     mountBlockDOM(ctx.container, dom, it.parentId, it.afterId || (it.prepend === false ? null : '__start__'));
     ctx.blockMap.set(it.blockId, { id: it.blockId, type: tp, depth: dp, version: 1, props: pr });
     ctx.queueOp({ op: 'restore', block_id: it.blockId });
-    if (tp === 'database' && pr.collection_id) mountInlineDatabase($('.block-content', dom), pr.collection_id, pr.view_id || '', ctx.pageId).catch(() => {});
-    else if ($('.doc-plugin', dom)) ctx.mountPlugin?.(dom, tp, pr);
+    hydrateBlock(dom, tp, pr, ctx);
     lastDom = dom;
   }
   return lastDom;
@@ -754,7 +820,7 @@ export function shouldCrossBlockArrow(e, ed) {
 }
 
 export function mergeBlocksDOM(srcEl, intoEl, focusAt, blockMap, removeBlock, queueOp) {
-  const intoEd = $('.block-editable', intoEl), srcEd = $('.block-editable', srcEl);
+  const intoEd = $('.block-editable', ownContent(intoEl)), srcEd = $('.block-editable', ownContent(srcEl));
   if (!intoEd || !srcEd) return;
   const intoSpans = readSpansFromDOM(intoEd), srcSpans = readSpansFromDOM(srcEd), joinPos = focusAt ?? spansLength(intoSpans), srcId = srcEl.dataset.blockId;
   if (!spansLength(srcSpans)) removeBlock(srcEl, srcId);
@@ -762,6 +828,7 @@ export function mergeBlocksDOM(srcEl, intoEl, focusAt, blockMap, removeBlock, qu
     const combined = [...intoSpans, ...srcSpans], isCode = intoEl.dataset.blockType === 'code', intoId = intoEl.dataset.blockId, intoMod = blockMap.get(intoId);
     isCode ? (intoEd.textContent = spansPlainText(combined)) : renderSpansToElement(intoEd, combined);
     if (intoMod) intoMod.props = isCode ? { ...intoMod.props, code: intoEd.textContent } : { ...intoMod.props, text: combined };
+    unmountSubtree(srcEl, blockMap);
     srcEl.remove(); blockMap.delete(srcId);
     queueOp({ op: 'merge', block_id: srcId, into_id: intoId });
   }

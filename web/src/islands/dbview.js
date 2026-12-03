@@ -1,6 +1,6 @@
 // D3 General-Purpose Database & S10 Row Properties Island (<= 9 KiB gzip, zero innerHTML).
 
-import { ApiError, del, errMsg, get, patch, post } from '../js/api.js';
+import { ApiError, del, errMsg, get, patch, post, scopeUrl } from '../js/api.js';
 import { $, $$, ask, btn as mkBtn, clearChildren, el, emit, enc, focusElement, hit, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { showToast } from '../js/toast.js';
 
@@ -473,7 +473,7 @@ function initDatabaseIsland(section) {
           const cells = Object.entries(res.row.values || {}).map(([pid, cv]) => ({ property_id: pid, raw_value: cv.value || '', version: cv.version || 1 }));
           const sp = getStatusProp();
           model.rows = model.rows || [];
-          model.rows.push({ page_id: res.row.page_id, row_code: res.row.row_code || 'NEW', title: res.row.title || 'Untitled', href: res.row.href || `/w/${enc(model.workspace_slug || '')}/p/${enc(res.row.page_id)}`, status: sp ? (optLabels(sp)[0] || 'To Do') : '', status_class: 'st-todo', cells, version: 1 });
+          model.rows.push({ page_id: res.row.page_id, row_code: res.row.row_code || 'NEW', title: res.row.title || 'Untitled', href: scopeUrl(res.row.href || `/w/${enc(model.workspace_slug || '')}/p/${enc(res.row.page_id)}`), status: sp ? (optLabels(sp)[0] || 'To Do') : '', status_class: 'st-todo', cells, version: 1 });
           renderView();
           const created = $(`[data-row-page-id="${CSS.escape(res.row.page_id)}"] .db-cell-editable`, container);
           if (created) selectAllText(created);

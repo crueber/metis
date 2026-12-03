@@ -67,11 +67,12 @@ func TestMCPStdioLocalAndFederated(t *testing.T) {
 	defer hostedSrv.Close()
 
 	remUser, err := hostedApp.Store().UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
-		Issuer:      "https://passage.example.org",
-		Subject:     "sub-stdio-rem",
-		Email:       "rem-user@example.org",
-		DisplayName: "Remote User",
-		Tier:        "metis_user",
+		Issuer:        "https://passage.example.org",
+		Subject:       "sub-stdio-rem",
+		Email:         "rem-user@example.org",
+		EmailVerified: true,
+		DisplayName:   "Remote User",
+		Tier:          "metis_user",
 	})
 	if err != nil {
 		t.Fatalf("UpsertOIDCUser: %v", err)
@@ -266,11 +267,12 @@ func TestMCPStdioPrivateNetworkDefaultAndOptOut(t *testing.T) {
 	defer hostedSrv.Close()
 
 	remUser, err := hostedApp.Store().UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
-		Issuer:      "https://passage.example.org",
-		Subject:     "sub-stdio-priv-test",
-		Email:       "priv-test@example.org",
-		DisplayName: "Priv Test User",
-		Tier:        "metis_user",
+		Issuer:        "https://passage.example.org",
+		Subject:       "sub-stdio-priv-test",
+		Email:         "priv-test@example.org",
+		EmailVerified: true,
+		DisplayName:   "Priv Test User",
+		Tier:          "metis_user",
 	})
 	if err != nil {
 		t.Fatalf("UpsertOIDCUser: %v", err)

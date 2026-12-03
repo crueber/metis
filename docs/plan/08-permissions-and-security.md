@@ -23,7 +23,7 @@ This document specifies the principal model, authorization evaluation, the role/
 | **Share link** | `mts_shr_` + 20 random bytes in URL; SHA-256 stored | One page subtree, `view` or `comment` | 1 h–90 d, default 7 d | Revoke, expire, max-uses, password rotate |
 | **Guest** (future; `guest_access` off) | User credential, page-scoped `guest` grant | Only explicitly granted pages/collections; flag-gated | Grant or flag lifetime | Revoke grant; disable `guest_access` |
 
-**Users.** A user row is global; a `membership` row carries the workspace or teamspace role; page-scoped grants live in `page_acl`. Guests are page-scoped identities behind the `guest_access` flag: they cannot browse the workspace directory, use workspace-wide search, create pages, or receive workspace-wide notifications. The flag is off in v1 because 00/01 exclude guest accounts from launch scope; the model and matrix row are specified so enabling it is a configuration change, not an ACL redesign. Guest principals and their matrix cells are excluded from v1 tests until the flag is enabled (13 §4).
+**Users.** A user row is global; a `membership` row carries the workspace role (`owner`/`admin`/`member`/`guest`); page-scoped grants live in `page_acl`. Guests (`guest` workspace role / `metis_guest` OIDC tier) are strictly view-only and see only shared workspaces/pages explicitly granted to them.
 
 **Sessions.** The cookie is `__Host-metis_session` with `Secure; HttpOnly; SameSite=Lax; Path=/` and no `Domain`, so the `__Host-` prefix is valid. Maximum 10 concurrent sessions per user. Successful login rotates the session ID. Password reset, TOTP change, and removal from a workspace bump `users.session_version`, invalidating every session on next request. IP and user-agent are stored for audit only and are never used as sole authentication factors.
 
@@ -51,45 +51,40 @@ Seven capabilities back the seven actions: `view`, `comment`, `edit_content`, `c
 - `create` — create pages, subpages, collections, and uploads in the authorized parent.
 - `share` — invite principals, change general access, create/revoke share links, publish.
 - `delete` — delete pages/collections into trash, delete blocks, delete any comment (moderation).
-- `administer` — workspace/teamspace settings, members, roles, audit, retention; page settings at page scope.
+- `administer` — workspace settings, members, roles, audit, retention; page settings at page scope.
 
-Sharing authority is deliberately narrow: only a page `full` grant, a teamspace admin, or a workspace owner/admin holds `share` for a page. Page `edit` can change content and create subpages but cannot invite, change the ACL, change general access, or create/revoke share links (ADR-005, 08-Q2).
+Sharing authority is deliberately narrow: only a page `full` grant or a workspace owner/admin (`manager`) holds `share` for a page. Page `edit` can change content and create subpages but cannot invite, change the ACL, change general access, or create/revoke share links (ADR-005, 08-Q2).
 
 ### 3.2 Roles
 
 | Scope | Role | Capability summary |
 |---|---|---|
-| Workspace | `owner` | All seven; transfer ownership; delete workspace. Exactly one owner; transfer only by the current owner. |
-| Workspace | `admin` | All seven except ownership transfer and workspace deletion. Content access is audited as `admin_override`. |
-| Workspace | `member` | Baseline `view` on open teamspaces, `comment`, and `edit_content`/`create`/`share`/`delete` on own private pages where the member holds page `full`. |
-| Page / guest flag | `guest` (future; flag off) | No workspace baseline; explicit page grants only; ceiling `comment` while the flag is enabled. |
-| Teamspace | `admin` | `view`, `comment`, `edit_content`, `create`, `delete`, `administer` within the teamspace; `share` only with a page `full` grant. |
-| Teamspace | `editor` | `view`, `comment`, `edit_content`, `create`; block/comment delete; no sharing, no page deletion. |
-| Teamspace | `commenter` | `view`, `comment`. |
-| Teamspace | `viewer` | `view`. |
+| Workspace | `owner` | All seven; transfer ownership; delete workspace. Exactly one immutable owner; never booted or edit-restricted. |
+| Workspace | `admin` (UI: Manager) | All seven except ownership transfer, workspace deletion, or restricting/removing the Owner (respects `protect_managers` on `edit_protected` pages). Content access is audited as `admin_override`. |
+| Workspace | `member` (UI: User) | Default RW on non-protected workspace pages (`view`, `comment`, `edit_content`, `create`) and `full` on own private pages (`owner_member_id`); blocked from editing `edit_protected` pages. |
+| Workspace | `guest` (UI: Guest) | Strictly view-only (`view`) on explicitly shared workspaces/pages; no private workspace or workspace creation. |
 | Page/collection | `full` | All seven at page scope, including page settings and sharing within the grantor's ceiling. |
 | Page/collection | `edit` | `view`, `comment`, `edit_content`, `create` subpages; block delete; no `share`. |
 | Page/collection | `comment` | `view`, `comment` (comment-only access). |
 | Page/collection | `view` | `view` only. |
 | Share link | `view` / `comment` | `view` / `view` + `comment`; nothing else. |
-| Guest grant (future; flag off) | `view` / `comment` | Explicit page grant; no `edit`, `share`, `delete`, or `administer`. |
 
-### 3.3 Inheritance and override rules
+### 3.3 Inheritance and override rules (ADR-033)
 
 - **R1 — Hard deny first.** A disabled user, suspended workspace, expired/revoked link, or trashed page terminates evaluation with `deny`, regardless of other grants.
-- **R2 — Specificity wins.** Evaluation layers, highest first and exactly: direct page grant → direct collection grant → teamspace membership → workspace role → general access. The first layer that names the principal supplies the decision; lower layers are not merged.
-- **R3 — No group principals in v1.** Every grant names a user. Teamspace-wide access is expressed as the teamspace membership layer, not as a group entry.
-- **R4 — Overrides may reduce.** A page entry of `comment` on a teamspace `editor` page yields comment-only. A page entry of `none` blocks all lower layers for that principal. There are no explicit deny entries in v1; `none` is the deny.
-- **R5 — No escalation on grant.** A grantor cannot grant a capability they do not hold at that resource, cannot grant `owner`, and cannot add a principal to a workspace without `administer` at workspace scope. Only an owner can transfer ownership. Only a page `full` grant, a teamspace admin, or a workspace owner/admin may invite or change ACL/share links; page `edit` cannot.
-- **R6 — Ceiling by principal class.** A guest (future) cannot exceed `comment`; a share link cannot exceed `comment`.
-- **R7 — Admin bypass is explicit and audited.** Workspace owners/admins short-circuit content ACLs with `admin_override`; the audit event records the target page and reason. Admins cannot impersonate a user or read another user's private password/MFA data.
+- **R2 — Specificity wins.** Evaluation layers, highest first and exactly: direct page grant (`page_acl`) → direct collection grant → workspace role (with `edit_protected`/`protect_managers` caps) → general access. The first layer that names the principal supplies the decision; lower layers are not merged.
+- **R3 — Private-page isolation.** Private pages (`owner_member_id IS NOT NULL`) ignore workspace baseline roles for non-owners; non-owners require an explicit `page_acl` or `general_role` grant.
+- **R4 — Overrides may reduce.** A page entry of `comment` for a workspace `member` yields comment-only. A page entry of `none` blocks all lower layers for that principal. There are no explicit deny entries in v1; `none` is the deny.
+- **R5 — No escalation on grant.** A grantor cannot grant a capability they do not hold at that resource, cannot grant `owner`, and cannot add a principal to a workspace without `administer` at workspace scope. Only an owner can transfer ownership. Only a page `full` grant or a workspace owner/admin may invite or change ACL/share links; page `edit` cannot.
+- **R6 — Ceiling by principal class.** A `guest` cannot exceed `view`; a share link cannot exceed `comment`.
+- **R7 — Admin bypass is explicit and audited.** Workspace owners/admins short-circuit content ACLs with `admin_override` (subject to `protect_managers` for non-owner `admin`s); the audit event records the target page and reason. Admins cannot impersonate a user or read another user's private credentials.
 - **R8 — Comment-only is a cap, not a role.** Applying comment-only strips `edit_content`, `create`, `share`, `delete`, and `administer` while preserving `view` and `comment`, regardless of source role.
 - **R9 — Page restriction caps the subtree.** A page marked `restricted` intersects every descendant grant with the page's explicit ACL. A child cannot be more open than a restricted ancestor.
 - **R10 — Link attenuation.** A link's effective role is `min(link role, creator's current role at creation time and now)`. If the creator loses access, the link is revoked within one ACL epoch. Link creation is itself a `share` action and is audited.
 
-The five layers in R2 are exhaustive; there is no implicit merge and no allow-overrides-deny. `none` at the first layer naming the principal denies. A page grant may reduce inherited access but can never escalate beyond the grantor's role.
+The four layers in R2 are exhaustive; there is no implicit merge and no allow-overrides-deny. `none` at the first layer naming the principal denies. A page grant may reduce inherited access but can never escalate beyond the grantor's role.
 
-`06-data-model.md` §11 states the same most-specific-first principle; this document is the normative specification of evaluation order, attenuation and cache invalidation. A page-level `Can comment` must be able to downgrade a teamspace editor, which the share dialog requires, so a simple “maximum role” rule is not sufficient.
+`06-data-model.md` §11 states the same most-specific-first principle; this document is the normative specification of evaluation order, attenuation and cache invalidation. A page-level `Can comment` must be able to downgrade a workspace member, which the share dialog requires, so a simple “maximum role” rule is not sufficient.
 
 ### 3.4 Evaluation order
 
@@ -98,10 +93,10 @@ func Authorize(p Principal, pageID uuid.UUID, action Action) Decision {
     if hardDeny(p, pageID) { return deny("hard_deny") }          // R1
     if p.Kind == ShareLink { return linkDecision(p, pageID, action) } // R6, R10
     if p.WorkspaceRole == Owner || p.WorkspaceRole == Admin {
-        return allow("admin_override")                             // R7
+        return allow("admin_override")                             // R7 (respects protect_managers for Admin)
     }
     if !p.IsWorkspaceMember { return deny("not_member") }
-    role, source := resolve(pageID, p)   // R2–R4: page → collection → teamspace → workspace → general access
+    role, source := resolve(pageID, p)   // R2–R4: page → collection → workspace → general access
     caps := expand(role)
     caps = intersect(caps, classCeiling(p), pageRestriction(pageID), commentOnly(pageID, p))
     return decide(caps, action, source)  // R5, R8, R9
@@ -114,13 +109,13 @@ func Authorize(p Principal, pageID uuid.UUID, action Action) Decision {
 
 | Scenario | Result | Why |
 |---|---|---|
-| Teamspace `editor`; page entry `comment` for Maya | Comment only | R2, R4: page layer is more specific |
-| Guest (future) granted `comment` on one page | Comment on that page; no browse/search | R6: guest ceiling is `comment`; no workspace baseline |
+| Workspace `member`; page entry `comment` for Maya | Comment only | R2, R4: page layer is more specific |
+| `guest` (`metis_guest`) in shared workspace | View-only on granted pages; no edits or workspace creation | R6: guest ceiling is `view` |
 | Share link `comment`, creator demoted to `view` | Link becomes `view`; existing comments stay readable | R10 attenuation |
 | Page `edit` grant; attempt to invite or change ACL | Denied | R5: `share` requires page `full` or workspace owner/admin |
-| Teamspace `viewer`; page entry `full` by a teamspace editor | Denied | R5: grantor lacks `share`/`administer` to grant `full` |
-| Workspace admin opens a private page | Allowed, audited `admin_override` | R7 |
-| Page entry `none` under an open teamspace | Denied | R4: `none` blocks lower layers |
+| Workspace `member` on `edit_protected` page | View/comment only (no edit) | Edit protection caps `User` edits while leaving `Owner` unaffected |
+| Workspace admin opens a private page | Allowed, audited `admin_override` (unless restricted) | R7 |
+| Page entry `none` on an open workspace page | Denied | R4: `none` blocks lower layers |
 
 ### 3.6 Caching and invalidation
 
@@ -132,30 +127,26 @@ func Authorize(p Principal, pageID uuid.UUID, action Action) Decision {
 | Client permission snapshot | `(page, acl_epoch, user_version)` | page lifetime | WS `acl.changed` frame; refetch before next mutation |
 | Route capability map | route template | process | Deploy only; deny-by-default registration test |
 
-Every ACL mutation (`membership`, `page_acl`, `share_link`, `page.restricted`, teamspace default) increments `workspaces.acl_epoch` and the affected `pages.acl_epoch` in the same transaction. The in-process hub broadcasts `acl.changed {epoch}` to the workspace; clients with an older epoch refetch and drop unauthorized subscriptions. HTTP requests are re-evaluated on the next request. Live-socket revocation target is **≤5 s**; HTTP target is **≤1 request**. Role changes also bump `users.session_version`, forcing session revalidation.
+Every ACL mutation (`membership`, `page_acl`, `share_link`, `page.restricted`, `edit_protected`, `protect_managers`) increments `workspaces.acl_epoch` and the affected `pages.acl_epoch` in the same transaction. The hub broadcasts `acl.changed {epoch}` to the workspace; clients with an older epoch refetch and drop unauthorized subscriptions. HTTP requests are re-evaluated on the next request. Live-socket revocation target is **≤5 s**; HTTP target is **≤1 request**. Role changes also bump `users.session_version`, forcing session revalidation.
 
 ## 4. Permission matrix
 
-Legend: **✓** allowed · **◐** partial/scoped (footnote) · **○** own resources only · **—** denied. Rows are scopes, not access levels: 3 workspace roles, 4 teamspace roles, 4 page levels, and 2 share-link variants. Page levels are Full access (`full`), Can edit (`edit`), Can comment (`comment`), and Can view (`view`). The guest row is future/flag-off and is excluded from v1 tests.
+Legend: **✓** allowed · **◐** partial/scoped (footnote) · **○** own resources only · **—** denied. Rows are scopes, not access levels: 4 workspace roles, 4 page levels, and 2 share-link variants (teamspaces removed per ADR-033). Page levels are Full access (`full`), Can edit (`edit`), Can comment (`comment`), and Can view (`view`).
 
 | Scope | Role / level | View | Comment | Edit content | Create | Share | Delete | Administer |
 |---|---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
 | Workspace | owner | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Workspace | admin | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐¹ |
-| Workspace | member (baseline) | ◐² | ✓³ | ○⁴ | ○⁵ | ○⁵ | ○⁵ | — |
-| Teamspace | admin | ✓ | ✓ | ✓ | ✓ | — | ✓ | ◐⁶ |
-| Teamspace | editor | ✓ | ✓ | ✓ | ✓ | — | ◐⁷ | — |
-| Teamspace | commenter | ✓ | ✓ | — | — | — | — | — |
-| Teamspace | viewer | ✓ | — | — | — | — | — | — |
-| Page | full | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐⁸ |
-| Page | edit | ✓ | ✓ | ✓ | ✓ | — | ◐⁷ | — |
+| Workspace | admin (manager) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐¹ |
+| Workspace | member (user) | ◐² | ✓³ | ◐⁴ | ◐⁴ | ○⁵ | ○⁵ | — |
+| Workspace | guest | ◐⁶ | — | — | — | — | — | — |
+| Page | full | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ◐⁷ |
+| Page | edit | ✓ | ✓ | ✓ | ✓ | — | ◐⁸ | — |
 | Page | comment | ✓ | ✓ | — | — | — | — | — |
 | Page | view | ✓ | — | — | — | — | — | — |
 | Share link | view | ✓ | — | — | — | — | — | — |
 | Share link | comment | ✓ | ✓ | — | — | — | — | — |
-| Guest — future (flag off; not in v1 tests) | view / comment grant | ◐⁹ | ✓⁹ | — | — | — | — | — |
 
-¹ No ownership transfer, workspace deletion, or owner-role change. ² Open teamspaces, own pages, explicit grants; private pages of others are invisible in lists and search. ³ Where `view` is held. ⁴ Own private pages; teamspace content requires a teamspace grant. ⁵ Own private pages only. ⁶ Teamspace settings and membership, not workspace settings. ⁷ Blocks and comments; deleting a page/collection requires teamspace admin or page `full`. ⁸ Page settings and general access, within the grantor's ceiling; no workspace administration. ⁹ Only explicitly granted pages; no browse, search, or directory; future/flag-off, excluded from v1 tests.
+¹ No ownership transfer, workspace deletion, or owner-role change; respects `protect_managers` on `edit_protected` pages. ² Workspace pages, own private pages, explicit grants; private pages of others are invisible unless granted via `page_acl` or `general_role`. ³ Where `view` is held. ⁴ Workspace pages (except `edit_protected`) and own private pages. ⁵ Own private pages only. ⁶ Explicitly shared workspaces/pages only; strictly view-only. ⁷ Page settings and general access, within the grantor's ceiling; no workspace administration. ⁸ Blocks and comments; deleting a page/collection requires page `full` or workspace `owner`/`admin`.
 
 ### 4.1 Action → route enforcement
 
@@ -167,7 +158,7 @@ Legend: **✓** allowed · **◐** partial/scoped (footnote) · **○** own reso
 | `create` | `requireParent(create)` | `POST /api/v1/pages`, `POST /api/v1/files`, subpage create |
 | `share` | `requirePage(share)` + step-up if link policy changed | `POST /api/v1/pages/{id}/share-links`, invite, general access; page `full` or workspace owner/admin only |
 | `delete` | `requirePage(delete)` + CSRF | `DELETE /api/v1/pages/{id}`, block delete, comment moderation |
-| `administer` | `requireWorkspace(admin)` or `requireTeamspace(admin)` | settings, members, audit, retention |
+| `administer` | `requireWorkspace(admin)` | settings, members, audit, retention |
 
 Routes are registered through a wrapper that requires an explicit capability; a route registered without one fails startup in development and returns `500` in production. This is the deny-by-default guard against IDOR/BOLA regressions.
 

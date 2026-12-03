@@ -191,17 +191,25 @@ func (s *Store) createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Tim
 	var ownerMemberID *string
 	if in.ParentPageID != nil && *in.ParentPageID != "" {
 		var parentOwner sql.NullString
-		_ = tx.QueryRowContext(ctx, `SELECT owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, in.WorkspaceID, *in.ParentPageID).Scan(&parentOwner)
+		if err := tx.QueryRowContext(ctx, `SELECT owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, in.WorkspaceID, *in.ParentPageID).Scan(&parentOwner); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return Collection{}, Page{}, err
+		}
 		if parentOwner.Valid && parentOwner.String != "" {
 			v := parentOwner.String
 			ownerMemberID = &v
 		}
 	}
 	var wsKind string
-	_ = tx.QueryRowContext(ctx, `SELECT kind FROM workspace WHERE id = ?;`, in.WorkspaceID).Scan(&wsKind)
+	if err := tx.QueryRowContext(ctx, `SELECT kind FROM workspace WHERE id = ?;`, in.WorkspaceID).Scan(&wsKind); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Collection{}, Page{}, err
+	}
 	if ownerMemberID == nil && wsKind != "shared" {
 		var memID string
-		if merr := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?;`, in.WorkspaceID, in.CreatedBy).Scan(&memID); merr == nil && memID != "" {
+		merr := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?;`, in.WorkspaceID, in.CreatedBy).Scan(&memID)
+		if merr != nil && !errors.Is(merr, sql.ErrNoRows) {
+			return Collection{}, Page{}, merr
+		}
+		if merr == nil && memID != "" {
 			ownerMemberID = &memID
 		}
 	}
@@ -473,7 +481,7 @@ func (s *Store) CreateProperty(ctx context.Context, workspaceID, collectionID, n
 			}
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
+		updateViewCfgSQL := `
 			UPDATE view_config
 			SET visible_property_ids = json_insert(visible_property_ids, '$[#]', ?),
 				version = version + 1,
@@ -481,7 +489,19 @@ func (s *Store) CreateProperty(ctx context.Context, workspaceID, collectionID, n
 			WHERE workspace_id = ?
 				AND view_id IN (SELECT id FROM view WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL)
 				AND json_valid(visible_property_ids)
-				AND json_array_length(visible_property_ids) > 0;`,
+				AND json_array_length(visible_property_ids) > 0;`
+		if s.isPostgres() {
+			updateViewCfgSQL = `
+			UPDATE view_config
+			SET visible_property_ids = visible_property_ids || jsonb_build_array(?::text),
+				version = version + 1,
+				updated_at = ?
+			WHERE workspace_id = ?
+				AND view_id IN (SELECT id FROM view WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL)
+				AND jsonb_typeof(visible_property_ids) = 'array'
+				AND jsonb_array_length(visible_property_ids) > 0;`
+		}
+		if _, err := tx.ExecContext(ctx, updateViewCfgSQL,
 			prop.ID, nowStr, workspaceID, workspaceID, collectionID); err != nil {
 			return err
 		}
@@ -756,7 +776,9 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 			return err
 		}
 
-		_ = tx.QueryRowContext(ctx, `SELECT owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, hostPageID).Scan(&ownerMemberID)
+		if err := tx.QueryRowContext(ctx, `SELECT owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, hostPageID).Scan(&ownerMemberID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		var ownerPtr *string
 		if ownerMemberID.Valid {
 			v := ownerMemberID.String
@@ -1165,6 +1187,21 @@ func (s *Store) ListUserAssignedTasks(ctx context.Context, workspaceID, userID s
 	if limit <= 0 {
 		limit = 20
 	}
+	dueExpr := `COALESCE((
+				SELECT rv_d.sort_ts FROM row_values rv_d
+				JOIN property pr_d ON pr_d.id = rv_d.property_id
+				WHERE rv_d.row_page_id = p.id AND pr_d.type = 'date' AND pr_d.deleted_at IS NULL
+				LIMIT 1
+			), '')`
+	if s.isPostgres() {
+		dueExpr = `COALESCE((
+				SELECT rv_d.sort_ts::text FROM row_values rv_d
+				JOIN property pr_d ON pr_d.id = rv_d.property_id
+				WHERE rv_d.row_page_id = p.id AND pr_d.type = 'date' AND pr_d.deleted_at IS NULL
+				LIMIT 1
+			), '')`
+	}
+	// #nosec G202 -- dueExpr is a constant dialect-selected SQL expression; all values bound via ?
 	query := `
 		SELECT p.id, c.row_id_prefix, COALESCE(p.row_number, 0), p.title, p.slug, c.id, p.updated_at,
 			COALESCE((
@@ -1179,12 +1216,7 @@ func (s *Store) ListUserAssignedTasks(ctx context.Context, workspaceID, userID s
 				WHERE rv_p.row_page_id = p.id AND pr_p.type = 'select' AND lower(pr_p.name) = 'priority' AND pr_p.deleted_at IS NULL
 				LIMIT 1
 			), '') AS priority_val,
-			COALESCE((
-				SELECT rv_d.sort_ts FROM row_values rv_d
-				JOIN property pr_d ON pr_d.id = rv_d.property_id
-				WHERE rv_d.row_page_id = p.id AND pr_d.type = 'date' AND pr_d.deleted_at IS NULL
-				LIMIT 1
-			), '') AS due_val
+			` + dueExpr + ` AS due_val
 		FROM row_values rv
 		JOIN property pr ON pr.id = rv.property_id
 		JOIN page p ON p.id = rv.row_page_id

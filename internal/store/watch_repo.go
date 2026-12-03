@@ -76,3 +76,27 @@ func (s *Store) ListPageWatchers(ctx context.Context, workspaceID, pageID string
 	}
 	return watchers, nil
 }
+
+// DeleteUserWorkspaceWatches removes all page_watch subscriptions for userID in workspaceID
+// (e.g., when workspace membership is revoked).
+func (s *Store) DeleteUserWorkspaceWatches(ctx context.Context, workspaceID, userID string) error {
+	if workspaceID == "" || userID == "" {
+		return nil
+	}
+	q := s.rebind(`DELETE FROM page_watch WHERE workspace_id = ? AND user_id = ?;`)
+	_, err := s.writer.ExecContext(ctx, q, workspaceID, userID)
+	return err
+}
+
+// DeletePageWatches removes stale page_watch subscriptions for specific userIDs on (workspaceID, pageID).
+func (s *Store) DeletePageWatches(ctx context.Context, workspaceID, pageID string, userIDs []string) error {
+	if workspaceID == "" || pageID == "" || len(userIDs) == 0 {
+		return nil
+	}
+	ph, inArgs := inClauseArgs(userIDs)
+	args := append([]any{workspaceID, pageID}, inArgs...)
+	// #nosec G202 -- ph only expands fixed "?,?" placeholders for parameterized user IDs
+	q := s.rebind(`DELETE FROM page_watch WHERE workspace_id = ? AND page_id = ? AND user_id IN (` + ph + `);`)
+	_, err := s.writer.ExecContext(ctx, q, args...)
+	return err
+}

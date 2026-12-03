@@ -230,11 +230,12 @@ func TestCLIRemoteWebModeEndToEnd(t *testing.T) {
 
 	// Seed an OIDC user, workspace, and OAuth 2.1 Bearer token on the remote server.
 	u, err := srvApp.Store().UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
-		Issuer:      "https://passage.example.com",
-		Subject:     "agent-sub-1",
-		Email:       "agent@example.com",
-		DisplayName: "Agent User",
-		Tier:        "metis_admin",
+		Issuer:        "https://passage.example.com",
+		Subject:       "agent-sub-1",
+		Email:         "agent@example.com",
+		EmailVerified: true,
+		DisplayName:   "Agent User",
+		Tier:          "metis_admin",
 	})
 	if err != nil {
 		t.Fatalf("UpsertOIDCUser: %v", err)

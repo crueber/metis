@@ -400,7 +400,7 @@ func TestD6WorkspaceZIPImportRoundTrip(t *testing.T) {
 		"client_id":    "imp-c1",
 		"ops": []map[string]any{
 			{"op_id": ids.New(), "kind": "insert_block", "block_id": ids.New(), "type": "paragraph", "props": map[string]any{"text": []map[string]any{{"t": "text", "v": "Imported roadmap summary"}}}},
-			{"op_id": ids.New(), "kind": "insert_block", "block_id": ids.New(), "type": "image", "props": map[string]any{"file_id": upResp.File.ID, "caption": "Arch PNG"}},
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": ids.New(), "type": "image", "prepend": false, "props": map[string]any{"file_id": upResp.File.ID, "caption": "Arch PNG"}},
 		},
 	})
 	if rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+parentPage.ID+"/ops", ownerCookies, ownerCSRF, map[string]string{"Idempotency-Key": ids.New()}, opBody); rec.Code != http.StatusOK {

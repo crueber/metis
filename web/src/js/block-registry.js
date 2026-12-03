@@ -1,4 +1,5 @@
 // Metis Unified Block Plugin Registry & Lifecycle Host (ADR-030)
+import { scopeUrl } from './api.js';
 import { $, clearChildren, el, focusElement } from './dom.js';
 
 const plugins = new Map();
@@ -131,7 +132,7 @@ export function serializeBlockWithRegistry(type, props) {
   if (def?.serialize) return def.serialize(props || {});
   const p = props || {}, md = p._markdown || p._search_text || '';
   const node = p._preview_file_id
-    ? el('p', null, el('img', { src: `/f/${p._preview_file_id}`, alt: md || type }))
+    ? el('p', null, el('img', { src: scopeUrl(`/f/${p._preview_file_id}`), alt: md || type }))
     : (md ? el('p', null, md) : null);
   return { node, plain: md };
 }

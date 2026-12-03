@@ -1,15 +1,12 @@
 package server
 
 import (
-	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
-	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/internal/view"
 )
@@ -22,11 +19,11 @@ func (s *Server) handleWorkspaceTrashGet(w http.ResponseWriter, r *http.Request)
 	}
 	ctx := r.Context()
 
-	sidebarPages, err := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
-	if err != nil {
+	if err := s.ensureSidebarWindow(ctx, &wctx, ""); err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load pages.", true)
 		return
 	}
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 
 	trashed, err := s.deps.Store.ListTrashedPages(ctx, wctx.ws.ID)
@@ -167,90 +164,54 @@ func (s *Server) handleAPIPageDuplicate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if src.Kind == "row" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Row pages cannot be duplicated as standalone pages.", false, nil)
+		return
+	}
+
 	title := strings.TrimSpace(src.Title)
 	if title == "" {
 		title = "Untitled"
 	}
-	createIn := store.CreatePageInput{
+	dupCtx := r.Context()
+	if bundle, berr := s.deps.Store.ResolveWorkspaceBundle(dupCtx, p.UserID, ws.Slug); berr == nil {
+		pageByID := make(map[string]store.Page, len(bundle.SidebarPages))
+		for _, sp := range bundle.SidebarPages {
+			pageByID[sp.ID] = sp
+		}
+		snap := bundle.ACLSnapshot
+		dupCtx = withACLBatchContext(dupCtx, &snap, pageByID)
+	}
+	dupIn := store.DuplicatePageInput{
 		WorkspaceID:        ws.ID,
+		SourcePageID:       src.ID,
 		ParentPageID:       src.ParentPageID,
 		OwnerMemberID:      src.OwnerMemberID,
-		Kind:               "doc",
 		Title:              title + " (Copy)",
 		Icon:               src.Icon,
-		CreatedBy:          p.UserID,
 		CopyACLFromPageIDs: copyACLPageIDs,
+		ActorID:            p.UserID,
+		Now:                s.nowFn().UTC(),
+		CanViewRow: func(rp store.Page) bool {
+			return s.canViewPageACL(dupCtx, nil, nil, ws, mem, rp)
+		},
 	}
 	if restrictedSrc != nil {
-		createIn.Restricted = true
-		createIn.GeneralRole = restrictedSrc.GeneralRole
+		dupIn.Restricted = true
+		dupIn.GeneralRole = restrictedSrc.GeneralRole
 	}
-	copyPg, err := s.deps.Store.CreatePage(r.Context(), createIn)
+	copyPg, err := s.deps.Store.DuplicatePage(dupCtx, dupIn)
+	if errors.Is(err, store.ErrInvalidMove) {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, nil)
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to duplicate page.", true, nil)
 		return
-	}
-
-	srcBlocks, err := s.deps.Store.ListLiveBlocksByPage(r.Context(), src.ID)
-	if err == nil && len(srcBlocks) > 0 {
-		now := s.nowFn().UTC()
-		batchID := ids.New()
-		idMap := make(map[string]string, len(srcBlocks))
-		for _, b := range srcBlocks {
-			idMap[b.ID] = ids.New()
-		}
-		_ = s.deps.Store.WithTx(r.Context(), func(tx *sql.Tx) error {
-			newVer, berr := s.deps.Store.BumpPageVersionTx(r.Context(), tx, ws.ID, copyPg.ID, p.UserID, nil, now)
-			if berr != nil {
-				return berr
-			}
-			for _, b := range srcBlocks {
-				var newParent *string
-				if b.ParentBlockID != nil {
-					if mapped, ok := idMap[*b.ParentBlockID]; ok {
-						v := mapped
-						newParent = &v
-					}
-				}
-				nb := store.Block{
-					ID:            idMap[b.ID],
-					WorkspaceID:   ws.ID,
-					PageID:        copyPg.ID,
-					ParentBlockID: newParent,
-					Depth:         b.Depth,
-					OrderKey:      b.OrderKey,
-					Type:          b.Type,
-					Props:         b.Props,
-					PlainText:     b.PlainText,
-					Version:       1,
-					CreatedBy:     p.UserID,
-					UpdatedBy:     p.UserID,
-					CreatedAt:     now,
-					UpdatedAt:     now,
-				}
-				inserted, ierr := s.deps.Store.InsertBlockTx(r.Context(), tx, nb)
-				if ierr != nil {
-					return ierr
-				}
-				rawAfter, _ := json.Marshal(inserted)
-				afterStr := string(rawAfter)
-				_, _ = s.deps.Store.AppendBlockRevisionTx(r.Context(), tx, store.BlockRevision{
-					WorkspaceID:  ws.ID,
-					PageID:       copyPg.ID,
-					BlockID:      inserted.ID,
-					PageVersion:  newVer,
-					BlockVersion: 1,
-					Op:           "insert",
-					OpID:         ids.New(),
-					BatchID:      batchID,
-					ActorID:      p.UserID,
-					After:        &afterStr,
-					CreatedAt:    now,
-				})
-				_ = s.deps.Store.UpsertBlockFTSTx(r.Context(), tx, ws.ID, copyPg.ID, inserted.ID, copyPg.Title, inserted.PlainText)
-			}
-			return s.deps.Store.RebuildPageFTSBodyTx(r.Context(), tx, ws.ID, copyPg.ID)
-		})
 	}
 
 	s.recordAudit(r.Context(), r, p.UserID, "user", "page_duplicate", "page", copyPg.ID, "allow", ws.ID, map[string]any{"source_page_id": src.ID})

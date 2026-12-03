@@ -1,18 +1,19 @@
 // D1 Chrome island: theme, density, sidebar collapse, workspace switcher,
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
-import { del, errMsg, get, getCSRFToken, patch, post, withRetry } from '../js/api.js';
+import { del, errMsg, get, getCSRFToken, patch, post, scopeUrl, withRetry } from '../js/api.js';
 import { $, $$, aria, ask, btn, clearChildren, copyText, el, emit, enc, focusElement, getFocusable, hit, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
-const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m));
-const pageHref = (slug, id) => `/w/${enc(slug)}/p/${enc(id)}`, goHome = (s) => location.assign(`/w/${enc(s || '')}/home`), pg = (id, s = '') => `/api/v1/pages/${enc(id)}${s}`, pageSel = (id) => `.nav-item[data-page-id="${CSS.escape(id)}"]`, isOn = (b, a = 'aria-pressed') => b?.getAttribute(a) === 'true', patchPref = (p) => patch('/api/v1/me/preferences', p);
+const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m)), fed = () => import('/static/blocks/federation/index.js');
+const pageHref = (slug, id) => scopeUrl(`/w/${enc(slug)}/p/${enc(id)}`), goHome = (s) => location.assign(scopeUrl(`/w/${enc(s || '')}/home`)), pg = (id, s = '') => `/api/v1/pages/${enc(id)}${s}`, pageSel = (id) => `.nav-item[data-page-id="${CSS.escape(id)}"]`, isOn = (b, a = 'aria-pressed') => b?.getAttribute(a) === 'true', patchPref = (p) => patch('/api/v1/me/preferences', p);
 const goPage = (p) => p.then((r) => { const id = r?.page?.id || r?.id; if (id && bootstrap.workspace_slug) location.assign(pageHref(bootstrap.workspace_slug, id)); else showToast('Created'); }).catch(fail);
 const mkPage = (extra = {}, btnEl = null) => {
   if (btnEl) btnEl.disabled = true;
   goPage(post('/api/v1/pages', { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled', ...extra })).finally(() => { if (btnEl) btnEl.disabled = false; });
 };
+const copyMsg = (u, msg = 'Link copied') => u && copyText(u).then((ok) => (showToast(ok ? msg : 'Copy failed'), ok));
 let lastMobileTrigger = null;
 
 function bindMenuToggle(trigger, menu, focusFirst = false) {
@@ -22,7 +23,12 @@ function bindMenuToggle(trigger, menu, focusFirst = false) {
     if (open && focusItem) focusElement(getFocusable(menu)[0]);
   };
   trigger.addEventListener('click', (e) => { e.stopPropagation(); setOpen(menu.hidden, focusFirst && e.detail === 0); });
-  document.addEventListener('click', (e) => { if (!menu.hidden && !menu.contains(e.target) && !trigger.contains(e.target)) setOpen(false); });
+  document.addEventListener('click', (e) => {
+    if (menu.hidden || menu.contains(e.target) || trigger.contains(e.target)) return;
+    const hadFocus = menu.contains(document.activeElement) && !hit(e, 'a,button,input,select,textarea,[tabindex],[contenteditable]');
+    setOpen(false);
+    if (hadFocus) focusElement(trigger);
+  });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { setOpen(false); focusElement(trigger); } });
   return setOpen;
 }
@@ -170,7 +176,7 @@ function initWorkspaceSwitcher() {
   const wsModal = $('#new-ws-modal'), wsForm = $('#new-ws-form');
   const connModal = $('#connect-remote-modal');
   let fedPromise = null;
-  const loadFed = () => (fedPromise ??= import('/static/blocks/federation/index.js')
+  const loadFed = () => (fedPromise ??= fed()
     .then((m) => m.default.initSwitcher({ get, post, del, fail, goHome, showToast, menu, wsModal, wsForm }))
     .catch((err) => { fedPromise = null; fail(err); }));
 
@@ -193,8 +199,7 @@ function initWorkspaceSwitcher() {
     focusElement($('#remote-server-url', connModal));
     loadFed();
   });
-  if (wsModal) on(wsModal, 'click', '#close-new-ws,#cancel-new-ws', () => wsModal.close());
-  if (connModal) on(connModal, 'click', '#close-connect-remote,#cancel-connect-remote', () => connModal.close());
+  for (const [m, s] of [[wsModal, '#close-new-ws,#cancel-new-ws'], [connModal, '#close-connect-remote,#cancel-connect-remote']]) if (m) on(m, 'click', s, () => m.close());
   wsForm?.addEventListener('submit', (e) => {
     if ($('#new-ws-host', wsForm)?.value) return;
     e.preventDefault();
@@ -203,9 +208,9 @@ function initWorkspaceSwitcher() {
     if (name) post('/api/v1/workspaces', { name, kind }).then((r) => { if (r?.workspace?.slug) goHome(r.workspace.slug); }).catch(fail);
   });
   const dirPanel = $('#oidc-directory-panel');
-  if (dirPanel) import('/static/blocks/federation/index.js').then((m) => m.default.initDirectory(dirPanel, { get, post, fail, showToast })).catch(fail);
+  if (dirPanel) fed().then((m) => m.default.initDirectory(dirPanel, { get, post, fail, showToast })).catch(fail);
   const srvPanel = $('#settings-remotes-panel');
-  if (srvPanel) import('/static/blocks/federation/index.js').then((m) => m.default.initServersSettings({ get, post, del, fail, goHome, showToast })).catch(fail);
+  if (srvPanel) fed().then((m) => m.default.initServersSettings({ get, post, del, fail, goHome, showToast })).catch(fail);
 }
 
 function initInlineTitleRename() {
@@ -215,6 +220,7 @@ function initInlineTitleRename() {
   let committedTitle = (h1.dataset.initialTitle || h1.textContent || 'Untitled').trim() || 'Untitled', saving = false;
   if (committedTitle === 'Untitled' && !$('#page-blocks .block[data-block-id]')) selectAllText(h1);
   h1.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' || e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); emit('metis:focus-first-block'); }
     else if (e.key === 'Escape') { e.preventDefault(); h1.textContent = committedTitle; h1.blur(); }
   });
@@ -265,7 +271,18 @@ function initMobileDrawer() {
   };
   menuBtn.addEventListener('click', () => setDrawerOpen(!sidebar.classList.contains('mobile-open')));
   scrim.addEventListener('click', () => setDrawerOpen(false));
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && sidebar.classList.contains('mobile-open')) setDrawerOpen(false); });
+  document.addEventListener('keydown', (e) => {
+    if (!sidebar.classList.contains('mobile-open')) return;
+    if (e.key === 'Escape') { setDrawerOpen(false); return; }
+    if (e.key !== 'Tab') return;
+    const fs = getFocusable(sidebar).filter((n) => n.getClientRects().length);
+    if (!fs.length) return;
+    const first = fs[0], last = fs[fs.length - 1];
+    if (e.shiftKey ? (document.activeElement === first || !sidebar.contains(document.activeElement)) : document.activeElement === last) {
+      e.preventDefault();
+      focusElement(e.shiftKey ? last : first);
+    }
+  });
 }
 
 function initSettingsEnhancements() {
@@ -275,132 +292,31 @@ function initSettingsEnhancements() {
     syncDeleteBtn();
     slugInput.addEventListener('input', syncDeleteBtn);
   }
-  on(document, 'click', '[data-copy-target]', (_e, b) => {
-    const t = document.getElementById(b.dataset.copyTarget)?.textContent?.trim();
-    if (t) copyText(t).then((ok) => showToast(ok ? 'Copied to clipboard' : 'Copy failed'));
-  });
+  on(document, 'click', '[data-copy-target]', (_e, b) => copyMsg(document.getElementById(b.dataset.copyTarget)?.textContent?.trim(), 'Copied to clipboard'));
   on(document, 'change', '[data-member-role-select]', (_e, sel) => {
     const id = sel.dataset.membershipId, prev = sel.dataset.currentRole || sel.value, next = sel.value;
     if (!id || next === prev) return;
     sel.disabled = true;
     patch(`/api/v1/memberships/${enc(id)}`, { role: next }).then(() => { sel.dataset.currentRole = next; showToast('Role updated'); }).catch((err) => { sel.value = prev; fail(err); }).finally(() => { sel.disabled = false; });
   });
-  $('#btn-export-workspace')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget, wsId = btn.dataset.workspaceId || bootstrap.workspace_id;
-    if (!wsId) return;
-    btn.disabled = true;
-    try {
-      const res = await post(`/api/v1/workspaces/${enc(wsId)}/export`, {});
-      const dl = res?.export?.download_url || res?.download_url;
-      if (!dl) throw new Error('Missing export URL');
-      if (isDesk) {
-        const u = new URL(dl, location.href);
-        const out = await post('/_desktop/open-file', { path: u.pathname + u.search, filename: `metis-export-${bootstrap.workspace_slug || 'workspace'}.zip`, save: true });
-        showToast(out?.cancelled ? 'Export cancelled' : 'Export saved');
-      } else location.assign(dl);
-    } catch (err) { fail(err); }
-    finally { btn.disabled = false; }
+  $('#btn-export-workspace')?.addEventListener('click', (e) => {
+    const b = e.currentTarget;
+    import('/static/blocks/export/page-png.js').then((m) => m.exportWorkspace({ btn: b, bootstrap, isDesk, post, enc, scopeUrl, showToast, fail })).catch(fail);
   });
   const importForm = $('#form-import-workspace');
-  if (importForm) import('/static/blocks/federation/index.js').then((m) => m.default.initWorkspaceImport(importForm, { post, fail, showToast })).catch(fail);
+  if (importForm) fed().then((m) => m.default.initWorkspaceImport(importForm, { post, fail, showToast })).catch(fail);
 }
 
 function initShareModal() {
   const modal = $('#share-modal'), openBtn = $('#open-share');
   if (!modal || !openBtn) return;
-  let lastTrigger = null;
-  const pageId = modal.dataset.pageId || bootstrap.page_id, pageApi = pageId ? pg(pageId) : '';
-  const closeModal = () => { if (modal.open) modal.close(); if (lastTrigger) { focusElement(lastTrigger); lastTrigger = null; } };
-  openBtn.addEventListener('click', () => { lastTrigger = openBtn; modal.showModal(); });
-  on(modal, 'click', '#close-share,#done-share', closeModal);
-  modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
-  on(modal, 'click', '.modal-tab[data-share-tab]', (_e, tab) => {
-    setTabActive($$('.modal-tab', modal), tab);
-    const isShare = tab.dataset.shareTab !== 'publish';
-    $('#share-tab-share', modal)?.classList.toggle('hidden', !isShare);
-    $('#share-tab-publish', modal)?.classList.toggle('hidden', isShare);
-  });
-  $('#share-invite-form', modal)?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const input = $('#share-invite-email', modal), email = (input?.value || '').trim(), role = $('#share-invite-role', modal)?.value || 'edit';
-    if (!email || !pageApi) return;
-    try {
-      const res = await post(`${pageApi}/invite`, { email, role });
-      $('#share-access-list', modal)?.append(el('div', 'access-row',
-        el('div', 'access-person',
-          el('span', { className: 'avatar-pill av-h', 'aria-hidden': 'true', textContent: email[0].toUpperCase() }),
-          el('div', null, el('div', 'access-name', res?.grant ? email : `${email} (Invited)`), el('div', 'access-sub', 'Invited just now'))
-        ),
-        el('span', 'badge-neutral', role)
-      ));
-      if (input) input.value = '';
-      showToast(`Invited ${email}`);
-    } catch (err) { fail(err); }
-  });
-  on(modal, 'change', '[data-grant-select]', async (_e, sel) => {
-    const gid = sel.dataset.grantSelect, prev = sel.dataset.currentRole || sel.value, next = sel.value;
-    if (!gid || !pageApi) return;
-    sel.disabled = true;
-    try {
-      await patch(`${pageApi}/share/grants/${enc(gid)}`, { role: next === '__remove__' ? null : next });
-      if (next === '__remove__') { sel.closest('.access-row')?.remove(); showToast('Removed access'); }
-      else { sel.dataset.currentRole = next; showToast('Updated access'); }
-    } catch (err) { sel.value = prev; fail(err); }
-    finally { sel.disabled = false; }
-  });
-  const generalSel = $('#share-general-role', modal);
-  generalSel?.addEventListener('change', () => {
-    const prev = generalSel.dataset.currentRole || '', next = generalSel.value;
-    if (pageApi) patch(`${pageApi}/share`, { general_role: next || null }).then(() => { generalSel.dataset.currentRole = next; showToast('Updated access'); }).catch((err) => { generalSel.value = prev; fail(err); });
-  });
-  const pubToggle = $('#pub-toggle', modal), indexToggle = $('#index-toggle', modal), pubBox = $('#pub-url-box', modal), pubField = $('#pub-url-field', modal), copyPubBtn = $('#copy-pub-url', modal);
-  const savePublish = async (pubChecked, idxChecked) => {
-    const res = await patch(`${pageApi}/share`, { published: pubChecked, allow_index: idxChecked });
-    pubBox?.classList.toggle('is-suppressed', !pubChecked);
-    if (copyPubBtn) copyPubBtn.disabled = !pubChecked;
-    if (pubField) pubField.textContent = res?.publish?.url || (pubChecked ? pubField.textContent : 'Not published');
-  };
-  const bindSwitch = (btn, key, onMsg) => btn?.addEventListener('click', async () => {
-    const prev = isOn(btn, 'aria-checked'), next = !prev;
-    aria(btn, 'checked', next);
-    try {
-      await savePublish(key === 'pub' ? next : isOn(pubToggle, 'aria-checked'), key === 'idx' ? next : isOn(indexToggle, 'aria-checked'));
-      if (onMsg) showToast(onMsg(next));
-    } catch (err) { aria(btn, 'checked', prev); fail(err); }
-  });
-  bindSwitch(pubToggle, 'pub', (n) => (n ? 'Page published' : 'Page unpublished'));
-  bindSwitch(indexToggle, 'idx');
-  $('#create-share-link-btn', modal)?.addEventListener('click', async () => {
-    if (!pageApi) return;
-    const role = $('#share-link-role', modal)?.value || 'view';
-    const expires_in_hours = Number($('#share-link-expiry', modal)?.value || 168);
-    const pwInp = $('#share-link-password', modal), password = (pwInp?.value || '').trim();
-    try {
-      const res = await post(`${pageApi}/share/links`, { role, expires_in_hours, ...(password ? { password } : {}) }), lid = res?.link?.id || '';
-      if (pwInp) pwInp.value = '';
-      if (res?.link?.url) $('#share-links-list', modal)?.append(el('div', { className: 'access-row', dataset: { linkId: lid } },
-        el('span', 'pub-url-field', res.link.url),
-        el('span', 'badge-neutral', role),
-        btn('btn-danger btn-xs', 'Revoke', { dataset: { revokeLink: lid } })
-      ));
-      showToast('Link created');
-    } catch (err) { fail(err); }
-  });
-  on(modal, 'click', '[data-revoke-link]', (_e, btn) => {
-    const lid = btn.dataset.revokeLink;
-    if (lid) del(`/api/v1/share-links/${enc(lid)}`).then(() => { btn.closest('.access-row')?.remove(); showToast('Link revoked'); }).catch(fail);
-  });
-
-  const copyUrl = async (url, labelEl) => {
-    if (!url) return;
-    if (await copyText(url)) {
-      if (labelEl) { labelEl.textContent = 'Copied!'; setTimeout(() => { labelEl.textContent = 'Copy link'; }, 1500); }
-      showToast('Link copied');
-    } else showToast('Copy failed');
-  };
-  const copyCanonicalBtn = $('#copy-share-link', modal);
-  copyCanonicalBtn?.addEventListener('click', () => copyUrl(copyCanonicalBtn.dataset.canonicalUrl || location.href, $('#copy-share-label', modal)));
-  copyPubBtn?.addEventListener('click', () => copyUrl(pubField?.textContent || ''));
+  let lastTrigger = null, ready = null;
+  const load = () => (ready ??= import('/static/blocks/export/page-png.js').then((m) => m.initShareModal({
+    modal, openBtn, getLastTrigger: () => lastTrigger, clearTrigger: () => { lastTrigger = null; },
+    bootstrap, pg, isOn, enc, patch, post, del, fail, showToast, copyMsg,
+  })).catch((err) => { ready = null; fail(err); }));
+  openBtn.addEventListener('click', () => { lastTrigger = openBtn; if (!modal.open) modal.showModal(); load(); });
+  load();
 }
 
 function initRealtimeChrome() {
@@ -417,10 +333,11 @@ function initRealtimeChrome() {
       peers.slice(0, 4).forEach((u, i) => { const n = (u.name || 'Member').trim(); stack.append(el('span', { className: `avatar-dot ${avPalette.includes(u.color) ? u.color : avPalette[i % 4]}`, title: n, textContent: (n[0] || 'M').toUpperCase() })); });
       if (peers.length > 4) stack.append(el('span', { className: 'avatar-dot av-overflow', title: `${peers.length - 4} more`, textContent: `+${peers.length - 4}` }));
     } else if (f.topic === `inbox:${bootstrap.user_id}`) {
+      if (f.type === 'page_edited') showToast(`${f.updated_by || 'Someone'} edited ${f.changed?.[1] || 'a watched page'}`);
       clearTimeout(badgeTimer);
       badgeTimer = setTimeout(async () => {
         try {
-          const r = await get('/api/v1/notifications?limit=1&filter=all');
+          const r = await get(`/api/v1/notifications?limit=1&filter=all&workspace_id=${enc(bootstrap.workspace_id || '')}`);
           if (typeof r?.unread === 'number') {
             const n = Math.max(0, r.unread), b = $('#sidebar-inbox-badge'), t = $('#inbox-tab-unread-count');
             if (b) { b.textContent = n; b.classList.toggle('hidden', !n); }
@@ -449,8 +366,8 @@ function initPageMenu() {
       if (act === 'history') return emit('metis:open-history');
       if (act === 'print') return window.print();
       if (act === 'export-png') return import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
-      if (act === 'toggle-edit-protect' || act === 'toggle-protect-managers') return import('/static/blocks/federation/index.js').then((m) => m.default.togglePageProtection(act, it, { patch, fail, showToast, pageId: pid })).catch(fail);
-      if (act === 'copy-link') return copyText(location.href).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed'));
+      if (act === 'toggle-edit-protect' || act === 'toggle-protect-managers') return fed().then((m) => m.default.togglePageProtection(act, it, { patch, fail, showToast, pageId: pid })).catch(fail);
+      if (act === 'copy-link') return copyMsg($('#copy-share-link')?.dataset?.canonicalUrl || location.href);
       if (act === 'move') {
         const ms = $('#move-page-search', moveModal);
         if (ms) { ms.value = ''; ms.dispatchEvent(new Event('input')); }
@@ -472,17 +389,16 @@ function initPageMenu() {
     }
     if (!pid) return;
     e.preventDefault();
-    import('/static/blocks/federation/index.js').then((m) => m.default.openPageContextMenu(e, { pid, href }, { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken })).catch(fail);
+    fed().then((m) => m.default.openPageContextMenu(e, { pid, href }, { bootstrap: bootstrap, post, del, fail: fail, showToast, copyText, ask, mkPage: mkPage, goPage: goPage, goHome: goHome, pg: pg, pageHref: pageHref, enc, getCSRFToken })).catch(fail);
   });
   if (bootstrap.page_id && new URLSearchParams(location.search).get('export') === 'png') {
     history.replaceState(null, '', location.pathname + location.hash);
     setTimeout(() => import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail), 450);
   }
-  const rMatch = location.pathname.match(/^(\/r\/[^/]+)/), rPrefix = rMatch ? rMatch[1] : '';
   const movePage = (pid, payload) => patch(pg(pid), payload).then((res) => {
     moveModal?.close?.();
     if (res?.workspace_id && res.workspace_id !== bootstrap.workspace_id && res.workspace_slug) {
-      location.assign(rPrefix + pageHref(res.workspace_slug, pid));
+      location.assign(pageHref(res.workspace_slug, pid));
       return;
     }
     location.reload();
@@ -522,7 +438,7 @@ function initPageMenu() {
   if (sb) {
     on(sb, 'click', '[data-lazy-expand],[data-lazy-more-root]', (e, b) => {
       e.preventDefault(); e.stopPropagation();
-      import('/static/blocks/federation/index.js').then((m) => m.default.handleSidebarLazy(b, { bootstrap, get, el, fail, pageHref })).catch(fail);
+      fed().then((m) => m.default.handleSidebarLazy(b, { bootstrap: bootstrap, get, el, fail: fail, pageHref: pageHref })).catch(fail);
     });
     on(sb, 'click', '[data-quick-new-root],[data-quick-new-parent]', (e, b) => {
       e.preventDefault(); e.stopPropagation();
@@ -576,6 +492,7 @@ function initFuzzyPickers() {
     };
     inp.addEventListener('input', render);
     inp.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         if (!ms.length) return;
         e.preventDefault();

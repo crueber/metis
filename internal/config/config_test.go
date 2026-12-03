@@ -243,6 +243,32 @@ func TestSMTPTLSConfig(t *testing.T) {
 	}, "nonexistent.env"); err == nil {
 		t.Fatal("expected error for invalid METIS_SMTP_TLS")
 	}
+	if _, err := Load(nil, func(k string) string {
+		switch k {
+		case "METIS_SMTP_TLS":
+			return "none"
+		case "METIS_SMTP_ADDR":
+			return "smtp.example.com:25"
+		default:
+			return ""
+		}
+	}, "nonexistent.env"); err == nil {
+		t.Fatal("expected error for METIS_SMTP_TLS=none on non-loopback smtp_addr")
+	}
+	for _, lb := range []string{"localhost:1025", "127.0.0.1:1025", "[::1]:1025"} {
+		if _, err := Load(nil, func(k string) string {
+			switch k {
+			case "METIS_SMTP_TLS":
+				return "none"
+			case "METIS_SMTP_ADDR":
+				return lb
+			default:
+				return ""
+			}
+		}, "nonexistent.env"); err != nil {
+			t.Fatalf("expected loopback %q to allow METIS_SMTP_TLS=none, got %v", lb, err)
+		}
+	}
 }
 
 func TestBlobS3AndAccelConfig(t *testing.T) {

@@ -19,14 +19,17 @@ import (
 )
 
 type mockIDP struct {
-	server        *httptest.Server
-	key           *rsa.PrivateKey
-	kid           string
-	idTokenGroups any
-	userInfoGroup any
-	nonceOverride string
-	omitIDToken   bool
-	tokenStatus   int
+	server           *httptest.Server
+	key              *rsa.PrivateKey
+	kid              string
+	idTokenGroups    any
+	userInfoGroup    any
+	nonceOverride    string
+	omitIDToken      bool
+	tokenStatus      int
+	omitEmailVerif   bool
+	emailVerifiedVal bool
+	userInfoVerif    *bool
 }
 
 func newMockIDP(t *testing.T) *mockIDP {
@@ -36,9 +39,10 @@ func newMockIDP(t *testing.T) *mockIDP {
 		t.Fatalf("rsa key: %v", err)
 	}
 	m := &mockIDP{
-		key:         key,
-		kid:         "test-key-1",
-		tokenStatus: http.StatusOK,
+		key:              key,
+		kid:              "test-key-1",
+		tokenStatus:      http.StatusOK,
+		emailVerifiedVal: true,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
@@ -85,15 +89,17 @@ func newMockIDP(t *testing.T) *mockIDP {
 			nonce = m.nonceOverride
 		}
 		claims := map[string]any{
-			"iss":            m.server.URL,
-			"sub":            "sub-passage-1",
-			"aud":            "metis-client",
-			"exp":            time.Now().Add(5 * time.Minute).Unix(),
-			"iat":            time.Now().Add(-10 * time.Second).Unix(),
-			"nonce":          nonce,
-			"email":          "ada@example.org",
-			"email_verified": true,
-			"name":           "Ada Lovelace",
+			"iss":   m.server.URL,
+			"sub":   "sub-passage-1",
+			"aud":   "metis-client",
+			"exp":   time.Now().Add(5 * time.Minute).Unix(),
+			"iat":   time.Now().Add(-10 * time.Second).Unix(),
+			"nonce": nonce,
+			"email": "ada@example.org",
+			"name":  "Ada Lovelace",
+		}
+		if !m.omitEmailVerif {
+			claims["email_verified"] = m.emailVerifiedVal
 		}
 		if m.idTokenGroups != nil {
 			claims["groups"] = m.idTokenGroups
@@ -117,6 +123,9 @@ func newMockIDP(t *testing.T) *mockIDP {
 		}
 		if m.userInfoGroup != nil {
 			payload["groups"] = m.userInfoGroup
+		}
+		if m.userInfoVerif != nil {
+			payload["email_verified"] = *m.userInfoVerif
 		}
 		_ = json.NewEncoder(w).Encode(payload)
 	})
@@ -272,5 +281,21 @@ func TestProviderExchangeAndUserInfoFallback(t *testing.T) {
 	idp.tokenStatus = http.StatusBadRequest
 	if _, err := prov.ExchangeAndVerify(context.Background(), "code-6", v, "nonce-123"); err == nil {
 		t.Fatal("expected token exchange error")
+	}
+
+	// 7. Unverified email claim propagates EmailVerified=false; userinfo fallback populates email_verified when omitted from id_token.
+	idp.tokenStatus = http.StatusOK
+	idp.idTokenGroups = []string{"metis_user"}
+	idp.emailVerifiedVal = false
+	ident, err = prov.ExchangeAndVerify(context.Background(), "code-7", v, "nonce-123")
+	if err != nil || ident.EmailVerified {
+		t.Fatalf("expected EmailVerified=false, got ident=%+v err=%v", ident, err)
+	}
+	evTrue := true
+	idp.omitEmailVerif = true
+	idp.userInfoVerif = &evTrue
+	ident, err = prov.ExchangeAndVerify(context.Background(), "code-8", v, "nonce-123")
+	if err != nil || !ident.EmailVerified {
+		t.Fatalf("expected EmailVerified=true from userinfo fallback, got ident=%+v err=%v", ident, err)
 	}
 }

@@ -2,11 +2,13 @@ package archtest
 
 import (
 	"bufio"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,6 +34,16 @@ var domainPackages = map[string]bool{
 	"internal/mailer":   true,
 	"internal/blob":     true,
 }
+
+// rawSQLOutsideStoreAllowlist is intentionally restricted to the offline CLI data-migration
+// tool (`metis migrate-data`), which introspects SQLite and PostgreSQL schemas dynamically to
+// copy canonical tables and verify row-level SHA-256 parity. No other package outside
+// internal/store may open database handles, execute raw SQL, or build SQL strings.
+var rawSQLOutsideStoreAllowlist = map[string]bool{
+	"cmd/metis/migrate_data.go": true,
+}
+
+var sqlConcatSnippetRe = regexp.MustCompile(`(?is)\b(?:select\s+.+\s+from|insert\s+into|update\s+[a-z0-9_]+\s+set|delete\s+from|create\s+table|drop\s+table|alter\s+table)\b`)
 
 func findModuleRoot(t *testing.T) (string, string) {
 	t.Helper()
@@ -137,6 +149,105 @@ func checkModuleBoundaries(root, modName string) (int, []string, error) {
 	return checkedFiles, violations, err
 }
 
+func checkNoRawSQLOutsideStore(root string) ([]string, error) {
+	forbiddenTokens := []string{
+		"QueryContext(",
+		"QueryRowContext(",
+		"ExecContext(",
+		"sql.Open(",
+		"sql.OpenDB(",
+	}
+	var violations []string
+	fset := token.NewFileSet()
+
+	for _, top := range []string{"internal", "cmd"} {
+		dir := filepath.Join(root, top)
+		if _, err := os.Stat(dir); os.IsNotExist(err) {
+			continue
+		}
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			rel, _ := filepath.Rel(root, path)
+			relSlash := filepath.ToSlash(rel)
+			if strings.HasPrefix(relSlash, "internal/store/") || rawSQLOutsideStoreAllowlist[relSlash] {
+				return nil
+			}
+			raw, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return rerr
+			}
+			text := string(raw)
+			for _, tok := range forbiddenTokens {
+				if strings.Contains(text, tok) {
+					violations = append(violations, relSlash+": executes raw SQL or opens DB via "+tok)
+				}
+			}
+
+			f, perr := parser.ParseFile(fset, path, raw, 0)
+			if perr != nil {
+				violations = append(violations, relSlash+": parse error: "+perr.Error())
+				return nil
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.BinaryExpr:
+					if node.Op == token.ADD && exprHasSQLStringLiteral(node) {
+						pos := fset.Position(node.Pos())
+						violations = append(violations, relSlash+":"+strconv.Itoa(pos.Line)+": builds string-concatenated SQL outside internal/store")
+						return false
+					}
+				case *ast.CallExpr:
+					if isFmtSprintfCall(node) && len(node.Args) > 0 && exprHasSQLStringLiteral(node.Args[0]) {
+						pos := fset.Position(node.Pos())
+						violations = append(violations, relSlash+":"+strconv.Itoa(pos.Line)+": formats SQL via fmt.Sprintf outside internal/store")
+						return false
+					}
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return violations, nil
+}
+
+func exprHasSQLStringLiteral(expr ast.Expr) bool {
+	found := false
+	ast.Inspect(expr, func(n ast.Node) bool {
+		lit, ok := n.(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			return true
+		}
+		val, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			return true
+		}
+		if sqlConcatSnippetRe.MatchString(val) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func isFmtSprintfCall(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == "fmt" && sel.Sel.Name == "Sprintf"
+}
+
 func TestArchitecturalBoundaries(t *testing.T) {
 	root, modName := findModuleRoot(t)
 	checkedFiles, violations, err := checkModuleBoundaries(root, modName)
@@ -185,36 +296,41 @@ func TestBoundaryEnforcementDetectsViolations(t *testing.T) {
 
 func TestNoRawSQLOutsideStore(t *testing.T) {
 	root, _ := findModuleRoot(t)
-	forbidden := []string{"QueryContext(", "QueryRowContext(", "ExecContext("}
-	var violations []string
-	err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, path)
-		relSlash := filepath.ToSlash(rel)
-		if strings.HasPrefix(relSlash, "internal/store/") {
-			return nil
-		}
-		raw, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return rerr
-		}
-		text := string(raw)
-		for _, tok := range forbidden {
-			if strings.Contains(text, tok) {
-				violations = append(violations, relSlash+": executes raw SQL via "+tok)
-			}
-		}
-		return nil
-	})
+	violations, err := checkNoRawSQLOutsideStore(root)
 	if err != nil {
-		t.Fatalf("walk internal/: %v", err)
+		t.Fatalf("checkNoRawSQLOutsideStore: %v", err)
 	}
 	for _, v := range violations {
 		t.Error(v)
+	}
+}
+
+func TestNoRawSQLOutsideStoreDetectsViolations(t *testing.T) {
+	tmp := t.TempDir()
+	writeGo := func(rel, src string) {
+		t.Helper()
+		full := filepath.Join(tmp, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Allowed: internal/store and allowlisted cmd/metis/migrate_data.go
+	writeGo("internal/store/ok.go", "package store\nimport \"database/sql\"\nfunc f() { _, _ = sql.Open(\"sqlite\", \":memory:\") }\n")
+	writeGo("cmd/metis/migrate_data.go", "package main\nimport \"database/sql\"\nfunc m(db *sql.DB) { _ = \"SELECT id FROM page WHERE id = \" + \"1\" }\n")
+	// Forbidden: cmd/ SQL open, cmd/ concatenated SQL, internal/ ExecContext + Sprintf SQL
+	writeGo("cmd/metis/bad_open.go", "package main\nimport \"database/sql\"\nfunc f() { _, _ = sql.OpenDB(nil) }\n")
+	writeGo("cmd/metis-desktop/bad_concat.go", "package main\nfunc q(tbl string) string { return \"SELECT id FROM \" + tbl }\n")
+	writeGo("internal/server/bad_exec.go", "package server\nimport (\"context\"; \"database/sql\"; \"fmt\")\nfunc f(ctx context.Context, tx *sql.Tx) { _, _ = tx.ExecContext(ctx, fmt.Sprintf(\"DELETE FROM page WHERE id = '%s'\", \"x\")) }\n")
+
+	violations, err := checkNoRawSQLOutsideStore(tmp)
+	if err != nil {
+		t.Fatalf("checkNoRawSQLOutsideStore: %v", err)
+	}
+	if len(violations) != 4 {
+		t.Fatalf("expected 4 violations (sql.OpenDB, concat SQL, ExecContext, fmt.Sprintf SQL), got %d: %v", len(violations), violations)
 	}
 }

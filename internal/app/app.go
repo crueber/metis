@@ -26,6 +26,7 @@ import (
 	"git.packden.us/crueber/metis/internal/server"
 	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/internal/view"
+	"github.com/coder/websocket"
 )
 
 type Options struct {
@@ -347,6 +348,15 @@ func (a *App) VerifyStandaloneCSRFToken(token string) bool {
 		return false
 	}
 	return a.server.VerifyStandaloneCSRFToken(a.ownerPrincipal.UserID, token)
+}
+
+// DialRemoteWS opens an authenticated WebSocket stream to a connected federated server
+// on behalf of the standalone desktop owner.
+func (a *App) DialRemoteWS(ctx context.Context, connID, workspaceID string, since int64) (*websocket.Conn, error) {
+	if a == nil || a.server == nil || a.ownerPrincipal == nil || a.ownerPrincipal.UserID == "" {
+		return nil, errors.New("standalone app is unavailable")
+	}
+	return a.server.DialRemoteWSForUser(ctx, a.ownerPrincipal.UserID, connID, workspaceID, since)
 }
 
 // DefaultHomePath returns the default workspace home route populated for standalone mode

@@ -43,6 +43,8 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 		errMsg = "Unable to complete OIDC sign-in. Please try again."
 	case "deactivated":
 		errMsg = "This account has been deactivated."
+	case "email_unverified":
+		errMsg = "Your OIDC account email must be verified before signing in."
 	}
 
 	notice := ""

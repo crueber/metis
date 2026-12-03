@@ -238,7 +238,8 @@ func (p *Provider) ExchangeAndVerify(ctx context.Context, code, codeVerifier, ex
 	}
 
 	groups, hasGroups := extractStringSlice(claims, p.cfg.GroupsClaim)
-	if !hasGroups {
+	_, hasEmailVerified := claims["email_verified"]
+	if !hasGroups || !hasEmailVerified {
 		ui, err := p.oidcProv.UserInfo(ctx, oauth2.StaticTokenSource(tok))
 		if err == nil {
 			var uiClaims map[string]any

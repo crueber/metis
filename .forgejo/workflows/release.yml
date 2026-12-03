@@ -20,7 +20,7 @@ jobs:
       image: node:24-trixie
     timeout-minutes: 60
     env:
-      GITEA_TOKEN: ${{ github.token }}
+      GOFLAGS: "-tags=gtk3"
       REQUIRE_NFPM: "1"
     steps:
       - name: Checkout tag
@@ -33,13 +33,13 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Install Linux desktop build dependencies
+      - name: Install Linux desktop build dependencies and PyYAML
         run: |
           SUDO=""
           if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
           $SUDO apt-get update -qq
           $SUDO apt-get install -y -qq --no-install-recommends \
-            libgtk-4-dev libwebkitgtk-6.0-dev libsoup-3.0-dev libx11-dev pkg-config
+            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config python3-yaml
 
       - name: Gate release on full make check
         run: make check
@@ -53,6 +53,8 @@ jobs:
       - name: Build release artifacts, Linux packages, SBOM, and optional ed25519 signature
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY }}
+          RELEASE_VERSION: ${{ github.ref_name }}
         run: make release
 
       - name: Run clean-install smoke test on built Linux binary and packages
@@ -65,26 +67,30 @@ jobs:
 
       - name: Verify optional ed25519 signature
         env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY }}
+          RELEASE_VERSION: ${{ github.ref_name }}
         run: |
           if [ ! -f dist/SHA256SUMS.sig ]; then
             echo "WARNING: release is UNSIGNED (RELEASE_SIGNING_KEY is not set)"
             exit 0
           fi
-          args=(-verify)
-          if [ -n "${RELEASE_SIGNING_PUBKEY:-}" ]; then
-            args+=(-pubkey "$RELEASE_SIGNING_PUBKEY")
+          if [ -z "${RELEASE_SIGNING_PUBKEY:-}" ]; then
+            echo "ERROR: dist/SHA256SUMS.sig exists but RELEASE_SIGNING_PUBKEY is not set" >&2
+            exit 1
           fi
-          args+=(dist/SHA256SUMS dist/SHA256SUMS.sig)
-          go run ./scripts/sign_release.go "${args[@]}"
+          go run ./scripts/sign_release.go -verify -version "$GITHUB_REF_NAME" -pubkey "$RELEASE_SIGNING_PUBKEY" dist/SHA256SUMS dist/SHA256SUMS.sig
 
       - name: Authenticate tea CLI
+        env:
+          GITEA_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           tea login add --name ci --url "${GITHUB_SERVER_URL}" --token "${GITHUB_TOKEN}" --no-version-check
           tea login default ci
 
       - name: Reset any previous release for this tag
+        env:
+          GITEA_TOKEN: ${{ github.token }}
         run: |
           # Re-running this job for the same tag (force-pushed tag, retried release) must not leave
           # old assets next to the new build, so drop the release before creating the new draft.
@@ -93,6 +99,8 @@ jobs:
           fi
 
       - name: Create draft release
+        env:
+          GITEA_TOKEN: ${{ github.token }}
         run: |
           tea releases create "$GITHUB_REF_NAME" \
             --repo "$GITHUB_REPOSITORY" \
@@ -101,6 +109,8 @@ jobs:
             --draft
 
       - name: Upload release assets
+        env:
+          GITEA_TOKEN: ${{ github.token }}
         run: |
           # Regular files only: dist/ must contain exactly what dist/SHA256SUMS covers.
           files=()
@@ -114,6 +124,8 @@ jobs:
           tea releases assets create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${files[@]}"
 
       - name: Verify uploaded assets against dist/
+        env:
+          GITEA_TOKEN: ${{ github.token }}
         run: |
           expected="$(for f in dist/*; do if [ -f "$f" ]; then basename "$f"; fi; done | sort)"
           published="$(tea releases assets list "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --limit 100 --output csv | tail -n +2 | cut -d, -f1 | sort)"
@@ -125,9 +137,13 @@ jobs:
           echo "verified $(printf '%s\n' "$expected" | wc -l | tr -d ' ') assets in the draft release"
 
       - name: Publish release
+        env:
+          GITEA_TOKEN: ${{ github.token }}
         run: tea releases edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft false
 
       - name: Confirm published release lists every asset
+        env:
+          GITEA_TOKEN: ${{ github.token }}
         run: |
           expected="$(for f in dist/*; do if [ -f "$f" ]; then basename "$f"; fi; done | sort)"
           published="$(tea releases assets list "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --limit 100 --output csv | tail -n +2 | cut -d, -f1 | sort)"

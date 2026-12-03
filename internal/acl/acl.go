@@ -168,8 +168,9 @@ type EvalInput struct {
 	// Feature flag (08 §2, 13 §4)
 	GuestAccessEnabled bool
 
-	// Hosted OIDC instance admin, shared workspace baseline, and page edit protection
+	// Hosted OIDC instance admin, OIDC tier, shared workspace baseline, and page edit protection
 	IsInstanceAdmin bool
+	OIDCTier        string
 	SharedWorkspace bool
 	EditProtected   bool
 	ProtectManagers bool
@@ -259,6 +260,11 @@ func Authorize(in EvalInput, action Capability) Decision {
 	// Instance admin override (OIDC metis_admin tier).
 	if in.IsInstanceAdmin {
 		return decide(AllCapabilities, action, "instance_admin_override", true)
+	}
+
+	// OIDC metis_guest tier is strictly view-only regardless of workspace membership role.
+	if in.OIDCTier == "metis_guest" && in.IsWorkspaceMember {
+		in.WorkspaceRole = RoleGuest
 	}
 
 	// R7: Workspace owner/manager overrides (Owner is never edit-restricted;

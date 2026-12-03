@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -28,8 +29,9 @@ import (
 )
 
 type mockS3Object struct {
-	data    []byte
-	modTime time.Time
+	data        []byte
+	contentType string
+	modTime     time.Time
 }
 
 type mockS3Server struct {
@@ -88,10 +90,15 @@ func (m *mockS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodPut:
+		ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+		if ct == "" {
+			ct = "application/octet-stream"
+		}
 		m.mu.Lock()
 		m.objects[key] = mockS3Object{
-			data:    append([]byte(nil), body...),
-			modTime: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
+			data:        append([]byte(nil), body...),
+			contentType: ct,
+			modTime:     time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
 		}
 		m.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
@@ -102,6 +109,9 @@ func (m *mockS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			http.NotFound(w, r)
 			return
+		}
+		if obj.contentType != "" {
+			w.Header().Set("Content-Type", obj.contentType)
 		}
 		w.Header().Set("Last-Modified", obj.modTime.UTC().Format(http.TimeFormat))
 		w.Header().Set("Content-Length", strconv.Itoa(len(obj.data)))
@@ -114,6 +124,9 @@ func (m *mockS3Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
+		}
+		if obj.contentType != "" {
+			w.Header().Set("Content-Type", obj.contentType)
 		}
 		w.Header().Set("Last-Modified", obj.modTime.UTC().Format(http.TimeFormat))
 		w.Header().Set("Content-Length", strconv.Itoa(len(obj.data)))
@@ -178,6 +191,13 @@ func (m *mockS3Server) handleListV2(w http.ResponseWriter, r *http.Request) {
 
 func (m *mockS3Server) verifySigV4(r *http.Request, body []byte) error {
 	auth := r.Header.Get("Authorization")
+	q := r.URL.Query()
+	if q.Get("X-Amz-Algorithm") != "" {
+		if auth != "" {
+			return fmt.Errorf("both Authorization header and presigned query parameters supplied")
+		}
+		return m.verifyPresignedSigV4(r, q)
+	}
 	if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 ") {
 		return fmt.Errorf("missing AWS4-HMAC-SHA256 prefix: %q", auth)
 	}
@@ -236,6 +256,61 @@ func (m *mockS3Server) verifySigV4(r *http.Request, body []byte) error {
 	wantSig := hex.EncodeToString(hmacSHA256(kSigning, stringToSign))
 	if !hmac.Equal([]byte(kv["Signature"]), []byte(wantSig)) {
 		return fmt.Errorf("signature mismatch: got %q want %q", kv["Signature"], wantSig)
+	}
+	return nil
+}
+
+func (m *mockS3Server) verifyPresignedSigV4(r *http.Request, q url.Values) error {
+	if q.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" {
+		return fmt.Errorf("bad X-Amz-Algorithm: %q", q.Get("X-Amz-Algorithm"))
+	}
+	amzDate := q.Get("X-Amz-Date")
+	if len(amzDate) < 8 {
+		return fmt.Errorf("missing X-Amz-Date")
+	}
+	dateStamp := amzDate[:8]
+	wantScope := dateStamp + "/" + m.region + "/s3/aws4_request"
+	wantCred := m.accessKey + "/" + wantScope
+	if q.Get("X-Amz-Credential") != wantCred {
+		return fmt.Errorf("presigned credential mismatch: got %q want %q", q.Get("X-Amz-Credential"), wantCred)
+	}
+	if q.Get("X-Amz-SignedHeaders") != "host" {
+		return fmt.Errorf("presigned signed headers mismatch: %q", q.Get("X-Amz-SignedHeaders"))
+	}
+	sig := q.Get("X-Amz-Signature")
+	if sig == "" {
+		return fmt.Errorf("missing X-Amz-Signature")
+	}
+	unsignedQ := url.Values{}
+	for k, vals := range q {
+		if k == "X-Amz-Signature" {
+			continue
+		}
+		unsignedQ[k] = append([]string(nil), vals...)
+	}
+	canonicalHeaders := fmt.Sprintf("host:%s\n", r.Host)
+	canonicalRequest := strings.Join([]string{
+		r.Method,
+		encodeAWSPath(r.URL.Path),
+		encodeCanonicalQuery(unsignedQ),
+		canonicalHeaders,
+		"host",
+		unsignedPayloadSentinel,
+	}, "\n")
+	crHash := sha256.Sum256([]byte(canonicalRequest))
+	stringToSign := strings.Join([]string{
+		"AWS4-HMAC-SHA256",
+		amzDate,
+		wantScope,
+		hex.EncodeToString(crHash[:]),
+	}, "\n")
+	kDate := hmacSHA256([]byte("AWS4"+m.secretKey), dateStamp)
+	kRegion := hmacSHA256(kDate, m.region)
+	kService := hmacSHA256(kRegion, "s3")
+	kSigning := hmacSHA256(kService, "aws4_request")
+	wantSig := hex.EncodeToString(hmacSHA256(kSigning, stringToSign))
+	if !hmac.Equal([]byte(sig), []byte(wantSig)) {
+		return fmt.Errorf("presigned signature mismatch: got %q want %q", sig, wantSig)
 	}
 	return nil
 }
@@ -719,4 +794,208 @@ func TestS3EnsureBucket(t *testing.T) {
 			t.Fatalf("expected 403 error, got %v", err)
 		}
 	})
+}
+
+type errAfterReader struct {
+	head []byte
+	err  error
+	done bool
+}
+
+func (r *errAfterReader) Read(p []byte) (int, error) {
+	if !r.done && len(r.head) > 0 {
+		n := copy(p, r.head)
+		r.head = r.head[n:]
+		if len(r.head) == 0 {
+			r.done = true
+			return n, r.err
+		}
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func (r *errAfterReader) Close() error { return nil }
+
+func TestS3OpenShortReadErrors(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("small_object_unexpected_eof", func(t *testing.T) {
+		b, err := NewS3Backend(S3Config{
+			Endpoint:  "http://s3.local",
+			Bucket:    "metis-blobs",
+			AccessKey: "ak",
+			SecretKey: "sk",
+			PathStyle: true,
+			HTTPClient: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					hdr := make(http.Header)
+					hdr.Set("Content-Length", "1024")
+					return &http.Response{
+						StatusCode:    http.StatusOK,
+						ContentLength: 1024,
+						Header:        hdr,
+						Body:          &errAfterReader{head: []byte("partial"), err: io.ErrUnexpectedEOF},
+					}, nil
+				}),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := b.Open(ctx, "aa/bb/truncated"); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("Open truncated small object = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("small_object_eof_shorter_than_content_length", func(t *testing.T) {
+		b, err := NewS3Backend(S3Config{
+			Endpoint:  "http://s3.local",
+			Bucket:    "metis-blobs",
+			AccessKey: "ak",
+			SecretKey: "sk",
+			PathStyle: true,
+			HTTPClient: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					hdr := make(http.Header)
+					hdr.Set("Content-Length", "100")
+					return &http.Response{
+						StatusCode:    http.StatusOK,
+						ContentLength: 100,
+						Header:        hdr,
+						Body:          io.NopCloser(strings.NewReader("only-10-by")),
+					}, nil
+				}),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := b.Open(ctx, "aa/bb/short"); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("Open short-vs-Content-Length = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("large_object_truncated_after_spool_threshold", func(t *testing.T) {
+		head := bytes.Repeat([]byte("A"), int(s3InMemoryLimit)+64)
+		declared := int64(len(head)) + 4096
+		b, err := NewS3Backend(S3Config{
+			Endpoint:  "http://s3.local",
+			Bucket:    "metis-blobs",
+			AccessKey: "ak",
+			SecretKey: "sk",
+			PathStyle: true,
+			HTTPClient: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					hdr := make(http.Header)
+					hdr.Set("Content-Length", strconv.FormatInt(declared, 10))
+					return &http.Response{
+						StatusCode:    http.StatusOK,
+						ContentLength: declared,
+						Header:        hdr,
+						Body:          io.NopCloser(bytes.NewReader(head)),
+					}, nil
+				}),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := b.Open(ctx, "aa/bb/bigshort"); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("Open truncated large object = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+
+	t.Run("real_http_hijacked_connection_truncation", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				t.Fatal("ResponseWriter does not support Hijacker")
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = rw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\nhalf-body")
+			_ = rw.Flush()
+			_ = conn.Close()
+		}))
+		defer srv.Close()
+
+		b, err := NewS3Backend(S3Config{
+			Endpoint:  srv.URL,
+			Bucket:    "metis-blobs",
+			AccessKey: "ak",
+			SecretKey: "sk",
+			PathStyle: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := b.Open(ctx, "aa/bb/hijacked"); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("Open hijacked truncated HTTP = %v, want io.ErrUnexpectedEOF", err)
+		}
+	})
+}
+
+func TestS3PresignGetAndContentType(t *testing.T) {
+	_, srv := newMockS3Server(t, "custom-bkt", "ak-1", "sk-1", "us-west-2")
+	b, err := NewS3Backend(S3Config{
+		Endpoint:  srv.URL,
+		Bucket:    "custom-bkt",
+		Region:    "us-west-2",
+		AccessKey: "ak-1",
+		SecretKey: "sk-1",
+		Prefix:    "tenant-x",
+		PathStyle: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	payload := []byte("presigned-hello")
+	if _, err := b.PutWithContentType(ctx, "aa/bb/obj", bytes.NewReader(payload), "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	info, ct, err := b.StatWithContentType(ctx, "aa/bb/obj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size != int64(len(payload)) || ct != "image/png" {
+		t.Fatalf("StatWithContentType = (%+v, %q)", info, ct)
+	}
+
+	u, err := b.PresignGet("aa/bb/obj", 60*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.EscapedPath() != "/custom-bkt/tenant-x/aa/bb/obj" {
+		t.Fatalf("presigned path = %q, want /custom-bkt/tenant-x/aa/bb/obj", u.EscapedPath())
+	}
+
+	resp, err := http.Get(u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("presigned GET status %d: %s", resp.StatusCode, string(body))
+	}
+	got, _ := io.ReadAll(resp.Body)
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("presigned GET body = %q, want %q", got, payload)
+	}
+
+	// Tampered signature must fail with 403.
+	badURL := strings.Replace(u.String(), "X-Amz-Signature=", "X-Amz-Signature=deadbeef", 1)
+	badResp, err := http.Get(badURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("tampered presigned GET status = %d, want 403", badResp.StatusCode)
+	}
 }

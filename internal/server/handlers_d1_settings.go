@@ -39,7 +39,8 @@ func (s *Server) handleSettingsServersGet(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := r.Context()
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(ctx, &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 
 	crumbs := []view.Breadcrumb{
@@ -62,7 +63,8 @@ func (s *Server) handleSettingsMCPGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(ctx, &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 
 	isLocal := wctx.principal.IsStandalone
@@ -157,7 +159,8 @@ func (s *Server) handleSettingsAppearanceGet(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) renderSettingsAccount(w http.ResponseWriter, r *http.Request, wctx workspaceContext, status int, section, notice, errMsg string) {
 	ctx := r.Context()
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(ctx, &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 
 	user, err := s.deps.Store.GetUserByID(ctx, wctx.principal.UserID)
@@ -357,7 +360,8 @@ func (s *Server) handleSettingsMembersGet(w http.ResponseWriter, r *http.Request
 
 func (s *Server) renderSettingsMembersForbidden(w http.ResponseWriter, r *http.Request, wctx workspaceContext) {
 	ctx := r.Context()
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(ctx, &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	crumbs := []view.Breadcrumb{
 		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
@@ -375,7 +379,8 @@ func (s *Server) renderSettingsMembersForbidden(w http.ResponseWriter, r *http.R
 
 func (s *Server) renderSettingsMembers(w http.ResponseWriter, r *http.Request, wctx workspaceContext, status int, notice, errMsg string) {
 	ctx := r.Context()
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(ctx, &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	rawMembers, err := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
 	if err != nil {
@@ -491,6 +496,7 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 			s.renderSettingsMembers(w, r, wctx, http.StatusForbidden, "", "Only an Owner can remove an Owner.")
 			return
 		}
+		targetMem, tmErr := s.deps.Store.GetWorkspaceMembershipByID(ctx, wctx.ws.ID, membershipID)
 		if err := s.deps.Store.RemoveMembership(ctx, wctx.ws.ID, membershipID, now); err != nil {
 			if errors.Is(err, store.ErrConflict) {
 				s.renderSettingsMembers(w, r, wctx, http.StatusConflict, "", "Cannot remove the sole workspace Owner.")
@@ -498,6 +504,9 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 			}
 			s.renderSettingsMembers(w, r, wctx, http.StatusNotFound, "", "Membership not found.")
 			return
+		}
+		if tmErr == nil {
+			_ = s.deps.Store.DeleteUserWorkspaceWatches(ctx, wctx.ws.ID, targetMem.UserID)
 		}
 		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "member_remove", "membership", membershipID, "allow", wctx.ws.ID, nil)
 		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
@@ -570,7 +579,8 @@ func (s *Server) handleSettingsWorkspaceGet(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) renderSettingsWorkspaceForbidden(w http.ResponseWriter, r *http.Request, wctx workspaceContext) {
 	ctx := r.Context()
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(ctx, &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	crumbs := []view.Breadcrumb{
 		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
@@ -588,7 +598,8 @@ func (s *Server) renderSettingsWorkspaceForbidden(w http.ResponseWriter, r *http
 
 func (s *Server) renderSettingsWorkspace(w http.ResponseWriter, r *http.Request, wctx workspaceContext, status int, notice, errMsg string) {
 	ctx := r.Context()
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(ctx, &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	rawMembers, _ := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
 
@@ -679,6 +690,7 @@ func (s *Server) handleSettingsWorkspacePost(w http.ResponseWriter, r *http.Requ
 			s.renderSettingsWorkspace(w, r, wctx, http.StatusInternalServerError, "", "Unable to leave workspace.")
 			return
 		}
+		_ = s.deps.Store.DeleteUserWorkspaceWatches(ctx, wctx.ws.ID, wctx.principal.UserID)
 		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "workspace_leave", "workspace", wctx.ws.ID, "allow", wctx.ws.ID, nil)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 
@@ -772,6 +784,7 @@ func (s *Server) handleAPIMembershipPatch(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if body.Role == nil {
+		targetMem, tmErr := s.deps.Store.GetWorkspaceMembershipByID(r.Context(), ws.ID, membershipID)
 		if err := s.deps.Store.RemoveMembership(r.Context(), ws.ID, membershipID, now); err != nil {
 			if errors.Is(err, store.ErrConflict) {
 				writeProblem(w, r, http.StatusConflict, "conflict", "Conflict", err.Error(), false, nil)
@@ -779,6 +792,9 @@ func (s *Server) handleAPIMembershipPatch(w http.ResponseWriter, r *http.Request
 			}
 			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Membership not found.", false, nil)
 			return
+		}
+		if tmErr == nil {
+			_ = s.deps.Store.DeleteUserWorkspaceWatches(r.Context(), ws.ID, targetMem.UserID)
 		}
 		s.recordAudit(r.Context(), r, p.UserID, "user", "member_remove", "membership", membershipID, "allow", ws.ID, nil)
 		s.publishPageACLChanged(r.Context(), ws.ID, "")

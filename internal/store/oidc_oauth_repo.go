@@ -15,11 +15,12 @@ import (
 
 // UpsertOIDCUserInput captures claims from a verified OIDC login.
 type UpsertOIDCUserInput struct {
-	Issuer      string
-	Subject     string
-	Email       string
-	DisplayName string
-	Tier        string // metis_admin | metis_user | metis_guest
+	Issuer        string
+	Subject       string
+	Email         string
+	EmailVerified bool
+	DisplayName   string
+	Tier          string // metis_admin | metis_user | metis_guest
 }
 
 // RemoteConnection stores an authenticated connection to a remote hosted Metis server.
@@ -85,7 +86,11 @@ func (s *Store) UpsertOIDCUser(ctx context.Context, in UpsertOIDCUserInput) (Use
 		return User{}, errors.New("oidc issuer and subject are required")
 	}
 	tier := normalizeOIDCTier(in.Tier)
-	email := strings.TrimSpace(in.Email)
+	rawEmail := strings.TrimSpace(in.Email)
+	if rawEmail != "" && !in.EmailVerified {
+		return User{}, errors.New("oidc email must be verified")
+	}
+	email := rawEmail
 	if email == "" {
 		sum := sha256.Sum256([]byte(issuer + "|" + subject))
 		email = "oidc-" + hex.EncodeToString(sum[:8]) + "@oidc.local"
@@ -105,11 +110,24 @@ func (s *Store) UpsertOIDCUser(ctx context.Context, in UpsertOIDCUserInput) (Use
 			`SELECT `+userColumns+` FROM app_user WHERE oidc_issuer = ? AND oidc_subject = ?;`,
 			issuer, subject,
 		))
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) && rawEmail != "" {
 			u, err = scanUser(tx.QueryRowContext(ctx,
 				`SELECT `+userColumns+` FROM app_user WHERE lower(email) = lower(?);`,
-				email,
+				rawEmail,
 			))
+			if err == nil {
+				existingIssuer := ""
+				if u.OIDCIssuer != nil {
+					existingIssuer = strings.TrimSpace(*u.OIDCIssuer)
+				}
+				existingSubject := ""
+				if u.OIDCSubject != nil {
+					existingSubject = strings.TrimSpace(*u.OIDCSubject)
+				}
+				if existingIssuer != "" || existingSubject != "" {
+					return fmt.Errorf("%w: email already bound to another OIDC identity", ErrConflict)
+				}
+			}
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			u = User{
@@ -147,6 +165,10 @@ func (s *Store) UpsertOIDCUser(ctx context.Context, in UpsertOIDCUserInput) (Use
 			return err
 		}
 
+		updateEmail := u.Email
+		if rawEmail != "" {
+			updateEmail = rawEmail
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE app_user SET
 			email = ?,
 			display_name = ?,
@@ -157,7 +179,7 @@ func (s *Store) UpsertOIDCUser(ctx context.Context, in UpsertOIDCUserInput) (Use
 			email_verified_at = COALESCE(email_verified_at, ?),
 			last_seen_at = ?
 			WHERE id = ?;`,
-			email, displayName, adminParam, issuer, subject, tier, nowStr, nowStr, u.ID,
+			updateEmail, displayName, adminParam, issuer, subject, tier, nowStr, nowStr, u.ID,
 		); err != nil {
 			return err
 		}
@@ -477,11 +499,35 @@ func (s *Store) CreateOAuthAuthCode(ctx context.Context, c OAuthAuthCode) error 
 // ConsumeOAuthAuthCode atomically validates and marks a single-use authorization code consumed.
 func (s *Store) ConsumeOAuthAuthCode(ctx context.Context, codeHash string, now time.Time) (OAuthAuthCode, error) {
 	var out OAuthAuthCode
-	nowStr := formatTime(now.UTC())
+	nowUTC := now.UTC()
+	nowStr := formatTime(nowUTC)
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE oauth_auth_code SET used_at = ? WHERE code_hash = ? AND used_at IS NULL;`,
+			nowStr, codeHash,
+		)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			var exists int
+			qerr := tx.QueryRowContext(ctx, `SELECT 1 FROM oauth_auth_code WHERE code_hash = ?;`, codeHash).Scan(&exists)
+			if errors.Is(qerr, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			if qerr != nil {
+				return qerr
+			}
+			return ErrConflict
+		}
+
 		var expAt, createdAt SQLTime
 		var usedAt SQLNullTime
-		err := tx.QueryRowContext(ctx, `SELECT code_hash, client_id, user_id, redirect_uri, scope, resource,
+		err = tx.QueryRowContext(ctx, `SELECT code_hash, client_id, user_id, redirect_uri, scope, resource,
 			code_challenge, code_challenge_method, expires_at, used_at, created_at
 			FROM oauth_auth_code WHERE code_hash = ?;`, codeHash).
 			Scan(&out.CodeHash, &out.ClientID, &out.UserID, &out.RedirectURI, &out.Scope, &out.Resource,
@@ -492,19 +538,12 @@ func (s *Store) ConsumeOAuthAuthCode(ctx context.Context, codeHash string, now t
 		if err != nil {
 			return err
 		}
-		if usedAt.Valid {
-			return ErrConflict
-		}
 		out.ExpiresAt = expAt.Time()
-		if !out.ExpiresAt.After(now.UTC()) {
+		if !out.ExpiresAt.After(nowUTC) {
 			return ErrNotFound
 		}
 		out.CreatedAt = createdAt.Time()
-		if _, err := tx.ExecContext(ctx, `UPDATE oauth_auth_code SET used_at = ? WHERE code_hash = ? AND used_at IS NULL;`, nowStr, codeHash); err != nil {
-			return err
-		}
-		usedNow := now.UTC()
-		out.UsedAt = &usedNow
+		out.UsedAt = &nowUTC
 		return nil
 	})
 	return out, err

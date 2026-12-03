@@ -432,6 +432,20 @@ func (s *Store) CountOpenThreadsByPage(ctx context.Context, workspaceID, pageID 
 	return count, err
 }
 
+func (s *Store) CountOpenCommentsByPage(ctx context.Context, workspaceID, pageID string) (int, error) {
+	var count int
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM comment c
+		JOIN thread t ON t.id = c.thread_id AND t.workspace_id = c.workspace_id
+		WHERE c.workspace_id = ? AND c.page_id = ?
+			AND c.deleted_at IS NULL
+			AND t.deleted_at IS NULL
+			AND t.status = 'open';`,
+		workspaceID, pageID).Scan(&count)
+	return count, err
+}
+
 // Backlinks
 
 func (s *Store) ListBacklinks(ctx context.Context, workspaceID, targetPageID string) ([]Backlink, error) {

@@ -13,10 +13,8 @@ import (
 	"strings"
 
 	"git.packden.us/crueber/metis/internal/auth"
-	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/ids"
-	"git.packden.us/crueber/metis/internal/page"
 	"git.packden.us/crueber/metis/internal/store"
 )
 
@@ -26,7 +24,6 @@ const (
 	maxImportJSONBytes         = int64(32 << 20)
 	maxImportZipEntries        = 5000
 	maxImportPages             = 2000
-	maxImportBlocksPerBatch    = 50
 )
 
 var errImportTooLarge = errors.New("workspace import exceeds uncompressed size limit")
@@ -178,25 +175,48 @@ func (s *Server) handleAPIWorkspaceImport(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	s.publishTreeInv(r.Context(), ws.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_import", "workspace", ws.ID, "allow", ws.ID, map[string]any{
-		"imported_pages":  summary.ImportedPages,
-		"imported_blocks": summary.ImportedBlocks,
-		"imported_files":  summary.ImportedFiles,
+		"imported_pages":       summary.ImportedPages,
+		"imported_rows":        summary.ImportedRows,
+		"imported_collections": summary.ImportedCollections,
+		"imported_blocks":      summary.ImportedBlocks,
+		"imported_files":       summary.ImportedFiles,
+		"imported_threads":     summary.ImportedThreads,
+		"imported_comments":    summary.ImportedComments,
+		"imported_acls":        summary.ImportedACLs,
+		"warning_count":        len(summary.Warnings),
 	})
+	warnings := summary.Warnings
+	if warnings == nil {
+		warnings = []store.ImportWarning{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"imported_pages":  summary.ImportedPages,
-		"imported_blocks": summary.ImportedBlocks,
-		"imported_files":  summary.ImportedFiles,
-		"first_page_id":   summary.FirstPageID,
-		"workspace_slug":  ws.Slug,
+		"imported_pages":       summary.ImportedPages,
+		"imported_rows":        summary.ImportedRows,
+		"imported_collections": summary.ImportedCollections,
+		"imported_blocks":      summary.ImportedBlocks,
+		"imported_files":       summary.ImportedFiles,
+		"imported_threads":     summary.ImportedThreads,
+		"imported_comments":    summary.ImportedComments,
+		"imported_acls":        summary.ImportedACLs,
+		"first_page_id":        summary.FirstPageID,
+		"workspace_slug":       ws.Slug,
+		"warnings":             warnings,
 	})
 }
 
 type workspaceImportSummary struct {
-	ImportedPages  int
-	ImportedBlocks int
-	ImportedFiles  int
-	FirstPageID    string
+	ImportedPages       int
+	ImportedRows        int
+	ImportedCollections int
+	ImportedBlocks      int
+	ImportedFiles       int
+	ImportedThreads     int
+	ImportedComments    int
+	ImportedACLs        int
+	FirstPageID         string
+	Warnings            []store.ImportWarning
 }
 
 func (s *Server) importWorkspaceExport(
@@ -208,101 +228,208 @@ func (s *Server) importWorkspaceExport(
 	blobEntries map[string]*zip.File,
 	remainingBudget int64,
 ) (workspaceImportSummary, error) {
-	var summary workspaceImportSummary
+	return s.importWorkspaceExportWithHooks(ctx, ws, mem, actorID, exp, blobEntries, remainingBudget, nil)
+}
 
-	var defaultOwnerMemberID *string
-	if ws.Kind != "shared" {
-		memID := mem.ID
-		defaultOwnerMemberID = &memID
+func (s *Server) importWorkspaceExportWithHooks(
+	ctx context.Context,
+	ws store.Workspace,
+	_ store.Membership,
+	actorID string,
+	exp *store.WorkspaceExport,
+	blobEntries map[string]*zip.File,
+	remainingBudget int64,
+	beforeCommit func() error,
+) (workspaceImportSummary, error) {
+	var summary workspaceImportSummary
+	if exp == nil {
+		return summary, errors.New("workspace export is nil")
 	}
 
-	sortedPages := append([]store.ExportPage(nil), exp.Pages...)
-	sort.Slice(sortedPages, func(i, j int) bool {
-		if sortedPages[i].Depth != sortedPages[j].Depth {
-			return sortedPages[i].Depth < sortedPages[j].Depth
-		}
-		if sortedPages[i].OrderKey != sortedPages[j].OrderKey {
-			return sortedPages[i].OrderKey < sortedPages[j].OrderKey
-		}
-		return sortedPages[i].ID < sortedPages[j].ID
-	})
-
-	pageIDMap := make(map[string]string, len(sortedPages))
-	pageVersions := make(map[string]int64, len(sortedPages))
-	for _, srcPage := range sortedPages {
-		if srcPage.Kind == "row" {
+	// 1. Pre-assign IDs for non-row pages, collections, properties, views, and valid row pages.
+	pageIDMap := make(map[string]string, len(exp.Pages))
+	collectionHostPages := make(map[string]bool, len(exp.Pages))
+	for _, p := range exp.Pages {
+		if p.Kind == "row" || p.ID == "" {
 			continue
 		}
-		in := store.CreatePageInput{
-			WorkspaceID: ws.ID,
-			Kind:        "doc",
-			Title:       srcPage.Title,
-			Icon:        srcPage.Icon,
-			CreatedBy:   actorID,
+		pageIDMap[p.ID] = ids.New()
+		if p.Kind == "collection" {
+			collectionHostPages[p.ID] = true
 		}
-		if srcPage.ParentPageID != nil && *srcPage.ParentPageID != "" {
-			if newParent, ok := pageIDMap[*srcPage.ParentPageID]; ok {
-				in.ParentPageID = &newParent
-			}
-		}
-		if in.ParentPageID == nil {
-			in.OwnerMemberID = defaultOwnerMemberID
-		}
+	}
 
-		created, err := s.deps.Store.CreatePage(ctx, in)
+	collIDMap := make(map[string]string, len(exp.Collections))
+	for _, c := range exp.Collections {
+		if c.ID == "" || !collectionHostPages[c.PageID] {
+			continue
+		}
+		collIDMap[c.ID] = ids.New()
+	}
+
+	propIDMap := make(map[string]string, len(exp.Properties))
+	for _, pr := range exp.Properties {
+		if pr.ID == "" {
+			continue
+		}
+		if _, ok := collIDMap[pr.CollectionID]; ok {
+			propIDMap[pr.ID] = ids.New()
+		}
+	}
+
+	viewIDMap := make(map[string]string, len(exp.Views))
+	for _, v := range exp.Views {
+		if v.ID == "" {
+			continue
+		}
+		if _, ok := collIDMap[v.CollectionID]; ok {
+			viewIDMap[v.ID] = ids.New()
+		}
+	}
+
+	for _, p := range exp.Pages {
+		if p.Kind != "row" || p.ID == "" || p.CollectionID == nil {
+			continue
+		}
+		if _, ok := collIDMap[*p.CollectionID]; ok {
+			pageIDMap[p.ID] = ids.New()
+		}
+	}
+
+	// 2. Stage & sanitize blobs ONLY for files attached to an imported page (never page_id = NULL).
+	// Track newly ingested blob SHAs so any failure rolls back disk/object blobs cleanly.
+	var warnings []store.ImportWarning
+	var ingestedSHAs []string
+	committed := false
+	defer func() {
+		if committed || s.blobSvc == nil {
+			return
+		}
+		for _, sha := range ingestedSHAs {
+			_ = s.blobSvc.DeleteUnreferencedBlob(context.Background(), sha)
+		}
+	}()
+
+	type stagedFile struct {
+		srcBlockID *string
+		rec        store.PreparedImportFile
+	}
+	var stagedFiles []stagedFile
+	fileIDMap := make(map[string]string, len(exp.Files))
+
+	if s.blobSvc != nil && s.blobSvc.Store() != nil && len(exp.Files) > 0 {
+		usedBytes, err := s.deps.Store.WorkspaceBlobUsageBytes(ctx, ws.ID)
 		if err != nil {
 			return summary, err
 		}
-		pageIDMap[srcPage.ID] = created.ID
-		pageVersions[created.ID] = int64(created.Version)
-		if summary.FirstPageID == "" {
-			summary.FirstPageID = created.ID
-		}
-		summary.ImportedPages++
-	}
-
-	fileIDMap := make(map[string]string, len(exp.Files))
-	if s.blobSvc != nil {
 		for _, fl := range exp.Files {
-			if fl.SHA256 == "" {
+			if fl.PageID == nil || *fl.PageID == "" {
+				warnings = append(warnings, store.ImportWarning{
+					Code:    "orphaned_media_skipped",
+					Message: "Skipped orphaned media file with missing page_id.",
+					FileID:  fl.ID,
+				})
 				continue
 			}
-			zf, ok := blobEntries[fl.SHA256]
-			if !ok {
+			newPID, ok := pageIDMap[*fl.PageID]
+			if !ok || newPID == "" {
+				warnings = append(warnings, store.ImportWarning{
+					Code:         "orphaned_media_skipped",
+					Message:      "Skipped media file because its source page was not imported.",
+					SourcePageID: *fl.PageID,
+					FileID:       fl.ID,
+				})
+				continue
+			}
+			if fl.SHA256 == "" {
+				warnings = append(warnings, store.ImportWarning{
+					Code:         "missing_blob_skipped",
+					Message:      "Skipped media file with missing content digest.",
+					PageID:       newPID,
+					SourcePageID: *fl.PageID,
+					FileID:       fl.ID,
+				})
+				continue
+			}
+			zf, zok := blobEntries[fl.SHA256]
+			if !zok {
+				warnings = append(warnings, store.ImportWarning{
+					Code:         "missing_blob_skipped",
+					Message:      "Skipped media file missing from archive blobs/.",
+					PageID:       newPID,
+					SourcePageID: *fl.PageID,
+					FileID:       fl.ID,
+				})
 				continue
 			}
 			if remainingBudget <= 0 {
 				return summary, errImportTooLarge
 			}
-			rc, err := zf.Open()
-			if err != nil {
+			rc, oerr := zf.Open()
+			if oerr != nil {
+				warnings = append(warnings, store.ImportWarning{
+					Code:         "missing_blob_skipped",
+					Message:      "Skipped unreadable media entry in archive.",
+					PageID:       newPID,
+					SourcePageID: *fl.PageID,
+					FileID:       fl.ID,
+				})
 				continue
 			}
 			cr := &countingReader{r: io.LimitReader(rc, remainingBudget+1)}
-			var mappedPageID *string
-			if fl.PageID != nil && *fl.PageID != "" {
-				if newPID, ok := pageIDMap[*fl.PageID]; ok {
-					mappedPageID = &newPID
-				}
-			}
-			rec, uerr := s.blobSvc.Upload(ctx, blob.UploadInput{
-				WorkspaceID:  ws.ID,
-				PageID:       mappedPageID,
-				UploaderID:   actorID,
-				Filename:     fl.Name,
-				DeclaredMIME: fl.MIME,
-				Body:         cr,
-			})
+			ingested, ierr := s.blobSvc.Store().Ingest(cr, fl.MIME, usedBytes)
 			_ = rc.Close()
 			if cr.n > remainingBudget {
 				return summary, errImportTooLarge
 			}
 			remainingBudget -= cr.n
-			if uerr == nil && rec.ID != "" {
-				fileIDMap[fl.ID] = rec.ID
-				summary.ImportedFiles++
+			if ierr != nil {
+				warnings = append(warnings, store.ImportWarning{
+					Code:         "media_ingest_skipped",
+					Message:      "Skipped unsupported or over-quota media file.",
+					PageID:       newPID,
+					SourcePageID: *fl.PageID,
+					FileID:       fl.ID,
+				})
+				continue
 			}
+			usedBytes += ingested.SizeBytes
+			ingestedSHAs = append(ingestedSHAs, ingested.SHA256)
+
+			newFID := ids.New()
+			fileIDMap[fl.ID] = newFID
+			name := strings.TrimSpace(fl.Name)
+			if name == "" {
+				name = "file"
+			}
+			stagedFiles = append(stagedFiles, stagedFile{
+				srcBlockID: fl.BlockID,
+				rec: store.PreparedImportFile{
+					SourceID:   fl.ID,
+					NewID:      newFID,
+					NewPageID:  newPID,
+					UploaderID: fl.UploaderID,
+					Name:       name,
+					MIME:       ingested.MIME,
+					SizeBytes:  ingested.SizeBytes,
+					SHA256:     ingested.SHA256,
+					StorageKey: ingested.StorageKey,
+					Width:      ingested.Width,
+					Height:     ingested.Height,
+					CreatedAt:  fl.CreatedAt,
+				},
+			})
 		}
+	}
+
+	// 3. Rewrite props/links, validate blocks, and extract page_link edges.
+	rewriteMaps := store.PropsRewriteMaps{
+		SrcWorkspaceSlug: exp.Workspace.Slug,
+		DstWorkspaceSlug: ws.Slug,
+		FileIDMap:        fileIDMap,
+		PageIDMap:        pageIDMap,
+		CollectionIDMap:  collIDMap,
+		ViewIDMap:        viewIDMap,
 	}
 
 	blocksByPage := make(map[string][]store.ExportBlock)
@@ -312,15 +439,17 @@ func (s *Server) importWorkspaceExport(
 		}
 	}
 
-	for _, srcPage := range sortedPages {
-		newPageID, ok := pageIDMap[srcPage.ID]
-		if !ok {
-			continue
-		}
-		srcBlocks := blocksByPage[srcPage.ID]
-		if len(srcBlocks) == 0 {
-			continue
-		}
+	pageKeys := make([]string, 0, len(blocksByPage))
+	for srcPID := range blocksByPage {
+		pageKeys = append(pageKeys, srcPID)
+	}
+	sort.Strings(pageKeys)
+
+	blockIDMap := make(map[string]string, len(exp.Blocks))
+	preparedBlocks := make([]store.PreparedImportBlock, 0, len(exp.Blocks))
+	for _, srcPID := range pageKeys {
+		newPID := pageIDMap[srcPID]
+		srcBlocks := blocksByPage[srcPID]
 		sort.Slice(srcBlocks, func(i, j int) bool {
 			if srcBlocks[i].Depth != srcBlocks[j].Depth {
 				return srcBlocks[i].Depth < srcBlocks[j].Depth
@@ -330,9 +459,6 @@ func (s *Server) importWorkspaceExport(
 			}
 			return srcBlocks[i].ID < srcBlocks[j].ID
 		})
-
-		blockIDMap := make(map[string]string, len(srcBlocks))
-		ops := make([]page.Op, 0, len(srcBlocks))
 		for _, b := range srcBlocks {
 			var parentPtr *string
 			if b.ParentBlockID != nil && *b.ParentBlockID != "" {
@@ -342,44 +468,87 @@ func (s *Server) importWorkspaceExport(
 				}
 				parentPtr = &mappedParent
 			}
-			props := remapImportedProps(b.Props, fileIDMap, pageIDMap)
-			normProps, _, verr := block.Validate(b.Type, props)
+			rwProps, _ := store.RewritePropsLinksAndIDs(b.Props, rewriteMaps)
+			normProps, plainText, verr := block.Validate(b.Type, json.RawMessage(rwProps))
 			if verr != nil {
 				continue
 			}
+			links, _, _ := block.ExtractLinksAndMentions(b.Type, normProps)
 			newBID := ids.New()
 			blockIDMap[b.ID] = newBID
-			ops = append(ops, page.Op{
-				OpID:     ids.New(),
-				Kind:     "insert_block",
-				BlockID:  newBID,
-				ParentID: parentPtr,
-				Type:     b.Type,
-				Props:    normProps,
+			preparedBlocks = append(preparedBlocks, store.PreparedImportBlock{
+				SourceID:      b.ID,
+				NewID:         newBID,
+				NewPageID:     newPID,
+				ParentBlockID: parentPtr,
+				Depth:         b.Depth,
+				OrderKey:      b.OrderKey,
+				Type:          b.Type,
+				Props:         string(normProps),
+				PlainText:     plainText,
+				Version:       b.Version,
+				CreatedBy:     b.CreatedBy,
+				CreatedAt:     b.CreatedAt,
+				UpdatedAt:     b.UpdatedAt,
+				PageLinks:     links,
 			})
-		}
-
-		curVersion := pageVersions[newPageID]
-		for start := 0; start < len(ops); start += maxImportBlocksPerBatch {
-			end := start + maxImportBlocksPerBatch
-			if end > len(ops) {
-				end = len(ops)
-			}
-			resp, err := s.pageSvc.ApplyBatch(ctx, page.BatchRequest{
-				WorkspaceID: ws.ID,
-				PageID:      newPageID,
-				ActorID:     actorID,
-				BaseVersion: curVersion,
-				Ops:         ops[start:end],
-			})
-			if err != nil {
-				return summary, err
-			}
-			curVersion = resp.PageVersion
-			summary.ImportedBlocks += len(resp.Applied)
 		}
 	}
 
+	preparedFiles := make([]store.PreparedImportFile, 0, len(stagedFiles))
+	for _, sf := range stagedFiles {
+		if sf.srcBlockID != nil && *sf.srcBlockID != "" {
+			if nb, ok := blockIDMap[*sf.srcBlockID]; ok && nb != "" {
+				nbCopy := nb
+				sf.rec.NewBlockID = &nbCopy
+			}
+		}
+		preparedFiles = append(preparedFiles, sf.rec)
+	}
+
+	commentBodies := make(map[string]string)
+	for _, th := range exp.Threads {
+		for _, cm := range th.Comments {
+			if rwBody, changed := store.RewritePropsLinksAndIDs(cm.Body, rewriteMaps); changed {
+				commentBodies[cm.ID] = rwBody
+			}
+		}
+	}
+
+	// 4. Execute entire DB import atomically in a single transaction.
+	res, err := s.deps.Store.ImportWorkspaceSnapshotTx(ctx, store.ImportWorkspaceInput{
+		WorkspaceID:     ws.ID,
+		ActorID:         actorID,
+		Export:          exp,
+		PageIDMap:       pageIDMap,
+		CollectionIDMap: collIDMap,
+		PropertyIDMap:   propIDMap,
+		ViewIDMap:       viewIDMap,
+		BlockIDMap:      blockIDMap,
+		Blocks:          preparedBlocks,
+		Files:           preparedFiles,
+		CommentBodies:   commentBodies,
+		InitialWarnings: warnings,
+		Now:             s.nowFn().UTC(),
+		BeforeCommit:    beforeCommit,
+	})
+	if err != nil {
+		return summary, err
+	}
+	committed = true
+
+	summary = workspaceImportSummary{
+		ImportedPages:       res.ImportedPages,
+		ImportedRows:        res.ImportedRows,
+		ImportedCollections: res.ImportedCollections,
+		ImportedBlocks:      res.ImportedBlocks,
+		ImportedFiles:       res.ImportedFiles,
+		ImportedThreads:     res.ImportedThreads,
+		ImportedComments:    res.ImportedComments,
+		ImportedACLs:        res.ImportedACLs,
+		FirstPageID:         res.FirstPageID,
+		Warnings:            res.Warnings,
+	}
 	return summary, nil
 }
 
@@ -416,82 +585,6 @@ func readBoundedZipEntry(zf *zip.File, limit int64) ([]byte, error) {
 		return nil, errImportTooLarge
 	}
 	return data, nil
-}
-
-func remapImportedProps(raw string, fileIDMap, pageIDMap map[string]string) json.RawMessage {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return json.RawMessage(`{}`)
-	}
-	var val any
-	if err := json.Unmarshal([]byte(trimmed), &val); err != nil {
-		return json.RawMessage(trimmed)
-	}
-	rewritten := remapPropsValue("", val, fileIDMap, pageIDMap)
-	out, err := json.Marshal(rewritten)
-	if err != nil {
-		return json.RawMessage(trimmed)
-	}
-	return out
-}
-
-func remapPropsValue(key string, val any, fileIDMap, pageIDMap map[string]string) any {
-	switch v := val.(type) {
-	case map[string]any:
-		for k, item := range v {
-			v[k] = remapPropsValue(k, item, fileIDMap, pageIDMap)
-		}
-		return v
-	case []any:
-		for i, item := range v {
-			if key == "_file_ids" {
-				if s, ok := item.(string); ok {
-					if mapped, exists := fileIDMap[s]; exists {
-						v[i] = mapped
-						continue
-					}
-				}
-			}
-			v[i] = remapPropsValue("", item, fileIDMap, pageIDMap)
-		}
-		return v
-	case string:
-		switch key {
-		case "file_id", "scene_file_id", "_preview_file_id":
-			if mapped, exists := fileIDMap[v]; exists {
-				return mapped
-			}
-		case "page_id":
-			if mapped, exists := pageIDMap[v]; exists {
-				return mapped
-			}
-		}
-		if strings.HasPrefix(v, "/f/") {
-			idPart := strings.TrimPrefix(v, "/f/")
-			suffix := ""
-			if idx := strings.IndexAny(idPart, "?#"); idx >= 0 {
-				suffix = idPart[idx:]
-				idPart = idPart[:idx]
-			}
-			if mapped, exists := fileIDMap[idPart]; exists {
-				return "/f/" + mapped + suffix
-			}
-		}
-		if strings.HasPrefix(v, "/api/v1/files/") {
-			idPart := strings.TrimPrefix(v, "/api/v1/files/")
-			suffix := ""
-			if idx := strings.IndexAny(idPart, "?#"); idx >= 0 {
-				suffix = idPart[idx:]
-				idPart = idPart[:idx]
-			}
-			if mapped, exists := fileIDMap[idPart]; exists {
-				return "/api/v1/files/" + mapped + suffix
-			}
-		}
-		return v
-	default:
-		return val
-	}
 }
 
 func minInt64(a, b int64) int64 {

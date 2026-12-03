@@ -2,17 +2,21 @@ package jobs
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/mailer"
 	"git.packden.us/crueber/metis/internal/metrics"
 	"git.packden.us/crueber/metis/internal/store"
@@ -80,6 +84,7 @@ type Pool struct {
 	enableScheduler    bool
 	schedulerInterval  time.Duration
 	clock              func() time.Time
+	instanceID         string
 
 	mu       sync.RWMutex
 	handlers map[string]Handler
@@ -153,6 +158,7 @@ func NewPool(st *store.Store, m mailer.Mailer, opts Options) *Pool {
 		enableScheduler:    opts.EnableScheduler,
 		schedulerInterval:  schedInterval,
 		clock:              clock,
+		instanceID:         makeWorkerInstanceID(),
 		handlers:           make(map[string]Handler),
 		lastRun:            make(map[string]time.Time),
 	}
@@ -181,13 +187,23 @@ func (p *Pool) Register(kind string, fn Handler) {
 	p.handlers[kind] = fn
 }
 
+func makeWorkerInstanceID() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "host"
+	}
+	var buf [4]byte
+	_, _ = rand.Read(buf[:])
+	return fmt.Sprintf("%s-%d-%s", host, os.Getpid(), hex.EncodeToString(buf[:]))
+}
+
 // Start launches the worker goroutines (and optional maintenance scheduler). Call Stop to wait for graceful shutdown.
 func (p *Pool) Start(ctx context.Context) {
 	runCtx, cancel := context.WithCancel(ctx)
 	p.cancel = cancel
 
 	for i := 0; i < p.workers; i++ {
-		workerID := fmt.Sprintf("worker-%d", i+1)
+		workerID := fmt.Sprintf("%s-w%d", p.instanceID, i+1)
 		p.wg.Add(1)
 		go func(id string) {
 			defer p.wg.Done()
@@ -216,8 +232,12 @@ func (p *Pool) Stop() {
 
 // RunOnce claims and executes at most one ready job; useful for deterministic tests.
 func (p *Pool) RunOnce(ctx context.Context, workerID string) (bool, error) {
+	if workerID == "" {
+		workerID = p.instanceID
+	}
+	fencedWorkerID := fmt.Sprintf("%s#%s", workerID, ids.New())
 	now := p.clock()
-	job, err := p.store.ClaimJob(ctx, workerID, "", now, p.lockDuration)
+	job, err := p.store.ClaimJob(ctx, fencedWorkerID, "", now, p.lockDuration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -257,19 +277,70 @@ func (p *Pool) executeJob(ctx context.Context, job store.Job) {
 	handler, ok := p.handlers[job.Kind]
 	p.mu.RUnlock()
 
+	var lockedBy string
+	if job.LockedBy != nil {
+		lockedBy = *job.LockedBy
+	}
+
+	jobCtx, cancelJob := context.WithCancel(ctx)
+	hbCtx, cancelHB := context.WithCancel(ctx)
+	var hbDone chan struct{}
+
+	if ok && lockedBy != "" && p.store != nil {
+		hbInterval := p.lockDuration / 3
+		if hbInterval < 5*time.Millisecond {
+			hbInterval = 5 * time.Millisecond
+		}
+		hbDone = make(chan struct{})
+		go func() {
+			defer close(hbDone)
+			ticker := time.NewTicker(hbInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-hbCtx.Done():
+					return
+				case <-ticker.C:
+					hbNow := p.clock()
+					if err := p.store.HeartbeatJob(hbCtx, job.ID, lockedBy, hbNow.Add(p.lockDuration)); errors.Is(err, store.ErrJobLeaseLost) {
+						slog.Warn("job lease lost during heartbeat; cancelling execution", "job_id", job.ID, "kind", job.Kind, "locked_by", lockedBy)
+						cancelJob()
+						return
+					}
+				}
+			}
+		}()
+	}
+
 	var execErr error
 	if !ok {
 		execErr = fmt.Errorf("no handler registered for job kind %q", job.Kind)
 	} else {
-		execErr = handler(ctx, job)
+		execErr = handler(jobCtx, job)
 	}
+
+	cancelHB()
+	if hbDone != nil {
+		<-hbDone
+	}
+	cancelJob()
 
 	now := p.clock()
 	persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelPersist()
 
 	if execErr == nil {
-		if err := p.store.CompleteJob(persistCtx, job.ID, now); err != nil {
+		var err error
+		if lockedBy != "" {
+			err = p.store.CompleteJobFenced(persistCtx, job.ID, lockedBy, now)
+		} else {
+			err = p.store.CompleteJob(persistCtx, job.ID, now)
+		}
+		if errors.Is(err, store.ErrJobLeaseLost) {
+			slog.Warn("job lease lost before completion; skipping done transition", "job_id", job.ID, "kind", job.Kind, "locked_by", lockedBy)
+			return
+		}
+		if err != nil {
 			slog.Error("failed to mark job done", "job_id", job.ID, "kind", job.Kind, "error", err)
 		}
 		return
@@ -277,7 +348,17 @@ func (p *Pool) executeJob(ctx context.Context, job store.Job) {
 
 	backoff := BackoffDuration(job.Attempts)
 	nextRun := now.Add(backoff)
-	becameDead, failErr := p.store.FailJob(persistCtx, job.ID, execErr.Error(), nextRun, now)
+	var becameDead bool
+	var failErr error
+	if lockedBy != "" {
+		becameDead, failErr = p.store.FailJobFenced(persistCtx, job.ID, lockedBy, execErr.Error(), nextRun, now)
+	} else {
+		becameDead, failErr = p.store.FailJob(persistCtx, job.ID, execErr.Error(), nextRun, now)
+	}
+	if errors.Is(failErr, store.ErrJobLeaseLost) {
+		slog.Warn("job lease lost before failure transition; skipping overwrite", "job_id", job.ID, "kind", job.Kind, "locked_by", lockedBy)
+		return
+	}
 	if failErr != nil {
 		slog.Error("failed to record job failure", "job_id", job.ID, "kind", job.Kind, "error", failErr)
 		return

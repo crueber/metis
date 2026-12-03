@@ -207,8 +207,9 @@ func TestDomainQueriesExportAndAuditRetention(t *testing.T) {
 		t.Fatalf("VerifyAuditChain ok=%v err=%v", ok, err)
 	}
 	// SoftDeleteUnreferencedFileTx smoke
-	_ = st.WithTx(ctx, func(tx *sql.Tx) error {
-		st.SoftDeleteUnreferencedFileTx(ctx, tx, ws.ID, "nonexistent-file", now)
-		return nil
-	})
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		return st.SoftDeleteUnreferencedFileTx(ctx, tx, ws.ID, "nonexistent-file", now)
+	}); err != nil {
+		t.Fatalf("SoftDeleteUnreferencedFileTx smoke: %v", err)
+	}
 }

@@ -65,14 +65,50 @@ func newDesktopStandaloneApp(ctx context.Context, dataDir, buildVersion, buildCo
 }
 
 func newDesktopHandler(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string)) http.Handler {
+	oauthCoord := newDesktopOAuthCoordinator(standaloneApp, openURL)
+	return newDesktopHandlerWithOAuth(standaloneApp, oauthCoord, openFile, openURL, printPage, saveFile, onTempDir)
+}
+
+func newDesktopHandlerWithOAuth(standaloneApp *app.App, oauthCoord *desktopOAuthCoordinator, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string)) http.Handler {
+	return newDesktopHandlerWithBridges(standaloneApp, oauthCoord, nil, openFile, openURL, printPage, saveFile, onTempDir)
+}
+
+func newDesktopHandlerWithBridges(standaloneApp *app.App, oauthCoord *desktopOAuthCoordinator, rtBridge *desktopRemoteRealtimeBridge, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string)) http.Handler {
 	var verifyCSRF func(string) bool
 	if standaloneApp != nil {
 		verifyCSRF = standaloneApp.VerifyStandaloneCSRFToken
 	}
-	return desktopFileOpenHandlerWithCSRF(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, saveFile, onTempDir, verifyCSRF)
+	base := desktopFileOpenHandlerWithCSRF(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, saveFile, onTempDir, verifyCSRF)
+	withOAuth := desktopOAuthMiddleware(base, oauthCoord, verifyCSRF)
+	return desktopRealtimeMiddleware(withOAuth, rtBridge, verifyCSRF)
 }
 
-func verifyDesktopSameOriginAndCSRF(r *http.Request, verifyStandalone func(string) bool) bool {
+func desktopOAuthMiddleware(next http.Handler, oauthCoord *desktopOAuthCoordinator, verifyCSRF func(string) bool) http.Handler {
+	oauthHandler := desktopOAuthHTTPHandler(oauthCoord, verifyCSRF)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/_desktop/remotes/oauth/") {
+			oauthHandler.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func desktopRealtimeMiddleware(next http.Handler, rtBridge *desktopRemoteRealtimeBridge, verifyCSRF func(string) bool) http.Handler {
+	rtHandler := desktopRealtimeHTTPHandler(rtBridge, verifyCSRF)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/_desktop/realtime/") {
+			rtHandler.ServeHTTP(w, r)
+			return
+		}
+		if rtBridge != nil && r.Method == http.MethodGet && (r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/w/")) {
+			rtBridge.Subscribe("", "", nil, 0, "")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func verifyDesktopSameOriginOnly(r *http.Request) bool {
 	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && sfs != "same-origin" && sfs != "none" {
 		return false
 	}
@@ -86,6 +122,13 @@ func verifyDesktopSameOriginAndCSRF(r *http.Request, verifyStandalone func(strin
 		if !allowedHost || !allowedScheme {
 			return false
 		}
+	}
+	return true
+}
+
+func verifyDesktopSameOriginAndCSRF(r *http.Request, verifyStandalone func(string) bool) bool {
+	if !verifyDesktopSameOriginOnly(r) {
+		return false
 	}
 	hdrTok := strings.TrimSpace(r.Header.Get("X-CSRF-Token"))
 	if hdrTok == "" {
@@ -343,7 +386,16 @@ func parseAllowedDesktopDownloadPath(raw string) (*url.URL, bool) {
 	if !ok || strings.Contains(u.Path, "..") {
 		return nil, false
 	}
-	if strings.HasPrefix(u.Path, "/f/") || strings.HasPrefix(u.Path, "/api/v1/files/") || strings.Contains(u.Path, "/export") {
+	subPath := u.Path
+	if strings.HasPrefix(subPath, "/r/") {
+		rest := strings.TrimPrefix(subPath, "/r/")
+		slash := strings.IndexByte(rest, '/')
+		if slash <= 0 {
+			return nil, false
+		}
+		subPath = rest[slash:]
+	}
+	if strings.HasPrefix(subPath, "/f/") || strings.HasPrefix(subPath, "/api/v1/files/") || strings.HasPrefix(subPath, "/api/v1/exports/") || strings.Contains(subPath, "/export") {
 		return u, true
 	}
 	return nil, false
@@ -575,6 +627,10 @@ func writeBufferedResponse(w http.ResponseWriter, priorSetCookies []string, rec 
 }
 
 func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error)) application.Options {
+	return newWailsOptionsWithEmit(standaloneApp, openFile, openURL, printPage, saveFile, nil)
+}
+
+func newWailsOptionsWithEmit(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), emitEvent func(string, any)) application.Options {
 	var tempMu sync.Mutex
 	var tempDirs []string
 	trackTempDir := func(dir string) {
@@ -582,6 +638,8 @@ func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openUR
 		tempDirs = append(tempDirs, dir)
 		tempMu.Unlock()
 	}
+	oauthCoord := newDesktopOAuthCoordinator(standaloneApp, openURL)
+	rtBridge := newDesktopRemoteRealtimeBridge(standaloneApp, emitEvent)
 	return application.Options{
 		Name:        "Metis",
 		Description: "Local-first personal knowledge management and workspace app",
@@ -591,9 +649,11 @@ func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openUR
 			ProgramName:   "metis-desktop",
 		},
 		Assets: application.AssetOptions{
-			Handler: newDesktopHandler(standaloneApp, openFile, openURL, printPage, saveFile, trackTempDir),
+			Handler: newDesktopHandlerWithBridges(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, trackTempDir),
 		},
 		OnShutdown: func() {
+			rtBridge.Close()
+			oauthCoord.Close()
 			tempMu.Lock()
 			dirs := append([]string(nil), tempDirs...)
 			tempDirs = nil
@@ -686,7 +746,12 @@ func main() {
 		}
 		return dlg.PromptForSingleSelection()
 	}
-	wailsApp = application.New(newWailsOptions(standaloneApp, openFile, openURL, printPage, saveFile))
+	emitEvent := func(ev string, payload any) {
+		if wailsApp != nil {
+			wailsApp.Event.Emit(ev, payload)
+		}
+	}
+	wailsApp = application.New(newWailsOptionsWithEmit(standaloneApp, openFile, openURL, printPage, saveFile, emitEvent))
 	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		if len(appIcon) > 0 {
 			wailsApp.SetIcon(appIcon)

@@ -47,7 +47,7 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | H26 | GET/POST | `/w/{workspace_slug}/settings/account` | S | profile, password, sessions, sign-out-all, MFA (P1, flag) (FR-093/096) | HTML / `303` |
 | H27 | GET/POST | `/w/{workspace_slug}/settings/appearance` | S | theme and density preferences | HTML / `303` |
 | H28 | GET/POST | `/w/{workspace_slug}/settings/workspace` | A | workspace name, domain, defaults, danger zone | HTML / `303` |
-| H29 | GET/POST | `/w/{workspace_slug}/settings/teamspaces/{teamspace_id}` | A(ts) | teamspace settings, membership, default access | HTML / `303` |
+| H29 | GET/POST | `/w/{workspace_slug}/settings/remotes`, `/settings/mcp` | A/M | Hosted Servers (cross-host OAuth 2.1 federation) and MCP settings (teamspace routes removed per ADR-033) | HTML / `303` |
 
 ### 2.2 JSON and WebSocket endpoints (42)
 
@@ -73,7 +73,7 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | A18 | PATCH | `/api/v1/views/{viewID}` | E | filters, sorts, group, visible props | `{view:{id,version}}` |
 | A19 | POST | `/api/v1/collections/{collectionID}/properties` | E | add typed property (8 v1 types) | `{property:{id,type}}` |
 | A20 | PATCH | `/api/v1/properties/{propertyID}` | E | rename/configure/delete property | `{property:{...}}` |
-| A21 | GET | `/api/v1/search?q=&scope=&in=&by=&since=&type=&limit=` | M | Quick Find (`⌘K`, FTS5, 30 ms p95 at 100k); `in` teamspace, `by` author, `since` window, `type` page\|block\|person | `{results:[{page,block,snippet}],took_ms}` |
+| A21 | GET | `/api/v1/search?q=&scope=&by=&since=&type=&limit=` | M | Quick Find (`⌘K`, FTS5/tsvector, 30 ms p95 at 100k); `scope` (all\|title), `by` author, `since` window, `type` page\|database\|row | `{results:[{page,block,snippet}],took_ms}` |
 | A22 | GET | `/api/v1/notifications` | S | inbox, cursor, type filter (mention/reply/access_request/system) | `{items:[...],unread,next_cursor}` |
 | A23 | PATCH | `/api/v1/notifications/{id}` | S | set read/unread | `{notification:{id,read_at}}` |
 | A24 | POST | `/api/v1/notifications/read-all` | S | clear badge | `{updated}` |
@@ -82,7 +82,7 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | A27 | POST | `/api/v1/pages/{pageID}/share/links` | F/A | create share or publish link (`/s/...`, `/pub/...`) | `{link:{url,kind,role,expires_at}}` |
 | A28 | DELETE | `/api/v1/share-links/{linkID}` | F/A | revoke link | `204` |
 | A29 | PATCH | `/api/v1/pages/{pageID}/share` | F/A | general access, publish, indexing | `{page:{acl_epoch,publish}}` |
-| A30 | POST | `/api/v1/pages/{pageID}/invite` | F/A | grant an existing workspace member at a page role (page full, teamspace admin in that teamspace, or workspace admin); an unknown email creates a pending workspace invite carrying that page grant (A40) | `{grant:{user_id,role}}` or `{invite:{email,role,status}}` |
+| A30 | POST | `/api/v1/pages/{pageID}/invite` | F/A | grant an existing workspace member at a page role (page full or workspace owner/manager); an unknown email creates a pending workspace invite carrying that page grant (A40) | `{grant:{user_id,role}}` or `{invite:{email,role,status}}` |
 | A31 | POST | `/api/v1/files` | E | multipart upload, 25 MiB cap | `201 {file:{id,url,sha256}}` |
 | A32 | GET | `/api/v1/files/{fileID}` (alias: `/f/{fileID}`) | V | authorized bytes, ETag | binary |
 | A33 | POST | `/api/v1/ws-ticket` | S | mint single-use 60 s WebSocket ticket | `{ticket,expires_at}` |
@@ -92,11 +92,11 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | A37 | PATCH | `/api/v1/me/preferences` | S | sidebar collapse, theme, density (FR-003/010/011) | `{prefs}` |
 | A38 | PATCH | `/api/v1/pages/{pageID}/state` | S | favorite/recent state (FR-008) | `{page:{favorited_at}}` |
 | A39 | POST | `/api/v1/pages/{pageID}/access-requests` | S | request access at view/comment/edit (FR-088) | `{request:{id,status}}` |
-| A40 | POST | `/api/v1/workspaces/{workspaceID}/invites` | A | invite a member by email at a workspace/teamspace role, optionally carrying `page_id` + `page_level` for a pending page grant | `{invite:{email,role,status}}` |
-| A41 | PATCH | `/api/v1/memberships/{membershipID}` | A | change or remove a workspace/teamspace member (FR-092) | `{membership:{id,role}}` |
+| A40 | POST | `/api/v1/workspaces/{workspaceID}/invites` | A | invite a member by email at a workspace role, optionally carrying `page_id` + `page_level` for a pending page grant | `{invite:{email,role,status}}` |
+| A41 | PATCH | `/api/v1/memberships/{membershipID}` | A | change or remove a workspace member (FR-092; Owner immutable) | `{membership:{id,role}}` |
 | A42 | PATCH | `/api/v1/pages/{pageID}/share/grants/{grantID}` | F/A | change or remove a direct page grant; `role:null` removes (FR-079) | `{grant:{id,user_id,role}}` |
 
-A10/A11/A12 intentionally allow commenters (`C` = comment, edit, or full). Share and access-request decisions are limited to a page `full` grant, a teamspace admin, or workspace `owner`/`admin`; page `edit` cannot share, publish, or change general access. `A` is workspace owner/admin and may always act.
+A10/A11/A12 intentionally allow commenters (`C` = comment, edit, or full). Share and access-request decisions are limited to a page `full` grant or workspace `owner`/`admin`; page `edit` cannot share, publish, or change general access. `A` is workspace owner/admin and may always act.
 
 | Sharing action | Page Full | Page Edit | Workspace owner/admin | Others |
 |---|---|---|---|---|

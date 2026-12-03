@@ -13,6 +13,7 @@ const maxConcurrentSessions = 10
 
 const (
 	userColumns      = `id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, last_seen_at, created_at, deactivated_at, oidc_issuer, oidc_subject, oidc_tier`
+	userColumnsU     = `u.id, u.email, u.password_hash, u.email_verified_at, u.display_name, u.avatar_color, u.timezone, u.preferences, u.is_instance_admin, u.session_version, u.last_seen_at, u.created_at, u.deactivated_at, u.oidc_issuer, u.oidc_subject, u.oidc_tier`
 	workspaceColumns = `id, slug, name, plan, acl_epoch, tree_version, settings, created_at, updated_at, deleted_at, kind, owner_user_id`
 )
 
@@ -109,7 +110,7 @@ func (s *Store) GetUserByEmail(ctx context.Context, email string) (User, error) 
 
 func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
 	query := `SELECT ` + userColumns + ` FROM app_user WHERE id = ?;`
-	return scanUser(s.reader.QueryRowContext(ctx, query, id))
+	return scanUser(s.writer.QueryRowContext(ctx, query, id))
 }
 
 func (s *Store) ListUsers(ctx context.Context, limit int) ([]User, error) {
@@ -278,30 +279,30 @@ func (s *Store) CreateSession(ctx context.Context, userID, tokenHash string, act
 func (s *Store) GetSessionByTokenHash(ctx context.Context, tokenHash string) (Session, error) {
 	query := `SELECT id, user_id, token_hash, active_workspace_id, session_version, user_agent, ip, created_at, last_seen_at, expires_at, revoked_at
 		FROM session WHERE token_hash = ?;`
-	return scanSession(s.reader.QueryRowContext(ctx, query, tokenHash))
+	return scanSession(s.writer.QueryRowContext(ctx, query, tokenHash))
 }
 
 func (s *Store) GetSessionAndUserByTokenHash(ctx context.Context, tokenHash string) (Session, User, error) {
 	query := `SELECT
 			s.id, s.user_id, s.token_hash, s.active_workspace_id, s.session_version, s.user_agent, s.ip, s.created_at, s.last_seen_at, s.expires_at, s.revoked_at,
-			u.id, u.email, u.password_hash, u.email_verified_at, u.display_name, u.avatar_color, u.timezone, u.preferences, u.is_instance_admin, u.session_version, u.last_seen_at, u.created_at, u.deactivated_at
+			` + userColumnsU + `
 		FROM session s
 		JOIN app_user u ON u.id = s.user_id
 		WHERE s.token_hash = ?;`
-	row := s.reader.QueryRowContext(ctx, query, tokenHash)
+	row := s.writer.QueryRowContext(ctx, query, tokenHash)
 
 	var sess Session
 	var u User
 	var sessActiveWS, sessUA, sessIP sql.NullString
 	var sessCreated, sessLastSeen, sessExpires SQLTime
 	var sessRevoked, uVerifiedAt, uLastSeen, uDeactivated SQLNullTime
-	var uPassHash sql.NullString
+	var uPassHash, uOIDCIssuer, uOIDCSubject sql.NullString
 	var uCreated SQLTime
 	var uAdmin SQLBool
 
 	err := row.Scan(
 		&sess.ID, &sess.UserID, &sess.TokenHash, &sessActiveWS, &sess.SessionVersion, &sessUA, &sessIP, &sessCreated, &sessLastSeen, &sessExpires, &sessRevoked,
-		&u.ID, &u.Email, &uPassHash, &uVerifiedAt, &u.DisplayName, &u.AvatarColor, &u.Timezone, &u.Preferences, &uAdmin, &u.SessionVersion, &uLastSeen, &uCreated, &uDeactivated,
+		&u.ID, &u.Email, &uPassHash, &uVerifiedAt, &u.DisplayName, &u.AvatarColor, &u.Timezone, &u.Preferences, &uAdmin, &u.SessionVersion, &uLastSeen, &uCreated, &uDeactivated, &uOIDCIssuer, &uOIDCSubject, &u.OIDCTier,
 	)
 	if err != nil {
 		return Session{}, User{}, err
@@ -326,6 +327,14 @@ func (s *Store) GetSessionAndUserByTokenHash(ctx context.Context, tokenHash stri
 
 	u.PasswordHash = uPassHash.String
 	u.IsInstanceAdmin = bool(uAdmin)
+	if uOIDCIssuer.Valid {
+		v := uOIDCIssuer.String
+		u.OIDCIssuer = &v
+	}
+	if uOIDCSubject.Valid {
+		v := uOIDCSubject.String
+		u.OIDCSubject = &v
+	}
 	u.EmailVerifiedAt = uVerifiedAt.Ptr()
 	u.LastSeenAt = uLastSeen.Ptr()
 	u.CreatedAt = uCreated.Time()

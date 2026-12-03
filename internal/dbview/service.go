@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
 
@@ -325,6 +327,7 @@ type ProjectViewInput struct {
 	SortDir      string // "asc" | "desc"
 	Limit        int
 	Cursor       string
+	CanViewRow   func(rowPage store.Page) bool
 }
 
 // ProjectedCell represents one formatted cell within a ProjectedRow.
@@ -601,20 +604,38 @@ func (s *Service) ProjectView(ctx context.Context, in ProjectViewInput) (Project
 		limit = 200
 	}
 
-	qRes, err := s.store.QueryCollectionRows(ctx, store.QueryCollectionRowsInput{
-		WorkspaceID:      in.WorkspaceID,
-		CollectionID:     in.CollectionID,
-		SavedFilters:     sqlFilters,
-		QuickFilter:      quickFilter,
-		StatusPropertyID: statusPropID,
-		StatusOptionIDs:  statusOptionIDs,
-		SortKind:         sortKind,
-		SortPropertyID:   sortPropID,
-		SortDir:          sortDir,
-		GroupPropertyID:  groupPropID,
-		Limit:            limit,
-		Cursor:           in.Cursor,
-	})
+	var qRes store.QueryCollectionRowsResult
+	if in.CanViewRow != nil {
+		qRes, err = s.queryCollectionRowsACLFiltered(ctx, store.QueryCollectionRowsInput{
+			WorkspaceID:      in.WorkspaceID,
+			CollectionID:     in.CollectionID,
+			SavedFilters:     sqlFilters,
+			QuickFilter:      quickFilter,
+			StatusPropertyID: statusPropID,
+			StatusOptionIDs:  statusOptionIDs,
+			SortKind:         sortKind,
+			SortPropertyID:   sortPropID,
+			SortDir:          sortDir,
+			GroupPropertyID:  groupPropID,
+			Limit:            limit,
+			Cursor:           in.Cursor,
+		}, in.CanViewRow)
+	} else {
+		qRes, err = s.store.QueryCollectionRows(ctx, store.QueryCollectionRowsInput{
+			WorkspaceID:      in.WorkspaceID,
+			CollectionID:     in.CollectionID,
+			SavedFilters:     sqlFilters,
+			QuickFilter:      quickFilter,
+			StatusPropertyID: statusPropID,
+			StatusOptionIDs:  statusOptionIDs,
+			SortKind:         sortKind,
+			SortPropertyID:   sortPropID,
+			SortDir:          sortDir,
+			GroupPropertyID:  groupPropID,
+			Limit:            limit,
+			Cursor:           in.Cursor,
+		})
+	}
 	if err != nil {
 		if strings.Contains(err.Error(), "invalid cursor") {
 			return ProjectedView{}, fmt.Errorf("%w: invalid cursor", ErrInvalidView)
@@ -907,4 +928,244 @@ func (s *Service) ProjectRow(ctx context.Context, wsID, rowPageID string) (Proje
 func (s *Service) ListMyTasks(ctx context.Context, wsID, userID string, limit int) ([]store.AssignedTask, error) {
 	tasks, err := s.store.ListUserAssignedTasks(ctx, wsID, userID, limit)
 	return tasks, mapStoreErr(err)
+}
+
+func (s *Service) queryCollectionRowsACLFiltered(
+	ctx context.Context,
+	in store.QueryCollectionRowsInput,
+	canViewRow func(store.Page) bool,
+) (store.QueryCollectionRowsResult, error) {
+	const batchLimit = 200
+	const maxScanBatches = 100
+
+	limit := in.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+
+	var boardCounts map[string]int
+	if in.GroupPropertyID != "" {
+		boardCounts = make(map[string]int)
+	}
+
+	var window []store.CollectionRow
+	var totalBeforeQF, filteredTotal int
+	hasMore := false
+
+	if strings.TrimSpace(in.Cursor) == "" {
+		cur := ""
+		for batch := 0; batch < maxScanBatches; batch++ {
+			qIn := in
+			qIn.QuickFilter = FilterAll
+			qIn.GroupPropertyID = ""
+			qIn.Limit = batchLimit
+			qIn.Cursor = cur
+			res, err := s.store.QueryCollectionRows(ctx, qIn)
+			if err != nil {
+				return store.QueryCollectionRowsResult{}, err
+			}
+			for _, r := range res.Rows {
+				if !canViewRow(r.Page) {
+					continue
+				}
+				totalBeforeQF++
+				if !rowMatchesQuickFilter(r, in.QuickFilter, in.StatusPropertyID) {
+					continue
+				}
+				filteredTotal++
+				if boardCounts != nil {
+					gKey := ""
+					if cv, ok := r.Values[in.GroupPropertyID]; ok && cv.SortText != nil {
+						gKey = strings.ToLower(*cv.SortText)
+					}
+					boardCounts[gKey]++
+				}
+				if len(window) < limit {
+					window = append(window, r)
+				} else {
+					hasMore = true
+				}
+			}
+			if !res.HasMore || res.NextCursor == "" {
+				break
+			}
+			cur = res.NextCursor
+		}
+	} else {
+		// Collect paginated visible window starting after in.Cursor.
+		cur := in.Cursor
+		for batch := 0; batch < maxScanBatches; batch++ {
+			qIn := in
+			qIn.GroupPropertyID = ""
+			qIn.Limit = batchLimit
+			qIn.Cursor = cur
+			res, err := s.store.QueryCollectionRows(ctx, qIn)
+			if err != nil {
+				return store.QueryCollectionRowsResult{}, err
+			}
+			for _, r := range res.Rows {
+				if !canViewRow(r.Page) {
+					continue
+				}
+				if len(window) < limit {
+					window = append(window, r)
+				} else {
+					hasMore = true
+					break
+				}
+			}
+			if hasMore || !res.HasMore || res.NextCursor == "" {
+				break
+			}
+			cur = res.NextCursor
+		}
+
+		// Compute global ACL-filtered totals and board column counts across the collection.
+		curAll := ""
+		for batch := 0; batch < maxScanBatches; batch++ {
+			qIn := in
+			qIn.QuickFilter = FilterAll
+			qIn.GroupPropertyID = ""
+			qIn.Limit = batchLimit
+			qIn.Cursor = curAll
+			res, err := s.store.QueryCollectionRows(ctx, qIn)
+			if err != nil {
+				return store.QueryCollectionRowsResult{}, err
+			}
+			for _, r := range res.Rows {
+				if !canViewRow(r.Page) {
+					continue
+				}
+				totalBeforeQF++
+				if !rowMatchesQuickFilter(r, in.QuickFilter, in.StatusPropertyID) {
+					continue
+				}
+				filteredTotal++
+				if boardCounts != nil {
+					gKey := ""
+					if cv, ok := r.Values[in.GroupPropertyID]; ok && cv.SortText != nil {
+						gKey = strings.ToLower(*cv.SortText)
+					}
+					boardCounts[gKey]++
+				}
+			}
+			if !res.HasMore || res.NextCursor == "" {
+				break
+			}
+			curAll = res.NextCursor
+		}
+	}
+
+	var nextCursor string
+	if hasMore && len(window) > 0 {
+		nextCursor = encodeCollectionRowCursor(in.SortKind, in.SortPropertyID, in.StatusOptionIDs, window[len(window)-1])
+	}
+
+	return store.QueryCollectionRowsResult{
+		Rows:          window,
+		TotalBeforeQF: totalBeforeQF,
+		FilteredTotal: filteredTotal,
+		BoardCounts:   boardCounts,
+		HasMore:       hasMore,
+		NextCursor:    nextCursor,
+	}, nil
+}
+
+func rowMatchesQuickFilter(r store.CollectionRow, quickFilter, statusPropID string) bool {
+	if statusPropID == "" || (quickFilter != FilterDone && quickFilter != FilterActive) {
+		return true
+	}
+	cv, ok := r.Values[statusPropID]
+	isDone := ok && cv.SortText != nil && strings.EqualFold(*cv.SortText, "done")
+	if quickFilter == FilterDone {
+		return isDone
+	}
+	return !isDone
+}
+
+func encodeCollectionRowCursor(sortKind, sortPropID string, statusOptionIDs []string, r store.CollectionRow) string {
+	rn := 0
+	if r.Page.RowNumber != nil {
+		rn = *r.Page.RowNumber
+	}
+	isNull := false
+	var numVal float64
+	var strVal string
+
+	switch sortKind {
+	case "status":
+		cv, ok := r.Values[sortPropID]
+		if !ok || cv.SortText == nil || *cv.SortText == "" {
+			isNull = true
+		} else {
+			needle := strings.ToLower(*cv.SortText)
+			foundRank := -1
+			if len(statusOptionIDs) > 0 {
+				for i, oid := range statusOptionIDs {
+					if strings.ToLower(oid) == needle {
+						foundRank = i
+						break
+					}
+				}
+			} else {
+				switch needle {
+				case "todo":
+					foundRank = 0
+				case "doing":
+					foundRank = 1
+				case "done":
+					foundRank = 2
+				}
+			}
+			if foundRank < 0 {
+				isNull = true
+			} else {
+				numVal = float64(foundRank)
+			}
+		}
+	case "number":
+		cv, ok := r.Values[sortPropID]
+		if !ok || cv.SortNum == nil {
+			isNull = true
+		} else {
+			numVal = *cv.SortNum
+		}
+	case "date":
+		cv, ok := r.Values[sortPropID]
+		if !ok || cv.SortTS == nil || *cv.SortTS == "" {
+			isNull = true
+		} else {
+			strVal = *cv.SortTS
+		}
+	case "title":
+		if r.Page.Title == "" {
+			isNull = true
+		} else {
+			strVal = strings.ToLower(r.Page.Title)
+		}
+	case "text":
+		cv, ok := r.Values[sortPropID]
+		if !ok || cv.SortText == nil || *cv.SortText == "" {
+			isNull = true
+		} else {
+			strVal = strings.ToLower(*cv.SortText)
+		}
+	default: // "id"
+		numVal = float64(rn)
+	}
+
+	nullFlag := "0"
+	if isNull {
+		nullFlag = "1"
+	}
+	valPart := strVal
+	if sortKind == "number" || sortKind == "id" || sortKind == "status" {
+		if !isNull {
+			valPart = strconv.FormatFloat(numVal, 'g', -1, 64)
+		} else {
+			valPart = ""
+		}
+	}
+	key := fmt.Sprintf("%s|%d|%s", nullFlag, rn, valPart)
+	return ids.EncodeCursor(key, r.Page.ID)
 }

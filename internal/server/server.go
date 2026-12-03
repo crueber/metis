@@ -227,6 +227,9 @@ func New(deps Deps) (*Server, error) {
 		hub.AttachServerDefaults(hubOpts)
 	}
 	s.hub = hub
+	if s.commentSvc != nil && s.commentSvc.CanView == nil {
+		s.commentSvc.CanView = s.canUserViewPage
+	}
 	if s.pageSvc != nil && s.pageSvc.Leases() != nil && s.hub != nil {
 		s.pageSvc.Leases().SetOnExpire(func(l page.Lease) {
 			s.hub.PublishLease(l.WorkspaceID, "page:"+l.PageID, l.BlockID, l.Field, realtime.UserRef{ID: l.HolderID, Name: l.HolderName}, l.ExpiresAt, "expired")
@@ -250,7 +253,7 @@ func New(deps Deps) (*Server, error) {
 	if deps.StandaloneOwner != nil {
 		core = auth.StandaloneMiddleware(*deps.StandaloneOwner)(core)
 	} else {
-		core = deps.Auth.SessionMiddleware(s.bearerAuthMiddleware(core))
+		core = deps.Auth.SessionMiddleware(s.bearerAuthMiddleware(s.bearerScopeMiddleware(core)))
 	}
 	s.handler = s.withMiddleware(core)
 	s.adminHandler = s.buildAdminHandler()
@@ -270,15 +273,6 @@ func (s *Server) invalidatePageRender(pageID string) uint64 {
 	s.renderRevMu.Lock()
 	defer s.renderRevMu.Unlock()
 	s.renderRev[pageID]++
-	return s.renderRev[pageID]
-}
-
-func (s *Server) pageRenderRev(pageID string) uint64 {
-	if pageID == "" {
-		return 0
-	}
-	s.renderRevMu.RLock()
-	defer s.renderRevMu.RUnlock()
 	return s.renderRev[pageID]
 }
 

@@ -149,6 +149,16 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 	}
 	baseArgs := []any{in.WorkspaceID, in.CollectionID}
 
+	isPG := s.isPostgres()
+	containsTitleExpr := "instr(lower(p.title), ?) > 0"
+	unquoteValExpr := `lower(trim(fv.value, '"'))`
+	containsValExpr := `(instr(lower(COALESCE(fv.sort_text, '')), ?) > 0 OR instr(lower(trim(fv.value, '"')), ?) > 0)`
+	if isPG {
+		containsTitleExpr = "strpos(lower(p.title), ?) > 0"
+		unquoteValExpr = `lower(btrim(fv.value::text, '"'))`
+		containsValExpr = `(strpos(lower(COALESCE(fv.sort_text, '')), ?) > 0 OR strpos(lower(btrim(fv.value::text, '"')), ?) > 0)`
+	}
+
 	for _, f := range in.SavedFilters {
 		target := strings.ToLower(strings.TrimSpace(f.Value))
 		alt := strings.ToLower(strings.TrimSpace(f.AltValue))
@@ -161,7 +171,7 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 				baseWhere = append(baseWhere, "lower(p.title) != ?")
 				baseArgs = append(baseArgs, target)
 			case "contains":
-				baseWhere = append(baseWhere, "instr(lower(p.title), ?) > 0")
+				baseWhere = append(baseWhere, containsTitleExpr)
 				baseArgs = append(baseArgs, target)
 			default:
 				baseWhere = append(baseWhere, "lower(p.title) = ?")
@@ -175,21 +185,21 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 			baseWhere = append(baseWhere, `NOT EXISTS (
 				SELECT 1 FROM row_values fv
 				WHERE fv.workspace_id = p.workspace_id AND fv.row_page_id = p.id AND fv.property_id = ?
-				  AND (lower(COALESCE(fv.sort_text, '')) = ? OR lower(COALESCE(fv.sort_text, '')) = ? OR lower(trim(fv.value, '"')) = ?)
+				  AND (lower(COALESCE(fv.sort_text, '')) = ? OR lower(COALESCE(fv.sort_text, '')) = ? OR `+unquoteValExpr+` = ?)
 			)`)
 			baseArgs = append(baseArgs, f.PropertyID, target, alt, target)
 		case "contains":
 			baseWhere = append(baseWhere, `EXISTS (
 				SELECT 1 FROM row_values fv
 				WHERE fv.workspace_id = p.workspace_id AND fv.row_page_id = p.id AND fv.property_id = ?
-				  AND (instr(lower(COALESCE(fv.sort_text, '')), ?) > 0 OR instr(lower(trim(fv.value, '"')), ?) > 0)
+				  AND `+containsValExpr+`
 			)`)
 			baseArgs = append(baseArgs, f.PropertyID, target, target)
 		default: // "eq"
 			baseWhere = append(baseWhere, `EXISTS (
 				SELECT 1 FROM row_values fv
 				WHERE fv.workspace_id = p.workspace_id AND fv.row_page_id = p.id AND fv.property_id = ?
-				  AND (lower(COALESCE(fv.sort_text, '')) = ? OR lower(COALESCE(fv.sort_text, '')) = ? OR lower(trim(fv.value, '"')) = ?)
+				  AND (lower(COALESCE(fv.sort_text, '')) = ? OR lower(COALESCE(fv.sort_text, '')) = ? OR `+unquoteValExpr+` = ?)
 			)`)
 			baseArgs = append(baseArgs, f.PropertyID, target, alt, target)
 		}
@@ -299,7 +309,7 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 			caseParts.WriteString("CASE lower(COALESCE(sv.sort_text, '')) WHEN 'todo' THEN 0 WHEN 'doing' THEN 1 WHEN 'done' THEN 2 ELSE NULL END")
 		}
 		rankExpr := caseParts.String()
-		selectStrExpr = "''"
+		selectStrExpr = "CAST('' AS text)"
 
 		// Note: we evaluate rank via a CTE/subquery so caseArgs are bound cleanly once in the SELECT projection!
 		// We handle that by wrapping the base query in a CTE below.
@@ -313,7 +323,7 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 		joinArgs = append(joinArgs, in.SortPropertyID)
 		selectNullExpr = "CASE WHEN sv.sort_num IS NULL THEN 1 ELSE 0 END"
 		selectNumExpr = "COALESCE(sv.sort_num, 0)"
-		selectStrExpr = "''"
+		selectStrExpr = "CAST('' AS text)"
 		orderExprs = []string{
 			"(sv.sort_num IS NULL) ASC",
 			"sv.sort_num " + dirSQL,
@@ -333,21 +343,26 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 	case "date":
 		joinSQL = ` LEFT JOIN row_values sv ON sv.workspace_id = p.workspace_id AND sv.row_page_id = p.id AND sv.property_id = ? `
 		joinArgs = append(joinArgs, in.SortPropertyID)
-		selectNullExpr = "CASE WHEN sv.sort_ts IS NULL OR sv.sort_ts = '' THEN 1 ELSE 0 END"
-		selectNumExpr = "0"
+		dateNullPred := "(sv.sort_ts IS NULL OR sv.sort_ts = '')"
 		selectStrExpr = "COALESCE(sv.sort_ts, '')"
+		if isPG {
+			dateNullPred = "(sv.sort_ts IS NULL)"
+			selectStrExpr = `COALESCE(to_char(sv.sort_ts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), '')`
+		}
+		selectNullExpr = "CASE WHEN " + dateNullPred + " THEN 1 ELSE 0 END"
+		selectNumExpr = "0"
 		orderExprs = []string{
-			"(sv.sort_ts IS NULL OR sv.sort_ts = '') ASC",
+			dateNullPred + " ASC",
 			"sv.sort_ts " + dirSQL,
 			"COALESCE(p.row_number, 0) ASC",
 			"p.id ASC",
 		}
 		if curKey != nil {
 			if curKey.isNull {
-				cursorPred = "((sv.sort_ts IS NULL OR sv.sort_ts = '') AND (COALESCE(p.row_number, 0) > ? OR (COALESCE(p.row_number, 0) = ? AND p.id > ?)))"
+				cursorPred = "(" + dateNullPred + " AND (COALESCE(p.row_number, 0) > ? OR (COALESCE(p.row_number, 0) = ? AND p.id > ?)))"
 				cursorArgs = []any{curKey.rowNum, curKey.rowNum, curKey.pageID}
 			} else {
-				cursorPred = fmt.Sprintf("((sv.sort_ts IS NULL OR sv.sort_ts = '') OR (sv.sort_ts %s ?) OR (sv.sort_ts = ? AND (COALESCE(p.row_number, 0) > ? OR (COALESCE(p.row_number, 0) = ? AND p.id > ?))))", cmpOp)
+				cursorPred = fmt.Sprintf("(%s OR (sv.sort_ts %s ?) OR (sv.sort_ts = ? AND (COALESCE(p.row_number, 0) > ? OR (COALESCE(p.row_number, 0) = ? AND p.id > ?))))", dateNullPred, cmpOp)
 				cursorArgs = []any{curKey.strVal, curKey.strVal, curKey.rowNum, curKey.rowNum, curKey.pageID}
 			}
 		}
@@ -397,7 +412,7 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 	default: // "id"
 		selectNullExpr = "0"
 		selectNumExpr = "COALESCE(p.row_number, 0)"
-		selectStrExpr = "''"
+		selectStrExpr = "CAST('' AS text)"
 		orderExprs = []string{
 			"COALESCE(p.row_number, 0) " + dirSQL,
 			"p.id " + dirSQL,
@@ -475,7 +490,7 @@ func (s *Store) queryCollectionRowsWithCTE(
 		SELECT ` + pageColumnsList("p") + `,
 			CASE WHEN (` + rankExpr + `) IS NULL THEN 1 ELSE 0 END AS _sk_null,
 			COALESCE((` + rankExpr + `), 0) AS _sk_num,
-			'' AS _sk_str,
+			CAST('' AS text) AS _sk_str,
 			COALESCE(p.row_number, 0) AS _rn
 		FROM page p` + joinSQL + `
 		WHERE ` + strings.Join(filtWhere, " AND ") + `

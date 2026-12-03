@@ -28,6 +28,7 @@ const (
 	exportDownloadTTL     = 24 * time.Hour
 	defaultMaxExportBytes = int64(256 << 20) // 256 MiB disk-backed export cap
 	maxConcurrentExports  = int32(2)
+	exportBlobReadTimeout = 30 * time.Second
 )
 
 var errExportTooLarge = errors.New("workspace export exceeds maximum allowed size")
@@ -65,7 +66,12 @@ func (s *Server) useSharedBlobExports(isStandalone bool) bool {
 }
 
 func (s *Server) authorizeRealtimeTopic(ctx context.Context, userID, workspaceID, topic string) bool {
+	s.ensureClusterHooks()
 	if userID == "" || workspaceID == "" || topic == "" {
+		return false
+	}
+	u, err := s.deps.Store.GetUserByID(ctx, userID)
+	if err != nil || u.DeactivatedAt != nil {
 		return false
 	}
 	ws, err := s.deps.Store.GetWorkspaceByID(ctx, workspaceID)
@@ -138,6 +144,7 @@ func (s *Server) realtimeTopicVersion(ctx context.Context, topic string) int64 {
 }
 
 func (s *Server) validateRealtimeSession(ctx context.Context, sessionID, userID string) bool {
+	s.ensureClusterHooks()
 	if sessionID == "" || userID == "" {
 		return false
 	}
@@ -145,6 +152,7 @@ func (s *Server) validateRealtimeSession(ctx context.Context, sessionID, userID 
 }
 
 func (s *Server) publishPageACLChanged(ctx context.Context, wsID, pageID string) {
+	s.ensureClusterHooks()
 	if s.aclCache != nil {
 		s.aclCache.Clear()
 	}
@@ -176,6 +184,7 @@ func (s *Server) publishTreeInv(ctx context.Context, wsID string) {
 
 // A33: POST /api/v1/ws-ticket
 func (s *Server) handleAPIWSTicketCreate(w http.ResponseWriter, r *http.Request) {
+	s.ensureClusterHooks()
 	if !s.requireCSRF(w, r) {
 		return
 	}
@@ -230,6 +239,7 @@ func (s *Server) handleAPIWSTicketCreate(w http.ResponseWriter, r *http.Request)
 
 // A34: GET /api/v1/ws
 func (s *Server) handleAPIWSConnect(w http.ResponseWriter, r *http.Request) {
+	s.ensureClusterHooks()
 	if s.hub == nil {
 		http.Error(w, "realtime unavailable", http.StatusServiceUnavailable)
 		return
@@ -409,17 +419,21 @@ func (s *Server) writeExportZipToDisk(ctx context.Context, exportID, workspaceID
 				continue
 			}
 			seen[fl.SHA256] = true
-			rc, _, oerr := s.blobSvc.Store().Open(fl.SHA256)
+			blobCtx, cancel := context.WithTimeout(ctx, exportBlobReadTimeout)
+			rc, _, oerr := s.blobSvc.OpenStream(blobCtx, fl.SHA256)
 			if oerr != nil {
-				continue
+				cancel()
+				return "", 0, fmt.Errorf("read export blob %s: %w", fl.SHA256, oerr)
 			}
 			bw, cerr := zw.Create("blobs/" + fl.SHA256)
 			if cerr != nil {
 				_ = rc.Close()
+				cancel()
 				return "", 0, cerr
 			}
 			_, copyErr := io.Copy(bw, rc)
 			_ = rc.Close()
+			cancel()
 			if copyErr != nil {
 				return "", 0, copyErr
 			}

@@ -234,7 +234,7 @@ func (s *Store) DeletePageACL(ctx context.Context, workspaceID, pageID, grantID 
 }
 
 func (s *Store) ListPageACL(ctx context.Context, workspaceID, pageID string) ([]PageACL, error) {
-	rows, err := s.reader.QueryContext(ctx, `
+	rows, err := s.writer.QueryContext(ctx, `
 		SELECT pa.id, pa.workspace_id, pa.page_id, pa.user_id, pa.role, pa.created_by,
 			u.email, u.display_name, u.avatar_color, pa.created_at, pa.updated_at
 		FROM page_acl pa
@@ -258,7 +258,7 @@ func (s *Store) ListPageACL(ctx context.Context, workspaceID, pageID string) ([]
 }
 
 func (s *Store) GetUserPageACL(ctx context.Context, workspaceID, pageID, userID string) (PageACL, error) {
-	g, err := scanPageACL(s.reader.QueryRowContext(ctx, `
+	g, err := scanPageACL(s.writer.QueryRowContext(ctx, `
 		SELECT pa.id, pa.workspace_id, pa.page_id, pa.user_id, pa.role, pa.created_by,
 			u.email, u.display_name, u.avatar_color, pa.created_at, pa.updated_at
 		FROM page_acl pa
@@ -348,7 +348,7 @@ func (s *Store) CreateShareLink(ctx context.Context, in CreateShareLinkInput) (S
 }
 
 func (s *Store) GetShareLinkByTokenHash(ctx context.Context, tokenHash string) (ShareLink, error) {
-	sl, err := scanShareLink(s.reader.QueryRowContext(ctx, selectShareLinkCols+` WHERE token_hash = ?;`, tokenHash))
+	sl, err := scanShareLink(s.writer.QueryRowContext(ctx, selectShareLinkCols+` WHERE token_hash = ?;`, tokenHash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ShareLink{}, ErrNotFound
 	}
@@ -356,7 +356,7 @@ func (s *Store) GetShareLinkByTokenHash(ctx context.Context, tokenHash string) (
 }
 
 func (s *Store) GetShareLinkByID(ctx context.Context, workspaceID, shareLinkID string) (ShareLink, error) {
-	sl, err := scanShareLink(s.reader.QueryRowContext(ctx, selectShareLinkCols+` WHERE workspace_id = ? AND id = ?;`, workspaceID, shareLinkID))
+	sl, err := scanShareLink(s.writer.QueryRowContext(ctx, selectShareLinkCols+` WHERE workspace_id = ? AND id = ?;`, workspaceID, shareLinkID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ShareLink{}, ErrNotFound
 	}
@@ -1059,6 +1059,19 @@ func (s *Store) MarkAllNotificationsReadFiltered(ctx context.Context, workspaceI
 // --- Files / Blobs ---
 
 func (s *Store) CreateFileRecord(ctx context.Context, rec FileRecord) (FileRecord, error) {
+	return createFileRecordExec(ctx, s.writer, rec)
+}
+
+// CreateFileRecordTx inserts rec inside an existing writer transaction.
+func (s *Store) CreateFileRecordTx(ctx context.Context, tx *sql.Tx, rec FileRecord) (FileRecord, error) {
+	return createFileRecordExec(ctx, tx, rec)
+}
+
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+func createFileRecordExec(ctx context.Context, execer sqlExecer, rec FileRecord) (FileRecord, error) {
 	if rec.ID == "" {
 		rec.ID = ids.New()
 	}
@@ -1068,7 +1081,7 @@ func (s *Store) CreateFileRecord(ctx context.Context, rec FileRecord) (FileRecor
 	if rec.CreatedAt.IsZero() {
 		rec.CreatedAt = time.Now().UTC()
 	}
-	_, err := s.writer.ExecContext(ctx, `INSERT INTO file (
+	_, err := execer.ExecContext(ctx, `INSERT INTO file (
 			id, workspace_id, page_id, block_id, uploader_id, name, mime, size_bytes, sha256, storage_key, width, height, status, created_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
 		rec.ID, rec.WorkspaceID, nullStringPtr(rec.PageID), nullStringPtr(rec.BlockID),
@@ -1080,12 +1093,26 @@ func (s *Store) CreateFileRecord(ctx context.Context, rec FileRecord) (FileRecor
 	return rec, nil
 }
 
+// WithBlobSHALock runs fn inside a serialized writer transaction, acquiring a PostgreSQL
+// transaction-scoped advisory lock on sha256 when running on PostgreSQL so concurrent
+// uploads and blob GC/purge operations for the same content digest cannot interleave.
+func (s *Store) WithBlobSHALock(ctx context.Context, sha256 string, fn func(*sql.Tx) error) error {
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		if s.isPostgres() && sha256 != "" {
+			if _, err := tx.ExecContext(ctx, s.rebind(`SELECT pg_advisory_xact_lock(hashtext(?));`), strings.ToLower(strings.TrimSpace(sha256))); err != nil {
+				return err
+			}
+		}
+		return fn(tx)
+	})
+}
+
 func (s *Store) GetFileByID(ctx context.Context, workspaceID, fileID string) (FileRecord, error) {
 	var row *sql.Row
 	if workspaceID != "" {
-		row = s.reader.QueryRowContext(ctx, selectFileCols+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, fileID)
+		row = s.writer.QueryRowContext(ctx, selectFileCols+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, fileID)
 	} else {
-		row = s.reader.QueryRowContext(ctx, selectFileCols+` WHERE id = ? AND deleted_at IS NULL;`, fileID)
+		row = s.writer.QueryRowContext(ctx, selectFileCols+` WHERE id = ? AND deleted_at IS NULL;`, fileID)
 	}
 	rec, err := scanFileRecord(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1124,17 +1151,21 @@ func (s *Store) SoftDeleteFile(ctx context.Context, workspaceID, fileID string, 
 
 func (s *Store) WorkspaceBlobUsageBytes(ctx context.Context, workspaceID string) (int64, error) {
 	var total int64
-	err := s.reader.QueryRowContext(ctx, `SELECT COALESCE(SUM(size_bytes), 0) FROM file WHERE workspace_id = ? AND deleted_at IS NULL AND status != 'deleted';`, workspaceID).Scan(&total)
+	err := s.writer.QueryRowContext(ctx, `SELECT COALESCE(SUM(size_bytes), 0) FROM file WHERE workspace_id = ? AND deleted_at IS NULL AND status != 'deleted';`, workspaceID).Scan(&total)
 	return total, err
 }
 
 func (s *Store) ListOrphanedBlobsForGC(ctx context.Context, deletedBefore time.Time) ([]FileRecord, error) {
-	rows, err := s.reader.QueryContext(ctx, selectFileCols+`
+	cutoff := formatTime(deletedBefore)
+	// Always query the writer DB so GC never relies on stale read-replica state.
+	rows, err := s.writer.QueryContext(ctx, selectFileCols+`
 		WHERE deleted_at IS NOT NULL AND deleted_at <= ?
 		AND NOT EXISTS (
-			SELECT 1 FROM file f2 WHERE f2.sha256 = file.sha256 AND f2.deleted_at IS NULL AND f2.status != 'deleted'
+			SELECT 1 FROM file f2
+			WHERE f2.sha256 = file.sha256
+			AND (f2.deleted_at IS NULL OR f2.deleted_at > ? OR f2.status != 'deleted')
 		)
-		ORDER BY deleted_at ASC;`, formatTime(deletedBefore))
+		ORDER BY deleted_at ASC;`, cutoff, cutoff)
 	if err != nil {
 		return nil, err
 	}
@@ -1160,10 +1191,92 @@ func (s *Store) HardDeleteExpiredFiles(ctx context.Context, deletedBefore time.T
 	return res.RowsAffected()
 }
 
-// CountBlobReferences returns the number of file rows (live or soft-deleted) referencing sha256.
+// HardDeleteExpiredFilesWithLiveRef removes expired metadata rows whose sha256 still has
+// at least one live or non-expired reference keeping the physical blob alive.
+func (s *Store) HardDeleteExpiredFilesWithLiveRef(ctx context.Context, deletedBefore time.Time) (int64, error) {
+	cutoff := formatTime(deletedBefore)
+	res, err := s.writer.ExecContext(ctx, `
+		DELETE FROM file
+		WHERE deleted_at IS NOT NULL AND deleted_at <= ?
+		AND EXISTS (
+			SELECT 1 FROM file f2
+			WHERE f2.sha256 = file.sha256
+			AND (f2.deleted_at IS NULL OR f2.deleted_at > ? OR f2.status != 'deleted')
+		);`, cutoff, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// GCOrphanedBlobBySHA atomically re-verifies on the writer transaction (under a per-SHA
+// advisory lock on PostgreSQL) that no live or non-expired row references sha256, removes
+// expired rows for sha256, and invokes deletePhysical before committing. If deletePhysical
+// returns an error, the transaction rolls back so metadata is preserved for retry.
+func (s *Store) GCOrphanedBlobBySHA(ctx context.Context, sha256 string, deletedBefore time.Time, deletePhysical func() error) (bool, error) {
+	if sha256 == "" {
+		return false, nil
+	}
+	cutoff := formatTime(deletedBefore)
+	deleted := false
+	err := s.WithBlobSHALock(ctx, sha256, func(tx *sql.Tx) error {
+		var activeOrRecent int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM file
+			WHERE sha256 = ?
+			AND (deleted_at IS NULL OR deleted_at > ? OR status != 'deleted');`, sha256, cutoff).Scan(&activeOrRecent); err != nil {
+			return err
+		}
+		if activeOrRecent > 0 {
+			return nil
+		}
+
+		var expired int
+		if err := tx.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM file
+			WHERE sha256 = ? AND deleted_at IS NOT NULL AND deleted_at <= ?;`, sha256, cutoff).Scan(&expired); err != nil {
+			return err
+		}
+		if expired == 0 {
+			return nil
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			DELETE FROM file WHERE sha256 = ? AND deleted_at IS NOT NULL AND deleted_at <= ?;`, sha256, cutoff); err != nil {
+			return err
+		}
+
+		var remaining int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM file WHERE sha256 = ?;`, sha256).Scan(&remaining); err != nil {
+			return err
+		}
+		if remaining > 0 {
+			return nil
+		}
+
+		if deletePhysical != nil {
+			if err := deletePhysical(); err != nil {
+				return err
+			}
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
+}
+
+// CountBlobReferences returns the number of file rows (live or soft-deleted) referencing sha256,
+// always querying the writer DB rather than a read replica.
 func (s *Store) CountBlobReferences(ctx context.Context, sha256 string) (int, error) {
 	var cnt int
-	err := s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM file WHERE sha256 = ?;`, sha256).Scan(&cnt)
+	err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*) FROM file WHERE sha256 = ?;`, sha256).Scan(&cnt)
+	return cnt, err
+}
+
+// CountBlobReferencesTx returns the number of file rows referencing sha256 within tx.
+func (s *Store) CountBlobReferencesTx(ctx context.Context, tx *sql.Tx, sha256 string) (int, error) {
+	var cnt int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM file WHERE sha256 = ?;`, sha256).Scan(&cnt)
 	return cnt, err
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,11 +31,12 @@ func TestOIDCUserUpsertDirectoryAndLookup(t *testing.T) {
 	ctx := context.Background()
 
 	u, err := st.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
-		Issuer:      "https://passage.example.org/",
-		Subject:     "sub-1",
-		Email:       "ada@example.org",
-		DisplayName: "Ada Lovelace",
-		Tier:        "metis_admin",
+		Issuer:        "https://passage.example.org/",
+		Subject:       "sub-1",
+		Email:         "ada@example.org",
+		EmailVerified: true,
+		DisplayName:   "Ada Lovelace",
+		Tier:          "metis_admin",
 	})
 	if err != nil {
 		t.Fatalf("UpsertOIDCUser create: %v", err)
@@ -45,11 +47,12 @@ func TestOIDCUserUpsertDirectoryAndLookup(t *testing.T) {
 
 	// Demote tier & change display name on next login.
 	updated, err := st.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
-		Issuer:      "https://passage.example.org",
-		Subject:     "sub-1",
-		Email:       "ada@example.org",
-		DisplayName: "Ada Updated",
-		Tier:        "metis_guest",
+		Issuer:        "https://passage.example.org",
+		Subject:       "sub-1",
+		Email:         "ada@example.org",
+		EmailVerified: true,
+		DisplayName:   "Ada Updated",
+		Tier:          "metis_guest",
 	})
 	if err != nil {
 		t.Fatalf("UpsertOIDCUser update: %v", err)
@@ -79,6 +82,68 @@ func TestOIDCUserUpsertDirectoryAndLookup(t *testing.T) {
 	if err != nil || len(dir) < 2 {
 		t.Fatalf("ListOIDCUserDirectory = (%d, %v)", len(dir), err)
 	}
+
+	// Unverified email must be rejected when provisioning or linking.
+	if _, err := st.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
+		Issuer:        "https://passage.example.org",
+		Subject:       "sub-unverified",
+		Email:         "unverified@example.org",
+		EmailVerified: false,
+		Tier:          "metis_user",
+	}); err == nil {
+		t.Fatal("expected unverified email OIDC provisioning to fail")
+	}
+
+	// Different (issuer, subject) claiming an already-linked user's verified email must be rejected (never overwrite).
+	if _, err := st.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
+		Issuer:        "https://evil-idp.example.org",
+		Subject:       "sub-attacker",
+		Email:         "ada@example.org",
+		EmailVerified: true,
+		Tier:          "metis_admin",
+	}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("expected ErrConflict when hijacking already-linked email, got %v", err)
+	}
+
+	// Unlinked user (NULL oidc_issuer/oidc_subject) CAN be linked when email is verified.
+	unlinked, err := st.CreateUser(ctx, "unlinked@example.org", "", "Unlinked User", false)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if _, err := st.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
+		Issuer:        "https://passage.example.org",
+		Subject:       "sub-unlinked-fail",
+		Email:         "unlinked@example.org",
+		EmailVerified: false,
+		Tier:          "metis_user",
+	}); err == nil {
+		t.Fatal("expected unverified email linking to fail")
+	}
+	linked, err := st.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
+		Issuer:        "https://passage.example.org",
+		Subject:       "sub-linked-1",
+		Email:         "unlinked@example.org",
+		EmailVerified: true,
+		Tier:          "metis_user",
+	})
+	if err != nil || linked.ID != unlinked.ID || linked.OIDCSubject == nil || *linked.OIDCSubject != "sub-linked-1" {
+		t.Fatalf("expected verified email linking to unlinked user, got (%+v, %v)", linked, err)
+	}
+
+	// Verify GetSessionAndUserByTokenHash populates OIDCIssuer, OIDCSubject, and OIDCTier.
+	now := time.Now().UTC()
+	if _, err := st.CreateSession(ctx, updated.ID, "sess-hash-oidc-1", nil, updated.SessionVersion, nil, nil, now, now.Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	_, sessUser, err := st.GetSessionAndUserByTokenHash(ctx, "sess-hash-oidc-1")
+	if err != nil {
+		t.Fatalf("GetSessionAndUserByTokenHash: %v", err)
+	}
+	if sessUser.OIDCIssuer == nil || *sessUser.OIDCIssuer != "https://passage.example.org" ||
+		sessUser.OIDCSubject == nil || *sessUser.OIDCSubject != "sub-1" ||
+		sessUser.OIDCTier != "metis_guest" {
+		t.Fatalf("GetSessionAndUserByTokenHash missing OIDC fields: %+v", sessUser)
+	}
 }
 
 func TestSharedWorkspaceAndPageProtectionRepo(t *testing.T) {
@@ -86,10 +151,11 @@ func TestSharedWorkspaceAndPageProtectionRepo(t *testing.T) {
 	ctx := context.Background()
 
 	u, err := st.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
-		Issuer:  "https://idp.example",
-		Subject: "owner-sub",
-		Email:   "owner@example.org",
-		Tier:    "metis_user",
+		Issuer:        "https://idp.example",
+		Subject:       "owner-sub",
+		Email:         "owner@example.org",
+		EmailVerified: true,
+		Tier:          "metis_user",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -120,10 +186,11 @@ func TestSharedWorkspaceAndPageProtectionRepo(t *testing.T) {
 	}
 
 	uMember, err := st.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
-		Issuer:  "https://idp.example",
-		Subject: "user-sub",
-		Email:   "user@example.org",
-		Tier:    "metis_user",
+		Issuer:        "https://idp.example",
+		Subject:       "user-sub",
+		Email:         "user@example.org",
+		EmailVerified: true,
+		Tier:          "metis_user",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -220,6 +287,46 @@ func TestRemoteConnectionsAndOAuthRepos(t *testing.T) {
 	}
 	if _, err := st.ConsumeOAuthAuthCode(ctx, "codehash-1", now); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("expected ErrConflict on replay, got %v", err)
+	}
+
+	// Concurrent ConsumeOAuthAuthCode: exactly one goroutine succeeds, all others fail with ErrConflict.
+	if err := st.CreateOAuthAuthCode(ctx, store.OAuthAuthCode{
+		CodeHash:      "codehash-concurrent",
+		ClientID:      cl.ClientID,
+		UserID:        u.ID,
+		RedirectURI:   "http://127.0.0.1:4321/cb",
+		Scope:         "mcp",
+		CodeChallenge: "chal",
+		ExpiresAt:     now.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("CreateOAuthAuthCode concurrent: %v", err)
+	}
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := st.ConsumeOAuthAuthCode(ctx, "codehash-concurrent", now)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	successes, conflicts := 0, 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, store.ErrConflict):
+			conflicts++
+		default:
+			t.Fatalf("unexpected concurrent ConsumeOAuthAuthCode error: %v", err)
+		}
+	}
+	if successes != 1 || conflicts != workers-1 {
+		t.Fatalf("expected 1 success and %d conflicts, got successes=%d conflicts=%d", workers-1, successes, conflicts)
 	}
 
 	ref1 := "refhash-1"

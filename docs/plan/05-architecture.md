@@ -78,7 +78,7 @@ A request for `GET /w/acme-metis/p/8f1c...` (wireframe screen `01-page-editor.pn
 1. Proxy adds `X-Request-Id` if absent; `server` middleware assigns a UUIDv7, starts a timer, installs panic recovery and security headers.
 2. Session middleware reads the `__Host-metis_session` cookie, hashes it, loads `session` + `app_user` in one query, and rejects expired or revoked sessions with `303 /login?next=...`.
 3. Workspace middleware resolves `{workspace_slug}` and loads the caller's workspace role. Unknown workspace and non-member both return `404` to avoid leaking existence.
-4. The page handler loads the page row and calls `acl.EffectiveRole(user, page)`. ACL evaluation walks page grant → collection (host page) → teamspace membership → workspace role → general access, checks `acl_epoch`, and returns `403` or a role. The first layer naming the principal decides; `none` denies.
+4. The page handler loads the page row and calls `acl.EffectiveRole(user, page)`. ACL evaluation walks page grant → collection (host page) → workspace role → general access (teamspaces removed per ADR-033), checks `acl_epoch`, and returns `403` or a role. The first layer naming the principal decides; `none` denies.
 5. One query loads every live block for the page ordered by `(parent_block_id, order_key)`. Go builds the tree by parent map in O(n); depth is capped at 5 by the data model.
 6. Auxiliary reads are bounded: comment count and open-thread summaries (one query), backlink count (one query), collection embeds on the page (at most 8, each with one properties/views query and the first 200 rows of the selected view). No per-block queries.
 7. The view model is assembled and rendered: block partial per `type`, then the page screen, then the layout. Rendering goes to a pooled `bytes.Buffer`; a render error yields a 500 page, never a half-written document.
@@ -194,7 +194,7 @@ Assets need no build. `app.css` and island modules are served with `Cache-Contro
 The compact density in the wireframe must not cost keyboard or screen-reader access.
 
 - One `<h1>` per screen (page title or "Inbox"/"Home"); block headings are `<h2>`/`<h3>` by level, never chosen for size.
-- Sidebar is a `<nav>` with a tree pattern: `aria-expanded` on section and teamspace toggles, `aria-current="page"` on the active item, roving tabindex.
+- Sidebar is a `<nav>` with a tree pattern: `aria-expanded` on section and page toggles, `aria-current="page"` on the active item, roving tabindex.
 - The editor regions are `contenteditable="plaintext-only"` with `role="textbox"`, `aria-multiline`, and a visible focus ring; block type is announced via `aria-label`.
 - The comments drawer is a complementary landmark with labelled tabs; reply form has a real `<label>` (visually hidden is allowed).
 - Dialogs use `<dialog>` + `showModal()`; focus returns to the trigger on close; Escape closes before the global handler sees it.

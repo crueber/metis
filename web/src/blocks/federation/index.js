@@ -1,3 +1,6 @@
+import { post as apiPost, remotePrefix } from '../../js/api.js';
+import { readBootstrap } from '../../js/dom.js';
+
 function syncWSFormState(hostSelect, hostField, kindField, kindSelect, isStandalone, remoteCount) {
   const hasHost = Boolean((hostSelect?.value || '').trim());
   const allowShared = !isStandalone || hasHost;
@@ -27,38 +30,108 @@ function populateHostSelect(hostSelect, remotes, isStandalone) {
   }
 }
 
-function bindConnectForm(form, urlEl, nameEl, tokEl, { post, fail, showToast }, onDone) {
+const isDesktopWebview = () => location.protocol === 'wails:' || location.hostname === 'wails.localhost';
+
+function isPrivateOrLoopbackHost(hostname) {
+  const h = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!h) return false;
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '::1') return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h)) return true;
+  const m172 = /^172\.(\d+)\./.exec(h);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  return /^(fc|fd)[0-9a-f]{2}:/.test(h);
+}
+
+function validateRemoteAuthorizeURL(authorizeUrl, serverUrl) {
+  let expected;
+  let target;
+  try {
+    expected = new URL(serverUrl);
+    target = new URL(authorizeUrl);
+  } catch {
+    throw new Error('Invalid remote authorization URL.');
+  }
+  const allowedProtocol = (u) => (
+    u.protocol === 'https:' ||
+    (u.protocol === 'http:' && isPrivateOrLoopbackHost(u.hostname))
+  );
+  if (!allowedProtocol(expected) || !allowedProtocol(target) || target.origin !== expected.origin) {
+    throw new Error('Remote authorization URL failed origin validation.');
+  }
+  return target.href;
+}
+
+function bindConnectForm(form, urlEl, nameEl, tokEl, { get, post, fail, showToast }, onDone) {
   if (!form || form.dataset.federatedBound) return;
   form.dataset.federatedBound = '1';
+  let busy = false;
+  const submitBtn = form.querySelector('button[type="submit"]');
+  const defaultBtnText = submitBtn?.textContent || 'Connect server';
+  const setBusy = (on, label) => {
+    busy = on;
+    if (submitBtn) {
+      submitBtn.disabled = on;
+      submitBtn.textContent = on ? (label || 'Connecting…') : defaultBtnText;
+    }
+  };
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (busy) return;
     const server_url = (urlEl?.value || '').trim();
     const name = (nameEl?.value || '').trim();
     const access_token = (tokEl?.value || '').trim();
     if (!server_url) return;
+    setBusy(true, 'Connecting…');
     try {
       if (access_token) {
         await post('/api/v1/remotes', { name, server_url, access_token });
         form.reset();
         showToast('Remote server connected');
         onDone?.();
+      } else if (isDesktopWebview()) {
+        const out = await post('/_desktop/remotes/oauth/start', { name, server_url });
+        if (!out?.flow_id) throw new Error('Unable to start browser sign-in.');
+        setBusy(true, 'Waiting for browser sign-in…');
+        showToast('Finish signing in via your browser to connect.');
+        const deadline = Date.now() + 300000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const st = await get(`/_desktop/remotes/oauth/status?id=${encodeURIComponent(out.flow_id)}`);
+          if (st?.status === 'connected') {
+            form.reset();
+            showToast(`Connected to ${st.remote?.name || name || 'remote server'}`);
+            onDone?.();
+            return;
+          }
+          if (st?.status === 'cancelled') {
+            showToast('Connection cancelled');
+            return;
+          }
+          if (st?.status === 'error') {
+            throw new Error(st.error || 'Remote sign-in failed');
+          }
+        }
+        throw new Error('Remote sign-in timed out. Please try again.');
       } else {
         const out = await post('/api/v1/remotes/oauth/start', { name, server_url });
-        if (out?.authorize_url) location.assign(out.authorize_url);
+        if (out?.authorize_url) {
+          window.location.assign(validateRemoteAuthorizeURL(out.authorize_url, server_url));
+        }
       }
-    } catch (err) { fail(err); }
+    } catch (err) { fail(err); } finally {
+      setBusy(false);
+    }
   });
 }
 
-async function submitWorkspaceCreate(target, name, kind, { post, goHome, fail }, onBeforeRedirect) {
+async function submitWorkspaceCreate(target, name, kind, { post, fail }, onBeforeRedirect) {
   try {
-    const r = await post(target, { name, kind });
+    const isRemote = target.startsWith('/r/');
+    const r = await post(target, { name, kind }, { local: !isRemote });
     onBeforeRedirect?.();
-    if (target.startsWith('/r/') && r?.workspace?.slug) {
-      const hostPrefix = target.slice(0, target.indexOf('/api/'));
+    if (r?.workspace?.slug) {
+      const hostPrefix = isRemote ? target.slice(0, target.indexOf('/api/')) : '';
       location.assign(`${hostPrefix}/w/${encodeURIComponent(r.workspace.slug)}/home`);
-    } else if (r?.workspace?.slug) {
-      goHome(r.workspace.slug);
     }
   } catch (err) { fail(err); }
 }
@@ -99,6 +172,16 @@ export default {
         sync(remotes.length);
         if (remoteList) {
           remoteList.replaceChildren();
+          if (remotePrefix) {
+            const sepLocal = document.createElement('div');
+            sepLocal.className = 'ws-menu-sep';
+            remoteList.appendChild(sepLocal);
+            const backLocal = document.createElement('a');
+            backLocal.className = 'ws-menu-item';
+            backLocal.href = '/';
+            backLocal.textContent = '← Local workspace (This device)';
+            remoteList.appendChild(backLocal);
+          }
           for (const rm of remotes) {
             const sep = document.createElement('div');
             sep.className = 'ws-menu-sep';
@@ -144,7 +227,7 @@ export default {
       document.getElementById('remote-server-url'),
       document.getElementById('remote-server-name'),
       document.getElementById('remote-access-token'),
-      { post, fail, showToast },
+      { get, post, fail, showToast },
       () => { connModal?.close?.(); loadRemotes(); }
     );
 
@@ -242,7 +325,7 @@ export default {
       document.getElementById('settings-remote-url'),
       document.getElementById('settings-remote-name'),
       document.getElementById('settings-remote-token'),
-      { post, fail, showToast },
+      { get, post, fail, showToast },
       refresh
     );
 
@@ -369,7 +452,7 @@ export default {
         syncFile();
         setTimeout(() => {
           if (res?.first_page_id && slug) {
-            location.assign(`/w/${encodeURIComponent(slug)}/p/${encodeURIComponent(res.first_page_id)}`);
+            location.assign(`${remotePrefix}/w/${encodeURIComponent(slug)}/p/${encodeURIComponent(res.first_page_id)}`);
           } else {
             location.reload();
           }
@@ -437,7 +520,7 @@ export default {
         const csrf = getCSRFToken();
         try {
           const body = new URLSearchParams({ csrf_token: csrf, page_id: pid, action: nextAction, next: location.pathname });
-          const resp = await fetch(`/w/${enc(slug)}/home/pin`, {
+          const resp = await fetch(`${remotePrefix}/w/${enc(slug)}/home/pin`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRF-Token': csrf },
             body,
@@ -656,5 +739,30 @@ export default {
         fail(err);
       }
     }
+  },
+
+  initRemoteRealtime(onFrame, onStatus, onOnline) {
+    const connId = decodeURIComponent(remotePrefix.slice(3));
+    const wsId = readBootstrap().workspace_id || '';
+    window.wails?.Events?.On('metis:remote-realtime', (ev) => {
+      const d = ev?.data ?? ev;
+      if (d?.conn_id === connId && d?.frame) onFrame(d.frame);
+    });
+    window.addEventListener('online', () => onOnline?.());
+    window.addEventListener('offline', () => onStatus('offline'));
+    onStatus(navigator.onLine ? 'connected' : 'offline');
+    return (msg) => {
+      if (!msg || !connId) return Promise.resolve();
+      if (msg.type === 'sub') {
+        return apiPost('/_desktop/realtime/sub', {
+          conn_id: connId,
+          workspace_id: wsId,
+          topics: msg.topics || [],
+          since: msg.since || 0,
+          ...(msg.epoch ? { epoch: msg.epoch } : {}),
+        }).then(() => onStatus('connected')).catch(() => onStatus('offline'));
+      }
+      return apiPost('/_desktop/realtime/send', { conn_id: connId, frame: msg }).catch(() => {});
+    };
   },
 };

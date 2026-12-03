@@ -246,7 +246,7 @@ Answer "what was I doing, what is mine, where do I go" on one screen.
 | Date | Weekday, month day, year, "·", workspace name |
 | Recent card | Title 12.5px/500 + icon; meta 11px muted: "<space> · Edited 12m ago", "Opened 3h ago", "Opened yesterday", "Opened Nov 24" |
 | Tasks | 3 checklist items max, overflow via "Open Task Tracker →"; table is the compact variant (no Owner or Priority), Due muted |
-| Favorites | One 30px row each; teamspace row leads with a team dot |
+| Favorites | One 30px row each; page icon leads each row |
 | Callout | Same component, plus icon instead of info icon |
 
 **Interactions:** recents, favorites, and "Open Task Tracker →" navigate to the page in the wireframe; real targets differ per item; checkboxes toggle optimistically; table is read-only on Home.
@@ -342,12 +342,12 @@ Triage mentions, replies, and access requests; act without opening the page.
 
 **Acceptance checks**
 - [ ] Dialog is 440px and never exceeds `calc(100vw - 24px)`; changing access never closes it.
-- [ ] Inherited rows are visually distinct and cannot exceed the teamspace level **assumption**.
+- [ ] Inherited rows are visually distinct and cannot exceed the workspace/ancestor level **assumption**.
 - [ ] Publish off visibly suppresses the URL and Copy URL.
 
 ## 10. S8 — Settings and account
 
-`/settings` is the settings shell; bare `/settings` redirects to `/settings/account`. Canonical children are `/settings/account`, `/settings/members`, `/settings/workspace`, and `/settings/teamspaces` (02 IA); appearance lives inside Account. The wireframe evidences only the sidebar footer controls, so everything below except theme and density is **assumption** required by FR-092/093/096.
+`/settings` is the settings shell; bare `/settings` redirects to `/settings/account`. Canonical children are `/settings/account`, `/settings/members`, `/settings/workspace`, `/settings/remotes`, and `/settings/mcp` (teamspaces removed per ADR-033); appearance lives inside Account. The wireframe evidences only the sidebar footer controls, so everything below except theme and density is **assumption** required by FR-092/093/096.
 
 | Region | Spec |
 |---|---|
@@ -442,7 +442,7 @@ Triage mentions, replies, and access requests; act without opening the page.
 | Notification item + actions | inbox | unread, read, selected, hover, pending, approved, declined | 9px 10px; action buttons 22px visual, 24px hit; toast |
 | Inbox pagination | inbox | idle, loading, exhausted | 50 per page, cursor-based "Load more"; no infinite scroll |
 | Inbox preview + cards | inbox | populated, empty, cleared | 620px max; placeholder when no selection |
-| Settings shell + section nav | settings | account, members, workspace, teamspaces | 200px nav; 720px content; stack at ≤1024 |
+| Settings shell + section nav | settings | account, members, workspace, remotes, mcp | 200px nav; 720px content; stack at ≤1024 |
 | Settings forms + session rows | settings/account | idle, dirty, saving, saved, error, forbidden | 26px inputs; 30px session rows |
 | MFA panel | settings/account | flag off, enroll, verify, recovery, disabled | P1; feature-flagged |
 | Member row + role select | settings/members | owner, admin, member, pending, forbidden | 24px select; Owner/Admin only |
@@ -478,7 +478,7 @@ Items marked **Fixed** are corrected in this document; they must not reappear in
 
 ## Open questions
 
-1. Does one page appear in both Favorites and its teamspace, or does the sidebar de-duplicate?
+1. Does one page appear in both Favorites and the Pages tree, or does the sidebar de-duplicate?
 2. Should Filter/Sort become menus once more than three values exist?
 3. Is the reply author always the session user, and are comments editable or deletable?
 4. Are backlinks permission-filtered, and does "Backlinks (3)" reflect the filtered set?

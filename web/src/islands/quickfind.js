@@ -1,5 +1,5 @@
 // D4 Quick Find Modal Island (<= 5 KiB gzip, zero innerHTML).
-import { get } from '../js/api.js';
+import { get, scopeUrl } from '../js/api.js';
 import { $, $$, aria, btn, clearChildren, el, enc, focusElement, hit, readBootstrap, skeletons } from '../js/dom.js';
 
 function appendMarkedText(box, text) {
@@ -57,7 +57,7 @@ function initQuickFind() {
     else hits.forEach((h, idx) => {
       const snip = h.snippet ? el('div', 'qf-result-snippet') : null;
       if (snip) appendMarkedText(snip, h.snippet);
-      resultsEl.append(el('a', { className: 'qf-result', id: `qf-opt-${idx}`, href: h.href || `/w/${enc(wsSlug)}/p/${enc(h.page_id)}`, role: 'option' },
+      resultsEl.append(el('a', { className: 'qf-result', id: `qf-opt-${idx}`, href: scopeUrl(h.href || `/w/${enc(wsSlug)}/p/${enc(h.page_id)}`), role: 'option' },
         el('div', 'qf-result-main', el('div', 'qf-result-title', h.title || 'Untitled'), el('div', 'qf-result-path', h.path || ''), snip),
         el('span', 'kbd', '↵')));
     });

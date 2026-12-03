@@ -1062,6 +1062,13 @@ func (s *Server) handleInviteAcceptPost(w http.ResponseWriter, r *http.Request) 
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Signed-in account email does not match this invitation.", false)
 		return
 	}
+	if u.OIDCTier == "metis_guest" && !(u.OIDCIssuer != nil && u.IsInstanceAdmin) {
+		normRole, _ := acl.NormalizeWorkspaceRole(inv.WorkspaceRole)
+		if normRole != acl.RoleGuest {
+			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Guest-tier accounts cannot accept member or admin workspace invitations.", false)
+			return
+		}
+	}
 
 	accepted, err := s.deps.Store.AcceptWorkspaceInviteTx(r.Context(), auth.HashToken(token), u.ID, s.nowFn().UTC())
 	if err != nil {
@@ -1252,6 +1259,24 @@ func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
 	)
 	if wsSlug != "" {
 		sl, pg, err = s.deps.Store.GetPublishedPageByWorkspaceAndSlug(r.Context(), wsSlug, slug, now)
+		if errors.Is(err, store.ErrNotFound) {
+			alias, aerr := s.deps.Store.GetPublishedPageAliasByWorkspaceAndSlug(r.Context(), wsSlug, slug, now)
+			if aerr == nil && alias.Page.DeletedAt == nil {
+				if dec := s.evalShareLinkDecision(r.Context(), alias.Link, alias.Page); dec.Allowed &&
+					alias.NewWorkspaceSlug != "" && alias.Link.Slug != "" &&
+					(alias.NewWorkspaceSlug != wsSlug || alias.Link.Slug != slug) {
+					w.Header().Set("Referrer-Policy", "no-referrer")
+					w.Header().Set("Cache-Control", "no-store")
+					if !alias.Link.AllowIndex {
+						w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+					}
+					http.Redirect(w, r, fmt.Sprintf("/pub/%s/%s", alias.NewWorkspaceSlug, alias.Link.Slug), http.StatusMovedPermanently)
+					return
+				}
+			} else if aerr != nil && !errors.Is(aerr, store.ErrNotFound) {
+				err = aerr
+			}
+		}
 	} else {
 		sl, pg, err = s.deps.Store.GetPublishedPageBySlug(r.Context(), slug, now)
 	}

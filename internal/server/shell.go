@@ -181,9 +181,28 @@ func (s *Server) buildShellData(
 		}
 	}
 
+	pageByID := make(map[string]store.Page, len(sidebarPages))
+	for _, sp := range sidebarPages {
+		pageByID[sp.ID] = sp
+	}
+	evalCtx := ctx
+	if aclBatchFromContext(evalCtx) == nil && wctx.aclSnap != nil {
+		evalCtx = withACLBatchContext(evalCtx, wctx.aclSnap, pageByID)
+	}
+
 	favSet := make(map[string]bool, len(favoriteSummaries))
 	favNav := make([]view.NavPage, 0, len(favoriteSummaries))
 	for _, f := range favoriteSummaries {
+		fp, ok := pageByID[f.ID]
+		if !ok {
+			if loaded, lerr := s.deps.Store.GetPageByID(evalCtx, wctx.ws.ID, f.ID); lerr == nil {
+				fp = loaded
+				ok = true
+			}
+		}
+		if !ok || fp.DeletedAt != nil || fp.ArchivedAt != nil || !s.canViewPageACL(evalCtx, nil, nil, wctx.ws, wctx.mem, fp) {
+			continue
+		}
 		favSet[f.ID] = true
 		favNav = append(favNav, view.NavPage{
 			ID:          f.ID,
@@ -193,15 +212,6 @@ func (s *Server) buildShellData(
 			IsFavorited: true,
 			IsActive:    f.ID == activePageID,
 		})
-	}
-
-	pageByID := make(map[string]store.Page, len(sidebarPages))
-	for _, sp := range sidebarPages {
-		pageByID[sp.ID] = sp
-	}
-	evalCtx := ctx
-	if aclBatchFromContext(evalCtx) == nil && wctx.aclSnap != nil {
-		evalCtx = withACLBatchContext(evalCtx, wctx.aclSnap, pageByID)
 	}
 
 	visibleSidebar := make([]store.Page, 0, len(sidebarPages))
@@ -387,6 +397,25 @@ func (s *Server) resolveAccessiblePage(ctx context.Context, userID, pageID strin
 		return ws, mem, page, nil
 	}
 	return store.Workspace{}, store.Membership{}, store.Page{}, store.ErrNotFound
+}
+
+func (s *Server) canUserViewPage(ctx context.Context, workspaceID, pageID, userID string) bool {
+	if s == nil || s.deps.Store == nil || workspaceID == "" || pageID == "" || userID == "" {
+		return false
+	}
+	ws, err := s.deps.Store.GetWorkspaceByID(ctx, workspaceID)
+	if err != nil || ws.DeletedAt != nil {
+		return false
+	}
+	mem, err := s.deps.Store.GetWorkspaceMembership(ctx, workspaceID, userID)
+	if err != nil {
+		return false
+	}
+	pg, err := s.deps.Store.GetPageByID(ctx, workspaceID, pageID)
+	if err != nil || pg.DeletedAt != nil {
+		return false
+	}
+	return s.canViewPageACL(ctx, nil, nil, ws, mem, pg)
 }
 
 func workspaceTimezoneFromSettings(settings string) string {

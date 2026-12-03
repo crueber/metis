@@ -94,9 +94,17 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		recentSummaries = nil
 	}
-	favSummaries, err := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
+	rawFavs, err := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	if err != nil {
-		favSummaries = nil
+		rawFavs = nil
+	}
+	favSummaries := make([]store.PageSummary, 0, len(rawFavs))
+	for _, fp := range rawFavs {
+		fullPg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, fp.ID)
+		if perr != nil || fullPg.DeletedAt != nil || !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, fullPg) {
+			continue
+		}
+		favSummaries = append(favSummaries, fp)
 	}
 
 	now := s.nowFn()
@@ -197,13 +205,15 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 		})
 		if taskTrackerHref == "" && t.CollectionID != "" {
 			if coll, cerr := s.dbViewSvc.GetCollection(ctx, wctx.ws.ID, t.CollectionID); cerr == nil {
-				taskTrackerHref = fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, coll.PageID)
+				if hostPg, herr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, coll.PageID); herr == nil && hostPg.DeletedAt == nil && s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, hostPg) {
+					taskTrackerHref = fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, coll.PageID)
+				}
 			}
 		}
 	}
 	if taskTrackerHref == "" {
 		for _, sp := range sidebarPages {
-			if sp.Kind == "collection" {
+			if sp.Kind == "collection" && s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, sp) {
 				taskTrackerHref = fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, sp.ID)
 				break
 			}
@@ -528,10 +538,22 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	unreadCnt := renderBundle.UnreadCount
 	wctx.unreadCount = &unreadCnt
 
-	etag := s.computePageRenderETag(wctx, page, renderBundle, r.URL.RawQuery)
+	csrfTok := ""
+	if wctx.principal.IsStandalone {
+		csrfTok, _ = auth.GenerateCSRFToken(s.secretKey, wctx.principal.UserID)
+	} else {
+		csrfTok = s.ensureCSRFCookie(w, r, wctx.principal.SessionID)
+	}
+
+	recentItems := s.buildRecentPagesFromBundle(ctx, wctx, pageByID, renderBundle.RecentStates)
+	collectionStates := s.collectPageCollectionETagStates(ctx, wctx.ws.ID, page, rawBlocks)
+
+	etag := s.computePageRenderETag(wctx, page, renderBundle, recentItems, collectionStates, csrfTok, r.URL.RawQuery)
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Add("Vary", "Cookie")
+	// Record recent page visit before returning 304 so quick-find recents stay current.
+	s.recordPageVisitAsync(wctx.principal.UserID, wctx.ws.ID, page.ID, now)
 	if inm := r.Header.Get("If-None-Match"); inm != "" && matchETag(inm, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -579,9 +601,6 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	for _, fp := range favPairs {
 		favSummaries = append(favSummaries, fp.summary)
 	}
-
-	// Record recent page visit off the critical GET path.
-	s.recordPageVisitAsync(wctx.principal.UserID, wctx.ws.ID, page.ID, now)
 
 	crumbs := buildPageBreadcrumbs(wctx.ws, "", page, pageByID)
 	detail := view.PageDetail{
@@ -640,6 +659,8 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	editableCanvas := detail.CanEdit && !detail.IsArchived
 	blockTree, bootBlocks, blockVersions, err := view.BuildBlockTree(blockInputs, editableCanvas, leaseByBlock)
 	if err != nil {
+		w.Header().Del("ETag")
+		w.Header().Set("Cache-Control", "no-store")
 		s.logger.Error("failed to build block tree", "request_id", RequestIDFromContext(ctx), "page_id", page.ID, "error", err)
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to render page blocks.", true)
 		return
@@ -670,7 +691,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	if page.Kind == "collection" {
 		if coll, cerr := s.dbViewSvc.GetCollectionByPageID(ctx, wctx.ws.ID, page.ID); cerr == nil {
 			hrefPath := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, page.ID)
-			if dbData, derr := s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, coll.ID, qView, qFilter, qSort, qDir, editableCanvas); derr == nil {
+			if dbData, derr := s.buildDatabaseViewData(ctx, wctx.ws, wctx.mem, hrefPath, coll.ID, qView, qFilter, qSort, qDir, editableCanvas); derr == nil {
 				pageDB = &dbData
 				includeDBView = true
 			}
@@ -683,7 +704,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	shell.IncludeDBViewScript = includeDBView
 	shell.IncludeCommentsScript = true
 	shell.PageCommentCount = drawer.OpenCount
-	shell.RecentPages = s.buildRecentPagesFromBundle(ctx, wctx, pageByID, renderBundle.RecentStates)
+	shell.RecentPages = recentItems
 	shell.Bootstrap.CanEdit = editableCanvas
 	shell.Bootstrap.BlockVersions = blockVersions
 	shell.Bootstrap.Blocks = bootBlocks
@@ -879,12 +900,25 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 	hasMore := false
 	nextOffset := 0
 
+	aclCtx := r.Context()
+	if bundle, berr := s.deps.Store.ResolveWorkspaceBundle(aclCtx, p.UserID, ws.Slug); berr == nil {
+		pageByID := make(map[string]store.Page, len(bundle.SidebarPages))
+		for _, sp := range bundle.SidebarPages {
+			pageByID[sp.ID] = sp
+		}
+		snap := bundle.ACLSnapshot
+		aclCtx = withACLBatchContext(aclCtx, &snap, pageByID)
+	}
+	canViewFn := func(pg store.Page) bool {
+		return s.canViewPageACL(aclCtx, nil, nil, ws, mem, pg)
+	}
+
 	if hasParentFilter {
 		rawParent := strings.TrimSpace(q.Get("parent_id"))
 		var parentPtr *string
 		if rawParent != "" && rawParent != "root" {
-			parentPg, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, rawParent)
-			if errors.Is(perr, store.ErrNotFound) || parentPg.DeletedAt != nil || !s.canViewPageACL(r.Context(), nil, nil, ws, mem, parentPg) {
+			parentPg, perr := s.deps.Store.GetPageByID(aclCtx, ws.ID, rawParent)
+			if errors.Is(perr, store.ErrNotFound) || parentPg.DeletedAt != nil || !s.canViewPageACL(aclCtx, nil, nil, ws, mem, parentPg) {
 				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 				return
 			}
@@ -894,7 +928,7 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 			}
 			parentPtr = &rawParent
 		}
-		res, lerr := s.deps.Store.ListSidebarChildPages(r.Context(), ws.ID, p.UserID, parentPtr, limit, offset)
+		res, lerr := s.deps.Store.ListSidebarChildPagesACL(aclCtx, ws.ID, p.UserID, parentPtr, kindFilter, limit, offset, canViewFn)
 		if lerr != nil {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list pages.", true, nil)
 			return
@@ -904,30 +938,23 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 		hasMore = res.HasMore
 		nextOffset = res.NextOffset
 	} else {
-		var lerr error
-		pages, lerr = s.deps.Store.ListSidebarPages(r.Context(), ws.ID, p.UserID)
+		effLimit := store.DefaultSidebarInlineLimit
+		if hasPagination {
+			effLimit = limit
+		}
+		res, lerr := s.deps.Store.ListWorkspacePagesPaginated(aclCtx, ws.ID, p.UserID, kindFilter, effLimit, offset, hasPagination, canViewFn)
 		if lerr != nil {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list pages.", true, nil)
 			return
 		}
-		if hasPagination {
-			hasChildren = make(map[string]bool)
-			for _, pg := range pages {
-				if pg.ParentPageID != nil && *pg.ParentPageID != "" && s.canViewPageACL(r.Context(), nil, nil, ws, mem, pg) {
-					hasChildren[*pg.ParentPageID] = true
-				}
-			}
-		}
+		pages = res.Pages
+		hasChildren = res.HasChildren
+		hasMore = res.HasMore
+		nextOffset = res.NextOffset
 	}
 
 	out := make([]pageOut, 0, len(pages))
 	for _, pg := range pages {
-		if pg.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
-			continue
-		}
-		if kindFilter != "" && pg.Kind != kindFilter {
-			continue
-		}
 		out = append(out, pageOut{
 			ID:           pg.ID,
 			Title:        fallbackTitle(pg.Title),
@@ -940,18 +967,6 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt:    pg.UpdatedAt,
 			HasChildren:  hasChildren[pg.ID],
 		})
-	}
-	if hasPagination && !hasParentFilter {
-		if offset >= len(out) {
-			out = out[:0]
-		} else {
-			out = out[offset:]
-		}
-		if len(out) > limit {
-			hasMore = true
-			nextOffset = offset + limit
-			out = out[:limit]
-		}
 	}
 	resp := map[string]any{
 		"workspace": map[string]any{"id": ws.ID, "slug": ws.Slug, "name": ws.Name},
@@ -1268,24 +1283,20 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Title must be 255 characters or fewer.", false, []FieldError{{Field: "title", Code: "max_length"}})
 			return
 		}
-		page, err = s.deps.Store.RenamePage(r.Context(), ws.ID, page.ID, *body.Title, p.UserID, now)
-		if err != nil {
-			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to rename page.", true, nil)
-			return
-		}
 	}
-	if body.Icon != nil {
-		page, err = s.deps.Store.UpdatePageIcon(r.Context(), ws.ID, page.ID, body.Icon, p.UserID, now)
-		if err != nil {
-			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update page icon.", true, nil)
-			return
-		}
-	}
+
 	targetWSID := ""
 	if body.WorkspaceID != nil {
 		targetWSID = strings.TrimSpace(*body.WorkspaceID)
 	}
-	if targetWSID != "" && targetWSID != ws.ID {
+	movingWorkspace := targetWSID != "" && targetWSID != ws.ID
+
+	var targetWS store.Workspace
+	var targetParent *string
+	var parentChanging bool
+	var shouldMove bool
+
+	if movingWorkspace {
 		if body.ParentPageID != nil && strings.TrimSpace(*body.ParentPageID) != "" {
 			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "parent_page_id cannot be specified when moving a page to another workspace.", false, []FieldError{{Field: "parent_page_id", Code: "conflict"}})
 			return
@@ -1295,7 +1306,8 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Moving a page to another workspace requires share permission.", false, nil)
 			return
 		}
-		targetWS, werr := s.deps.Store.GetWorkspaceByID(r.Context(), targetWSID)
+		var werr error
+		targetWS, werr = s.deps.Store.GetWorkspaceByID(r.Context(), targetWSID)
 		if errors.Is(werr, store.ErrNotFound) {
 			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target workspace not found.", false, nil)
 			return
@@ -1321,36 +1333,29 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		if !s.checkLeaveRestrictedAncestor(r.Context(), w, r, ws, mem, page, p.UserID, nil, body.ConfirmRestrictedMove) {
 			return
 		}
-
-		fromWSID := ws.ID
-		page, err = s.deps.Store.MovePageToWorkspace(r.Context(), fromWSID, targetWS.ID, page.ID, p.UserID, now)
-		if err != nil {
+		if verr := s.deps.Store.ValidateMovePageToWorkspace(r.Context(), ws.ID, targetWS.ID, page.ID, p.UserID); verr != nil {
 			switch {
-			case errors.Is(err, store.ErrInvalidMove):
-				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "workspace_id", Code: "invalid_move"}})
-			case errors.Is(err, store.ErrNotFound):
+			case errors.Is(verr, store.ErrForbidden):
+				s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "descendant_acl_denied", "target_workspace_id": targetWS.ID})
+				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to move restricted or shared descendant pages into another workspace.", false, nil)
+			case errors.Is(verr, store.ErrInvalidMove):
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", verr.Error(), false, []FieldError{{Field: "workspace_id", Code: "invalid_move"}})
+			case errors.Is(verr, store.ErrNotFound):
 				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page or target workspace not found.", false, nil)
 			default:
-				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to move page to target workspace.", true, nil)
+				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to validate page move.", true, nil)
 			}
 			return
 		}
-		s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "allow", fromWSID, map[string]any{
-			"from_workspace_id": fromWSID,
-			"to_workspace_id":   targetWS.ID,
-		})
-		s.publishPageACLChanged(r.Context(), fromWSID, page.ID)
-		s.publishTreeInv(r.Context(), fromWSID)
-		ws = targetWS
-		s.publishPageACLChanged(r.Context(), ws.ID, page.ID)
-	} else if body.HasParent || body.AfterPageID != nil {
-		targetParent := page.ParentPageID
+	} else {
+		targetParent = page.ParentPageID
 		if body.HasParent {
 			targetParent = body.ParentPageID
 		}
 
-		parentChanging := body.HasParent && ptrString(targetParent) != ptrString(page.ParentPageID)
+		parentChanging = body.HasParent && ptrString(targetParent) != ptrString(page.ParentPageID)
 		if parentChanging {
+			shouldMove = true
 			if !s.canSharePageACL(r.Context(), w, r, ws, mem, page) {
 				s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "missing_share_cap"})
 				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Changing a page's parent requires share permission.", false, nil)
@@ -1381,8 +1386,57 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			if !s.checkLeaveRestrictedAncestor(r.Context(), w, r, ws, mem, page, p.UserID, targetParent, body.ConfirmRestrictedMove) {
 				return
 			}
+		} else if body.AfterPageID != nil {
+			siblingsRes, serr := s.deps.Store.ListSidebarChildPages(r.Context(), ws.ID, p.UserID, page.ParentPageID, store.DefaultSidebarInlineLimit, 0)
+			if serr != nil {
+				shouldMove = true
+			} else {
+				wantAfter := strings.TrimSpace(*body.AfterPageID)
+				curPrev := ""
+				found := false
+				for idx, sib := range siblingsRes.Pages {
+					if sib.ID == page.ID {
+						found = true
+						if idx > 0 {
+							curPrev = siblingsRes.Pages[idx-1].ID
+						}
+						shouldMove = (wantAfter != curPrev)
+						break
+					}
+				}
+				if !found && len(siblingsRes.Pages) == store.DefaultSidebarInlineLimit {
+					shouldMove = true
+				}
+			}
 		}
+	}
 
+	if movingWorkspace {
+		fromWSID := ws.ID
+		page, err = s.deps.Store.MovePageToWorkspace(r.Context(), fromWSID, targetWS.ID, page.ID, p.UserID, now)
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrForbidden):
+				s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", fromWSID, map[string]any{"reason": "descendant_acl_denied", "target_workspace_id": targetWS.ID})
+				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to move restricted or shared descendant pages into another workspace.", false, nil)
+			case errors.Is(err, store.ErrInvalidMove):
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "workspace_id", Code: "invalid_move"}})
+			case errors.Is(err, store.ErrNotFound):
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page or target workspace not found.", false, nil)
+			default:
+				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to move page to target workspace.", true, nil)
+			}
+			return
+		}
+		s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "allow", fromWSID, map[string]any{
+			"from_workspace_id": fromWSID,
+			"to_workspace_id":   targetWS.ID,
+		})
+		s.publishPageACLChanged(r.Context(), fromWSID, page.ID)
+		s.publishTreeInv(r.Context(), fromWSID)
+		ws = targetWS
+		s.publishPageACLChanged(r.Context(), ws.ID, page.ID)
+	} else if shouldMove {
 		fromParent := ptrString(page.ParentPageID)
 		wasRestricted := page.Restricted
 		page, err = s.deps.Store.MovePage(r.Context(), ws.ID, page.ID, targetParent, body.AfterPageID, p.UserID, now)
@@ -1408,6 +1462,21 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 				"to_parent_id":   ptrString(page.ParentPageID),
 			})
 			s.publishPageACLChanged(r.Context(), ws.ID, page.ID)
+		}
+	}
+
+	if body.Title != nil {
+		page, err = s.deps.Store.RenamePage(r.Context(), ws.ID, page.ID, *body.Title, p.UserID, now)
+		if err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to rename page.", true, nil)
+			return
+		}
+	}
+	if body.Icon != nil {
+		page, err = s.deps.Store.UpdatePageIcon(r.Context(), ws.ID, page.ID, body.Icon, p.UserID, now)
+		if err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update page icon.", true, nil)
+			return
 		}
 	}
 
@@ -1806,15 +1875,71 @@ func (s *Server) handleAPIPageStatePatch(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (s *Server) computePageRenderETag(wctx workspaceContext, page store.Page, bundle store.PageRenderBundle, rawQuery string) string {
+func (s *Server) collectPageCollectionETagStates(ctx context.Context, workspaceID string, page store.Page, blocks []store.Block) []string {
+	collIDSet := make(map[string]bool)
+	var extraStates []string
+	if page.Kind == "collection" && s.dbViewSvc != nil {
+		if coll, err := s.dbViewSvc.GetCollectionByPageID(ctx, workspaceID, page.ID); err == nil && coll.ID != "" {
+			collIDSet[coll.ID] = true
+		}
+	}
+	if page.Kind == "row" && page.CollectionID != nil && *page.CollectionID != "" {
+		collIDSet[*page.CollectionID] = true
+		if s.dbViewSvc != nil {
+			if coll, err := s.dbViewSvc.GetCollection(ctx, workspaceID, *page.CollectionID); err == nil && coll.PageID != "" {
+				if hostPg, perr := s.deps.Store.GetPageByID(ctx, workspaceID, coll.PageID); perr == nil {
+					extraStates = append(extraStates, fmt.Sprintf("host:%s:%d:%d:%s", hostPg.ID, hostPg.ACLEpoch, hostPg.UpdatedAt.UTC().UnixNano(), hostPg.Title))
+				}
+			}
+		}
+	}
+	for _, b := range blocks {
+		if b.Type != "database" || b.Props == "" {
+			continue
+		}
+		var props struct {
+			CollectionID string `json:"collection_id"`
+		}
+		if json.Unmarshal([]byte(b.Props), &props) == nil && props.CollectionID != "" {
+			collIDSet[props.CollectionID] = true
+		}
+	}
+	if len(collIDSet) == 0 && len(extraStates) == 0 {
+		return nil
+	}
+	collIDs := make([]string, 0, len(collIDSet))
+	for cid := range collIDSet {
+		collIDs = append(collIDs, cid)
+	}
+	sort.Strings(collIDs)
+	out := make([]string, 0, len(collIDs)+len(extraStates))
+	for _, cid := range collIDs {
+		st, err := s.deps.Store.GetCollectionETagState(ctx, workspaceID, cid)
+		if err != nil {
+			out = append(out, cid+":err")
+		} else {
+			out = append(out, cid+":"+st)
+		}
+	}
+	sort.Strings(extraStates)
+	out = append(out, extraStates...)
+	return out
+}
+
+func (s *Server) computePageRenderETag(
+	wctx workspaceContext,
+	page store.Page,
+	bundle store.PageRenderBundle,
+	recentItems []view.RecentPageItem,
+	collectionStates []string,
+	csrfTok string,
+	rawQuery string,
+) string {
 	h := sha256.New()
 	writePart := func(v string) {
 		_, _ = fmt.Fprintf(h, "%d:%s|", len(v), v)
 	}
 	writeInt := func(v int64) {
-		_, _ = fmt.Fprintf(h, "%d|", v)
-	}
-	writeUint := func(v uint64) {
 		_, _ = fmt.Fprintf(h, "%d|", v)
 	}
 	writeBool := func(b bool) {
@@ -1829,6 +1954,12 @@ func (s *Server) computePageRenderETag(wctx workspaceContext, page store.Page, b
 	writePart(rawQuery)
 
 	writePart(page.ID)
+	writePart(page.Kind)
+	writePart(page.Title)
+	writePart(page.Slug)
+	writePart(ptrString(page.Icon))
+	writePart(ptrString(page.ParentPageID))
+	writePart(ptrString(page.CollectionID))
 	writeInt(int64(page.Version))
 	writeInt(int64(page.ACLEpoch))
 	writeInt(page.UpdatedAt.UTC().UnixNano())
@@ -1837,7 +1968,6 @@ func (s *Server) computePageRenderETag(wctx workspaceContext, page store.Page, b
 	writeBool(page.ArchivedAt != nil)
 	writeBool(page.Restricted)
 	writePart(ptrString(page.GeneralRole))
-	writeUint(s.pageRenderRev(page.ID))
 
 	writePart(wctx.ws.ID)
 	writePart(wctx.ws.Slug)
@@ -1851,7 +1981,12 @@ func (s *Server) computePageRenderETag(wctx workspaceContext, page store.Page, b
 	writePart(wctx.mem.Role)
 
 	writePart(wctx.principal.UserID)
+	writePart(wctx.principal.SessionID)
 	writePart(wctx.principal.DisplayName)
+	if csrfTok != "" {
+		csrfHash := sha256.Sum256([]byte(csrfTok))
+		writePart(fmt.Sprintf("%x", csrfHash[:]))
+	}
 	writePart(wctx.prefs.Theme)
 	writePart(wctx.prefs.Density)
 	writePart(wctx.prefs.Width)
@@ -1885,7 +2020,69 @@ func (s *Server) computePageRenderETag(wctx workspaceContext, page store.Page, b
 	}
 
 	writeInt(int64(bundle.TotalBlocks))
+	var maxBlockVer int64
+	for _, b := range bundle.Blocks {
+		if b.Version > maxBlockVer {
+			maxBlockVer = b.Version
+		}
+		writePart(b.ID)
+		writePart(b.Type)
+		writeInt(b.Version)
+		writeInt(b.UpdatedAt.UTC().UnixNano())
+		writeBool(b.DeletedAt != nil)
+	}
+	writeInt(maxBlockVer)
+
+	writeInt(int64(len(bundle.Threads)))
+	for _, th := range bundle.Threads {
+		writePart(th.ID)
+		writePart(th.Status)
+		writeInt(th.UpdatedAt.UTC().UnixNano())
+		writeBool(th.DeletedAt != nil)
+	}
+
+	writeInt(int64(len(bundle.Comments)))
+	for _, cm := range bundle.Comments {
+		writePart(cm.ID)
+		if cm.EditedAt != nil {
+			writeInt(cm.EditedAt.UTC().UnixNano())
+		} else {
+			writeInt(cm.CreatedAt.UTC().UnixNano())
+		}
+		if cm.DeletedAt != nil {
+			writeInt(cm.DeletedAt.UTC().UnixNano())
+		} else {
+			writeInt(0)
+		}
+	}
+
+	writeInt(int64(len(bundle.Backlinks)))
+	for _, bl := range bundle.Backlinks {
+		writePart(bl.SourcePageID)
+		writePart(bl.BlockID)
+		writeInt(bl.UpdatedAt.UTC().UnixNano())
+	}
+
+	writeInt(int64(len(bundle.PageACLs)))
+	for _, pa := range bundle.PageACLs {
+		writePart(pa.UserID)
+		writePart(pa.Role)
+		writeInt(pa.UpdatedAt.UTC().UnixNano())
+	}
+
 	writeInt(int64(bundle.UnreadCount))
+
+	for _, cs := range collectionStates {
+		writePart(cs)
+	}
+
+	writeInt(int64(len(recentItems)))
+	for _, rp := range recentItems {
+		writePart(rp.ID)
+		writePart(rp.Title)
+		writePart(rp.Icon)
+		writePart(rp.MetaLabel)
+	}
 
 	favIDs := make([]string, 0, len(bundle.FavoriteIDs))
 	for fid := range bundle.FavoriteIDs {

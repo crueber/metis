@@ -1,6 +1,8 @@
 // Metis Built-in PDF Block Plugin (ADR-030)
 // Renders an uploaded PDF inline fitting container width, with a drag + keyboard resizable height handle.
 
+import { scopeUrl } from '../../js/api.js';
+
 const DEFAULT_HEIGHT = 520;
 const MIN_HEIGHT = 200;
 const MAX_HEIGHT = 1200;
@@ -23,9 +25,16 @@ function isPDFFile(f) {
   return t === 'application/pdf' || n.endsWith('.pdf');
 }
 
+const str = (v) => (typeof v === 'string' ? v : (typeof v === 'number' || typeof v === 'boolean' ? String(v) : ''));
+const isBadFileId = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw != null;
+  if (raw.file_id == null || raw.file_id === '') return false;
+  return typeof raw.file_id !== 'string' || /[\s/\\?#]/.test(raw.file_id.trim());
+};
+
 function makeEnvelope(fileId, name, caption) {
-  const safeName = (name || 'document.pdf').trim() || 'document.pdf';
-  const cap = (caption || '').trim();
+  const safeName = str(name).trim() || 'document.pdf';
+  const cap = str(caption).trim();
   const md = fileId ? `[${safeName}](/f/${fileId})${cap ? ` — ${cap}` : ''}` : cap;
   const search = [safeName, cap].filter(Boolean).join(' ');
   return {
@@ -37,11 +46,14 @@ function makeEnvelope(fileId, name, caption) {
 }
 
 function buildProps(raw) {
-  const fileId = (raw?.file_id || '').trim();
-  const name = (raw?.name || (fileId ? 'document.pdf' : '')).trim();
-  const sizeBytes = Number(raw?.size_bytes) || 0;
-  const height = clampHeight(raw?.height);
-  const caption = raw?.caption || '';
+  const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const rawFid = typeof obj.file_id === 'string' ? obj.file_id.trim() : '';
+  const fileId = rawFid && !/[\s/\\?#]/.test(rawFid) ? rawFid : '';
+  const name = str(obj.name).trim() || (fileId ? 'document.pdf' : '');
+  const rawSz = Number(obj.size_bytes);
+  const sizeBytes = Number.isFinite(rawSz) && rawSz > 0 ? Math.round(rawSz) : 0;
+  const height = clampHeight(obj.height);
+  const caption = str(obj.caption);
   return {
     ...makeEnvelope(fileId, name, caption),
     file_id: fileId,
@@ -96,12 +108,13 @@ export default {
   serialize(props) {
     const p = buildProps(props);
     if (!p.file_id) return { node: null, plain: '' };
-    const a = node('a', { href: `/f/${p.file_id}` }, p.name || 'document.pdf');
+    const a = node('a', { href: scopeUrl(`/f/${p.file_id}`) }, p.name || 'document.pdf');
     return { node: node('p', null, a), plain: p._markdown };
   },
 
   mount(ctx) {
     let state = buildProps(ctx.props);
+    let invalidProps = isBadFileId(ctx.props);
     let readOnly = !!ctx.readOnly;
     let destroyed = false;
     let activeResizeCleanup = null;
@@ -140,6 +153,7 @@ export default {
       try {
         const up = await ctx.files.upload(file, file.name || 'document.pdf');
         if (destroyed || !up?.id) return;
+        invalidProps = false;
         commitPatch({ file_id: up.id, name: file.name || 'document.pdf', size_bytes: up.size_bytes || file.size || 0 });
         render();
         ctx.announce?.(`Attached ${file.name || 'PDF'}`);
@@ -202,29 +216,38 @@ export default {
       if (readOnly || e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      const y0 = e.clientY;
+      const y0 = e.clientY, pid = e.pointerId, prevTA = handleEl ? handleEl.style.touchAction : '';
       const h0 = viewportEl?.getBoundingClientRect().height || state.height;
       wrap.dataset.resizing = 'true';
+      if (handleEl) {
+        handleEl.style.touchAction = 'none';
+        try { handleEl.setPointerCapture?.(pid); } catch {}
+      }
       let latest = clampHeight(h0);
 
       const onMove = (ev) => {
+        if (ev.pointerId !== pid) return;
         latest = clampHeight(h0 + (ev.clientY - y0));
         applyHeight(latest, false);
       };
-      const finish = () => {
+      const cleanup = () => {
         delete wrap.dataset.resizing;
+        if (handleEl) {
+          handleEl.style.touchAction = prevTA;
+          try { handleEl.releasePointerCapture?.(pid); } catch {}
+        }
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', finish);
         document.removeEventListener('pointercancel', finish);
+      };
+      const finish = (ev) => {
+        if (ev && ev.pointerId !== pid) return;
+        cleanup();
         activeResizeCleanup = null;
-        applyHeight(latest, true);
+        if (ev?.type === 'pointercancel') applyHeight(h0, false);
+        else applyHeight(latest, true);
       };
-      activeResizeCleanup = () => {
-        delete wrap.dataset.resizing;
-        document.removeEventListener('pointermove', onMove);
-        document.removeEventListener('pointerup', finish);
-        document.removeEventListener('pointercancel', finish);
-      };
+      activeResizeCleanup = cleanup;
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', finish);
       document.addEventListener('pointercancel', finish);
@@ -234,7 +257,7 @@ export default {
       statusEl = viewportEl = frameEl = handleEl = captionEl = primaryFocusEl = null;
       if (!state.file_id) {
         if (readOnly) {
-          wrap.replaceChildren(fileInput, node('div', 'pdf-empty', node('span', null, 'No PDF attached')));
+          wrap.replaceChildren(fileInput, node('div', 'pdf-empty', node('span', null, invalidProps ? 'Invalid PDF attachment' : 'No PDF attached')));
           return;
         }
         const pickBtn = node('button', {
@@ -250,8 +273,8 @@ export default {
         wrap.replaceChildren(
           fileInput,
           node('div', 'pdf-empty',
-            node('div', 'pdf-empty-title', 'Embed a PDF'),
-            node('div', 'pdf-empty-hint', 'Drop a .pdf file here or choose one from your computer (up to 25 MiB).'),
+            node('div', 'pdf-empty-title', invalidProps ? 'Invalid PDF attachment' : 'Embed a PDF'),
+            node('div', 'pdf-empty-hint', invalidProps ? 'This PDF block has invalid file metadata. Choose a .pdf file to replace it.' : 'Drop a .pdf file here or choose one from your computer (up to 25 MiB).'),
             pickBtn
           )
         );
@@ -373,10 +396,12 @@ export default {
     return {
       update(nextProps, meta) {
         const next = buildProps(nextProps);
+        const nextInvalid = isBadFileId(nextProps);
         const nextRO = !!meta?.readOnly;
-        const fileChanged = next.file_id !== state.file_id || next.name !== state.name || next.size_bytes !== state.size_bytes;
+        const fileChanged = next.file_id !== state.file_id || next.name !== state.name || next.size_bytes !== state.size_bytes || nextInvalid !== invalidProps;
         const roChanged = nextRO !== readOnly;
         state = next;
+        invalidProps = nextInvalid;
         readOnly = nextRO;
         if (fileChanged || roChanged || !viewportEl) {
           render();

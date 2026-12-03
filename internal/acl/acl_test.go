@@ -426,4 +426,29 @@ func TestSharedWorkspaceOIDCTiersAndPageProtection(t *testing.T) {
 	if ok, _ := CanGrant(GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleManager}, ScopeWorkspace, RoleGuest); !ok {
 		t.Fatal("manager should grant workspace RoleGuest")
 	}
+
+	// OIDC metis_guest attenuation: even if membership role is member/admin/owner,
+	// metis_guest (without IsInstanceAdmin) is strictly clamped to view-only.
+	for _, r := range []Role{RoleOwner, RoleManager, RoleUser} {
+		dAtten := Authorize(EvalInput{
+			OIDCTier:          "metis_guest",
+			IsWorkspaceMember: true,
+			WorkspaceRole:     r,
+			SharedWorkspace:   true,
+			IsWorkspacePage:   true,
+			HasPageGrant:      true,
+			PageGrantRole:     RolePageFull,
+		}, CapEditContent)
+		if dAtten.Allowed || dAtten.Source != "workspace_guest" || dAtten.Caps != CapabilitySet(CapView) {
+			t.Fatalf("metis_guest with workspace role %q must be attenuated to view-only, got %+v", r, dAtten)
+		}
+		if dView := Authorize(EvalInput{
+			OIDCTier:          "metis_guest",
+			IsWorkspaceMember: true,
+			WorkspaceRole:     r,
+			SharedWorkspace:   true,
+		}, CapView); !dView.Allowed || dView.Source != "workspace_guest" {
+			t.Fatalf("metis_guest with workspace role %q should retain CapView, got %+v", r, dView)
+		}
+	}
 }

@@ -2,10 +2,14 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -432,9 +436,40 @@ func TestPostgresLiveConformance(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	st, err := Open(ctx, "", dsn, Options{})
+	var randBuf [12]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		t.Fatalf("crypto/rand.Read: %v", err)
+	}
+	schemaName := "test_conf_" + hex.EncodeToString(randBuf[:6])
+	uniqueSuffix := hex.EncodeToString(randBuf[6:])
+
+	adminSt, err := Open(ctx, "", dsn, Options{})
 	if err != nil {
-		t.Fatalf("Open(postgres): %v", err)
+		t.Fatalf("Open(postgres admin): %v", err)
+	}
+	defer func() { _ = adminSt.Close() }()
+
+	if _, err := adminSt.Writer().ExecContext(ctx, fmt.Sprintf("CREATE SCHEMA %s;", schemaName)); err != nil {
+		t.Fatalf("create isolated schema %s: %v", schemaName, err)
+	}
+	// Register schema cleanup BEFORE defer st.Close() (Go defers are LIFO, so st closes first).
+	defer func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		_, _ = adminSt.Writer().ExecContext(cleanCtx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE;", schemaName))
+	}()
+
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("parse METIS_TEST_PG_DSN: %v", err)
+	}
+	q := parsed.Query()
+	q.Set("search_path", schemaName)
+	parsed.RawQuery = q.Encode()
+
+	st, err := Open(ctx, "", parsed.String(), Options{})
+	if err != nil {
+		t.Fatalf("Open(postgres isolated): %v", err)
 	}
 	defer st.Close()
 
@@ -452,7 +487,7 @@ func TestPostgresLiveConformance(t *testing.T) {
 	now := time.Now().UTC()
 	userID := ids.New()
 	wsID := ids.New()
-	wsSlug := "pg-conf-" + strings.ToLower(userID[:8])
+	wsSlug := "pg-conf-" + uniqueSuffix
 	memID := ids.New()
 	pageID := ids.New()
 	sourcePageID := ids.New()
@@ -465,19 +500,13 @@ func TestPostgresLiveConformance(t *testing.T) {
 	notifID := ids.New()
 	linkID := ids.New()
 
-	email := "pg-" + userID[:8] + "@example.com"
+	email := "pg-" + uniqueSuffix + "@example.com"
 	if _, err := st.Writer().ExecContext(ctx, `
 		INSERT INTO app_user (id, email, display_name, email_verified_at, is_instance_admin, oidc_tier, created_at)
 		VALUES (?, ?, 'PG Tester', ?, true, 'metis_user', ?);`,
 		userID, email, now, now); err != nil {
 		t.Fatalf("insert app_user: %v", err)
 	}
-	t.Cleanup(func() {
-		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cleanCancel()
-		_, _ = st.Writer().ExecContext(cleanCtx, `DELETE FROM workspace WHERE id = ?;`, wsID)
-		_, _ = st.Writer().ExecContext(cleanCtx, `DELETE FROM app_user WHERE id = ?;`, userID)
-	})
 
 	if _, err := st.Writer().ExecContext(ctx, `
 		INSERT INTO workspace (id, slug, name, kind, owner_user_id, created_at, updated_at)
@@ -548,7 +577,7 @@ func TestPostgresLiveConformance(t *testing.T) {
 	if _, err := st.Writer().ExecContext(ctx, `
 		INSERT INTO share_link (id, workspace_id, page_id, kind, slug, role, allow_index, created_by, created_at)
 		VALUES (?, ?, ?, 'publish', ?, 'view', false, ?, ?);`,
-		shareID, wsID, pageID, "pub-"+pageID[:8], userID, now); err != nil {
+		shareID, wsID, pageID, "pub-"+uniqueSuffix, userID, now); err != nil {
 		t.Fatalf("insert share_link: %v", err)
 	}
 	if _, err := st.Writer().ExecContext(ctx, `

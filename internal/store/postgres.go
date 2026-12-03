@@ -88,6 +88,16 @@ func openPostgresWithDriver(ctx context.Context, drv driver.Driver, dsn string, 
 	return s, nil
 }
 
+// authzDB returns the writer pool on PostgreSQL so strongly consistent authz, ACL,
+// session, quota, and lease reads never hit a lagged read replica, while returning the
+// local WAL reader pool on SQLite to avoid MaxOpenConns(1) writer deadlocks inside WithTx.
+func (s *Store) authzDB() *sql.DB {
+	if s.isPostgres() || s.reader == nil {
+		return s.writer
+	}
+	return s.reader
+}
+
 func openPostgresPool(ctx context.Context, drv driver.Driver, dsn string, counter *atomic.Int64, maxOpen, maxIdle int) (*sql.DB, error) {
 	connector, err := newRebindConnector(drv, dsn, counter)
 	if err != nil {

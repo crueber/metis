@@ -64,18 +64,22 @@ type ThreadView struct {
 	Comments    []CommentView `json:"comments"`
 }
 
-// ThreadListResult is a cursor-paginated page of threads and the live open count.
+// ThreadListResult is a cursor-paginated page of threads and live open counts.
 type ThreadListResult struct {
-	Threads    []ThreadView `json:"threads"`
-	OpenCount  int          `json:"open_count"`
-	HasMore    bool         `json:"has_more"`
-	NextCursor string       `json:"next_cursor,omitempty"`
+	Threads          []ThreadView `json:"threads"`
+	OpenCount        int          `json:"open_count"`
+	OpenCommentCount int          `json:"open_comment_count"`
+	CurrentUserID    string       `json:"current_user_id,omitempty"`
+	IsAdmin          bool         `json:"is_admin,omitempty"`
+	HasMore          bool         `json:"has_more"`
+	NextCursor       string       `json:"next_cursor,omitempty"`
 }
 
 // Service coordinates comments, threads, notifications, and ACL-filtered backlinks.
 type Service struct {
-	store *store.Store
-	Now   func() time.Time
+	store   *store.Store
+	Now     func() time.Time
+	CanView func(ctx context.Context, workspaceID, pageID, userID string) bool
 }
 
 // NewService constructs a comment Service backed by store.
@@ -142,7 +146,11 @@ func (s *Service) CreateThread(ctx context.Context, in CreateThreadInput) (Threa
 		return ThreadView{}, mapStoreErr(err)
 	}
 
-	s.enqueueMentions(ctx, in.WorkspaceID, in.PageID, derefStr(in.BlockID), in.AuthorID, canon, now)
+	firstCommentID := ""
+	if len(th.Comments) > 0 {
+		firstCommentID = th.Comments[0].ID
+	}
+	s.enqueueCommentNotifications(ctx, in.WorkspaceID, in.PageID, th.ID, firstCommentID, derefStr(in.BlockID), in.AuthorID, bodyText, "comment", canon, false, now)
 
 	orphaned := false
 	if in.BlockID != nil && *in.BlockID != "" {
@@ -208,11 +216,26 @@ func (s *Service) ListThreads(ctx context.Context, wsID, pageID, cursor string, 
 		views[i] = toThreadView(th, orphaned)
 	}
 
+	openCommentCount, cntErr := s.store.CountOpenCommentsByPage(ctx, wsID, pageID)
+	if cntErr != nil {
+		for _, tv := range views {
+			if tv.Status != StatusOpen {
+				continue
+			}
+			for _, cm := range tv.Comments {
+				if !cm.IsDeleted {
+					openCommentCount++
+				}
+			}
+		}
+	}
+
 	return ThreadListResult{
-		Threads:    views,
-		OpenCount:  res.OpenCount,
-		HasMore:    res.HasMore,
-		NextCursor: res.NextCursor,
+		Threads:          views,
+		OpenCount:        res.OpenCount,
+		OpenCommentCount: openCommentCount,
+		HasMore:          res.HasMore,
+		NextCursor:       res.NextCursor,
 	}, nil
 }
 
@@ -261,38 +284,7 @@ func (s *Service) Reply(ctx context.Context, in ReplyInput) (CommentView, bool, 
 		return CommentView{}, false, mapStoreErr(err)
 	}
 	if !replayed {
-		s.enqueueMentions(ctx, in.WorkspaceID, in.PageID, "", in.AuthorID, canon, now)
-		mentionedSet := make(map[string]bool)
-		for _, uid := range block.ExtractMentions(canon) {
-			mentionedSet[uid] = true
-		}
-		if participants, perr := s.store.ListThreadParticipantIDs(ctx, in.WorkspaceID, in.ThreadID); perr == nil {
-			snippet := bodyText
-			if len(snippet) > 140 {
-				snippet = snippet[:140] + "…"
-			}
-			payloadBytes, _ := json.Marshal(map[string]string{
-				"page_id":    in.PageID,
-				"thread_id":  in.ThreadID,
-				"comment_id": cm.ID,
-				"snippet":    snippet,
-			})
-			for _, uid := range participants {
-				if uid == "" || uid == in.AuthorID || mentionedSet[uid] {
-					continue
-				}
-				_, _ = s.store.InsertReplyNotification(ctx, store.ReplyNotificationInput{
-					WorkspaceID:     in.WorkspaceID,
-					RecipientUserID: uid,
-					ActorID:         in.AuthorID,
-					PageID:          in.PageID,
-					ThreadID:        in.ThreadID,
-					CommentID:       cm.ID,
-					Payload:         string(payloadBytes),
-					CreatedAt:       now,
-				})
-			}
-		}
+		s.enqueueCommentNotifications(ctx, in.WorkspaceID, in.PageID, in.ThreadID, cm.ID, "", in.AuthorID, bodyText, "reply", canon, true, now)
 	}
 	return toCommentView(cm), replayed, nil
 }
@@ -392,9 +384,19 @@ func validateCommentSpans(spans []block.Span, rawText string) ([]block.Span, str
 	return canon, string(encoded), plain, nil
 }
 
+func (s *Service) canUserView(ctx context.Context, wsID, pageID, userID string) bool {
+	if s.CanView == nil {
+		return true
+	}
+	return s.CanView(ctx, wsID, pageID, userID)
+}
+
 func (s *Service) enqueueMentions(ctx context.Context, wsID, pageID, blockID, actorID string, spans []block.Span, now time.Time) {
 	mentions := block.ExtractMentions(spans)
 	for _, uid := range mentions {
+		if !s.canUserView(ctx, wsID, pageID, uid) {
+			continue
+		}
 		payload, _ := json.Marshal(map[string]string{
 			"page_id":  pageID,
 			"block_id": blockID,
@@ -406,6 +408,79 @@ func (s *Service) enqueueMentions(ctx context.Context, wsID, pageID, blockID, ac
 			PageID:          pageID,
 			BlockID:         blockID,
 			Payload:         string(payload),
+			CreatedAt:       now,
+		})
+	}
+}
+
+func (s *Service) enqueueCommentNotifications(ctx context.Context, wsID, pageID, threadID, commentID, blockID, authorID, bodyText, kind string, spans []block.Span, includeParticipants bool, now time.Time) {
+	s.enqueueMentions(ctx, wsID, pageID, blockID, authorID, spans, now)
+
+	notified := map[string]bool{authorID: true}
+	for _, uid := range block.ExtractMentions(spans) {
+		if uid != "" {
+			notified[uid] = true
+		}
+	}
+
+	var recipients []string
+	var staleWatchers []string
+	addRecipient := func(uid string, isWatcher bool) {
+		if uid == "" || notified[uid] {
+			return
+		}
+		if !s.canUserView(ctx, wsID, pageID, uid) {
+			if isWatcher {
+				staleWatchers = append(staleWatchers, uid)
+			}
+			return
+		}
+		notified[uid] = true
+		recipients = append(recipients, uid)
+	}
+
+	if includeParticipants && threadID != "" {
+		if participants, perr := s.store.ListThreadParticipantIDs(ctx, wsID, threadID); perr == nil {
+			for _, uid := range participants {
+				addRecipient(uid, false)
+			}
+		}
+	}
+	if pg, gerr := s.store.GetPageByID(ctx, wsID, pageID); gerr == nil {
+		addRecipient(pg.CreatedBy, false)
+	}
+	if watchers, werr := s.store.ListPageWatchers(ctx, wsID, pageID); werr == nil {
+		for _, uid := range watchers {
+			addRecipient(uid, true)
+		}
+	}
+	if len(staleWatchers) > 0 {
+		_ = s.store.DeletePageWatches(ctx, wsID, pageID, staleWatchers)
+	}
+	if len(recipients) == 0 {
+		return
+	}
+
+	snippet := bodyText
+	if len(snippet) > 140 {
+		snippet = snippet[:140] + "…"
+	}
+	payloadBytes, _ := json.Marshal(map[string]string{
+		"page_id":    pageID,
+		"thread_id":  threadID,
+		"comment_id": commentID,
+		"snippet":    snippet,
+		"kind":       kind,
+	})
+	for _, uid := range recipients {
+		_, _ = s.store.InsertReplyNotification(ctx, store.ReplyNotificationInput{
+			WorkspaceID:     wsID,
+			RecipientUserID: uid,
+			ActorID:         authorID,
+			PageID:          pageID,
+			ThreadID:        threadID,
+			CommentID:       commentID,
+			Payload:         string(payloadBytes),
 			CreatedAt:       now,
 		})
 	}

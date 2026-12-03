@@ -14,6 +14,54 @@ export const STROKE_PRESETS = [
 ];
 
 const r1 = (n) => Math.round((Number(n) || 0) * 10) / 10;
+const fin = (v, fb = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : fb));
+const VALID_TYPES = new Set(['pen', 'hi', 'rect', 'ellipse', 'sticky', 'text', 'line', 'arrow']);
+
+export function sanitizeElements(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const el = raw[i];
+    if (!el || typeof el !== 'object' || Array.isArray(el) || !VALID_TYPES.has(el.t)) continue;
+    const id = typeof el.id === 'string' && el.id.trim() ? el.id : `e_${i + 1}`;
+    const c = typeof el.c === 'string' && COLOR_KEYS.includes(el.c) ? el.c : 'ink';
+    const sw = Number.isFinite(Number(el.sw)) && Number(el.sw) > 0 ? Number(el.sw) : undefined;
+    if (el.t === 'pen' || el.t === 'hi') {
+      if (!Array.isArray(el.pts)) continue;
+      const pts = [];
+      for (const p of el.pts) {
+        if (Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))) {
+          pts.push([r1(Number(p[0])), r1(Number(p[1]))]);
+        }
+      }
+      if (!pts.length) continue;
+      out.push({ id, t: el.t, c, ...(sw ? { sw } : {}), pts });
+      continue;
+    }
+    if (isConnector(el)) {
+      const bind = (b) => (b && typeof b === 'object' && typeof b.id === 'string' && b.id ? { id: b.id, ...(typeof b.a === 'string' ? { a: b.a } : {}) } : undefined);
+      const from = bind(el.from), to = bind(el.to);
+      out.push({
+        id, t: el.t, c, ...(sw ? { sw } : {}),
+        x: r1(fin(el.x, 0)), y: r1(fin(el.y, 0)), x2: r1(fin(el.x2, 0)), y2: r1(fin(el.y2, 0)),
+        ...(from ? { from } : {}), ...(to ? { to } : {}),
+      });
+      continue;
+    }
+    const text = el.text == null ? undefined : (typeof el.text === 'string' ? el.text : (typeof el.text === 'number' || typeof el.text === 'boolean' ? String(el.text) : ''));
+    const fs = el.t === 'text' && Number.isFinite(Number(el.fs)) && Number(el.fs) > 0 ? Number(el.fs) : undefined;
+    out.push({
+      id, t: el.t, c, ...(sw ? { sw } : {}),
+      x: r1(fin(el.x, 0)), y: r1(fin(el.y, 0)),
+      w: r1(Math.abs(fin(el.w, el.t === 'sticky' ? 160 : 80))),
+      h: r1(Math.abs(fin(el.h, el.t === 'sticky' ? 110 : 40))),
+      ...(el.fill ? { fill: true } : {}),
+      ...(fs ? { fs } : {}),
+      ...(text !== undefined ? { text } : {}),
+    });
+  }
+  return out;
+}
 
 export function hashScene(str) {
   let h = 2166136261;
@@ -142,12 +190,12 @@ export function findSnapAnchor(elements, wx, wy, radius = SNAP_RADIUS, excludeId
 }
 
 export function resolveConnectorEndpoints(el, byId) {
-  let x1 = el.x, y1 = el.y, x2 = el.x2, y2 = el.y2;
-  if (el.from?.id && byId?.has(el.from.id)) {
+  let x1 = fin(el?.x, 0), y1 = fin(el?.y, 0), x2 = fin(el?.x2, 0), y2 = fin(el?.y2, 0);
+  if (el?.from?.id && byId?.has(el.from.id)) {
     const pt = getAnchorPoint(byId.get(el.from.id), el.from.a || 'c');
     if (pt) { x1 = pt.x; y1 = pt.y; }
   }
-  if (el.to?.id && byId?.has(el.to.id)) {
+  if (el?.to?.id && byId?.has(el.to.id)) {
     const pt = getAnchorPoint(byId.get(el.to.id), el.to.a || 'c');
     if (pt) { x2 = pt.x; y2 = pt.y; }
   }
@@ -155,18 +203,19 @@ export function resolveConnectorEndpoints(el, byId) {
 }
 
 export function getElementBounds(el, byId) {
-  if (!el) return { x: 0, y: 0, w: 0, h: 0 };
+  if (!el || typeof el !== 'object') return { x: 0, y: 0, w: 0, h: 0 };
   if (el.t === 'pen' || el.t === 'hi') {
-    const pts = el.pts || [];
+    const pts = Array.isArray(el.pts) ? el.pts.filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))) : [];
     if (!pts.length) return { x: 0, y: 0, w: 0, h: 0 };
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const [px, py] of pts) {
-      if (px < minX) minX = px;
-      if (py < minY) minY = py;
-      if (px > maxX) maxX = px;
-      if (py > maxY) maxY = py;
+      const nx = Number(px), ny = Number(py);
+      if (nx < minX) minX = nx;
+      if (ny < minY) minY = ny;
+      if (nx > maxX) maxX = nx;
+      if (ny > maxY) maxY = ny;
     }
-    const pad = (el.t === 'hi' ? (el.sw || 4) * 2.25 : (el.sw || 2) / 2) + 2;
+    const pad = (el.t === 'hi' ? (fin(el.sw, 4)) * 2.25 : (fin(el.sw, 2)) / 2) + 2;
     return { x: minX - pad, y: minY - pad, w: Math.max(8, maxX - minX + pad * 2), h: Math.max(8, maxY - minY + pad * 2) };
   }
   if (isConnector(el)) {
@@ -174,9 +223,10 @@ export function getElementBounds(el, byId) {
     const minX = Math.min(x1, x2), minY = Math.min(y1, y2);
     return { x: minX, y: minY, w: Math.max(2, Math.abs(x2 - x1)), h: Math.max(2, Math.abs(y2 - y1)) };
   }
-  const x = Math.min(el.x, el.x + (el.w || 0));
-  const y = Math.min(el.y, el.y + (el.h || 0));
-  return { x, y, w: Math.abs(el.w || 0), h: Math.abs(el.h || 0) };
+  const ex = fin(el.x, 0), ey = fin(el.y, 0), ew = fin(el.w, 0), eh = fin(el.h, 0);
+  const x = Math.min(ex, ex + ew);
+  const y = Math.min(ey, ey + eh);
+  return { x, y, w: Math.abs(ew), h: Math.abs(eh) };
 }
 
 function pointToSegDist(px, py, x1, y1, x2, y2) {
@@ -188,15 +238,16 @@ function pointToSegDist(px, py, x1, y1, x2, y2) {
 }
 
 export function hitTestElement(elements, wx, wy, tol = 7) {
-  const byId = new Map((elements || []).map((e) => [e.id, e]));
+  const safe = (elements || []).filter((e) => e && typeof e === 'object');
+  const byId = new Map(safe.map((e) => [e.id, e]));
   // Reverse order so topmost elements win; check ink/shapes before highlighters.
   const ordered = [
-    ...(elements || []).filter((e) => e.t !== 'hi').reverse(),
-    ...(elements || []).filter((e) => e.t === 'hi').reverse(),
+    ...safe.filter((e) => e.t !== 'hi').reverse(),
+    ...safe.filter((e) => e.t === 'hi').reverse(),
   ];
   for (const el of ordered) {
     if (el.t === 'pen' || el.t === 'hi') {
-      const pts = el.pts || [];
+      const pts = Array.isArray(el.pts) ? el.pts.filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))) : [];
       const thr = Math.max(tol, (el.t === 'hi' ? (el.sw || 4) * 2.4 : (el.sw || 2) * 0.8) + 4);
       if (pts.length === 1 && Math.hypot(wx - pts[0][0], wy - pts[0][1]) <= thr) return el;
       for (let i = 1; i < pts.length; i++) {
@@ -262,9 +313,9 @@ export function hitTestHandle(el, wx, wy, zoom, byId) {
 export function extractWhiteboardSearchText(elements, caption) {
   const parts = [];
   for (const el of elements || []) {
-    if (el.text && String(el.text).trim()) parts.push(String(el.text).trim());
+    if (el && typeof el === 'object' && el.text != null && String(el.text).trim()) parts.push(String(el.text).trim());
   }
-  if (caption && String(caption).trim()) parts.push(String(caption).trim());
+  if (caption != null && String(caption).trim()) parts.push(String(caption).trim());
   return parts.join(' ');
 }
 
@@ -299,20 +350,21 @@ function drawRoundRect(ctx, x, y, w, h, r) {
 }
 
 function drawStrokePath(ctx, pts) {
-  if (!pts?.length) return;
+  const valid = Array.isArray(pts) ? pts.filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1]))) : [];
+  if (!valid.length) return;
   ctx.beginPath();
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  if (pts.length === 1) {
-    ctx.lineTo(pts[0][0] + 0.1, pts[0][1] + 0.1);
-  } else if (pts.length === 2) {
-    ctx.lineTo(pts[1][0], pts[1][1]);
+  ctx.moveTo(valid[0][0], valid[0][1]);
+  if (valid.length === 1) {
+    ctx.lineTo(valid[0][0] + 0.1, valid[0][1] + 0.1);
+  } else if (valid.length === 2) {
+    ctx.lineTo(valid[1][0], valid[1][1]);
   } else {
-    for (let i = 1; i < pts.length - 1; i++) {
-      const mx = (pts[i][0] + pts[i + 1][0]) / 2;
-      const my = (pts[i][1] + pts[i + 1][1]) / 2;
-      ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+    for (let i = 1; i < valid.length - 1; i++) {
+      const mx = (valid[i][0] + valid[i + 1][0]) / 2;
+      const my = (valid[i][1] + valid[i + 1][1]) / 2;
+      ctx.quadraticCurveTo(valid[i][0], valid[i][1], mx, my);
     }
-    const last = pts[pts.length - 1];
+    const last = valid[valid.length - 1];
     ctx.lineTo(last[0], last[1]);
   }
   ctx.stroke();
@@ -443,7 +495,8 @@ function drawElement(ctx, el, pal, byId) {
 }
 
 export function renderWhiteboardCanvas(ctx, width, height, scene, ui) {
-  const { elements = [], grid = true, view = { x: 0, y: 0, zoom: 1 } } = scene;
+  const { elements: rawElements = [], grid = true, view = { x: 0, y: 0, zoom: 1 } } = scene || {};
+  const elements = (Array.isArray(rawElements) ? rawElements : []).filter((e) => e && typeof e === 'object');
   const pal = ui.palette;
   const zoom = view.zoom || 1;
   const vx = view.x || 0, vy = view.y || 0;
@@ -544,16 +597,19 @@ export function renderWhiteboardCanvas(ctx, width, height, scene, ui) {
 }
 
 export function getSceneBounds(elements) {
-  if (!elements?.length) return { x: 0, y: 0, w: 480, h: 280 };
-  const byId = new Map(elements.map((e) => [e.id, e]));
+  const safe = (Array.isArray(elements) ? elements : []).filter((e) => e && typeof e === 'object');
+  if (!safe.length) return { x: 0, y: 0, w: 480, h: 280 };
+  const byId = new Map(safe.map((e) => [e.id, e]));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const el of elements) {
+  for (const el of safe) {
     const b = getElementBounds(el, byId);
+    if (!Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.w) || !Number.isFinite(b.h)) continue;
     if (b.x < minX) minX = b.x;
     if (b.y < minY) minY = b.y;
     if (b.x + b.w > maxX) maxX = b.x + b.w;
     if (b.y + b.h > maxY) maxY = b.y + b.h;
   }
+  if (!Number.isFinite(minX)) return { x: 0, y: 0, w: 480, h: 280 };
   return { x: minX, y: minY, w: Math.max(80, maxX - minX), h: Math.max(60, maxY - minY) };
 }
 

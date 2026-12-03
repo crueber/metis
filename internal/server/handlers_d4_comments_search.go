@@ -217,10 +217,15 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 	}
 
 	isAdmin := isWorkspaceAdmin(wctx.mem.Role)
+	openCount := 0
 	threadItems := make([]view.ThreadItem, 0, len(res.Threads))
 	for _, th := range res.Threads {
+		liveCount := 0
 		commentItems := make([]view.CommentItem, 0, len(th.Comments))
 		for _, cm := range th.Comments {
+			if !cm.IsDeleted {
+				liveCount++
+			}
 			authorName := cm.AuthorName
 			if authorName == "" {
 				authorName = "Member"
@@ -239,19 +244,26 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 				CanEdit:        !cm.IsDeleted && (cm.AuthorID == wctx.principal.UserID || isAdmin),
 			})
 		}
+		if th.Status == comment.StatusOpen {
+			openCount += liveCount
+		}
 		blockID := ""
 		if th.BlockID != nil {
 			blockID = *th.BlockID
 		}
 		threadItems = append(threadItems, view.ThreadItem{
-			ID:          th.ID,
-			BlockID:     blockID,
-			AnchorLabel: th.AnchorLabel,
-			Status:      th.Status,
-			IsResolved:  th.Status == comment.StatusResolved,
-			IsOrphaned:  th.Orphaned,
-			Comments:    commentItems,
+			ID:           th.ID,
+			BlockID:      blockID,
+			AnchorLabel:  th.AnchorLabel,
+			Status:       th.Status,
+			IsResolved:   th.Status == comment.StatusResolved,
+			IsOrphaned:   th.Orphaned,
+			CommentCount: liveCount,
+			Comments:     commentItems,
 		})
+	}
+	if res.HasMore && res.OpenCommentCount > openCount {
+		openCount = res.OpenCommentCount
 	}
 
 	blItems := make([]view.BacklinkItem, 0, len(backlinks))
@@ -273,7 +285,7 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 		PageID:        pg.ID,
 		WorkspaceSlug: wctx.ws.Slug,
 		ActiveTab:     activeTab,
-		OpenCount:     res.OpenCount,
+		OpenCount:     openCount,
 		BacklinkCount: len(blItems),
 		CanComment:    s.canCommentPageACL(ctx, nil, nil, wctx.ws, wctx.mem, pg),
 		Threads:       threadItems,
@@ -304,10 +316,8 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 	openCount := 0
 	threadItems := make([]view.ThreadItem, 0, len(bundle.Threads))
 	for _, th := range bundle.Threads {
-		if th.Status == comment.StatusOpen {
-			openCount++
-		}
 		rawComments := commentsByThread[th.ID]
+		liveCount := 0
 		commentItems := make([]view.CommentItem, 0, len(rawComments))
 		for _, cm := range rawComments {
 			authorName := cm.AuthorName
@@ -319,6 +329,9 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 				_ = json.Unmarshal([]byte(cm.Body), &spans)
 			}
 			isDeleted := cm.DeletedAt != nil
+			if !isDeleted {
+				liveCount++
+			}
 			bodyText := cm.BodyText
 			if isDeleted {
 				bodyText = "Comment deleted"
@@ -337,6 +350,9 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 				IsEdited:       cm.EditedAt != nil,
 				CanEdit:        !isDeleted && (cm.AuthorID == wctx.principal.UserID || isAdmin),
 			})
+		}
+		if th.Status == comment.StatusOpen {
+			openCount += liveCount
 		}
 		blockID := ""
 		orphaned := false
@@ -357,13 +373,14 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 			}
 		}
 		threadItems = append(threadItems, view.ThreadItem{
-			ID:          th.ID,
-			BlockID:     blockID,
-			AnchorLabel: anchorLabel,
-			Status:      th.Status,
-			IsResolved:  th.Status == comment.StatusResolved,
-			IsOrphaned:  orphaned,
-			Comments:    commentItems,
+			ID:           th.ID,
+			BlockID:      blockID,
+			AnchorLabel:  anchorLabel,
+			Status:       th.Status,
+			IsResolved:   th.Status == comment.StatusResolved,
+			IsOrphaned:   orphaned,
+			CommentCount: liveCount,
+			Comments:     commentItems,
 		})
 	}
 
@@ -457,7 +474,8 @@ func (s *Server) handleWorkspacePageDrawerFragment(w http.ResponseWriter, r *htt
 		return
 	}
 
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(r.Context(), wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(r.Context(), &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	pageByID := make(map[string]store.Page, len(sidebarPages))
 	for _, sp := range sidebarPages {
 		pageByID[sp.ID] = sp
@@ -503,6 +521,8 @@ func (s *Server) handleAPIPageThreadsList(w http.ResponseWriter, r *http.Request
 		s.writeCommentError(w, r, err, "Unable to list threads.")
 		return
 	}
+	res.CurrentUserID = p.UserID
+	res.IsAdmin = isWorkspaceAdmin(mem.Role)
 
 	writeJSON(w, http.StatusOK, res)
 }
@@ -601,9 +621,7 @@ func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Reques
 	s.recordAudit(r.Context(), r, p.UserID, "user", "thread_create", "page", pg.ID, "allow", ws.ID, map[string]any{"thread_id": th.ID})
 	if s.hub != nil {
 		s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
-		for _, uid := range block.ExtractMentions(spans) {
-			s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
-		}
+		s.publishCommentInboxInvs(r.Context(), ws.ID, pg.ID, "", p.UserID, pg.CreatedBy, spans, false)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"thread":  th,
@@ -683,24 +701,7 @@ func (s *Server) handleAPIThreadCommentCreate(w http.ResponseWriter, r *http.Req
 		s.recordAudit(r.Context(), r, p.UserID, "user", "comment_create", "thread", th.ID, "allow", ws.ID, map[string]any{"comment_id": cm.ID})
 		if s.hub != nil {
 			s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
-			inboxNotified := make(map[string]bool)
-			if participants, perr := s.deps.Store.ListThreadParticipantIDs(r.Context(), ws.ID, th.ID); perr == nil {
-				for _, uid := range participants {
-					if uid != "" && uid != p.UserID && !inboxNotified[uid] {
-						inboxNotified[uid] = true
-						s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
-					}
-				}
-			} else if th.CreatedBy != "" && th.CreatedBy != p.UserID {
-				inboxNotified[th.CreatedBy] = true
-				s.hub.PublishInv(ws.ID, "inbox:"+th.CreatedBy, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
-			}
-			for _, uid := range block.ExtractMentions(spans) {
-				if uid != "" && uid != p.UserID && !inboxNotified[uid] {
-					inboxNotified[uid] = true
-					s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
-				}
-			}
+			s.publishCommentInboxInvs(r.Context(), ws.ID, pg.ID, th.ID, p.UserID, pg.CreatedBy, spans, true)
 		}
 	}
 	writeJSON(w, status, map[string]any{
@@ -846,6 +847,63 @@ func (s *Server) handleAPICommentPatch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) publishCommentInboxInvs(ctx context.Context, wsID, pageID, threadID, actorID, pageCreatorID string, spans []block.Span, includeParticipants bool) {
+	if s == nil || s.hub == nil || s.deps.Store == nil {
+		return
+	}
+	sent := map[string]bool{actorID: true}
+	canView := make(map[string]bool)
+	checkView := func(uid string) bool {
+		if uid == "" {
+			return false
+		}
+		if v, ok := canView[uid]; ok {
+			return v
+		}
+		v := s.canUserViewPage(ctx, wsID, pageID, uid)
+		canView[uid] = v
+		return v
+	}
+	ver := s.nowFn().UTC().UnixMilli()
+	emit := func(uid string) {
+		if uid == "" || sent[uid] {
+			return
+		}
+		sent[uid] = true
+		if !checkView(uid) {
+			return
+		}
+		s.hub.PublishInv(wsID, "inbox:"+uid, ver, []string{"inbox"}, "")
+	}
+	for _, uid := range block.ExtractMentions(spans) {
+		emit(uid)
+	}
+	emit(pageCreatorID)
+	if includeParticipants && threadID != "" {
+		if participants, err := s.deps.Store.ListThreadParticipantIDs(ctx, wsID, threadID); err == nil {
+			for _, uid := range participants {
+				emit(uid)
+			}
+		}
+	}
+	if watchers, err := s.deps.Store.ListPageWatchers(ctx, wsID, pageID); err == nil {
+		var deniedWatchers []string
+		for _, uid := range watchers {
+			if uid == "" || uid == actorID {
+				continue
+			}
+			if !checkView(uid) {
+				deniedWatchers = append(deniedWatchers, uid)
+				continue
+			}
+			emit(uid)
+		}
+		if len(deniedWatchers) > 0 {
+			_ = s.deps.Store.DeletePageWatches(ctx, wsID, pageID, deniedWatchers)
+		}
+	}
+}
+
 func parseSinceParam(raw string) (int, *time.Time) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -936,7 +994,8 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(ctx, &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	wsMembers, _ := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
 	pageByID := make(map[string]store.Page, len(sidebarPages))
@@ -1116,8 +1175,9 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 		typeFilter = "doc"
 	}
 
-	// Pre-populate sidebar pages once to build full paths and eliminate N+1 page lookups during ACL evaluation.
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(r.Context(), ws.ID, p.UserID)
+	// Pre-populate bounded sidebar window to resolve paths and reduce lookups during ACL evaluation.
+	sidebarWin, _ := s.deps.Store.ListSidebarWindow(r.Context(), ws.ID, p.UserID, "", store.DefaultSidebarWindowPerParent)
+	sidebarPages := sidebarWin.Pages
 	pageByID := make(map[string]store.Page, len(sidebarPages))
 	for _, sp := range sidebarPages {
 		pageByID[sp.ID] = sp

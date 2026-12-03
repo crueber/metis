@@ -1297,7 +1297,9 @@ func (s *Service) applyUpdatePropsTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	s.softDeleteDroppedFilesTx(ctx, tx, req.WorkspaceID, oldMediaFileIDs, block.ExtractFileIDs(updated.Type, json.RawMessage(updated.Props)), now)
+	if err := s.softDeleteDroppedFilesTx(ctx, tx, req.WorkspaceID, oldMediaFileIDs, block.ExtractFileIDs(updated.Type, json.RawMessage(updated.Props)), now); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
 		PageID:       req.PageID,
@@ -2004,7 +2006,9 @@ func (s *Service) applyConvertTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	s.softDeleteDroppedFilesTx(ctx, tx, req.WorkspaceID, oldMediaFileIDs, block.ExtractFileIDs(updated.Type, json.RawMessage(updated.Props)), now)
+	if err := s.softDeleteDroppedFilesTx(ctx, tx, req.WorkspaceID, oldMediaFileIDs, block.ExtractFileIDs(updated.Type, json.RawMessage(updated.Props)), now); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
 		PageID:       req.PageID,
@@ -2083,7 +2087,9 @@ func (s *Service) applyDeleteTx(
 	for _, did := range deletedIDs {
 		_ = s.store.ReplaceBlockPageLinksTx(ctx, tx, req.WorkspaceID, req.PageID, did, nil)
 	}
-	s.softDeleteDroppedFilesTx(ctx, tx, req.WorkspaceID, block.ExtractFileIDs(cur.Type, json.RawMessage(cur.Props)), nil, now)
+	if err := s.softDeleteDroppedFilesTx(ctx, tx, req.WorkspaceID, block.ExtractFileIDs(cur.Type, json.RawMessage(cur.Props)), nil, now); err != nil {
+		return AppliedOp{}, nil, nil, nil, err
+	}
 	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
 		WorkspaceID:  req.WorkspaceID,
 		PageID:       req.PageID,
@@ -2520,9 +2526,9 @@ func splitStringAtUTF16(s string, utf16Offset int) (string, string, error) {
 	return "", "", fmt.Errorf("split offset %d exceeds string length %d", utf16Offset, cur)
 }
 
-func (s *Service) softDeleteDroppedFilesTx(ctx context.Context, tx *sql.Tx, workspaceID string, oldIDs, newIDs []string, now time.Time) {
+func (s *Service) softDeleteDroppedFilesTx(ctx context.Context, tx *sql.Tx, workspaceID string, oldIDs, newIDs []string, now time.Time) error {
 	if len(oldIDs) == 0 {
-		return
+		return nil
 	}
 	kept := make(map[string]bool, len(newIDs))
 	for _, id := range newIDs {
@@ -2530,11 +2536,14 @@ func (s *Service) softDeleteDroppedFilesTx(ctx context.Context, tx *sql.Tx, work
 	}
 	for _, id := range oldIDs {
 		if !kept[id] {
-			s.softDeleteUnreferencedFileTx(ctx, tx, workspaceID, id, now)
+			if err := s.softDeleteUnreferencedFileTx(ctx, tx, workspaceID, id, now); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func (s *Service) softDeleteUnreferencedFileTx(ctx context.Context, tx *sql.Tx, workspaceID, fileID string, now time.Time) {
-	s.store.SoftDeleteUnreferencedFileTx(ctx, tx, workspaceID, fileID, now)
+func (s *Service) softDeleteUnreferencedFileTx(ctx context.Context, tx *sql.Tx, workspaceID, fileID string, now time.Time) error {
+	return s.store.SoftDeleteUnreferencedFileTx(ctx, tx, workspaceID, fileID, now)
 }

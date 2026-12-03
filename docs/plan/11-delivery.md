@@ -45,14 +45,14 @@ flowchart LR
 
 | Field | Detail |
 |---|---|
-| Goal | A member can create a workspace, navigate teamspaces and pages, and land on a populated Home. |
+| Goal | A member can create a workspace, navigate workspace and private pages, and land on a populated Home. |
 | Scope (P0) | FR-001, FR-002, FR-003, FR-004, FR-005, FR-006, FR-008, FR-013, FR-014, FR-015, FR-092 |
-| Deliverables | Workspace creation + owner membership; teamspace CRUD with default role; private space; 224px sidebar with persisted collapse; breadcrumbs; page create/rename with slug alias and 301; favorites in sidebar and Home; Home recents + my-tasks shell; settings shell (`/settings` → `/settings/account`: account and password; session list is the FR-093 stretch) with members/roles, workspace, and teamspaces sections (03 §10); workspace switcher; 900px sidebar overlay with Esc |
+| Deliverables | Workspace creation + owner membership; unified workspace Pages tree + private space (teamspaces removed per ADR-033); 224px sidebar with persisted collapse; breadcrumbs; page create/rename with slug alias and 301; favorites in sidebar and Home; Home recents + my-tasks shell; settings shell (`/settings` → `/settings/account`: profile, appearance, sessions) with members/roles, workspace, hosted servers, and MCP sections; workspace switcher; 900px sidebar overlay with Esc |
 | Acceptance gate | FR-001–006, 008, 013–015, 092 acceptance criteria pass. Rename updates sidebar, breadcrumb, and `<title>` after save; pre-rename URL 301s. Collapse and favorite state survive reload. A Member gets 403 on `/settings/members`. Page render issues ≤6 SQL queries and no per-block queries. |
 | Depends on | D0 |
 | Estimate | **5 pw** |
 | Stretch (P1) | FR-007 history + scroll restoration; FR-009 pinned pages; FR-010 theme toggle; FR-012 responsive sidebar |
-| Demo | Create a workspace, two teamspaces, nest pages three deep, rename one and open the old URL, favorite a page, reload, show both. |
+| Demo | Create a workspace, nest pages three deep, rename one and open the old URL, favorite a page, reload, show both. |
 
 ### D2 — Editor and write protocol
 
@@ -100,7 +100,7 @@ flowchart LR
 | Goal | Access is explicit and revocable; requests, invites, and files flow without leaving the app. |
 | Scope (P0) | FR-059, FR-060, FR-061, FR-062, FR-063, FR-064, FR-065, FR-066, FR-067, FR-077, FR-078, FR-079, FR-080, FR-081, FR-082, FR-087, FR-088, FR-090, FR-098 |
 | Deliverables | Four levels (Full/Edit/Comment/View) with capability expansion; invite by person or email; people list; read-only inherited rows; general access; copy link; `acl_epoch` bump + 5s cache invalidation; request-access flow; two-pane Inbox with All/Unread/Mentions, mark-all-read, per-item read, preview cards, deep link to block; approve/decline exactly once; invite acceptance; permission-checked file upload/serve (25 MiB) |
-| Acceptance gate | 500-case share/publish matrix yields zero unauthorized fetches (publish cases run when FR-084–086 are enabled). Each level permits exactly its capability set. Invite → accept lands on the invited page at the granted level, not Home. Inherited row links to the teamspace dialog and cannot exceed it. Revocation blocks the next request within 5s. Approval grants the requested level, marks read, and notifies once. Badge refreshes across clients within 5s (2s polling in D5; WS push replaces it in D6). A file URL without a session returns 403; an oversized upload leaves no partial file. |
+| Acceptance gate | Share/publish matrix yields zero unauthorized fetches (publish cases run when FR-084–086 are enabled). Each level permits exactly its capability set. Invite → accept lands on the invited page at the granted level, not Home. Inherited row links to the workspace/ancestor share source and cannot exceed it. Revocation blocks the next request within 5s. Approval grants the requested level, marks read, and notifies once. Badge refreshes across clients within 5s (2s polling in D5; WS push replaces it in D6). A file URL without a session returns 403; an oversized upload leaves no partial file. |
 | Depends on | D2, D4 |
 | Estimate | **7 pw** |
 | Stretch (P1) | FR-068 inbox cursor pagination (50/page "Load more"); FR-083 expiring share links; FR-084–086 publish + indexing + unpublish |
@@ -144,7 +144,7 @@ One row per P0 FR in `01-requirements.md`. Phase totals: D0 4, D1 11, D2 18, D3 
 | FR-004 | Inbox badge equals unread; hidden at 0 | D1 | §2, §7 | 07 A22; 06 notification | 3 HTTP |
 | FR-005 | New page in current context, title focused | D1 | §2, §3 | 07 A1/H7 | 3 HTTP · 6 E2E |
 | FR-006 | Breadcrumb ancestry; every ancestor links | D1 | §2, §3 | 02 URL model; 07 H7 | 3 HTTP |
-| FR-008 | Favorite page/teamspace; sidebar + Home | D1 | §6 | 07 A38 | 3 HTTP · 6 E2E |
+| FR-008 | Favorite page; sidebar + Home | D1 | §6 | 07 A38 | 3 HTTP · 6 E2E |
 | FR-013 | Create page with title and empty body | D1 | §3 | 07 A1; 06 §3 | 3 HTTP |
 | FR-014 | Rename inline; updates sidebar, crumb, title | D1 | §3 | 07 A2 | 3 HTTP · 6 E2E |
 | FR-015 | Canonical ID URL; legacy slug 301s | D1 | §9 | 02 URL model; 07 H7/H12; ADR-023 | 3 HTTP |
@@ -158,7 +158,7 @@ One row per P0 FR in `01-requirements.md`. Phase totals: D0 4, D1 11, D2 18, D3 
 | FR-023 | Delete block; undo restores same index | D2 | §3 | 09 §3.2/§4.5; 07 delete/restore | 5 protocol |
 | FR-024 | To-do toggles; done struck and muted | D2 | §3 | 09 §2.2; 06 §6 | 2 golden · 6 E2E |
 | FR-025 | Code block language, highlight, Copy | D2 | §3 | 09 §2.2; 06 §6 | 2 golden · 6 E2E |
-| FR-027 | Meta shows updated, teamspace, version, sync | D2 | §3 | 09 §7.3; 07 A5/H7 | 3 HTTP · 6 E2E |
+| FR-027 | Meta shows updated, workspace, version, sync | D2 | §3 | 09 §7.3; 07 A5/H7 | 3 HTTP · 6 E2E |
 | FR-029 | Bold/italic/strike/code/link round-trip | D2 | §3 | 09 §2.5; 06 §7 | 2 golden · 5 protocol |
 | FR-030 | Markdown input rules convert on space/Enter | D2 | §3 | 09 §4.4 | 6 E2E |
 | FR-031 | @mention searches members and notifies | D2 | §5, §7 | 09 §2.6; 07 A10/A11 | 5 protocol · 6 E2E |
@@ -196,7 +196,7 @@ One row per P0 FR in `01-requirements.md`. Phase totals: D0 4, D1 11, D2 18, D3 
 | FR-067 | Badge true across tabs and devices within 5s | D5 | §2, §7 | 07 §4.1 inbox topic | 5 protocol · 6 E2E |
 | **Search** | | | | | |
 | FR-069 | One input searches titles, blocks, paths | D4 | §8 | 05 §6.2; 07 A21 | 3 HTTP · 6 E2E |
-| FR-070 | Title/teamspace/author/30-day chips combine | D4 | §8 | 07 A21/H11 | 3 HTTP |
+| FR-070 | Title/author/30-day/type chips combine | D4 | §8 | 07 A21/H11 | 3 HTTP |
 | FR-071 | Title, path, snippet; every term highlighted | D4 | §8 | 05 §6.2; 07 A21 | 6 E2E |
 | FR-072 | ↑/↓/Enter/Esc; focus trapped while open | D4 | §8 | 05 §4.1; 07 A21 | 6 E2E |
 | FR-074 | Results never include unviewable objects | D4 | §8 | 08 §3; 07 A21 | 4 authz |
@@ -348,7 +348,7 @@ Quarterly drill with formal sign-off. Procedure: pick the newest off-host snapsh
 
 ## 7. Cut lines if effort is halved
 
-At **50% (≈20 pw)** the release is **M1 internal**, not v1: ship D0 + D1 + D2 + comments (D4 partial). Drop collections, Inbox, sharing beyond teamspace roles, files, publishing, search filters, and realtime. Pages, blocks, comments, and Quick Find on titles/blocks remain.
+At **50% (≈20 pw)** the release is **M1 internal**, not v1: ship D0 + D1 + D2 + comments (D4 partial). Drop collections, Inbox, sharing beyond workspace roles, files, publishing, search filters, and realtime. Pages, blocks, comments, and Quick Find on titles/blocks remain.
 
 At **75% (≈30 pw)** ship v1-beta: all P0 except file uploads (attachments become external links; FR-098 deferred), Inbox preview cards (list + actions only), share-link expiry/revocation UI, publish indexing toggle, and WS presence (replace with 2s polling). Leases, permissions, comments, collections, search, backup, and restore stay.
 

@@ -20,7 +20,7 @@
         {{range .Threads}}
         <article class="thread-group{{if .IsResolved}} is-resolved{{end}}" data-thread-id="{{.ID}}" data-thread-status="{{.Status}}">
           <div class="anchor-banner">
-            <span>{{if .IsOrphaned}}Anchor removed{{else if .BlockID}}<a class="text-link" href="#b-{{.BlockID}}">Anchored on <span class="anchor-code">{{.AnchorLabel}}</span></a>{{else}}Page discussion{{end}} · <span class="thread-reply-count" data-thread-count>{{len .Comments}} {{if eq (len .Comments) 1}}comment{{else}}comments{{end}}</span></span>
+            <span>{{if .IsOrphaned}}Anchor removed{{else if .BlockID}}<a class="text-link" href="#b-{{.BlockID}}">Anchored on <span class="anchor-code">{{.AnchorLabel}}</span></a>{{else}}Page discussion{{end}} · <span class="thread-reply-count" data-thread-count>{{.CommentCount}} {{if eq .CommentCount 1}}comment{{else}}comments{{end}}</span></span>
             {{if $.CanComment}}
             <span class="settings-inline-row">
               {{if not .IsResolved}}<button class="btn btn-ghost btn-xs" type="button" data-thread-reply="{{.ID}}">Reply</button>{{end}}
@@ -30,7 +30,7 @@
           </div>
           <div class="comment-thread">
             {{range .Comments}}
-            <div class="comment-card" data-comment-id="{{.ID}}">
+            <div class="comment-card{{if .IsDeleted}} is-deleted{{end}}" data-comment-id="{{.ID}}">
               <div class="comment-meta">
                 <span class="comment-author">
                   <span class="owner-mini {{avatarClass .AuthorColor}}" aria-hidden="true">{{.AuthorInitials}}</span>

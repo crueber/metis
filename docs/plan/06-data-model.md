@@ -16,17 +16,14 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 - **D8** Soft delete (`deleted_at`) for user content, hard purge by job after 30 days. Security and sharing events are append-only.
 - **D9** All timestamps are UTC. The database stores instants; the UI renders relative times ("12m ago").
 - **D10** No cross-page block moves in v1. Move is within a page; duplicating across pages copies blocks with new ids.
-- **D11** Workspace and teamspace roles live in `membership`; direct page grants live in `page_acl`; `page.restricted` caps a subtree with its explicit page ACL. Teamspaces are flat and page depth is capped at 10.
+- **D11** Workspace roles live in `membership`; direct page grants live in `page_acl`; `page.restricted` caps a subtree with its explicit page ACL (teamspaces were removed in Migration `0006_drop_teamspaces` per ADR-033). Page depth is capped at 10.
 
 ## 2. Entity-relationship diagram
 
 ```mermaid
 erDiagram
-  WORKSPACE ||--o{ TEAMSPACE : contains
   WORKSPACE ||--o{ MEMBERSHIP : grants
-  TEAMSPACE ||--o{ MEMBERSHIP : grants
   APP_USER ||--o{ MEMBERSHIP : holds
-  TEAMSPACE ||--o{ PAGE : scopes
   PAGE ||--o{ PAGE : parents
   WORKSPACE ||--o{ PAGE : owns
   PAGE ||--o{ BLOCK : renders
@@ -51,11 +48,11 @@ erDiagram
   WORKSPACE ||--o{ AUDIT_EVENT : records
 ```
 
-`membership` carries workspace and teamspace roles only. Direct page grants live in `page_acl` (the most-specific ACL layer); `page.restricted` caps every descendant with the page's explicit ACL. `ACCESS_REQUEST`, `JOB`, and `LEASE` are operational and omitted from the diagram except for the lease relationship. Teamspaces are flat: there is no parent-teamspace column.
+`membership` carries workspace roles (`owner`/`admin`/`member`/`guest`) since Migration `0006_drop_teamspaces` (ADR-033). Direct page grants live in `page_acl` (the most-specific ACL layer); `page.restricted` caps every descendant with the page's explicit ACL. `ACCESS_REQUEST`, `JOB`, and `LEASE` are operational and omitted from the diagram except for the lease relationship.
 
-## 3. Canonical DDL (v1: SQLite)
+## 3. Canonical DDL (v1 baseline; see Migrations `0005`–`0010` for current schema)
 
-The DDL below is the v1 canonical schema and runs on SQLite with `PRAGMA foreign_keys=ON`. IDs are 36-character UUIDv7 text; timestamps are ISO-8601 UTC text with milliseconds; JSON is text validated by `json_valid`; booleans are integer 0/1. §9 gives the Postgres v2 delta. SQLite has no `alter table ... add constraint`, so the page→collection FK is inline and resolves the forward reference; parents are inserted before children.
+The DDL below shows the v1 initial baseline (`0001`); later forward-only migrations add OIDC/OAuth/edit-protection (`0005`), drop `teamspace` and `teamspace_id`/`teamspace_role` (`0006_drop_teamspaces`, ADR-033), scope `share_link.slug` per workspace (`0007`), and add Postgres `tsvector` + `page_watch` (`0008`–`0010`). SQLite runs with `PRAGMA foreign_keys=ON`. IDs are 36-character UUIDv7 text; timestamps are ISO-8601 UTC text with milliseconds; JSON is text validated by `json_valid`; booleans are integer 0/1. §9 gives the Postgres delta. SQLite has no `alter table ... add constraint`, so the page→collection FK is inline and resolves the forward reference; parents are inserted before children.
 
 ```sql
 create table workspace (
@@ -422,8 +419,8 @@ create table schema_migration (
 | `workspace` | tenant root, slug and ACL epoch | `id`, `slug`, `acl_epoch` |
 | `app_user` | global identity (`user` is reserved in Postgres; 08 calls it `users`) | `id`, `email`, `password_hash`, `session_version` |
 | `session` | hashed login sessions; version checked against `app_user` | `token_hash`, `user_id`, `expires_at`, `session_version` |
-| `teamspace` | sidebar grouping and inherited access; flat | `workspace_id`, `slug`, `default_role` |
-| `membership` | workspace and teamspace roles only | `workspace_id`, `teamspace_id`, `role` |
+| `teamspace` | *(removed in Migration `0006_drop_teamspaces`, ADR-033)* | `—` |
+| `membership` | workspace roles only (since Migration `0006`) | `workspace_id`, `user_id`, `role` (`owner`/`admin`/`member`/`guest`) |
 | `page` | doc, collection host, or row; private pages carry `owner_member_id` | `workspace_id`, `parent_page_id`, `collection_id`, `general_role`, `owner_member_id`, `restricted`, `row_number`, `version` |
 | `page_acl` | direct page grants (the most-specific ACL layer) | `page_id`, `user_id`, `role` |
 | `block` | one document block | `page_id`, `parent_block_id`, `order_key`, `type`, `version` |
@@ -553,7 +550,7 @@ Referential rules:
 
 ## 11. Tenancy, ACL, and soft delete
 
-Authorization resolves most-specific-first: direct page grant (`page_acl`), then collection, then teamspace membership, then workspace role, then object general access. The first layer that names the principal decides; a lower layer is not merged. A page grant may reduce inherited access (the wireframe shows the teamspace at `Can edit` and Maya at `Can comment`); `none` is the evaluation result when a restricted page or an explicit level denies, not a stored deny row. There are no explicit deny entries. Role vocabulary is scope-specific: workspace `owner|admin|member|guest`, teamspace `admin|editor|commenter|viewer`, page `full|edit|comment|view`. The collection layer is the host page's explicit ACL applied to its rows, so rows inherit the collection's access without a second grant table. `page.restricted` intersects every descendant with that page's `page_acl`; a child cannot be more open than a restricted ancestor. Share links cap at `view`/`comment` and never become a session; `guest` cannot list the workspace. A grant may not exceed the grantor's own role. Only a page `full` grant or workspace `owner`/`admin` may invite or change page access; page `edit` cannot share, publish, or change general access. Only `owner`/`admin` change workspace-level roles. Any ACL write bumps `workspace.acl_epoch` and the affected `page.acl_epoch`, invalidating the role cache and WebSocket subscriptions.
+Authorization resolves most-specific-first (ADR-033, post-Migration `0006`): direct page grant (`page_acl`), then collection, then workspace role (with `edit_protected`/`protect_managers`), then object general access. The first layer that names the principal decides; a lower layer is not merged. A page grant may reduce inherited access (e.g. granting `Can comment` to a workspace `member`); `none` is the evaluation result when a restricted or private page denies, not a stored deny row. There are no explicit deny entries. Role vocabulary is scope-specific: workspace `owner|admin|member|guest` (UI labels: Owner, Manager, User, Guest), page `full|edit|comment|view`. Private pages (`owner_member_id IS NOT NULL`) require ownership or an explicit `page_acl`/`general_role` grant even in shared workspaces. The collection layer is the host page's explicit ACL applied to its rows, so rows inherit the collection's access without a second grant table. `page.restricted` intersects every descendant with that page's `page_acl`; a child cannot be more open than a restricted ancestor. Share links cap at `view`/`comment` and never become a session; `guest` cannot list the workspace. A grant may not exceed the grantor's own role. Only a page `full` grant or workspace `owner`/`admin` may invite or change page access; page `edit` cannot share, publish, or change general access. Only `owner`/`admin` change workspace-level roles (and `owner` is immutable). Any ACL write bumps `workspace.acl_epoch` and the affected `page.acl_epoch`, invalidating the role cache and WebSocket subscriptions.
 
 Archive (`archived_at`) and trash (`deleted_at`) are distinct: archived pages stay readable with an "Archived" banner and disappear from navigation defaults; trashed pages return 410 for 30 days and are purged.
 

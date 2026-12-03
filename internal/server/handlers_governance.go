@@ -30,12 +30,18 @@ func (s *Server) handleAPIUserDirectory(w http.ResponseWriter, r *http.Request) 
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to verify caller permissions.", true, nil)
 		return
 	}
-	if caller.OIDCTier == oidc.TierGuest && !(caller.OIDCIssuer != nil && caller.IsInstanceAdmin) {
+	isInstanceAdmin := caller.OIDCIssuer != nil && caller.OIDCTier == oidc.TierAdmin && caller.IsInstanceAdmin
+	if caller.OIDCTier == oidc.TierGuest && !isInstanceAdmin {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Guests cannot browse the user directory.", false, nil)
 		return
 	}
 
-	users, err := s.deps.Store.ListOIDCUserDirectory(r.Context(), 200)
+	var users []store.User
+	if isInstanceAdmin {
+		users, err = s.deps.Store.ListOIDCUserDirectory(r.Context(), 200)
+	} else {
+		users, err = s.deps.Store.ListSharedWorkspacePeers(r.Context(), p.UserID, 200)
+	}
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list user directory.", true, nil)
 		return
@@ -115,8 +121,17 @@ func (s *Server) handleAPIWorkspaceMemberUpsert(w http.ResponseWriter, r *http.R
 		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Valid user_id and non-owner role (manager, user, guest) are required.", false, []FieldError{{Field: "role", Code: "invalid"}})
 		return
 	}
-	if _, err := s.deps.Store.GetUserByID(r.Context(), targetUserID); errors.Is(err, store.ErrNotFound) {
+	targetUser, err := s.deps.Store.GetUserByID(r.Context(), targetUserID)
+	if errors.Is(err, store.ErrNotFound) {
 		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target user not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load target user.", true, nil)
+		return
+	}
+	if targetUser.OIDCTier == oidc.TierGuest && !(targetUser.OIDCIssuer != nil && targetUser.IsInstanceAdmin) && normRole != acl.RoleGuest {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "OIDC guest-tier users can only be assigned the guest workspace role.", false, []FieldError{{Field: "role", Code: "guest_tier_restricted"}})
 		return
 	}
 
@@ -180,6 +195,7 @@ func (s *Server) handleAPIWorkspaceMemberDelete(w http.ResponseWriter, r *http.R
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to remove workspace member.", true, nil)
 		return
 	}
+	_ = s.deps.Store.DeleteUserWorkspaceWatches(r.Context(), wsID, targetMem.UserID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "member_remove", "membership", membershipID, "allow", wsID, map[string]any{"target_user_id": targetMem.UserID})
 	s.publishPageACLChanged(r.Context(), wsID, "")
 	w.WriteHeader(http.StatusNoContent)

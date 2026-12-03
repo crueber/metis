@@ -206,10 +206,16 @@ func (b *S3Backend) buildRequestURL(fullKey string, query url.Values) (*url.URL,
 	return &u, canonicalURI, canonicalQuery
 }
 
-// Put uploads r to key in the S3 bucket using a SHA-256 signed PUT request.
+// Put uploads r to key in the S3 bucket using a SHA-256 signed PUT request
+// with content type application/octet-stream.
+func (b *S3Backend) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
+	return b.PutWithContentType(ctx, key, r, "application/octet-stream")
+}
+
+// PutWithContentType uploads r to key in the S3 bucket using a SHA-256 signed PUT request.
 // Payloads up to 4 MiB are buffered in memory; larger payloads spool to a 0600 temp file
 // that is removed immediately after the upload completes.
-func (b *S3Backend) Put(ctx context.Context, key string, r io.Reader) (int64, error) {
+func (b *S3Backend) PutWithContentType(ctx context.Context, key string, r io.Reader, contentType string) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -222,8 +228,8 @@ func (b *S3Backend) Put(ctx context.Context, key string, r io.Reader) (int64, er
 	}
 
 	headBuf := make([]byte, s3InMemoryLimit+1)
-	n, readErr := io.ReadFull(r, headBuf)
-	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+	n, readErr := readAtMost(r, headBuf)
+	if readErr != nil {
 		return 0, fmt.Errorf("read s3 upload payload: %w", readErr)
 	}
 	head := headBuf[:n]
@@ -287,7 +293,10 @@ func (b *S3Backend) Put(ctx context.Context, key string, r io.Reader) (int64, er
 		return 0, err
 	}
 	req.GetBody = getBody
-	req.Header.Set("Content-Type", "application/octet-stream")
+	if strings.TrimSpace(contentType) == "" {
+		contentType = "application/octet-stream"
+	}
+	req.Header.Set("Content-Type", contentType)
 
 	resp, err := b.client.Do(req)
 	if err != nil {
@@ -334,15 +343,19 @@ func (b *S3Backend) Open(ctx context.Context, key string) (ReadSeekCloser, Objec
 	}
 
 	modTime := parseHTTPModTime(resp.Header.Get("Last-Modified"))
+	expectedLen := parseResponseContentLength(resp)
 
 	headBuf := make([]byte, s3InMemoryLimit+1)
-	n, readErr := io.ReadFull(resp.Body, headBuf)
-	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+	n, readErr := readAtMost(resp.Body, headBuf)
+	if readErr != nil {
 		return nil, ObjectInfo{}, fmt.Errorf("read s3 object %q: %w", cleaned, readErr)
 	}
 	head := headBuf[:n]
 
 	if int64(n) <= s3InMemoryLimit {
+		if expectedLen >= 0 && int64(n) != expectedLen {
+			return nil, ObjectInfo{}, fmt.Errorf("s3 get %q short read %d of %d bytes: %w", cleaned, n, expectedLen, io.ErrUnexpectedEOF)
+		}
 		return nopReadSeekCloser{Reader: bytes.NewReader(head)}, ObjectInfo{
 			Size:    int64(n),
 			ModTime: modTime,
@@ -372,6 +385,10 @@ func (b *S3Backend) Open(ctx context.Context, key string) (ReadSeekCloser, Objec
 	if cerr != nil {
 		return nil, ObjectInfo{}, fmt.Errorf("spool s3 object %q: %w", cleaned, cerr)
 	}
+	totalSize := int64(writtenHead) + copiedTail
+	if expectedLen >= 0 && totalSize != expectedLen {
+		return nil, ObjectInfo{}, fmt.Errorf("s3 get %q short read %d of %d bytes: %w", cleaned, totalSize, expectedLen, io.ErrUnexpectedEOF)
+	}
 	if _, serr := tmpFile.Seek(0, io.SeekStart); serr != nil {
 		return nil, ObjectInfo{}, fmt.Errorf("rewind s3 download temp file: %w", serr)
 	}
@@ -381,47 +398,46 @@ func (b *S3Backend) Open(ctx context.Context, key string) (ReadSeekCloser, Objec
 		file: tmpFile,
 		path: tmpPath,
 	}, ObjectInfo{
-		Size:    int64(writtenHead) + copiedTail,
+		Size:    totalSize,
 		ModTime: modTime,
 	}, nil
 }
 
 // Stat issues an S3 HEAD request for key and returns its ObjectInfo.
 func (b *S3Backend) Stat(ctx context.Context, key string) (ObjectInfo, error) {
+	info, _, err := b.StatWithContentType(ctx, key)
+	return info, err
+}
+
+// StatWithContentType issues an S3 HEAD request for key and returns its ObjectInfo and Content-Type.
+func (b *S3Backend) StatWithContentType(ctx context.Context, key string) (ObjectInfo, string, error) {
 	if err := ctx.Err(); err != nil {
-		return ObjectInfo{}, err
+		return ObjectInfo{}, "", err
 	}
 	cleaned, err := validateObjectKey(key)
 	if err != nil {
-		return ObjectInfo{}, err
+		return ObjectInfo{}, "", err
 	}
 
 	req, err := b.newSignedRequest(ctx, http.MethodHead, b.fullObjectKey(cleaned), nil, nil, 0, emptySHA256Hex)
 	if err != nil {
-		return ObjectInfo{}, err
+		return ObjectInfo{}, "", err
 	}
 
 	resp, err := b.client.Do(req)
 	if err != nil {
-		return ObjectInfo{}, fmt.Errorf("s3 head %q: %w", cleaned, err)
+		return ObjectInfo{}, "", fmt.Errorf("s3 head %q: %w", cleaned, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return ObjectInfo{}, errS3NotFound
+		return ObjectInfo{}, "", errS3NotFound
 	}
 	if resp.StatusCode != http.StatusOK {
-		return ObjectInfo{}, s3StatusError("head", cleaned, resp)
+		return ObjectInfo{}, "", s3StatusError("head", cleaned, resp)
 	}
 
-	size := resp.ContentLength
-	if size < 0 {
-		if rawLen := strings.TrimSpace(resp.Header.Get("Content-Length")); rawLen != "" {
-			if parsed, perr := strconv.ParseInt(rawLen, 10, 64); perr == nil && parsed >= 0 {
-				size = parsed
-			}
-		}
-	}
+	size := parseResponseContentLength(resp)
 	if size < 0 {
 		size = 0
 	}
@@ -429,7 +445,7 @@ func (b *S3Backend) Stat(ctx context.Context, key string) (ObjectInfo, error) {
 	return ObjectInfo{
 		Size:    size,
 		ModTime: parseHTTPModTime(resp.Header.Get("Last-Modified")),
-	}, nil
+	}, strings.TrimSpace(resp.Header.Get("Content-Type")), nil
 }
 
 // Exists reports whether key is stored in S3.
@@ -554,7 +570,66 @@ func (b *S3Backend) List(ctx context.Context, prefix string) ([]string, error) {
 	return keys, nil
 }
 
-const emptySHA256Hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+const (
+	emptySHA256Hex          = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	unsignedPayloadSentinel = "UNSIGNED-PAYLOAD"
+	defaultPresignTTL       = 60 * time.Second
+	maxPresignTTL           = 7 * 24 * time.Hour
+)
+
+// PresignGet generates a short-lived AWS SigV4 presigned GET URL for key.
+func (b *S3Backend) PresignGet(key string, ttl time.Duration) (*url.URL, error) {
+	cleaned, err := validateObjectKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if ttl <= 0 {
+		ttl = defaultPresignTTL
+	}
+	if ttl > maxPresignTTL {
+		ttl = maxPresignTTL
+	}
+	expiresSec := int64(ttl / time.Second)
+	if expiresSec < 1 {
+		expiresSec = 1
+	}
+
+	now := b.nowFn().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	credentialScope := dateStamp + "/" + b.region + "/s3/aws4_request"
+
+	q := url.Values{}
+	q.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
+	q.Set("X-Amz-Credential", b.accessKey+"/"+credentialScope)
+	q.Set("X-Amz-Date", amzDate)
+	q.Set("X-Amz-Expires", strconv.FormatInt(expiresSec, 10))
+	q.Set("X-Amz-SignedHeaders", "host")
+
+	u, canonicalURI, canonicalQuery := b.buildRequestURL(b.fullObjectKey(cleaned), q)
+	canonicalHeaders := "host:" + strings.TrimSpace(u.Host) + "\n"
+	canonicalRequest := strings.Join([]string{
+		http.MethodGet,
+		canonicalURI,
+		canonicalQuery,
+		canonicalHeaders,
+		"host",
+		unsignedPayloadSentinel,
+	}, "\n")
+
+	crHash := sha256.Sum256([]byte(canonicalRequest))
+	stringToSign := strings.Join([]string{
+		"AWS4-HMAC-SHA256",
+		amzDate,
+		credentialScope,
+		hex.EncodeToString(crHash[:]),
+	}, "\n")
+
+	signature := hex.EncodeToString(hmacSHA256(b.signingKey(dateStamp), stringToSign))
+	q.Set("X-Amz-Signature", signature)
+	u.RawQuery = encodeCanonicalQuery(q)
+	return u, nil
+}
 
 func (b *S3Backend) newSignedRequest(ctx context.Context, method, fullKey string, query url.Values, body io.ReadCloser, contentLength int64, payloadSHA256 string) (*http.Request, error) {
 	u, canonicalURI, canonicalQuery := b.buildRequestURL(fullKey, query)
@@ -596,17 +671,52 @@ func (b *S3Backend) newSignedRequest(ctx context.Context, method, fullKey string
 		hex.EncodeToString(crHash[:]),
 	}, "\n")
 
-	kDate := hmacSHA256([]byte("AWS4"+b.secretKey), dateStamp)
-	kRegion := hmacSHA256(kDate, b.region)
-	kService := hmacSHA256(kRegion, "s3")
-	kSigning := hmacSHA256(kService, "aws4_request")
-	signature := hex.EncodeToString(hmacSHA256(kSigning, stringToSign))
+	signature := hex.EncodeToString(hmacSHA256(b.signingKey(dateStamp), stringToSign))
 
 	authHeader := fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
 		b.accessKey, credentialScope, signedHeaders, signature)
 	req.Header.Set("Authorization", authHeader)
 
 	return req, nil
+}
+
+func (b *S3Backend) signingKey(dateStamp string) []byte {
+	kDate := hmacSHA256([]byte("AWS4"+b.secretKey), dateStamp)
+	kRegion := hmacSHA256(kDate, b.region)
+	kService := hmacSHA256(kRegion, "s3")
+	return hmacSHA256(kService, "aws4_request")
+}
+
+func readAtMost(r io.Reader, buf []byte) (int, error) {
+	n := 0
+	for n < len(buf) {
+		nr, err := r.Read(buf[n:])
+		if nr > 0 {
+			n += nr
+		}
+		if err == io.EOF {
+			return n, nil
+		}
+		if err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+func parseResponseContentLength(resp *http.Response) int64 {
+	if resp == nil {
+		return -1
+	}
+	if resp.ContentLength >= 0 {
+		return resp.ContentLength
+	}
+	if rawLen := strings.TrimSpace(resp.Header.Get("Content-Length")); rawLen != "" {
+		if parsed, err := strconv.ParseInt(rawLen, 10, 64); err == nil && parsed >= 0 {
+			return parsed
+		}
+	}
+	return -1
 }
 
 func hmacSHA256(key []byte, data string) []byte {

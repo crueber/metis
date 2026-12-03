@@ -445,21 +445,47 @@ func (s *Store) BumpPageVersionTx(ctx context.Context, tx *sql.Tx, workspaceID, 
 	}
 	nowStr := formatTime(now)
 
-	var currentVersion int64
-	err := tx.QueryRowContext(ctx, `SELECT version FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, pageID).Scan(&currentVersion)
+	if expectedVersion != nil {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE page
+			SET version = version + 1, updated_by = ?, updated_at = ?
+			WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL AND version = ?;`,
+			actorID, nowStr, workspaceID, pageID, *expectedVersion,
+		)
+		if err != nil {
+			return 0, err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if affected == 1 {
+			return *expectedVersion + 1, nil
+		}
+
+		var currentVersion int64
+		err = tx.QueryRowContext(ctx, `SELECT version FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, pageID).Scan(&currentVersion)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		if err != nil {
+			return 0, err
+		}
+		return currentVersion, fmt.Errorf("%w: expected page version %d, got %d", ErrConflict, *expectedVersion, currentVersion)
+	}
+
+	var newVersion int64
+	err := tx.QueryRowContext(ctx, `
+		UPDATE page
+		SET version = version + 1, updated_by = ?, updated_at = ?
+		WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL
+		RETURNING version;`,
+		actorID, nowStr, workspaceID, pageID,
+	).Scan(&newVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
 	if err != nil {
-		return 0, err
-	}
-	if expectedVersion != nil && currentVersion != *expectedVersion {
-		return currentVersion, fmt.Errorf("%w: expected page version %d, got %d", ErrConflict, *expectedVersion, currentVersion)
-	}
-
-	newVersion := currentVersion + 1
-	if _, err := tx.ExecContext(ctx, `UPDATE page SET version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
-		newVersion, actorID, nowStr, workspaceID, pageID); err != nil {
 		return 0, err
 	}
 	return newVersion, nil
@@ -728,9 +754,17 @@ func (s *Store) UpsertLease(ctx context.Context, lease LeaseRow) error {
 	now := time.Now().UTC()
 	if lease.CreatedAt.IsZero() {
 		lease.CreatedAt = now
+	} else {
+		lease.CreatedAt = lease.CreatedAt.UTC()
 	}
 	if lease.UpdatedAt.IsZero() {
 		lease.UpdatedAt = now
+	} else {
+		lease.UpdatedAt = lease.UpdatedAt.UTC()
+	}
+	connVal := ""
+	if lease.ConnID != nil {
+		connVal = *lease.ConnID
 	}
 	query := `INSERT INTO lease (id, workspace_id, page_id, block_id, field, holder_id, conn_id, expires_at, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -739,17 +773,23 @@ func (s *Store) UpsertLease(ctx context.Context, lease LeaseRow) error {
 			holder_id = excluded.holder_id,
 			conn_id = excluded.conn_id,
 			expires_at = excluded.expires_at,
-			updated_at = excluded.updated_at;`
-	_, err := s.writer.ExecContext(ctx, query,
+			updated_at = excluded.updated_at
+		WHERE lease.expires_at <= ?
+		   OR (lease.holder_id = ? AND COALESCE(lease.conn_id, '') = ?);`
+	res, err := s.writer.ExecContext(ctx, query,
 		lease.ID, lease.WorkspaceID, lease.PageID, lease.BlockID, lease.Field, lease.HolderID,
 		nullStringPtr(lease.ConnID), formatTime(lease.ExpiresAt),
 		formatTime(lease.CreatedAt), formatTime(lease.UpdatedAt),
+		formatTime(lease.UpdatedAt), lease.HolderID, connVal,
 	)
 	if err != nil {
 		if isForeignKeyViolation(err) {
 			return fmt.Errorf("%w: block %q does not exist", ErrNotFound, lease.BlockID)
 		}
 		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: lease held by another holder", ErrConflict)
 	}
 	return nil
 }
@@ -763,13 +803,55 @@ func (s *Store) DeleteLease(ctx context.Context, pageID, blockID, field, holderI
 	return err
 }
 
+// DeleteExpiredLease deletes a lease row only if its ID still matches and it has expired on the writer.
+func (s *Store) DeleteExpiredLease(ctx context.Context, pageID, blockID, field, leaseID string, now time.Time) error {
+	if field == "" {
+		field = "text"
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM lease WHERE page_id = ? AND block_id = ? AND field = ? AND id = ? AND expires_at <= ?;`,
+		pageID, blockID, field, leaseID, formatTime(now))
+	return err
+}
+
+// GetLease fetches the current lease row for (pageID, blockID, field) from the authoritative pool.
+func (s *Store) GetLease(ctx context.Context, pageID, blockID, field string) (LeaseRow, error) {
+	if field == "" {
+		field = "text"
+	}
+	query := `SELECT id, workspace_id, page_id, block_id, field, holder_id, conn_id, expires_at, created_at, updated_at
+		FROM lease WHERE page_id = ? AND block_id = ? AND field = ?;`
+	var l LeaseRow
+	var connID sql.NullString
+	var expAt, createdAt, updatedAt SQLTime
+	err := s.authzDB().QueryRowContext(ctx, query, pageID, blockID, field).Scan(
+		&l.ID, &l.WorkspaceID, &l.PageID, &l.BlockID, &l.Field, &l.HolderID, &connID, &expAt, &createdAt, &updatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return LeaseRow{}, ErrNotFound
+	}
+	if err != nil {
+		return LeaseRow{}, err
+	}
+	if connID.Valid {
+		v := connID.String
+		l.ConnID = &v
+	}
+	l.ExpiresAt = expAt.Time()
+	l.CreatedAt = createdAt.Time()
+	l.UpdatedAt = updatedAt.Time()
+	return l, nil
+}
+
 func (s *Store) ListActiveLeases(ctx context.Context, pageID string, now time.Time) ([]LeaseRow, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	query := `SELECT id, workspace_id, page_id, block_id, field, holder_id, conn_id, expires_at, created_at, updated_at
 		FROM lease WHERE page_id = ? AND expires_at > ? ORDER BY created_at ASC;`
-	rows, err := s.reader.QueryContext(ctx, query, pageID, formatTime(now))
+	rows, err := s.authzDB().QueryContext(ctx, query, pageID, formatTime(now))
 	if err != nil {
 		return nil, err
 	}
@@ -900,12 +982,17 @@ func (s *Store) InsertReplyNotification(ctx context.Context, in ReplyNotificatio
 }
 
 func (s *Store) ListThreadParticipantIDs(ctx context.Context, workspaceID, threadID string) ([]string, error) {
+	uidFilter := `uid IS NOT NULL AND uid != ''`
+	if s.isPostgres() {
+		uidFilter = `uid IS NOT NULL`
+	}
+	// #nosec G202 -- uidFilter is a constant dialect-selected SQL predicate; all values bound via ?
 	rows, err := s.reader.QueryContext(ctx, `
 		SELECT DISTINCT uid FROM (
 			SELECT created_by AS uid FROM thread WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL
 			UNION
 			SELECT author_id AS uid FROM comment WHERE workspace_id = ? AND thread_id = ? AND deleted_at IS NULL
-		) AS tp WHERE uid != '';`, workspaceID, threadID, workspaceID, threadID)
+		) AS tp WHERE `+uidFilter+`;`, workspaceID, threadID, workspaceID, threadID)
 	if err != nil {
 		return nil, err
 	}

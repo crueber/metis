@@ -3,6 +3,7 @@ package blob
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"image"
 	"io"
@@ -52,36 +53,49 @@ func (s *Service) Store() *Store {
 	return s.blobs
 }
 
+// OpenStream opens a stored blob by SHA-256 digest via the configured Backend.
+func (s *Service) OpenStream(ctx context.Context, sha256Hex string) (ReadSeekCloser, ObjectInfo, error) {
+	if s == nil || s.blobs == nil {
+		return nil, ObjectInfo{}, ErrBlobNotFound
+	}
+	return s.blobs.OpenStream(ctx, sha256Hex)
+}
+
 // Upload enforces workspace quota, ingests/sanitizes the upload to content-addressed storage,
-// and records a ready store.FileRecord.
+// and records a ready store.FileRecord atomically under per-SHA and writer-transaction locks
+// so concurrent GC/purge cannot delete the blob between deduplication and metadata insert.
 func (s *Service) Upload(ctx context.Context, in UploadInput) (store.FileRecord, error) {
 	used, err := s.store.WorkspaceBlobUsageBytes(ctx, in.WorkspaceID)
 	if err != nil {
 		return store.FileRecord{}, err
 	}
 
-	ingested, err := s.blobs.Ingest(in.Body, in.DeclaredMIME, used)
-	if err != nil {
-		return store.FileRecord{}, err
-	}
-
-	rec, err := s.store.CreateFileRecord(ctx, store.FileRecord{
-		ID:          ids.New(),
-		WorkspaceID: in.WorkspaceID,
-		PageID:      in.PageID,
-		BlockID:     in.BlockID,
-		UploaderID:  in.UploaderID,
-		Name:        sanitizeFilename(in.Filename),
-		MIME:        ingested.MIME,
-		SizeBytes:   ingested.SizeBytes,
-		SHA256:      ingested.SHA256,
-		StorageKey:  ingested.StorageKey,
-		Width:       ingested.Width,
-		Height:      ingested.Height,
-		Status:      "ready",
-		CreatedAt:   s.nowFn().UTC(),
-	})
-	if err != nil {
+	var rec store.FileRecord
+	if _, err := s.blobs.ingestWithCommit(in.Body, in.DeclaredMIME, used, func(ingested StoredBlob, commit func() error) error {
+		return s.store.WithBlobSHALock(ctx, ingested.SHA256, func(tx *sql.Tx) error {
+			if err := commit(); err != nil {
+				return err
+			}
+			var cerr error
+			rec, cerr = s.store.CreateFileRecordTx(ctx, tx, store.FileRecord{
+				ID:          ids.New(),
+				WorkspaceID: in.WorkspaceID,
+				PageID:      in.PageID,
+				BlockID:     in.BlockID,
+				UploaderID:  in.UploaderID,
+				Name:        sanitizeFilename(in.Filename),
+				MIME:        ingested.MIME,
+				SizeBytes:   ingested.SizeBytes,
+				SHA256:      ingested.SHA256,
+				StorageKey:  ingested.StorageKey,
+				Width:       ingested.Width,
+				Height:      ingested.Height,
+				Status:      "ready",
+				CreatedAt:   s.nowFn().UTC(),
+			})
+			return cerr
+		})
+	}); err != nil {
 		return store.FileRecord{}, err
 	}
 	return rec, nil
@@ -208,8 +222,9 @@ func (s *Service) SoftDelete(ctx context.Context, workspaceID, fileID string) er
 	return s.store.SoftDeleteFile(ctx, workspaceID, fileID, s.nowFn().UTC())
 }
 
-// GCOrphanedBlobs deletes on-disk blobs whose last file reference was deleted >= 30 days ago
-// and hard-deletes those expired file rows so workspace storage and metadata stay clean.
+// GCOrphanedBlobs deletes stored blobs whose last file reference was deleted >= 30 days ago
+// and hard-deletes expired file rows using two-phase writer verification and per-SHA locking
+// so concurrent re-uploads sharing the same SHA-256 can never lose their physical blob.
 func (s *Service) GCOrphanedBlobs(ctx context.Context) (int, error) {
 	cutoff := s.nowFn().UTC().Add(-BlobGCRetention)
 	orphans, err := s.store.ListOrphanedBlobsForGC(ctx, cutoff)
@@ -220,32 +235,49 @@ func (s *Service) GCOrphanedBlobs(ctx context.Context) (int, error) {
 	seen := make(map[string]struct{}, len(orphans))
 	deleted := 0
 	for _, rec := range orphans {
+		if rec.SHA256 == "" {
+			continue
+		}
 		if _, ok := seen[rec.SHA256]; ok {
 			continue
 		}
 		seen[rec.SHA256] = struct{}{}
-		if err := s.blobs.Delete(rec.SHA256); err != nil {
-			return deleted, err
+
+		unlock := s.blobs.lockSHA(rec.SHA256)
+		removed, gerr := s.store.GCOrphanedBlobBySHA(ctx, rec.SHA256, cutoff, func() error {
+			return s.blobs.deleteLocked(rec.SHA256)
+		})
+		unlock()
+		if gerr != nil {
+			return deleted, gerr
 		}
-		deleted++
+		if removed {
+			deleted++
+		}
 	}
-	if _, err := s.store.HardDeleteExpiredFiles(ctx, cutoff); err != nil {
+	if _, err := s.store.HardDeleteExpiredFilesWithLiveRef(ctx, cutoff); err != nil {
 		return deleted, err
 	}
 	return deleted, nil
 }
 
-// DeleteUnreferencedBlob removes sha256 from disk if zero file records still reference it.
+// DeleteUnreferencedBlob removes sha256 from storage if zero file records still reference it,
+// guarded by a per-SHA lock and writer-DB re-check so concurrent uploads cannot race with delete.
 func (s *Service) DeleteUnreferencedBlob(ctx context.Context, sha256 string) error {
 	if sha256 == "" {
 		return nil
 	}
-	refs, err := s.store.CountBlobReferences(ctx, sha256)
-	if err != nil {
-		return err
-	}
-	if refs > 0 {
-		return nil
-	}
-	return s.blobs.Delete(sha256)
+	unlock := s.blobs.lockSHA(sha256)
+	defer unlock()
+
+	return s.store.WithBlobSHALock(ctx, sha256, func(tx *sql.Tx) error {
+		refs, err := s.store.CountBlobReferencesTx(ctx, tx, sha256)
+		if err != nil {
+			return err
+		}
+		if refs > 0 {
+			return nil
+		}
+		return s.blobs.deleteLocked(sha256)
+	})
 }

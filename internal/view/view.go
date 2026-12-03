@@ -102,6 +102,7 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"password_reset_confirm",
 		"error",
 		"invite_accept",
+		"oauth_consent",
 	}
 
 	authLayoutContent, err := web.FS.ReadFile("templates/layouts/auth.html")
@@ -252,6 +253,8 @@ var bufPool = sync.Pool{
 func (r *Renderer) Render(w http.ResponseWriter, status int, name string, data any) error {
 	entry, ok := r.templates[name]
 	if !ok {
+		w.Header().Del("ETag")
+		w.Header().Set("Cache-Control", "no-store")
 		return fmt.Errorf("template not found: %s", name)
 	}
 
@@ -261,6 +264,8 @@ func (r *Renderer) Render(w http.ResponseWriter, status int, name string, data a
 
 	if err := entry.tmpl.ExecuteTemplate(buf, entry.layout, data); err != nil {
 		slog.Error("template execution failed", "screen", name, "error", err)
+		w.Header().Del("ETag")
+		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("<!DOCTYPE html><html><body><h1>Internal Server Error</h1></body></html>"))
@@ -308,6 +313,8 @@ func (r *Renderer) RenderFragment(w http.ResponseWriter, status int, name string
 
 	if err := r.fragments.ExecuteTemplate(buf, target, data); err != nil {
 		slog.Error("fragment execution failed", "fragment", name, "error", err)
+		w.Header().Del("ETag")
+		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
 		return err

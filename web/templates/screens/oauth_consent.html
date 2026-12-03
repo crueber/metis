@@ -1,0 +1,41 @@
+{{define "title"}}Authorize Application — Metis{{end}}
+{{define "content"}}
+<div class="auth-shell">
+  <div class="auth-card">
+    <h1 class="auth-brand"><img class="auth-brand-icon" src="{{asset "favicon.svg"}}" width="28" height="28" alt="" aria-hidden="true"><span>Metis</span></h1>
+
+    {{if .Error}}<div class="form-error" role="alert">{{.Error}}</div>{{end}}
+
+    <p class="auth-desc">
+      <strong>{{.ClientName}}</strong> is requesting access to your Metis account ({{.UserEmail}}).
+    </p>
+
+    <div class="auth-desc">
+      <p><strong>Redirect host:</strong> <code>{{.RedirectHost}}</code></p>
+      <p><strong>Requested scopes:</strong></p>
+      <ul>
+        {{range .Scopes}}
+        <li><code>{{.}}</code></li>
+        {{end}}
+      </ul>
+      {{if .Resource}}
+      <p><strong>Target resource:</strong> <code>{{.Resource}}</code></p>
+      {{end}}
+    </div>
+
+    <form method="POST" action="/oauth/authorize">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <input type="hidden" name="response_type" value="{{.ResponseType}}">
+      <input type="hidden" name="client_id" value="{{.ClientID}}">
+      <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
+      <input type="hidden" name="scope" value="{{.Scope}}">
+      <input type="hidden" name="resource" value="{{.Resource}}">
+      <input type="hidden" name="state" value="{{.State}}">
+      <input type="hidden" name="code_challenge" value="{{.CodeChallenge}}">
+      <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
+      <button type="submit" name="decision" value="approve" class="btn btn-primary btn-submit-full">Authorize Access</button>
+      <button type="submit" name="decision" value="deny" class="btn btn-secondary btn-submit-full">Deny</button>
+    </form>
+  </div>
+</div>
+{{end}}

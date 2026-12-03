@@ -35,6 +35,8 @@ const (
 	ReplayBufferTTL                    = 5 * time.Minute
 	PresenceTTL                        = 10 * time.Second
 
+	aclClusterTopic = "acl:cluster"
+
 	CloseSubTimeout websocket.StatusCode = 4408
 )
 
@@ -119,6 +121,7 @@ type HubOptions struct {
 	AllowedOrigins              []string
 	AuthorizeTopic              func(ctx context.Context, userID, workspaceID, topic string) bool
 	ValidateSession             func(ctx context.Context, sessionID, userID string) bool
+	OnACLChanged                func(workspaceID, pageID string, aclEpoch int64)
 	TopicVersion                func(ctx context.Context, topic string) int64
 	LookupUser                  func(ctx context.Context, userID string) UserRef
 	SnapshotURL                 func(topic string) string
@@ -215,6 +218,7 @@ type Hub struct {
 	hasOrigins           bool
 	hasAuthTopic         bool
 	hasValSess           bool
+	hasOnACLChanged      bool
 	hasTopicVer          bool
 	hasLookup            bool
 	hasNow               bool
@@ -223,6 +227,8 @@ type Hub struct {
 	allowedOrigins       map[string]bool
 	authorizeTopic       func(ctx context.Context, userID, workspaceID, topic string) bool
 	validateSession      func(ctx context.Context, sessionID, userID string) bool
+	onACLChanged         func(workspaceID, pageID string, aclEpoch int64)
+	aclUnsub             func()
 	topicVersion         func(ctx context.Context, topic string) int64
 	lookupUser           func(ctx context.Context, userID string) UserRef
 	snapshotURL          func(topic string) string
@@ -281,7 +287,7 @@ func NewHub(opts HubOptions) *Hub {
 	}
 	broker := opts.Broker
 	if broker == nil {
-		broker = NewInProcessBroker()
+		broker = newInProcessBrokerWithNow(nowFn)
 	}
 	tickets.SetBroker(broker)
 	nodeID := strings.TrimSpace(opts.NodeID)
@@ -364,6 +370,7 @@ func NewHub(opts HubOptions) *Hub {
 		hasOrigins:           hasOrigins,
 		hasAuthTopic:         hasAuthTopic,
 		hasValSess:           opts.ValidateSession != nil,
+		hasOnACLChanged:      opts.OnACLChanged != nil,
 		hasTopicVer:          opts.TopicVersion != nil,
 		hasLookup:            opts.LookupUser != nil,
 		hasNow:               hasNow,
@@ -372,6 +379,7 @@ func NewHub(opts HubOptions) *Hub {
 		allowedOrigins:       origins,
 		authorizeTopic:       authFn,
 		validateSession:      opts.ValidateSession,
+		onACLChanged:         opts.OnACLChanged,
 		topicVersion:         opts.TopicVersion,
 		lookupUser:           opts.LookupUser,
 		snapshotURL:          snapFn,
@@ -401,7 +409,43 @@ func NewHub(opts HubOptions) *Hub {
 	}
 	h.wg.Add(1)
 	go h.presenceSweeperLoop()
+	if broker != nil {
+		if unsub, err := broker.Subscribe(context.Background(), aclClusterTopic, h.handleClusterACLFrame); err == nil && unsub != nil {
+			h.mu.Lock()
+			if h.closed {
+				h.mu.Unlock()
+				unsub()
+			} else {
+				h.aclUnsub = unsub
+				h.mu.Unlock()
+			}
+		}
+	}
 	return h
+}
+
+// SetOnACLChanged registers a callback invoked on local or cluster-broadcast ACL change events.
+func (h *Hub) SetOnACLChanged(fn func(workspaceID, pageID string, aclEpoch int64)) {
+	if h == nil || fn == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onACLChanged = fn
+	h.hasOnACLChanged = true
+	h.mu.Unlock()
+}
+
+// SetOnACLChangedIfUnset registers fn only if no OnACLChanged callback has been configured yet.
+func (h *Hub) SetOnACLChangedIfUnset(fn func(workspaceID, pageID string, aclEpoch int64)) {
+	if h == nil || fn == nil {
+		return
+	}
+	h.mu.Lock()
+	if !h.hasOnACLChanged {
+		h.onACLChanged = fn
+		h.hasOnACLChanged = true
+	}
+	h.mu.Unlock()
 }
 
 // AttachServerDefaults populates server authentication/authorization callbacks and
@@ -416,6 +460,9 @@ func (h *Hub) AttachServerDefaults(opts HubOptions) {
 	if !h.hasNow && opts.Now != nil {
 		h.nowFn = opts.Now
 		h.hasNow = true
+		if ipb, ok := h.broker.(*InProcessBroker); ok && ipb != nil {
+			ipb.setNowFn(opts.Now)
+		}
 	}
 	if !h.hasTickets && opts.Tickets != nil {
 		opts.Tickets.SetBroker(h.broker)
@@ -439,6 +486,10 @@ func (h *Hub) AttachServerDefaults(opts HubOptions) {
 	if !h.hasValSess && opts.ValidateSession != nil {
 		h.validateSession = opts.ValidateSession
 		h.hasValSess = true
+	}
+	if !h.hasOnACLChanged && opts.OnACLChanged != nil {
+		h.onACLChanged = opts.OnACLChanged
+		h.hasOnACLChanged = true
 	}
 	if !h.hasTopicVer && opts.TopicVersion != nil {
 		h.topicVersion = opts.TopicVersion
@@ -567,8 +618,13 @@ func (h *Hub) Close() error {
 		st.count = 0
 		subs[t] = st
 	}
+	aclUnsub := h.aclUnsub
+	h.aclUnsub = nil
 	h.mu.Unlock()
 
+	if aclUnsub != nil {
+		aclUnsub()
+	}
 	for t, st := range subs {
 		h.reconcileBrokerSub(t, st)
 	}
@@ -1581,33 +1637,93 @@ func (h *Hub) RevokeSession(sessionID, reason string) int {
 	return len(targets)
 }
 
-// ValidateActiveSessions checks every active WebSocket connection against ValidateSession and closes revoked/expired ones.
+// ValidateActiveSessions checks every active WebSocket connection against ValidateSession
+// and workspace membership (fail closed), closing revoked/expired connections.
 func (h *Hub) ValidateActiveSessions(ctx context.Context) int {
-	if h.validateSession == nil {
+	h.mu.Lock()
+	valSess := h.validateSession
+	authTopic := h.authorizeTopic
+	hasAuth := h.hasAuthTopic
+	if valSess == nil && !hasAuth {
+		h.mu.Unlock()
 		return 0
 	}
-	h.mu.Lock()
 	targets := make([]*clientConn, 0, len(h.conns))
 	for _, c := range h.conns {
 		targets = append(targets, c)
 	}
 	h.mu.Unlock()
+
 	closed := 0
 	for _, c := range targets {
-		if c.sessionID == "" || strings.HasPrefix(c.sessionID, "standalone:") {
+		if strings.HasPrefix(c.sessionID, "standalone:") {
 			continue
 		}
-		if !h.validateSession(ctx, c.sessionID, c.userID) {
+		if valSess != nil && c.sessionID != "" && !valSess(ctx, c.sessionID, c.userID) {
 			c.closeWith(websocket.StatusPolicyViolation, "session revoked")
+			closed++
+			continue
+		}
+		if hasAuth && c.workspaceID != "" && !authTopic(ctx, c.userID, c.workspaceID, "tree:"+c.workspaceID) {
+			c.closeWith(websocket.StatusPolicyViolation, "workspace access revoked")
 			closed++
 		}
 	}
 	return closed
 }
 
-// RevalidateWorkspace re-authorizes every subscribed topic on every connected client in workspaceID.
-// Clients that lost workspace membership are disconnected; revoked page topics are removed with an acl.changed frame.
+func (h *Hub) invokeOnACLChanged(workspaceID, pageID string, aclEpoch int64) {
+	h.mu.Lock()
+	fn := h.onACLChanged
+	h.mu.Unlock()
+	if fn != nil {
+		fn(workspaceID, pageID, aclEpoch)
+	}
+}
+
+func (h *Hub) handleClusterACLFrame(f Frame) {
+	h.mu.Lock()
+	closed := h.closed
+	h.mu.Unlock()
+	if closed || f.WorkspaceID == "" {
+		return
+	}
+	h.invokeOnACLChanged(f.WorkspaceID, f.PageID, f.ACLEpoch)
+	h.applyLocalACLChanged(context.Background(), f.WorkspaceID, f.PageID, f.ACLEpoch)
+}
+
+// RevalidateWorkspace re-authorizes every subscribed topic on every connected client in workspaceID,
+// notifies cluster peers via the Broker, and disconnects clients that lost workspace membership.
 func (h *Hub) RevalidateWorkspace(ctx context.Context, workspaceID string, aclEpoch int64) int64 {
+	return h.PublishACLChanged(ctx, workspaceID, "", aclEpoch)
+}
+
+// PublishACLChanged notifies local and cluster-wide subscribers of an ACL epoch change on pageID
+// (or the entire workspace when pageID == ""), invokes the local ACL cache invalidation hook,
+// and immediately revokes subscriptions or closes connections for any client no longer authorized.
+func (h *Hub) PublishACLChanged(ctx context.Context, workspaceID, pageID string, aclEpoch int64) int64 {
+	h.invokeOnACLChanged(workspaceID, pageID, aclEpoch)
+	seq := h.applyLocalACLChanged(ctx, workspaceID, pageID, aclEpoch)
+	if h.broker != nil && workspaceID != "" {
+		_ = h.broker.Publish(ctx, aclClusterTopic, Frame{
+			Type:        FrameACLChanged,
+			Topic:       aclClusterTopic,
+			WorkspaceID: workspaceID,
+			PageID:      pageID,
+			ACLEpoch:    aclEpoch,
+		})
+	}
+	return seq
+}
+
+func (h *Hub) applyLocalACLChanged(ctx context.Context, workspaceID, pageID string, aclEpoch int64) int64 {
+	if pageID == "" {
+		return h.applyLocalWorkspaceACLChanged(ctx, workspaceID, aclEpoch)
+	}
+	return h.applyLocalPageACLChanged(ctx, workspaceID, pageID, aclEpoch)
+}
+
+func (h *Hub) applyLocalWorkspaceACLChanged(ctx context.Context, workspaceID string, aclEpoch int64) int64 {
 	now := h.nowFn()
 	treeTopic := "tree:" + workspaceID
 
@@ -1645,7 +1761,7 @@ func (h *Hub) RevalidateWorkspace(ctx context.Context, workspaceID string, aclEp
 	h.mu.Unlock()
 
 	for _, c := range targets {
-		// If user lost workspace membership entirely, close socket immediately.
+		// If user lost workspace membership entirely, close socket immediately regardless of subscribed topics.
 		if !h.authorizeTopic(ctx, c.userID, workspaceID, treeTopic) {
 			c.closeWith(websocket.StatusPolicyViolation, "workspace access revoked")
 			continue
@@ -1659,7 +1775,7 @@ func (h *Hub) RevalidateWorkspace(ctx context.Context, workspaceID string, aclEp
 
 		notifiedTree := false
 		for _, t := range subbedTopics {
-			if strings.HasPrefix(t, "page:") {
+			if strings.HasPrefix(t, "page:") || strings.HasPrefix(t, "presence:") || strings.HasPrefix(t, "inbox:") {
 				if !h.authorizeTopic(ctx, c.userID, workspaceID, t) {
 					c.mu.Lock()
 					wasPresent := c.topics[t]
@@ -1670,7 +1786,9 @@ func (h *Hub) RevalidateWorkspace(ctx context.Context, workspaceID string, aclEp
 					if wasPresent {
 						h.releaseTopicRef(t)
 					}
-					h.removeUserPresenceIfUnconnected(workspaceID, t, c.userID)
+					if strings.HasPrefix(t, "page:") || strings.HasPrefix(t, "presence:") {
+						h.removeUserPresenceIfUnconnected(workspaceID, t, c.userID)
+					}
 					c.enqueue(Frame{
 						Type:        FrameACLChanged,
 						Seq:         seq,
@@ -1695,12 +1813,7 @@ func (h *Hub) RevalidateWorkspace(ctx context.Context, workspaceID string, aclEp
 	return seq
 }
 
-// PublishACLChanged notifies subscribers of an ACL epoch change on pageID (or the entire workspace when pageID == "")
-// and immediately revokes subscriptions for any connected client no longer authorized.
-func (h *Hub) PublishACLChanged(ctx context.Context, workspaceID, pageID string, aclEpoch int64) int64 {
-	if pageID == "" {
-		return h.RevalidateWorkspace(ctx, workspaceID, aclEpoch)
-	}
+func (h *Hub) applyLocalPageACLChanged(ctx context.Context, workspaceID, pageID string, aclEpoch int64) int64 {
 	topic := "page:" + pageID
 	treeTopic := "tree:" + workspaceID
 	now := h.nowFn()

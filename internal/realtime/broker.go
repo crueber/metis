@@ -61,9 +61,21 @@ func newInProcessBrokerWithNow(nowFn func() time.Time) *InProcessBroker {
 	}
 }
 
+func (b *InProcessBroker) setNowFn(fn func() time.Time) {
+	if b == nil || fn == nil {
+		return
+	}
+	b.mu.Lock()
+	b.nowFn = fn
+	b.mu.Unlock()
+}
+
 func (b *InProcessBroker) now() time.Time {
-	if b.nowFn != nil {
-		return b.nowFn().UTC()
+	b.mu.Lock()
+	fn := b.nowFn
+	b.mu.Unlock()
+	if fn != nil {
+		return fn().UTC()
 	}
 	return time.Now().UTC()
 }

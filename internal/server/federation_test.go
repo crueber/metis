@@ -4,16 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/config"
+	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/oidc"
+	"git.packden.us/crueber/metis/internal/realtime"
 )
 
 func TestRemoteTokenCipherAndSSRFValidation(t *testing.T) {
@@ -116,7 +123,7 @@ func TestFederationBearerProbeProxyIsolationAndRefresh(t *testing.T) {
 	}
 
 	// Issue OAuth access+refresh tokens on Server B for Alice
-	tokPair := issueOAuthTokensForUser(t, remoteEnv, remoteSrv.URL, aliceRemCookies[0], "https://local.test/cb")
+	tokPair := issueOAuthTokensForUser(t, remoteEnv, remoteSrv.URL, aliceRemCookies[0], "http://127.0.0.1/cb")
 	clientID := tokPair.ClientID
 
 	// Local / Home Metis server (Server A)
@@ -294,15 +301,9 @@ func TestFederationOAuthFlowAcrossTwoServers(t *testing.T) {
 	}
 	oauthStateCookies := startRec.Result().Cookies()
 
-	// 2. Simulate user completing /oauth/authorize on Server B
+	// 2. Simulate user completing /oauth/authorize consent on Server B
 	authURLParsed, _ := url.Parse(startResp.AuthorizeURL)
-	reqRemoteAuthz := httptest.NewRequest(http.MethodGet, remoteSrv.URL+authURLParsed.RequestURI(), nil)
-	reqRemoteAuthz.AddCookie(bobRemCookie)
-	recRemoteAuthz := remoteEnv.serve(reqRemoteAuthz)
-	if recRemoteAuthz.Code != http.StatusFound {
-		t.Fatalf("remote /oauth/authorize failed: %d (%s)", recRemoteAuthz.Code, recRemoteAuthz.Body.String())
-	}
-	cbURL := recRemoteAuthz.Header().Get("Location")
+	cbURL := approveConsentOnEnv(t, remoteEnv, remoteSrv.URL, authURLParsed.RequestURI(), bobRemCookie)
 	if !strings.HasPrefix(cbURL, localBase+"/api/v1/remotes/oauth/callback?") {
 		t.Fatalf("unexpected remote callback redirect: %q", cbURL)
 	}
@@ -327,9 +328,26 @@ func TestFederationOAuthFlowAcrossTwoServers(t *testing.T) {
 	}
 
 	// Verify HTML rewrite helper directly
-	rewritten := string(rewriteRemoteHTMLPrefix([]byte(`<a href="/w/abc"><form action="/logout">`), "/r/conn1"))
-	if !strings.Contains(rewritten, `href="/r/conn1/w/abc"`) || !strings.Contains(rewritten, `action="/r/conn1/logout"`) {
+	rewritten := string(rewriteRemoteHTMLPrefix([]byte(`<a href="/w/abc"><form action="/logout"><img src="/f/f1"><img src="/api/v1/files/f2"><link href="/static/app.css"><a href="//evil.test">`), "/r/conn1"))
+	if !strings.Contains(rewritten, `href="/r/conn1/w/abc"`) ||
+		!strings.Contains(rewritten, `action="/r/conn1/logout"`) ||
+		!strings.Contains(rewritten, `src="/r/conn1/f/f1"`) ||
+		!strings.Contains(rewritten, `src="/r/conn1/api/v1/files/f2"`) {
 		t.Fatalf("rewriteRemoteHTMLPrefix mismatch: %s", rewritten)
+	}
+	if !strings.Contains(rewritten, `href="/static/app.css"`) || !strings.Contains(rewritten, `href="//evil.test"`) {
+		t.Fatalf("rewriteRemoteHTMLPrefix modified local/protocol-relative path: %s", rewritten)
+	}
+	deskHTML := string(rewriteRemoteHTML([]byte(`<html><head><meta name="csrf-token" content="remote-bad"><script type="module" defer src="/static/islands/chrome.js"></script></head><body><input name="csrf_token" value="remote-bad"></body></html>`), "/r/conn1", "local-csrf-ok", true))
+	if !strings.Contains(deskHTML, `<meta name="csrf-token" content="local-csrf-ok">`) ||
+		!strings.Contains(deskHTML, `name="csrf_token" value="local-csrf-ok"`) ||
+		strings.Contains(deskHTML, "remote-bad") {
+		t.Fatalf("rewriteRemoteHTML did not replace CSRF tokens: %s", deskHTML)
+	}
+	wailsIdx := strings.Index(deskHTML, `<script src="/wails/runtime.js" defer nonce="`)
+	chromeIdx := strings.Index(deskHTML, `src="/static/islands/chrome.js"`)
+	if wailsIdx < 0 || chromeIdx < 0 || wailsIdx > chromeIdx {
+		t.Fatalf("expected /wails/runtime.js before islands/chrome.js in %s", deskHTML)
 	}
 	if got := rewriteRemoteLocation("https://rem.test/p/1", "https://rem.test", "/r/c1"); got != "/r/c1/p/1" {
 		t.Fatalf("rewriteRemoteLocation absolute mismatch: %q", got)
@@ -420,6 +438,38 @@ func createSessionAndCSRF(t *testing.T, env *testEnv, base, email, name string, 
 	return sessionCookiesWithCSRF(t, env, rec)
 }
 
+var reConsentHiddenInput = regexp.MustCompile(`<input\s+type="hidden"\s+name="([^"]+)"\s+value="([^"]*)"`)
+
+func approveConsentOnEnv(t *testing.T, env *testEnv, base, authzRequestURI string, sess *http.Cookie) string {
+	t.Helper()
+	reqGet := httptest.NewRequest(http.MethodGet, base+authzRequestURI, nil)
+	reqGet.AddCookie(sess)
+	recGet := env.serve(reqGet)
+	if recGet.Code == http.StatusFound {
+		return recGet.Header().Get("Location")
+	}
+	if recGet.Code != http.StatusOK {
+		t.Fatalf("GET %s failed: %d (%s)", authzRequestURI, recGet.Code, recGet.Body.String())
+	}
+	form := url.Values{"decision": {"approve"}}
+	for _, m := range reConsentHiddenInput.FindAllStringSubmatch(recGet.Body.String(), -1) {
+		form.Set(m[1], html.UnescapeString(m[2]))
+	}
+	reqPost := httptest.NewRequest(http.MethodPost, base+"/oauth/authorize", strings.NewReader(form.Encode()))
+	reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqPost.Header.Set("Origin", base)
+	reqPost.Header.Set("Sec-Fetch-Site", "same-origin")
+	reqPost.AddCookie(sess)
+	for _, c := range recGet.Result().Cookies() {
+		reqPost.AddCookie(c)
+	}
+	recPost := env.serve(reqPost)
+	if recPost.Code != http.StatusFound {
+		t.Fatalf("POST /oauth/authorize failed: %d (%s)", recPost.Code, recPost.Body.String())
+	}
+	return recPost.Header().Get("Location")
+}
+
 func issueOAuthTokensForUser(t *testing.T, env *testEnv, base string, sess *http.Cookie, redirectURI string) issuedOAuthTokens {
 	t.Helper()
 	regReq := httptest.NewRequest(http.MethodPost, base+"/oauth/register", strings.NewReader(`{"client_name":"FedTest","redirect_uris":["`+redirectURI+`"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`))
@@ -440,23 +490,18 @@ func issueOAuthTokensForUser(t *testing.T, env *testEnv, base string, sess *http
 	if err != nil {
 		t.Fatal(err)
 	}
-	authzURL := base + "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(regOut.ClientID) +
+	authzURI := "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(regOut.ClientID) +
 		"&redirect_uri=" + url.QueryEscape(redirectURI) +
 		"&code_challenge=" + url.QueryEscape(challenge) +
 		"&code_challenge_method=S256&state=st-fed-1&scope=" + url.QueryEscape("mcp metis:read metis:write")
-	reqAuthz := httptest.NewRequest(http.MethodGet, authzURL, nil)
-	reqAuthz.AddCookie(sess)
-	recAuthz := env.serve(reqAuthz)
-	if recAuthz.Code != http.StatusFound {
-		t.Fatalf("/oauth/authorize failed: %d (%s)", recAuthz.Code, recAuthz.Body.String())
-	}
-	loc, err := url.Parse(recAuthz.Header().Get("Location"))
+	locRaw := approveConsentOnEnv(t, env, base, authzURI, sess)
+	loc, err := url.Parse(locRaw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	code := loc.Query().Get("code")
 	if code == "" {
-		t.Fatalf("missing code in redirect %q", recAuthz.Header().Get("Location"))
+		t.Fatalf("missing code in redirect %q", locRaw)
 	}
 
 	form := url.Values{
@@ -481,5 +526,457 @@ func issueOAuthTokensForUser(t *testing.T, env *testEnv, base string, sess *http
 		ClientID:     regOut.ClientID,
 		AccessToken:  out.AccessToken,
 		RefreshToken: out.RefreshToken,
+	}
+}
+
+func TestFederationRemoteWSProxyLiveUpdates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Remote Server B bound to a real loopback port with matching Config.BaseURL / Hub AllowedOrigins
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteBase := "http://" + ln.Addr().String()
+	remoteEnv := newTestEnv(t, true, false)
+	remCfg := remoteEnv.server.deps.Config
+	remCfg.Mode = config.ModeServer
+	remCfg.BaseURL = remoteBase
+	remoteEnv.auth = auth.NewService(remoteEnv.store, auth.Config{
+		SecretKey: []byte(remCfg.SecretKey),
+		BaseURL:   remoteBase,
+		Dev:       true,
+		Now:       remoteEnv.server.nowFn,
+	})
+	remSrvCore, err := New(Deps{
+		Config:  remCfg,
+		Store:   remoteEnv.store,
+		Auth:    remoteEnv.auth,
+		Audit:   remoteEnv.audit,
+		View:    remoteEnv.view,
+		Jobs:    remoteEnv.jobs,
+		Mailer:  remoteEnv.mailer,
+		Metrics: remoteEnv.metrics,
+		Logger:  remoteEnv.logger,
+		Build:   "test-rem-ws",
+		Now:     remoteEnv.server.nowFn,
+	})
+	if err != nil {
+		_ = ln.Close()
+		t.Fatal(err)
+	}
+	_ = remoteEnv.server.Close(ctx)
+	remoteEnv.server = remSrvCore
+	t.Cleanup(func() { _ = remSrvCore.Close(ctx) })
+
+	remoteSrv := httptest.NewUnstartedServer(remoteEnv.server.Handler())
+	remoteSrv.Listener = ln
+	remoteSrv.Start()
+	t.Cleanup(remoteSrv.Close)
+
+	idpRemote := newMockPassageDynamic(t)
+	idpRemote.sub, idpRemote.email, idpRemote.name, idpRemote.groups = "sub-ws-rem", "alice-rem@example.org", "Alice Remote", []string{"metis_user"}
+	idpRemote.configureEnv(t, remoteEnv, remoteSrv.URL)
+
+	remRec := oidcRoundTrip(t, remoteEnv, idpRemote, remoteSrv.URL, "/")
+	remCookies, remCSRF := sessionCookiesWithCSRF(t, remoteEnv, remRec)
+	remSessCookie := remCookies[0]
+	remTokens := issueOAuthTokensForUser(t, remoteEnv, remoteSrv.URL, remSessCookie, "http://127.0.0.1:0/cb")
+
+	// Create shared workspace + page + heading block on Server B
+	wsReq := httptest.NewRequest(http.MethodPost, remoteSrv.URL+"/api/v1/workspaces", strings.NewReader(`{"name":"Shared WS","kind":"shared"}`))
+	addCookies(wsReq, remCookies)
+	wsReq.Header.Set("Content-Type", "application/json")
+	wsReq.Header.Set("X-CSRF-Token", remCSRF)
+	wsRec := remoteEnv.serve(wsReq)
+	if wsRec.Code != http.StatusCreated {
+		t.Fatalf("create remote shared ws failed: %d (%s)", wsRec.Code, wsRec.Body.String())
+	}
+	var wsOut struct {
+		Workspace struct {
+			ID string `json:"id"`
+		} `json:"workspace"`
+	}
+	_ = json.Unmarshal(wsRec.Body.Bytes(), &wsOut)
+	remWSID := wsOut.Workspace.ID
+
+	pgReq := httptest.NewRequest(http.MethodPost, remoteSrv.URL+"/api/v1/pages", strings.NewReader(`{"workspace_id":"`+remWSID+`","title":"Lipsum"}`))
+	addCookies(pgReq, remCookies)
+	pgReq.Header.Set("Content-Type", "application/json")
+	pgReq.Header.Set("X-CSRF-Token", remCSRF)
+	pgRec := remoteEnv.serve(pgReq)
+	if pgRec.Code != http.StatusCreated {
+		t.Fatalf("create remote page failed: %d (%s)", pgRec.Code, pgRec.Body.String())
+	}
+	var pgOut struct {
+		Page struct {
+			ID      string `json:"id"`
+			Version int64  `json:"version"`
+		} `json:"page"`
+	}
+	_ = json.Unmarshal(pgRec.Body.Bytes(), &pgOut)
+	remPageID := pgOut.Page.ID
+
+	blockID := ids.New()
+	insBody, _ := json.Marshal(map[string]any{
+		"base_version": pgOut.Page.Version,
+		"atomic":       true,
+		"client_id":    "rem-init",
+		"ops": []map[string]any{{
+			"op_id":           ids.New(),
+			"op":              "insert",
+			"client_block_id": blockID,
+			"type":            "heading",
+			"props":           map[string]any{"level": 1, "text": []map[string]any{{"t": "text", "v": "Original Header"}}},
+		}},
+	})
+	insRec := doAuthedJSONWithHeaders(remoteEnv, http.MethodPost, remoteSrv.URL+"/api/v1/pages/"+remPageID+"/ops", remCookies, remCSRF, map[string]string{"Origin": remoteSrv.URL, "Idempotency-Key": ids.New()}, insBody)
+	if insRec.Code != http.StatusOK {
+		t.Fatalf("insert heading failed: %d (%s)", insRec.Code, insRec.Body.String())
+	}
+
+	// Local Server A
+	localEnv := newTestEnv(t, true, false)
+	localEnv.server.deps.Config.FederationAllowPrivateNetwork = true
+	localSrv := httptest.NewServer(localEnv.server.Handler())
+	t.Cleanup(localSrv.Close)
+	localEnv.server.deps.Config.BaseURL = localSrv.URL
+
+	localCookies, localCSRF := createSessionAndCSRF(t, localEnv, localSrv.URL, "alice-local@example.org", "Alice Local", []string{"metis_user"})
+	otherCookies, _ := createSessionAndCSRF(t, localEnv, localSrv.URL, "bob-local@example.org", "Bob Local", []string{"metis_user"})
+
+	connPayload, _ := json.Marshal(map[string]any{
+		"name":         "Hosted Shared",
+		"server_url":   remoteSrv.URL,
+		"client_id":    remTokens.ClientID,
+		"access_token": remTokens.AccessToken,
+	})
+	recConn := doAuthedJSONWithHeaders(localEnv, http.MethodPost, localSrv.URL+"/api/v1/remotes", localCookies, localCSRF, map[string]string{"Origin": localSrv.URL}, connPayload)
+	if recConn.Code != http.StatusCreated {
+		t.Fatalf("connect remote failed: %d (%s)", recConn.Code, recConn.Body.String())
+	}
+	var connOut struct {
+		Remote struct {
+			ID string `json:"id"`
+		} `json:"remote"`
+	}
+	_ = json.Unmarshal(recConn.Body.Bytes(), &connOut)
+	connID := connOut.Remote.ID
+
+	cookieHeader := localCookies[0].Name + "=" + localCookies[0].Value
+	wsURL := "ws" + strings.TrimPrefix(localSrv.URL, "http") + "/r/" + connID + "/api/v1/ws?workspace_id=" + url.QueryEscape(remWSID) + "&since=0"
+
+	// Cross-origin WS upgrade must fail 403
+	_, badOrigResp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{realtime.Subprotocol},
+		HTTPHeader:   http.Header{"Origin": []string{"https://evil.example"}, "Cookie": []string{cookieHeader}},
+	})
+	if err == nil || badOrigResp == nil || badOrigResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-origin proxied WS, got resp=%v err=%v", badOrigResp, err)
+	}
+
+	// Another local user cannot open Alice's /r/{connID}/api/v1/ws (404)
+	otherHeader := otherCookies[0].Name + "=" + otherCookies[0].Value
+	_, otherResp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{realtime.Subprotocol},
+		HTTPHeader:   http.Header{"Origin": []string{localSrv.URL}, "Cookie": []string{otherHeader}},
+	})
+	if err == nil || otherResp == nil || otherResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for other user's proxied WS, got resp=%v err=%v", otherResp, err)
+	}
+
+	// Open proxied WebSocket on Server A -> Server B
+	wsConn, wsResp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{realtime.Subprotocol},
+		HTTPHeader:   http.Header{"Origin": []string{localSrv.URL}, "Cookie": []string{cookieHeader}},
+	})
+	if err != nil {
+		t.Fatalf("proxied WS dial failed: %v (resp=%v)", err, wsResp)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+
+	readWS := func() realtime.Frame {
+		t.Helper()
+		rctx, rcancel := context.WithTimeout(ctx, 5*time.Second)
+		defer rcancel()
+		_, data, rerr := wsConn.Read(rctx)
+		if rerr != nil {
+			t.Fatalf("read proxied WS frame failed: %v", rerr)
+		}
+		var f realtime.Frame
+		if jerr := json.Unmarshal(data, &f); jerr != nil {
+			t.Fatalf("decode WS frame %s: %v", string(data), jerr)
+		}
+		return f
+	}
+
+	hello := readWS()
+	if hello.Type != realtime.FrameHello {
+		t.Fatalf("expected hello frame, got %+v", hello)
+	}
+	subRaw, _ := json.Marshal(map[string]any{"type": realtime.FrameSub, "topics": []string{"page:" + remPageID}, "since": 0})
+	if werr := wsConn.Write(ctx, websocket.MessageText, subRaw); werr != nil {
+		t.Fatalf("write sub failed: %v", werr)
+	}
+	subAck := readWS()
+	if subAck.Type != realtime.FrameSubscribed || len(subAck.Denied) != 0 {
+		t.Fatalf("expected subscribed without denied topics, got %+v", subAck)
+	}
+
+	// Edit heading block directly on Remote Server B
+	leaseBody, _ := json.Marshal(map[string]any{"block_id": blockID, "field": "text", "conn_id": "browser-conn"})
+	leaseRec := doAuthedJSONWithHeaders(remoteEnv, http.MethodPost, remoteSrv.URL+"/api/v1/pages/"+remPageID+"/leases", remCookies, remCSRF, map[string]string{"Origin": remoteSrv.URL}, leaseBody)
+	if leaseRec.Code != http.StatusOK {
+		t.Fatalf("remote lease failed: %d (%s)", leaseRec.Code, leaseRec.Body.String())
+	}
+	var leaseOut struct {
+		Lease struct {
+			ID string `json:"id"`
+		} `json:"lease"`
+	}
+	_ = json.Unmarshal(leaseRec.Body.Bytes(), &leaseOut)
+
+	updBody, _ := json.Marshal(map[string]any{
+		"base_version": pgOut.Page.Version + 1,
+		"atomic":       true,
+		"client_id":    "browser-conn",
+		"ops": []map[string]any{{
+			"op_id":         ids.New(),
+			"op":            "update_text",
+			"block_id":      blockID,
+			"block_version": 1,
+			"lease_id":      leaseOut.Lease.ID,
+			"text":          []map[string]any{{"t": "text", "v": "Updated Header Live"}},
+		}},
+	})
+	updRec := doAuthedJSONWithHeaders(remoteEnv, http.MethodPost, remoteSrv.URL+"/api/v1/pages/"+remPageID+"/ops", remCookies, remCSRF, map[string]string{"Origin": remoteSrv.URL, "Idempotency-Key": ids.New()}, updBody)
+	if updRec.Code != http.StatusOK {
+		t.Fatalf("remote update_text failed: %d (%s)", updRec.Code, updRec.Body.String())
+	}
+
+	var inv realtime.Frame
+	for i := 0; i < 6; i++ {
+		f := readWS()
+		if f.Type == realtime.FrameInv && f.Topic == "page:"+remPageID {
+			inv = f
+			break
+		}
+	}
+	if inv.Type != realtime.FrameInv || inv.Version < pgOut.Page.Version+2 {
+		t.Fatalf("expected page inv frame via /r/%s/api/v1/ws, got %+v", connID, inv)
+	}
+
+	// Verify proxied snapshot endpoint serves the updated header to Local A
+	snapReq := httptest.NewRequest(http.MethodGet, localSrv.URL+"/r/"+connID+"/api/v1/pages/"+remPageID+"/snapshot?since=2", nil)
+	addCookies(snapReq, localCookies)
+	snapRec := localEnv.serve(snapReq)
+	if snapRec.Code != http.StatusOK || !strings.Contains(snapRec.Body.String(), "Updated Header Live") {
+		t.Fatalf("proxied snapshot missing updated header: %d (%s)", snapRec.Code, snapRec.Body.String())
+	}
+}
+
+func TestHostedCommentCountsAndLiveNotifications(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseURL := "http://" + ln.Addr().String()
+	env := newTestEnv(t, true, false)
+	cfg := env.server.deps.Config
+	cfg.Mode = config.ModeServer
+	cfg.BaseURL = baseURL
+	env.auth = auth.NewService(env.store, auth.Config{
+		SecretKey: []byte(cfg.SecretKey),
+		BaseURL:   baseURL,
+		Dev:       true,
+		Now:       env.server.nowFn,
+	})
+	srvCore, err := New(Deps{
+		Config:  cfg,
+		Store:   env.store,
+		Auth:    env.auth,
+		Audit:   env.audit,
+		View:    env.view,
+		Jobs:    env.jobs,
+		Mailer:  env.mailer,
+		Metrics: env.metrics,
+		Logger:  env.logger,
+		Build:   "test-comments-notif",
+		Now:     env.server.nowFn,
+	})
+	if err != nil {
+		_ = ln.Close()
+		t.Fatal(err)
+	}
+	_ = env.server.Close(ctx)
+	env.server = srvCore
+	t.Cleanup(func() { _ = srvCore.Close(ctx) })
+
+	srv := httptest.NewUnstartedServer(env.server.Handler())
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	idpAlice := newMockPassageDynamic(t)
+	idpAlice.sub, idpAlice.email, idpAlice.name, idpAlice.groups = "sub-c-alice", "alice-c@example.org", "Alice C", []string{"metis_user"}
+	idpAlice.configureEnv(t, env, baseURL)
+	aliceRec := oidcRoundTrip(t, env, idpAlice, baseURL, "/")
+	aliceCookies, aliceCSRF := sessionCookiesWithCSRF(t, env, aliceRec)
+
+	wsReq := httptest.NewRequest(http.MethodPost, baseURL+"/api/v1/workspaces", strings.NewReader(`{"name":"Shared Comments","kind":"shared"}`))
+	addCookies(wsReq, aliceCookies)
+	wsReq.Header.Set("Content-Type", "application/json")
+	wsReq.Header.Set("X-CSRF-Token", aliceCSRF)
+	wsRec := env.serve(wsReq)
+	if wsRec.Code != http.StatusCreated {
+		t.Fatalf("create shared ws failed: %d (%s)", wsRec.Code, wsRec.Body.String())
+	}
+	var wsOut struct {
+		Workspace struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"workspace"`
+	}
+	_ = json.Unmarshal(wsRec.Body.Bytes(), &wsOut)
+
+	aliceUser, err := env.store.GetUserByEmail(ctx, "alice-c@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobCookies, bobCSRF := createSessionAndCSRF(t, env, baseURL, "bob-c@example.org", "Bob C", []string{"metis_user"})
+	bobUser, err := env.store.GetUserByEmail(ctx, "bob-c@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addMemBody, _ := json.Marshal(map[string]any{"user_id": bobUser.ID, "role": "member"})
+	addMemRec := doAuthedJSONWithHeaders(env, http.MethodPost, baseURL+"/api/v1/workspaces/"+wsOut.Workspace.ID+"/members", aliceCookies, aliceCSRF, map[string]string{"Origin": baseURL}, addMemBody)
+	if addMemRec.Code != http.StatusCreated && addMemRec.Code != http.StatusOK {
+		t.Fatalf("add Bob member failed: %d (%s)", addMemRec.Code, addMemRec.Body.String())
+	}
+
+	pgBody, _ := json.Marshal(map[string]any{"workspace_id": wsOut.Workspace.ID, "title": "Shared Article"})
+	pgRec := doAuthedJSONWithHeaders(env, http.MethodPost, baseURL+"/api/v1/pages", aliceCookies, aliceCSRF, map[string]string{"Origin": baseURL}, pgBody)
+	if pgRec.Code != http.StatusCreated {
+		t.Fatalf("create page failed: %d (%s)", pgRec.Code, pgRec.Body.String())
+	}
+	var pgOut struct {
+		Page struct {
+			ID string `json:"id"`
+		} `json:"page"`
+	}
+	_ = json.Unmarshal(pgRec.Body.Bytes(), &pgOut)
+
+	// Alice connects WS subscribed to page:<id> and inbox:<alice.ID>.
+	tktRec := doAuthedJSONWithHeaders(env, http.MethodPost, baseURL+"/api/v1/ws-ticket", aliceCookies, aliceCSRF, map[string]string{"Origin": baseURL}, []byte(`{"workspace_id":"`+wsOut.Workspace.ID+`"}`))
+	if tktRec.Code != http.StatusOK {
+		t.Fatalf("ws-ticket failed: %d (%s)", tktRec.Code, tktRec.Body.String())
+	}
+	var tktOut struct {
+		Ticket string `json:"ticket"`
+	}
+	_ = json.Unmarshal(tktRec.Body.Bytes(), &tktOut)
+
+	wsConn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(baseURL, "http")+"/api/v1/ws?ticket="+url.QueryEscape(tktOut.Ticket), &websocket.DialOptions{
+		Subprotocols: []string{realtime.Subprotocol},
+		HTTPHeader:   http.Header{"Origin": []string{baseURL}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+
+	readWS := func() realtime.Frame {
+		rctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		_, raw, rerr := wsConn.Read(rctx)
+		if rerr != nil {
+			t.Fatalf("ws read failed: %v", rerr)
+		}
+		var f realtime.Frame
+		_ = json.Unmarshal(raw, &f)
+		return f
+	}
+	_ = readWS() // hello
+	subRaw, _ := json.Marshal(map[string]any{"type": realtime.FrameSub, "topics": []string{"page:" + pgOut.Page.ID, "inbox:" + aliceUser.ID}, "since": 0})
+	if werr := wsConn.Write(ctx, websocket.MessageText, subRaw); werr != nil {
+		t.Fatal(werr)
+	}
+	_ = readWS() // subscribed
+
+	// Bob starts a thread (no @mention) and posts 2 replies -> 3 live comments in 1 thread.
+	thRec := doAuthedJSONWithHeaders(env, http.MethodPost, baseURL+"/api/v1/pages/"+pgOut.Page.ID+"/threads", bobCookies, bobCSRF, map[string]string{"Origin": baseURL}, []byte(`{"text":"First comment"}`))
+	if thRec.Code != http.StatusCreated {
+		t.Fatalf("Bob create thread failed: %d (%s)", thRec.Code, thRec.Body.String())
+	}
+	var thOut struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+	}
+	_ = json.Unmarshal(thRec.Body.Bytes(), &thOut)
+
+	var gotPageInv, gotInboxInv bool
+	for i := 0; i < 6 && (!gotPageInv || !gotInboxInv); i++ {
+		f := readWS()
+		if f.Type == realtime.FrameInv && f.Topic == "page:"+pgOut.Page.ID {
+			gotPageInv = true
+		}
+		if f.Type == realtime.FrameInv && f.Topic == "inbox:"+aliceUser.ID {
+			gotInboxInv = true
+		}
+	}
+	if !gotPageInv || !gotInboxInv {
+		t.Fatalf("expected both page comments inv (%t) and inbox creator inv (%t)", gotPageInv, gotInboxInv)
+	}
+
+	var reply2ID string
+	for idx, txt := range []string{"Reply two", "Reply three"} {
+		repRec := doAuthedJSONWithHeaders(env, http.MethodPost, baseURL+"/api/v1/threads/"+thOut.Thread.ID+"/comments", bobCookies, bobCSRF, map[string]string{"Origin": baseURL}, []byte(`{"text":"`+txt+`"}`))
+		if repRec.Code != http.StatusCreated {
+			t.Fatalf("Bob reply failed: %d (%s)", repRec.Code, repRec.Body.String())
+		}
+		if idx == 0 {
+			var ro struct {
+				Comment struct {
+					ID string `json:"id"`
+				} `json:"comment"`
+			}
+			_ = json.Unmarshal(repRec.Body.Bytes(), &ro)
+			reply2ID = ro.Comment.ID
+		}
+	}
+
+	// SSR page HTML reflects 3 open comments in topbar, drawer tab, and thread banner.
+	ssrReq := httptest.NewRequest(http.MethodGet, baseURL+"/w/"+wsOut.Workspace.Slug+"/p/"+pgOut.Page.ID, nil)
+	addCookies(ssrReq, aliceCookies)
+	ssrRec := env.serve(ssrReq)
+	if ssrRec.Code != http.StatusOK {
+		t.Fatalf("SSR page GET = %d", ssrRec.Code)
+	}
+	ssrBody := ssrRec.Body.String()
+	for _, want := range []string{`Comments (<span id="topbar-comment-count">3</span>)`, `Comments&nbsp;(<span id="drawer-open-count">3</span>)`, `3 comments`} {
+		if !strings.Contains(ssrBody, want) {
+			t.Fatalf("SSR HTML missing %q", want)
+		}
+	}
+
+	// Alice inbox notifications include Bob's comment on her page.
+	notifRec := doAuthedJSONWithHeaders(env, http.MethodGet, baseURL+"/api/v1/notifications?workspace_id="+wsOut.Workspace.ID, aliceCookies, "", map[string]string{"Origin": baseURL}, nil)
+	if notifRec.Code != http.StatusOK || !strings.Contains(notifRec.Body.String(), "commented on Shared Article") {
+		t.Fatalf("expected comment notification in Alice inbox, got %d (%s)", notifRec.Code, notifRec.Body.String())
+	}
+
+	// Delete one reply -> open_comment_count drops from 3 to 2.
+	delRec := doAuthedJSONWithHeaders(env, http.MethodPatch, baseURL+"/api/v1/comments/"+reply2ID, bobCookies, bobCSRF, map[string]string{"Origin": baseURL}, []byte(`{"delete":true}`))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("delete reply failed: %d (%s)", delRec.Code, delRec.Body.String())
+	}
+	listRec := doAuthedJSONWithHeaders(env, http.MethodGet, baseURL+"/api/v1/pages/"+pgOut.Page.ID+"/threads", aliceCookies, "", map[string]string{"Origin": baseURL}, nil)
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"open_comment_count":2`) {
+		t.Fatalf("expected open_comment_count=2 after delete, got %d (%s)", listRec.Code, listRec.Body.String())
 	}
 }

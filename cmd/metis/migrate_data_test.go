@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,21 +31,25 @@ type mockMigrateS3 struct {
 	region    string
 	bucket    string
 
-	mu         sync.Mutex
-	objects    map[string][]byte
-	corruptGet map[string]bool
-	puts       int
+	mu            sync.Mutex
+	bucketCreated bool
+	bucketHeads   int
+	bucketPuts    int
+	objects       map[string][]byte
+	corruptGet    map[string]bool
+	puts          int
 }
 
 func newMockMigrateS3(t *testing.T, bucket, ak, sk, region string) (*mockMigrateS3, *httptest.Server) {
 	t.Helper()
 	m := &mockMigrateS3{
-		accessKey:  ak,
-		secretKey:  sk,
-		region:     region,
-		bucket:     bucket,
-		objects:    make(map[string][]byte),
-		corruptGet: make(map[string]bool),
+		accessKey:     ak,
+		secretKey:     sk,
+		region:        region,
+		bucket:        bucket,
+		bucketCreated: true,
+		objects:       make(map[string][]byte),
+		corruptGet:    make(map[string]bool),
 	}
 	srv := httptest.NewServer(http.HandlerFunc(m.serveHTTP))
 	t.Cleanup(srv.Close)
@@ -71,9 +76,41 @@ func (m *mockMigrateS3) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = hmacCheck(m.secretKey, amzDate[:8], m.region)
 	}
 
-	prefix := "/" + m.bucket + "/"
+	bucketPath := "/" + m.bucket
+	if r.URL.Path == bucketPath {
+		switch r.Method {
+		case http.MethodHead:
+			m.mu.Lock()
+			m.bucketHeads++
+			exists := m.bucketCreated
+			m.mu.Unlock()
+			if !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		case http.MethodPut:
+			m.mu.Lock()
+			m.bucketCreated = true
+			m.bucketPuts++
+			m.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+	}
+
+	prefix := bucketPath + "/"
 	if !strings.HasPrefix(r.URL.Path, prefix) {
 		http.NotFound(w, r)
+		return
+	}
+	m.mu.Lock()
+	exists := m.bucketCreated
+	m.mu.Unlock()
+	if !exists {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `<Error><Code>NoSuchBucket</Code></Error>`)
 		return
 	}
 	key := strings.TrimPrefix(r.URL.Path, prefix)
@@ -425,14 +462,43 @@ func TestMigrateDataSQLiteToPostgresAndResume(t *testing.T) {
 	if _, err := srcStore.CreateThread(ctx, ws.ID, pg.ID, &bid, `{"exact":"Migration"}`, `[{"t":"text","v":"LGTM"}]`, "LGTM", owner.ID, nil, now); err != nil {
 		t.Fatal(err)
 	}
+	colPg, err := srcStore.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: "Numbers DB", Kind: "collection", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	colID := ids.New()
+	propID := ids.New()
+	nowStr := now.UTC().Format("2006-01-02T15:04:05.000Z")
+	if _, err := srcStore.Writer().ExecContext(ctx,
+		`INSERT INTO collection (id, workspace_id, page_id, name, created_at, updated_at) VALUES (?, ?, ?, 'Numbers', ?, ?);`,
+		colID, ws.ID, colPg.ID, nowStr, nowStr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srcStore.Writer().ExecContext(ctx,
+		`INSERT INTO property (id, workspace_id, collection_id, name, type, position, created_at, updated_at) VALUES (?, ?, ?, 'Score', 'number', 'V', ?, ?);`,
+		propID, ws.ID, colID, nowStr, nowStr); err != nil {
+		t.Fatal(err)
+	}
+	for i, val := range []any{int64(3), float64(3.5), float64(0.1)} {
+		rp, err := srcStore.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: fmt.Sprintf("Row %d", i), CreatedBy: owner.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := srcStore.Writer().ExecContext(ctx,
+			`INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_num, version, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?);`,
+			ws.ID, rp.ID, propID, fmt.Sprintf("%v", val), val, nowStr); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_ = srcStore.Close()
 
-	// 1. Fresh migration into empty Postgres schema verifies SHA-256 content parity.
+	// 1. Fresh migration into empty Postgres schema verifies SHA-256 content parity with bounded batches.
 	var out, errBuf bytes.Buffer
 	code := run([]string{
 		"migrate-data",
 		"--from-sqlite=" + sqlitePath,
 		"--to-postgres=" + pgDSN,
+		"--batch-size=2",
 	}, &out, &errBuf, emptyEnv)
 	if code != 0 {
 		t.Fatalf("migrate-data SQLite->PG exited %d: stdout=%q stderr=%q", code, out.String(), errBuf.String())
@@ -579,5 +645,359 @@ func TestCanonicalizeMigrationValueAndSQLiteHashAndPostgresGuards(t *testing.T) 
 	errBuf.Reset()
 	if code := run([]string{"restore", "--db=/tmp/snap.db", "--target=" + t.TempDir()}, &out, &errBuf, pgEnv); code != 2 || !strings.Contains(errBuf.String(), "pg_restore") {
 		t.Fatalf("restore postgres guard = (code=%d stderr=%q)", code, errBuf.String())
+	}
+}
+
+func TestCanonicalizeMigrationNumericAndRowValuesParity(t *testing.T) {
+	// Numeric / decimal values across SQLite (int64, float64) and PostgreSQL (pgx numeric strings)
+	// must canonicalize identically via math/big.Rat.
+	cases := []struct {
+		name string
+		vals []any
+	}{
+		{name: "integer_three", vals: []any{int64(3), float64(3), "3", "3.0", "3.00", []byte("3.000")}},
+		{name: "half_decimal", vals: []any{float64(3.5), "3.5", "3.50", "3.500", []byte("3.50")}},
+		{name: "tenth_decimal", vals: []any{float64(0.1), "0.1", "0.10", "1e-1"}},
+		{name: "negative_zero", vals: []any{int64(0), float64(0), math.Copysign(0, -1), "-0.00", "0.0"}},
+		{name: "negative_frac", vals: []any{float64(-12.25), "-12.25", "-12.2500"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := canonicalizeMigrationValue(tc.vals[0], "numeric")
+			for _, v := range tc.vals[1:] {
+				got := canonicalizeMigrationValue(v, "numeric")
+				if got != want {
+					t.Fatalf("canonicalizeMigrationValue(%#v, numeric) = %q, want %q", v, got, want)
+				}
+			}
+		})
+	}
+
+	// Build a SQLite database with row_values containing integer, float, and decimal sort_num values,
+	// and verify computeTableContentHash produces the exact same hash as a simulated Postgres table
+	// returning pgx numeric strings ("3", "3.50", "0.10", "-0.00").
+	ctx := context.Background()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "rowvals.db")
+	st, err := store.Open(ctx, dir, dbPath, store.Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	owner, ws, err := st.EnsureStandaloneOwner(ctx, "rv@metis.local", "", "RV")
+	if err != nil {
+		t.Fatal(err)
+	}
+	colPage, err := st.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: "DB", Kind: "collection", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := "2026-12-03T12:00:00.000Z"
+	colID := ids.New()
+	propID := ids.New()
+	if _, err := st.Writer().ExecContext(ctx,
+		`INSERT INTO collection (id, workspace_id, page_id, name, created_at, updated_at) VALUES (?, ?, ?, 'Numbers', ?, ?);`,
+		colID, ws.ID, colPage.ID, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Writer().ExecContext(ctx,
+		`INSERT INTO property (id, workspace_id, collection_id, name, type, position, created_at, updated_at) VALUES (?, ?, ?, 'Amount', 'number', 'V', ?, ?);`,
+		propID, ws.ID, colID, now, now); err != nil {
+		t.Fatal(err)
+	}
+
+	numRows := []struct {
+		sqliteVal any
+		pgTextVal string
+	}{
+		{sqliteVal: int64(3), pgTextVal: "3.00"},
+		{sqliteVal: float64(3.5), pgTextVal: "3.50"},
+		{sqliteVal: float64(0.1), pgTextVal: "0.10"},
+		{sqliteVal: float64(0), pgTextVal: "-0.00"},
+	}
+
+	// Create a mirror SQLite DB simulating pgx string-scanned numeric values for row_values.
+	pgSimPath := filepath.Join(dir, "pg_sim.db")
+	pgSimDB, err := sql.Open("sqlite", pgSimPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pgSimDB.Close()
+	if _, err := pgSimDB.ExecContext(ctx, `CREATE TABLE row_values (workspace_id TEXT, row_page_id TEXT, property_id TEXT, value TEXT, sort_text TEXT, sort_num TEXT, sort_ts TEXT, version INTEGER, updated_at TEXT);`); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, nr := range numRows {
+		rp, err := st.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: fmt.Sprintf("Row %d", i), CreatedBy: owner.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Writer().ExecContext(ctx,
+			`INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_num, version, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?);`,
+			ws.ID, rp.ID, propID, fmt.Sprintf("%v", nr.sqliteVal), nr.sqliteVal, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pgSimDB.ExecContext(ctx,
+			`INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_num, version, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?);`,
+			ws.ID, rp.ID, propID, fmt.Sprintf("%v", nr.sqliteVal), nr.pgTextVal, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rvCols := []string{"workspace_id", "row_page_id", "property_id", "value", "sort_text", "sort_num", "sort_ts", "version", "updated_at"}
+	rvTypes := map[string]string{
+		"workspace_id": "uuid",
+		"row_page_id":  "uuid",
+		"property_id":  "uuid",
+		"value":        "text",
+		"sort_text":    "text",
+		"sort_num":     "numeric",
+		"sort_ts":      "timestamp with time zone",
+		"version":      "bigint",
+		"updated_at":   "timestamp with time zone",
+	}
+
+	srcCnt, srcHash, err := computeTableContentHash(ctx, st.Reader(), "row_values", rvCols, rvTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	simCnt, simHash, err := computeTableContentHash(ctx, pgSimDB, "row_values", rvCols, rvTypes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srcCnt != 4 || srcCnt != simCnt || srcHash != simHash {
+		t.Fatalf("row_values numeric hash parity failed: sqlite=(%d,%s) pg_sim=(%d,%s)", srcCnt, srcHash, simCnt, simHash)
+	}
+}
+
+func TestMigrateDataS3EnsureBucketAndSecretInputs(t *testing.T) {
+	blobsDir := t.TempDir()
+	payload := []byte("secret-input-test-blob")
+	key := "aa/bb/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	full := filepath.Join(blobsDir, filepath.FromSlash(key))
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mockS3, srv := newMockMigrateS3(t, "auto-bucket", "ak-file", "sk-secret-value", "us-east-1")
+	mockS3.mu.Lock()
+	mockS3.bucketCreated = false // Verify EnsureBucket creates missing bucket!
+	mockS3.mu.Unlock()
+
+	secretDir := t.TempDir()
+	akFile := filepath.Join(secretDir, "ak")
+	skFile := filepath.Join(secretDir, "sk")
+	if err := os.WriteFile(akFile, []byte("ak-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skFile, []byte("sk-secret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. --dry-run must NOT create the bucket or PUT objects.
+	var out, errBuf bytes.Buffer
+	code := runWithIO([]string{
+		"migrate-data",
+		"--from-blobs=" + blobsDir,
+		"--to-s3-endpoint=" + srv.URL,
+		"--to-s3-bucket=auto-bucket",
+		"--to-s3-access-key-file=" + akFile,
+		"--to-s3-secret-key-file=" + skFile,
+		"--dry-run",
+	}, strings.NewReader(""), &out, &errBuf, emptyEnv)
+	if code != 0 {
+		t.Fatalf("dry-run with secret files exited %d: stderr=%q", code, errBuf.String())
+	}
+	mockS3.mu.Lock()
+	createdAfterDry := mockS3.bucketCreated
+	mockS3.mu.Unlock()
+	if createdAfterDry {
+		t.Fatal("dry-run must not mutate target by creating missing S3 bucket")
+	}
+
+	// 2. Real run via --to-s3-secret-key-stdin calls EnsureBucket and uploads blobs with zero argv warning.
+	out.Reset()
+	errBuf.Reset()
+	code = runMigrateDataWithIO([]string{
+		"--from-blobs=" + blobsDir,
+		"--to-s3-endpoint=" + srv.URL,
+		"--to-s3-bucket=auto-bucket",
+		"--to-s3-access-key-file=" + akFile,
+		"--to-s3-secret-key-stdin",
+	}, strings.NewReader("sk-secret-value\n"), &out, &errBuf, emptyEnv)
+	if code != 0 {
+		t.Fatalf("stdin migration exited %d: stderr=%q", code, errBuf.String())
+	}
+	if strings.Contains(errBuf.String(), "warning:") {
+		t.Fatalf("unexpected argv warning when using --to-s3-secret-key-stdin: %q", errBuf.String())
+	}
+	mockS3.mu.Lock()
+	bPuts := mockS3.bucketPuts
+	bCreated := mockS3.bucketCreated
+	mockS3.mu.Unlock()
+	if !bCreated || bPuts != 1 {
+		t.Fatalf("expected EnsureBucket to create missing bucket once, got created=%v puts=%d", bCreated, bPuts)
+	}
+
+	// 3. Env var fallback (METIS_TO_S3_ACCESS_KEY / METIS_TO_S3_SECRET_KEY) works with --resume.
+	out.Reset()
+	errBuf.Reset()
+	s3Env := func(k string) string {
+		switch k {
+		case "METIS_TO_S3_ACCESS_KEY":
+			return "ak-file"
+		case "METIS_TO_S3_SECRET_KEY":
+			return "sk-secret-value"
+		}
+		return ""
+	}
+	code = runWithIO([]string{
+		"migrate-data",
+		"--from-blobs=" + blobsDir,
+		"--to-s3-endpoint=" + srv.URL,
+		"--to-s3-bucket=auto-bucket",
+		"--resume",
+	}, strings.NewReader(""), &out, &errBuf, s3Env)
+	if code != 0 {
+		t.Fatalf("env migration exited %d: stderr=%q", code, errBuf.String())
+	}
+
+	// 4. Raw --to-s3-secret-key emits argv exposure warning.
+	out.Reset()
+	errBuf.Reset()
+	code = runWithIO([]string{
+		"migrate-data",
+		"--from-blobs=" + blobsDir,
+		"--to-s3-endpoint=" + srv.URL,
+		"--to-s3-bucket=auto-bucket",
+		"--to-s3-access-key=ak-file",
+		"--to-s3-secret-key=sk-secret-value",
+		"--resume",
+	}, strings.NewReader(""), &out, &errBuf, emptyEnv)
+	if code != 0 {
+		t.Fatalf("raw flag compat migration exited %d: stderr=%q", code, errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), "warning: --to-s3-secret-key exposes") {
+		t.Fatalf("expected argv exposure warning for --to-s3-secret-key, got %q", errBuf.String())
+	}
+
+	// 5. Conflicting secret flags and invalid batch-size fail with exit 2.
+	for _, badArgs := range [][]string{
+		{"migrate-data", "--from-blobs=" + blobsDir, "--to-s3-endpoint=" + srv.URL, "--to-s3-bucket=b", "--to-s3-secret-key=sk", "--to-s3-secret-key-file=" + skFile},
+		{"migrate-data", "--from-sqlite=/tmp/a.db", "--to-postgres-stdin", "--from-blobs=" + blobsDir, "--to-s3-endpoint=" + srv.URL, "--to-s3-bucket=b", "--to-s3-secret-key-stdin"},
+		{"migrate-data", "--from-blobs=" + blobsDir, "--to-s3-endpoint=" + srv.URL, "--batch-size=0"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if c := runWithIO(badArgs, strings.NewReader("x"), &out, &errBuf, emptyEnv); c != 2 {
+			t.Fatalf("args %v exited %d, want 2 (stderr=%q)", badArgs, c, errBuf.String())
+		}
+	}
+
+	// 6. --to-postgres-file & --to-postgres-stdin & METIS_TO_POSTGRES_DSN validation.
+	pgFile := filepath.Join(secretDir, "pg-dsn")
+	if err := os.WriteFile(pgFile, []byte("postgres://metis:pw@127.0.0.1:1/metis?sslmode=disable\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = runWithIO([]string{
+		"migrate-data",
+		"--from-sqlite=" + filepath.Join(t.TempDir(), "missing.db"),
+		"--to-postgres-file=" + pgFile,
+	}, strings.NewReader(""), &out, &errBuf, emptyEnv)
+	if code != 1 || !strings.Contains(errBuf.String(), "stat source sqlite") {
+		t.Fatalf("expected missing sqlite error after resolving --to-postgres-file, got code=%d stderr=%q", code, errBuf.String())
+	}
+
+	// 7. Skill doc never uses $AWS_SECRET_ACCESS_KEY on argv.
+	if strings.Contains(agentSkillDoc, "$AWS_SECRET_ACCESS_KEY") {
+		t.Fatal("agentSkillDoc must not place $AWS_SECRET_ACCESS_KEY on command argv")
+	}
+}
+
+func TestOpenReadOnlySQLiteWithoutMutation(t *testing.T) {
+	ctx := context.Background()
+	roDir := filepath.Join(t.TempDir(), "ro")
+	if err := os.MkdirAll(roDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(roDir, "source.db")
+	st, err := store.Open(ctx, roDir, dbPath, store.Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, ws, err := st.EnsureStandaloneOwner(ctx, "ro@metis.local", "", "RO")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: "Read Only Page", CreatedBy: owner.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lock down DB file (and directory) read-only so any write/FTS5-probe attempt would fail.
+	if err := os.Chmod(dbPath, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(roDir, 0o700)
+		_ = os.Chmod(dbPath, 0o600)
+	})
+
+	db, err := openReadOnlySQLite(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("openReadOnlySQLite on 0444/0555 failed: %v", err)
+	}
+	defer db.Close()
+
+	var pageCount int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM page WHERE title = 'Read Only Page';").Scan(&pageCount); err != nil {
+		t.Fatalf("read page count from read-only sqlite: %v", err)
+	}
+	if pageCount != 1 {
+		t.Fatalf("pageCount = %d, want 1", pageCount)
+	}
+	// Writes must be rejected by read-only mode.
+	if _, err := db.ExecContext(ctx, "CREATE TABLE should_fail (x INT);"); err == nil {
+		t.Fatal("expected write statement on read-only SQLite connection to fail")
+	}
+}
+
+func TestResolveSecretInputErrors(t *testing.T) {
+	dir := t.TempDir()
+	emptyFile := filepath.Join(dir, "empty")
+	if err := os.WriteFile(emptyFile, []byte("  \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveSecretInput(secretInputSpec{
+		Name:     "test secret",
+		FileFlag: "--secret-file",
+		FilePath: emptyFile,
+	}, nil, nil, emptyEnv); err == nil {
+		t.Fatal("expected error for empty secret file")
+	}
+	if _, err := resolveSecretInput(secretInputSpec{
+		Name:      "test secret",
+		StdinFlag: "--secret-stdin",
+		FromStdin: true,
+	}, strings.NewReader("\n"), nil, emptyEnv); err == nil {
+		t.Fatal("expected error for empty stdin secret")
+	}
+	if _, err := resolveSecretInput(secretInputSpec{
+		Name:      "test secret",
+		StdinFlag: "--secret-stdin",
+		FromStdin: true,
+	}, nil, nil, emptyEnv); err == nil {
+		t.Fatal("expected error for nil stdin")
 	}
 }

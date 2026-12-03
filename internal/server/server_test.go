@@ -283,11 +283,12 @@ func TestServerAuthLifecycleAndRateLimits(t *testing.T) {
 
 	// 3. Provision OIDC user & session -> verify __Host-metis_session / __Host-metis_csrf cookies + GET / -> home
 	u, err := env.store.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
-		Issuer:      "https://passage.example.com",
-		Subject:     "alice-oidc-1",
-		Email:       "alice@example.com",
-		DisplayName: "Alice Writer",
-		Tier:        "metis_user",
+		Issuer:        "https://passage.example.com",
+		Subject:       "alice-oidc-1",
+		Email:         "alice@example.com",
+		EmailVerified: true,
+		DisplayName:   "Alice Writer",
+		Tier:          "metis_user",
 	})
 	if err != nil {
 		t.Fatalf("UpsertOIDCUser: %v", err)

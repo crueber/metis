@@ -217,3 +217,147 @@ func TestListBacklinksACLFiltering(t *testing.T) {
 		t.Fatalf("expected nil canView to return 0 backlinks, got %+v err=%v", none, err)
 	}
 }
+
+func TestCommentCountsAndCreatorWatcherNotifications(t *testing.T) {
+	env := newCommentTestEnv(t)
+	ctx := context.Background()
+
+	watcher, err := env.store.CreateUser(ctx, "watcher@acme.test", "hash", "Watcher", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.WatchPage(ctx, env.wsID, env.pageID, watcher.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Member starts a thread without @mentions -> creator (owner) & watcher both notified, actor is not.
+	th, err := env.svc.CreateThread(ctx, CreateThreadInput{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		RawText:     "First comment on page",
+		AuthorID:    env.memberID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var ownerCnt, watcherCnt, memberCnt int
+	_ = env.store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE workspace_id = ? AND user_id = ?;`, env.wsID, env.ownerID).Scan(&ownerCnt)
+	_ = env.store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE workspace_id = ? AND user_id = ?;`, env.wsID, watcher.ID).Scan(&watcherCnt)
+	_ = env.store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE workspace_id = ? AND user_id = ?;`, env.wsID, env.memberID).Scan(&memberCnt)
+	if ownerCnt != 1 || watcherCnt != 1 || memberCnt != 0 {
+		t.Fatalf("notification counts after thread create: owner=%d watcher=%d member=%d", ownerCnt, watcherCnt, memberCnt)
+	}
+
+	// Two replies -> 3 live comments in 1 open thread -> OpenCommentCount == 3.
+	c2, _, err := env.svc.Reply(ctx, ReplyInput{WorkspaceID: env.wsID, ThreadID: th.ID, PageID: env.pageID, AuthorID: env.ownerID, RawText: "Reply two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := env.svc.Reply(ctx, ReplyInput{WorkspaceID: env.wsID, ThreadID: th.ID, PageID: env.pageID, AuthorID: env.memberID, RawText: "Reply three"}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := env.svc.ListThreads(ctx, env.wsID, env.pageID, "", 50)
+	if err != nil || res.OpenCount != 1 || res.OpenCommentCount != 3 {
+		t.Fatalf("expected OpenCount=1 OpenCommentCount=3, got %+v err=%v", res, err)
+	}
+
+	// Delete one comment -> OpenCommentCount drops to 2.
+	if err := env.svc.DeleteComment(ctx, env.wsID, c2.ID, env.ownerID, true); err != nil {
+		t.Fatal(err)
+	}
+	resAfterDel, err := env.svc.ListThreads(ctx, env.wsID, env.pageID, "", 50)
+	if err != nil || resAfterDel.OpenCommentCount != 2 {
+		t.Fatalf("expected OpenCommentCount=2 after delete, got %+v err=%v", resAfterDel, err)
+	}
+
+	// Resolve thread -> both OpenCount and OpenCommentCount drop to 0.
+	if _, err := env.svc.SetThreadStatus(ctx, env.wsID, th.ID, StatusResolved, env.ownerID); err != nil {
+		t.Fatal(err)
+	}
+	resResolved, err := env.svc.ListThreads(ctx, env.wsID, env.pageID, "", 50)
+	if err != nil || resResolved.OpenCount != 0 || resResolved.OpenCommentCount != 0 {
+		t.Fatalf("expected 0 open counts when resolved, got %+v err=%v", resResolved, err)
+	}
+
+	// Mentioning creator explicitly must not emit both mention and reply notifications for the same comment.
+	var beforeNotifs int
+	_ = env.store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE workspace_id = ? AND user_id = ?;`, env.wsID, env.ownerID).Scan(&beforeNotifs)
+	if _, err := env.svc.CreateThread(ctx, CreateThreadInput{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		Spans: []block.Span{
+			{T: block.SpanText, V: "Ping "},
+			{T: block.SpanMention, ID: env.ownerID, V: "@Owner"},
+		},
+		AuthorID: env.memberID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var afterNotifs int
+	_ = env.store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE workspace_id = ? AND user_id = ?;`, env.wsID, env.ownerID).Scan(&afterNotifs)
+	if afterNotifs != beforeNotifs+1 {
+		t.Fatalf("expected exactly 1 notification (no duplicate mention+reply), delta=%d", afterNotifs-beforeNotifs)
+	}
+}
+
+func TestCommentCanViewRevocationAndWatchPrune(t *testing.T) {
+	ctx := context.Background()
+	env := newCommentTestEnv(t)
+
+	revokedWatcher, err := env.store.CreateUser(ctx, "revoked-watcher@example.com", "hash", "Revoked Watcher", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokedMention, err := env.store.CreateUser(ctx, "revoked-mention@example.com", "hash", "Revoked Mention", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.WatchPage(ctx, env.wsID, env.pageID, revokedWatcher.ID, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	env.svc.CanView = func(_ context.Context, _, _, userID string) bool {
+		return userID != revokedWatcher.ID && userID != revokedMention.ID
+	}
+
+	th, err := env.svc.CreateThread(ctx, CreateThreadInput{
+		WorkspaceID: env.wsID,
+		PageID:      env.pageID,
+		Spans: []block.Span{
+			{T: block.SpanText, V: "Hello "},
+			{T: block.SpanMention, ID: revokedMention.ID, V: "@Revoked"},
+		},
+		AuthorID: env.memberID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := env.svc.Reply(ctx, ReplyInput{
+		WorkspaceID: env.wsID,
+		ThreadID:    th.ID,
+		PageID:      env.pageID,
+		AuthorID:    env.ownerID,
+		RawText:     "Secret follow-up",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var watcherNotifs, mentionNotifs int
+	_ = env.store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE workspace_id = ? AND user_id = ?;`, env.wsID, revokedWatcher.ID).Scan(&watcherNotifs)
+	_ = env.store.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE workspace_id = ? AND user_id = ?;`, env.wsID, revokedMention.ID).Scan(&mentionNotifs)
+	if watcherNotifs != 0 || mentionNotifs != 0 {
+		t.Fatalf("expected 0 notifications for revoked users, got watcher=%d mention=%d", watcherNotifs, mentionNotifs)
+	}
+
+	watchers, err := env.store.ListPageWatchers(ctx, env.wsID, env.pageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wid := range watchers {
+		if wid == revokedWatcher.ID {
+			t.Fatalf("expected stale watcher %s to be pruned from page_watch", revokedWatcher.ID)
+		}
+	}
+}

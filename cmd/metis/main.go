@@ -55,7 +55,6 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 		return 0
 	case "--skill", "-skill", "skill":
 		printSkill(stdout)
-		printMigrateDataSkill(stdout)
 		return 0
 	case "version":
 		if wantsHelp(rest) {
@@ -85,13 +84,13 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 	case "migrate":
 		return runMigrate(rest, stdout, stderr, getenv)
 	case "migrate-data":
-		return runMigrateData(rest, stdout, stderr, getenv)
+		return runMigrateDataWithIO(rest, stdin, stdout, stderr, getenv)
 	case "backup":
 		return runBackup(rest, stdout, stderr, getenv)
 	case "restore":
 		return runRestore(rest, stdout, stderr, getenv)
 	case "user":
-		return runUser(rest, stdout, stderr, getenv)
+		return runUser(rest, stdin, stdout, stderr, getenv)
 	case "doctor":
 		return runDoctor(rest, stdout, stderr, getenv)
 	default:
@@ -126,10 +125,6 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  version      Print build version")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run 'metis <command> --help' for command flags.")
-}
-
-func printMigrateDataSkill(w io.Writer) {
-	_, _ = io.WriteString(w, "\n### 8. Migrate Data to PostgreSQL & S3 (`metis migrate-data`)\n\n```sh\n# Dry-run SQLite -> PostgreSQL and local blobs -> S3 migration\nmetis migrate-data \\\n  --from-sqlite /var/lib/metis/metis.db \\\n  --to-postgres \"$METIS_DB_URL\" \\\n  --from-blobs /var/lib/metis/blobs \\\n  --to-s3-endpoint https://s3.internal:9000 \\\n  --to-s3-bucket metis-blobs \\\n  --to-s3-access-key \"$AWS_ACCESS_KEY_ID\" \\\n  --to-s3-secret-key \"$AWS_SECRET_ACCESS_KEY\" \\\n  --dry-run\n```\n")
 }
 
 func loadServerConfig(args []string, getenv func(string) string, defaultMode config.Mode) (config.Config, error) {
@@ -250,6 +245,8 @@ func runMigrate(args []string, stdout, stderr io.Writer, getenv func(string) str
 
 func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	fs := newBackupFlagSet(stderr)
+	fs.String("key-file", "", "path to file containing backup encryption key")
+	fs.String("key-env", "", "name of environment variable containing backup encryption key")
 	if helpRequested(args, fs, stdout) || helpWordRequested(args, fs, stdout) {
 		return 0
 	}
@@ -259,22 +256,33 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		return 2
 	}
 
-	// Extract --dest and --encrypt before passing remaining args to config.Load
-	var destVal string
+	// Extract --dest, --encrypt, --key-file, and --key-env before passing remaining args to config.Load.
+	var destVal, keyFileVal, keyEnvVal string
 	var encryptFlag bool
 	var cfgArgs []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if strings.HasPrefix(a, "--dest=") {
+		switch {
+		case strings.HasPrefix(a, "--dest="):
 			destVal = strings.TrimPrefix(a, "--dest=")
-		} else if a == "--dest" && i+1 < len(args) {
+		case a == "--dest" && i+1 < len(args):
 			destVal = args[i+1]
 			i++
-		} else if a == "--encrypt" || a == "--encrypt=true" {
+		case strings.HasPrefix(a, "--key-file="):
+			keyFileVal = strings.TrimPrefix(a, "--key-file=")
+		case a == "--key-file" && i+1 < len(args):
+			keyFileVal = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--key-env="):
+			keyEnvVal = strings.TrimPrefix(a, "--key-env=")
+		case a == "--key-env" && i+1 < len(args):
+			keyEnvVal = args[i+1]
+			i++
+		case a == "--encrypt" || a == "--encrypt=true":
 			encryptFlag = true
-		} else if a == "--encrypt=false" {
+		case a == "--encrypt=false":
 			encryptFlag = false
-		} else {
+		default:
 			cfgArgs = append(cfgArgs, a)
 		}
 	}
@@ -287,6 +295,17 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	if store.DetectDialect(cfg.DBURL) == store.DialectPostgres {
 		fmt.Fprintln(stderr, "backup error: sqlite VACUUM INTO snapshot is not supported for PostgreSQL; use pg_dump or WAL archiving instead")
 		return 2
+	}
+
+	wantsEncrypt := encryptFlag || cfg.BackupEncryptionKey != "" || cfg.BackupAgeRecipient != "" ||
+		strings.TrimSpace(keyFileVal) != "" || strings.TrimSpace(keyEnvVal) != ""
+	var backupKey string
+	if wantsEncrypt {
+		var code int
+		backupKey, code = resolveBackupEncryptionKey(cfg, keyFileVal, keyEnvVal, getenv, stderr)
+		if code != 0 {
+			return code
+		}
 	}
 
 	if destVal == "" {
@@ -307,17 +326,9 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		return 1
 	}
 
-	if encryptFlag || cfg.BackupEncryptionKey != "" || cfg.BackupAgeRecipient != "" {
-		backupKey := cfg.BackupEncryptionKey
-		if backupKey == "" {
-			backupKey = cfg.SecretKey
-		}
-		if backupKey == "" && cfg.BackupAgeRecipient == "" {
-			fmt.Fprintln(stderr, "backup encryption requires METIS_BACKUP_ENCRYPTION_KEY, --backup-encryption-key, METIS_SECRET_KEY, or METIS_BACKUP_AGE_RECIPIENT")
-			return 2
-		}
+	if wantsEncrypt {
 		snapPath := filepath.Join(destVal, manifest.DBFile)
-		encPath, cipherName, encSum, err := store.EncryptBackupFile(ctx, snapPath, backupKey, cfg.BackupAgeRecipient)
+		encPath, cipherName, encSum, err := store.EncryptBackupFileWithManifest(ctx, snapPath, backupKey, cfg.BackupAgeRecipient, &manifest)
 		if err != nil {
 			fmt.Fprintf(stderr, "backup encrypt error: %v\n", err)
 			return 1
@@ -330,12 +341,66 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 			fmt.Fprintf(stderr, "backup manifest update error: %v\n", err)
 			return 1
 		}
+		if err := os.Remove(snapPath); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(stderr, "backup plaintext cleanup error: %v\n", err)
+			return 1
+		}
 	}
 
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(manifest)
 	return 0
+}
+
+func resolveBackupEncryptionKey(cfg config.Config, keyFileVal, keyEnvVal string, getenv func(string) string, stderr io.Writer) (string, int) {
+	keyFile := strings.TrimSpace(keyFileVal)
+	keyEnv := strings.TrimSpace(keyEnvVal)
+
+	var rawKey string
+	switch {
+	case keyFile != "":
+		// #nosec G304 -- operator-supplied key file path
+		b, err := os.ReadFile(keyFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "backup key-file read error: %v\n", err)
+			return "", 1
+		}
+		rawKey = string(b)
+	case keyEnv != "":
+		if getenv == nil {
+			fmt.Fprintf(stderr, "backup encryption requires %s to be set\n", keyEnv)
+			return "", 2
+		}
+		rawKey = getenv(keyEnv)
+		if strings.TrimSpace(rawKey) == "" {
+			fmt.Fprintf(stderr, "backup encryption key environment variable %s is empty or unset\n", keyEnv)
+			return "", 2
+		}
+	case strings.TrimSpace(cfg.BackupEncryptionKey) != "":
+		rawKey = cfg.BackupEncryptionKey
+	case strings.TrimSpace(cfg.BackupAgeRecipient) != "":
+		return "", 0
+	case cfg.Mode == config.ModeStandalone && strings.TrimSpace(cfg.DataDir) != "":
+		// In standalone mode, allow an existing durable <DataDir>/secret.key created by the desktop app,
+		// but never fabricate an ephemeral key or fall back to METIS_SECRET_KEY.
+		secretPath := filepath.Join(filepath.Clean(cfg.DataDir), "secret.key")
+		// #nosec G304 -- durable standalone secret.key inside operator-configured dataDir
+		if b, err := os.ReadFile(secretPath); err == nil {
+			rawKey = string(b)
+		}
+	}
+
+	if strings.TrimSpace(rawKey) == "" {
+		fmt.Fprintln(stderr, "backup encryption requires METIS_BACKUP_KEY, METIS_BACKUP_ENCRYPTION_KEY, --backup-encryption-key, --key-file, --key-env, --backup-age-recipient, or an existing standalone <data-dir>/secret.key")
+		return "", 2
+	}
+	_, normalized, err := config.NormalizeBackupKey(rawKey)
+	if err != nil {
+		fmt.Fprintf(stderr, "invalid backup encryption key: %v\n", err)
+		return "", 2
+	}
+	return normalized, 0
 }
 
 func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -345,8 +410,9 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 	blobsDir := fs.String("blobs", "", "optional path to backup blobs directory")
 	targetDir := fs.String("target", "", "target data directory")
 	decrypt := fs.Bool("decrypt", false, "decrypt an encrypted (.db.enc or .db.age) backup before restoring")
-	keyVal := fs.String("key", "", "decryption key for XChaCha20-Poly1305 (.db.enc) backups (or use --key-file / METIS_BACKUP_ENCRYPTION_KEY)")
-	keyFile := fs.String("key-file", "", "path to file containing decryption key for .db.enc backups")
+	keyVal := fs.String("key", "", "decryption key for XChaCha20-Poly1305 backups (or use --key-file / --key-env / METIS_BACKUP_KEY)")
+	keyFile := fs.String("key-file", "", "path to file containing decryption key for encrypted backups")
+	keyEnv := fs.String("key-env", "", "name of environment variable containing decryption key for encrypted backups")
 	ageIdentity := fs.String("age-identity", "", "path to age identity file for .db.age backups")
 	fs.Usage = func() {
 		printCommandUsage(fs.Output(), fs, "metis restore --db <file> [--blobs <dir>] --target <dir> [flags]",
@@ -360,7 +426,7 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 		return parseExit(err)
 	}
 	if *dbFile == "" || *targetDir == "" {
-		fmt.Fprintln(stderr, "usage: metis restore --db <file> [--blobs <dir>] --target <dir> [--decrypt] [--key <key>|--key-file <path>] [--age-identity <path>]")
+		fmt.Fprintln(stderr, "usage: metis restore --db <file> [--blobs <dir>] --target <dir> [--decrypt] [--key <key>|--key-file <path>|--key-env <var>] [--age-identity <path>]")
 		return 2
 	}
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(*targetDir)), "postgres://") ||
@@ -372,6 +438,7 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 
 	key := strings.TrimSpace(*keyVal)
 	if key == "" && strings.TrimSpace(*keyFile) != "" {
+		// #nosec G304 -- operator-supplied key file path
 		b, err := os.ReadFile(strings.TrimSpace(*keyFile))
 		if err != nil {
 			fmt.Fprintf(stderr, "read key-file error: %v\n", err)
@@ -379,11 +446,19 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 		}
 		key = strings.TrimSpace(string(b))
 	}
+	if key == "" && strings.TrimSpace(*keyEnv) != "" {
+		envName := strings.TrimSpace(*keyEnv)
+		if getenv == nil || strings.TrimSpace(getenv(envName)) == "" {
+			fmt.Fprintf(stderr, "restore error: decryption key environment variable %s is empty or unset\n", envName)
+			return 2
+		}
+		key = strings.TrimSpace(getenv(envName))
+	}
 	if key == "" && getenv != nil {
 		if envKey := strings.TrimSpace(getenv("METIS_BACKUP_ENCRYPTION_KEY")); envKey != "" {
 			key = envKey
-		} else if envSecret := strings.TrimSpace(getenv("METIS_SECRET_KEY")); envSecret != "" {
-			key = envSecret
+		} else if envKey := strings.TrimSpace(getenv("METIS_BACKUP_KEY")); envKey != "" {
+			key = envKey
 		}
 	}
 	needsDecrypt := *decrypt || strings.HasSuffix(*dbFile, ".enc") || strings.HasSuffix(*dbFile, ".age")
@@ -391,12 +466,16 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 		fmt.Fprintln(stderr, "restore error: --age-identity is required to decrypt .age backups")
 		return 2
 	}
-	if needsDecrypt && !strings.HasSuffix(*dbFile, ".age") && key == "" {
-		fmt.Fprintln(stderr, "restore error: decryption key required (--key, --key-file, or METIS_BACKUP_ENCRYPTION_KEY)")
+	if needsDecrypt && !strings.HasSuffix(*dbFile, ".age") && strings.TrimSpace(*ageIdentity) == "" && key == "" {
+		fmt.Fprintln(stderr, "restore error: decryption key required (--key, --key-file, --key-env, METIS_BACKUP_KEY, or METIS_BACKUP_ENCRYPTION_KEY)")
 		return 2
 	}
 
-	if err := store.RestoreWithKey(*dbFile, *blobsDir, *targetDir, key, strings.TrimSpace(*ageIdentity)); err != nil {
+	if err := store.RestoreWithOptions(*dbFile, *blobsDir, *targetDir, store.RestoreOptions{
+		Decrypt:         *decrypt,
+		BackupKey:       key,
+		AgeIdentityFile: strings.TrimSpace(*ageIdentity),
+	}); err != nil {
 		fmt.Fprintf(stderr, "restore error: %v\n", err)
 		return 1
 	}
@@ -423,8 +502,8 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 	return 0
 }
 
-func runUser(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
-	const userUsage = "usage: metis user create --email <email> --name <name> --password <password> [--admin] [--data-dir <dir>] [--db-url <url>]"
+func runUser(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
+	const userUsage = "usage: metis user create --email <email> --name <name> (--password-file <path> | --password-stdin | METIS_USER_PASSWORD) [--admin] [--data-dir <dir>] [--db-url <url>]"
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, userUsage)
 		return 2
@@ -442,13 +521,15 @@ func runUser(args []string, stdout, stderr io.Writer, getenv func(string) string
 	fs.SetOutput(stderr)
 	email := fs.String("email", "", "user email")
 	name := fs.String("name", "", "display name")
-	password := fs.String("password", "", "user password")
+	password := fs.String("password", "", "user password (deprecated: prefer --password-file, --password-stdin, or METIS_USER_PASSWORD)")
+	passwordFile := fs.String("password-file", "", "read user password from file")
+	passwordStdin := fs.Bool("password-stdin", false, "read user password from stdin")
 	isAdmin := fs.Bool("admin", false, "grant instance admin")
 	dataDir := fs.String("data-dir", "", "data directory")
 	dbURL := fs.String("db-url", "", "database path/url")
 	wsSlug := fs.String("workspace", "", "optional workspace slug to create for this user")
 	fs.Usage = func() {
-		printCommandUsage(fs.Output(), fs, "metis user create --email <email> --name <name> --password <password> [flags]",
+		printCommandUsage(fs.Output(), fs, "metis user create --email <email> --name <name> (--password-file <path> | --password-stdin) [flags]",
 			"Create a verified local user and optionally their first workspace.")
 	}
 
@@ -458,8 +539,24 @@ func runUser(args []string, stdout, stderr io.Writer, getenv func(string) string
 	if err := fs.Parse(args[1:]); err != nil {
 		return parseExit(err)
 	}
+	resolvedPassword, err := resolveSecretInput(secretInputSpec{
+		Name:      "user password",
+		RawFlag:   "--password",
+		FileFlag:  "--password-file",
+		StdinFlag: "--password-stdin",
+		RawValue:  *password,
+		FilePath:  *passwordFile,
+		FromStdin: *passwordStdin,
+		EnvVars:   []string{"METIS_USER_PASSWORD"},
+		MaxBytes:  4096,
+	}, stdin, stderr, getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "user create error: %v\n", err)
+		return 2
+	}
+	*password = resolvedPassword
 	if *email == "" || *name == "" || *password == "" {
-		fmt.Fprintln(stderr, "--email, --name, and --password are required")
+		fmt.Fprintln(stderr, "--email, --name, and password (--password-file, --password-stdin, or METIS_USER_PASSWORD) are required")
 		return 2
 	}
 

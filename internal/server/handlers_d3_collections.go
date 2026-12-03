@@ -264,13 +264,29 @@ func mapProjectedRowToView(wsSlug string, pr dbview.ProjectedRow, propOrder []st
 	}
 }
 
-func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, pageHrefPath, collectionID, viewParam, filterParam, sortParam, dirParam string, canEdit bool) (view.DatabaseViewData, error) {
+func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, mem store.Membership, pageHrefPath, collectionID, viewParam, filterParam, sortParam, dirParam string, canEdit bool) (view.DatabaseViewData, error) {
+	aclCtx := ctx
+	if aclBatchFromContext(aclCtx) == nil && mem.UserID != "" {
+		if bundle, berr := s.deps.Store.ResolveWorkspaceBundle(aclCtx, mem.UserID, ws.Slug); berr == nil {
+			pageByID := make(map[string]store.Page, len(bundle.SidebarPages))
+			for _, sp := range bundle.SidebarPages {
+				pageByID[sp.ID] = sp
+			}
+			snap := bundle.ACLSnapshot
+			aclCtx = withACLBatchContext(aclCtx, &snap, pageByID)
+		}
+	}
 	in := dbview.ProjectViewInput{
 		WorkspaceID:  ws.ID,
 		CollectionID: collectionID,
 		QuickFilter:  filterParam,
 		SortBy:       sortParam,
 		SortDir:      dirParam,
+	}
+	if mem.UserID != "" {
+		in.CanViewRow = func(rp store.Page) bool {
+			return s.canViewPageACL(aclCtx, nil, nil, ws, mem, rp)
+		}
 	}
 	if viewParam != "" {
 		if ids.IsValid(viewParam) {
@@ -280,7 +296,7 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		}
 	}
 
-	proj, err := s.dbViewSvc.ProjectView(ctx, in)
+	proj, err := s.dbViewSvc.ProjectView(aclCtx, in)
 	if err != nil {
 		return view.DatabaseViewData{}, err
 	}
@@ -395,12 +411,12 @@ func (s *Server) attachEmbeddedDatabases(ctx context.Context, wctx workspaceCont
 			if vParam == "" {
 				vParam = nodes[i].ViewID
 			}
-			dbData, err := s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, vParam, qFilter, qSort, qDir, dbCanEdit)
+			dbData, err := s.buildDatabaseViewData(ctx, wctx.ws, wctx.mem, hrefPath, nodes[i].CollectionID, vParam, qFilter, qSort, qDir, dbCanEdit)
 			if err != nil && vParam != "" && vParam != nodes[i].ViewID {
-				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, nodes[i].ViewID, qFilter, qSort, qDir, dbCanEdit)
+				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, wctx.mem, hrefPath, nodes[i].CollectionID, nodes[i].ViewID, qFilter, qSort, qDir, dbCanEdit)
 			}
 			if err != nil && (vParam != "" || nodes[i].ViewID != "") {
-				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, hrefPath, nodes[i].CollectionID, "", qFilter, qSort, qDir, dbCanEdit)
+				dbData, err = s.buildDatabaseViewData(ctx, wctx.ws, wctx.mem, hrefPath, nodes[i].CollectionID, "", qFilter, qSort, qDir, dbCanEdit)
 			}
 			if err == nil {
 				nodes[i].Database = &dbData
@@ -449,6 +465,8 @@ func (s *Server) renderRowDetailPage(
 	ctx := r.Context()
 	projRow, coll, props, err := s.dbViewSvc.ProjectRow(ctx, wctx.ws.ID, page.ID)
 	if err != nil {
+		w.Header().Del("ETag")
+		w.Header().Set("Cache-Control", "no-store")
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load row properties.", true)
 		return
 	}
@@ -637,6 +655,10 @@ func (s *Server) handleWorkspaceRowValuesPost(w http.ResponseWriter, r *http.Req
 			s.writeDBViewError(w, r, err, "Unable to update row values.")
 			return
 		}
+		s.invalidatePageRender(page.ID)
+		if coll, cerr := s.dbViewSvc.GetCollection(r.Context(), wctx.ws.ID, *page.CollectionID); cerr == nil && coll.PageID != "" {
+			s.invalidatePageRender(coll.PageID)
+		}
 	}
 
 	http.Redirect(w, r, fmt.Sprintf("/w/%s/p/%s?saved=1", wctx.ws.Slug, page.ID), http.StatusSeeOther)
@@ -813,7 +835,7 @@ func (s *Server) renderCollectionFragment(w http.ResponseWriter, r *http.Request
 	hrefPath := fmt.Sprintf("/w/%s/p/%s", ws.Slug, hrefPageID)
 	canEdit := s.canEditPageACL(ctx, w, r, ws, mem, hostPage) && hostPage.ArchivedAt == nil
 
-	dbData, err := s.buildDatabaseViewData(ctx, ws, hrefPath, coll.ID, vParam, strings.TrimSpace(q.Get("filter")), strings.TrimSpace(q.Get("sort")), strings.TrimSpace(q.Get("dir")), canEdit)
+	dbData, err := s.buildDatabaseViewData(ctx, ws, mem, hrefPath, coll.ID, vParam, strings.TrimSpace(q.Get("filter")), strings.TrimSpace(q.Get("sort")), strings.TrimSpace(q.Get("dir")), canEdit)
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to render collection fragment.")
 		return
@@ -858,6 +880,15 @@ func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Requ
 			limit = n
 		}
 	}
+	aclCtx := r.Context()
+	if bundle, berr := s.deps.Store.ResolveWorkspaceBundle(aclCtx, p.UserID, ws.Slug); berr == nil {
+		pageByID := make(map[string]store.Page, len(bundle.SidebarPages))
+		for _, sp := range bundle.SidebarPages {
+			pageByID[sp.ID] = sp
+		}
+		snap := bundle.ACLSnapshot
+		aclCtx = withACLBatchContext(aclCtx, &snap, pageByID)
+	}
 	viewParam := strings.TrimSpace(q.Get("view"))
 	in := dbview.ProjectViewInput{
 		WorkspaceID:  ws.ID,
@@ -867,6 +898,9 @@ func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Requ
 		SortDir:      strings.TrimSpace(q.Get("dir")),
 		Limit:        limit,
 		Cursor:       strings.TrimSpace(q.Get("cursor")),
+		CanViewRow: func(rp store.Page) bool {
+			return s.canViewPageACL(aclCtx, nil, nil, ws, mem, rp)
+		},
 	}
 	if viewParam != "" {
 		if ids.IsValid(viewParam) {
@@ -876,7 +910,7 @@ func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	proj, err := s.dbViewSvc.ProjectView(r.Context(), in)
+	proj, err := s.dbViewSvc.ProjectView(aclCtx, in)
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to project collection view.")
 		return
@@ -1083,6 +1117,12 @@ func (s *Server) handleAPIRowValuesPatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	s.invalidatePageRender(page.ID)
+	if page.CollectionID != nil && *page.CollectionID != "" {
+		if coll, cerr := s.dbViewSvc.GetCollection(r.Context(), ws.ID, *page.CollectionID); cerr == nil && coll.PageID != "" {
+			s.invalidatePageRender(coll.PageID)
+		}
+	}
 	s.recordAudit(r.Context(), r, p.UserID, "user", "row_values_update", "page", page.ID, "allow", ws.ID, nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"row": map[string]any{

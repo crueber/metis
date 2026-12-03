@@ -223,7 +223,7 @@ func (s *Store) SetSessionActiveWorkspace(ctx context.Context, sessionID, worksp
 func (s *Store) GetWorkspaceMembership(ctx context.Context, workspaceID, userID string) (Membership, error) {
 	query := `SELECT id, workspace_id, user_id, role, invited_by, created_at, updated_at
 		FROM membership WHERE workspace_id = ? AND user_id = ?;`
-	m, err := scanMembership(s.reader.QueryRowContext(ctx, query, workspaceID, userID))
+	m, err := scanMembership(s.writer.QueryRowContext(ctx, query, workspaceID, userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Membership{}, ErrNotFound
 	}

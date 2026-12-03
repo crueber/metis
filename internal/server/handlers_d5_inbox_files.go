@@ -1,14 +1,17 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"net/http"
 	"path"
 	"strconv"
 	"strings"
+	"time"
 
 	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
@@ -83,7 +86,11 @@ func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext,
 		case "mention":
 			headline = actorName + " mentioned you on " + pageTitle
 		case "reply", "comment":
-			headline = actorName + " replied on " + pageTitle
+			if kind, _ := it.Payload["kind"].(string); kind == "comment" {
+				headline = actorName + " commented on " + pageTitle
+			} else {
+				headline = actorName + " replied on " + pageTitle
+			}
 		case "access_request":
 			headline = actorName + " requested " + desiredRole + " access to " + pageTitle
 		case "system":
@@ -172,7 +179,8 @@ func (s *Server) handleWorkspaceInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	_ = s.ensureSidebarWindow(ctx, &wctx, "")
+	sidebarPages := wctx.sidebarPages
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	members, _ := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
 
@@ -516,6 +524,11 @@ func (s *Server) handleAPIFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, blob.DefaultMaxFileBytes+256*1024)
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	// #nosec G120 -- body is capped by the http.MaxBytesReader assignment immediately above
 	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		var maxErr *http.MaxBytesError
@@ -707,6 +720,16 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) serveFileVariant(w http.ResponseWriter, r *http.Request, workspaceID, fileID string, allowInlinePDF bool) {
 	size := strings.TrimSpace(r.URL.Query().Get("size"))
+	accelHeader := strings.TrimSpace(s.deps.Config.BlobAccelHeader)
+	accelPrefix := strings.TrimSpace(s.deps.Config.BlobAccelPrefix)
+
+	if accelHeader != "" && accelPrefix != "" && s.blobSvc.Store() != nil {
+		if s3b, ok := s.blobSvc.Store().Backend().(*blob.S3Backend); ok {
+			s.serveS3AccelVariant(w, r, s3b, workspaceID, fileID, size, allowInlinePDF, accelHeader, accelPrefix)
+			return
+		}
+	}
+
 	rec, rc, modTime, servedMIME, etag, err := s.blobSvc.OpenVariant(r.Context(), workspaceID, fileID, size)
 	if err != nil {
 		s.writeErrorResponse(w, r, blob.HTTPErrorStatus(err), "not_found", "Not Found", "File blob unavailable.", false)
@@ -715,15 +738,8 @@ func (s *Server) serveFileVariant(w http.ResponseWriter, r *http.Request, worksp
 	defer rc.Close()
 
 	blob.ServingHeaders(w, servedMIME, rec.Name, etag)
-	if allowInlinePDF && r.URL.Query().Get("inline") == "1" && strings.EqualFold(strings.TrimSpace(servedMIME), "application/pdf") {
-		if cd := w.Header().Get("Content-Disposition"); strings.HasPrefix(cd, "attachment") {
-			w.Header().Set("Content-Disposition", "inline"+strings.TrimPrefix(cd, "attachment"))
-		}
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'")
-	}
+	applyInlinePDFHeaders(w, r, servedMIME, allowInlinePDF)
 
-	accelHeader := strings.TrimSpace(s.deps.Config.BlobAccelHeader)
-	accelPrefix := strings.TrimSpace(s.deps.Config.BlobAccelPrefix)
 	if accelHeader != "" && accelPrefix != "" {
 		if !modTime.IsZero() {
 			w.Header().Set("Last-Modified", modTime.UTC().Format(http.TimeFormat))
@@ -756,6 +772,146 @@ func (s *Server) serveFileVariant(w http.ResponseWriter, r *http.Request, worksp
 	}
 
 	http.ServeContent(w, r, rec.Name, modTime, rc)
+}
+
+func (s *Server) serveS3AccelVariant(w http.ResponseWriter, r *http.Request, s3b *blob.S3Backend, workspaceID, fileID, size string, allowInlinePDF bool, accelHeader, accelPrefix string) {
+	ctx := r.Context()
+	rec, err := s.deps.Store.GetFileByID(ctx, workspaceID, fileID)
+	if err != nil || rec.Status != "ready" || rec.DeletedAt != nil {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "File blob unavailable.", false)
+		return
+	}
+
+	origKey := rec.StorageKey
+	if origKey == "" {
+		origKey = blob.StorageKey(rec.SHA256)
+	}
+
+	var (
+		objectKey  string
+		servedMIME string
+		etag       string
+		objInfo    blob.ObjectInfo
+	)
+
+	normSize, maxEdge, isVariant := blob.NormalizeVariantSize(size)
+	variantKey := ""
+	if isVariant && blob.IsResizableImageMIME(rec.MIME) {
+		variantKey = blob.VariantStorageKey(normSize, rec.SHA256)
+	}
+
+	if variantKey == "" {
+		info, serr := s3b.Stat(ctx, origKey)
+		if serr != nil {
+			s.writeErrorResponse(w, r, blob.HTTPErrorStatus(serr), "not_found", "Not Found", "File blob unavailable.", false)
+			return
+		}
+		objectKey = origKey
+		servedMIME = rec.MIME
+		etag = blob.VariantETag(rec.SHA256, "")
+		objInfo = info
+	} else {
+		info, ct, serr := s3b.StatWithContentType(ctx, variantKey)
+		if serr == nil {
+			objectKey = variantKey
+			servedMIME = rec.MIME
+			if blob.IsResizableImageMIME(ct) {
+				servedMIME = ct
+			}
+			etag = blob.VariantETag(rec.SHA256, normSize)
+			objInfo = info
+		} else if !errors.Is(serr, blob.ErrBlobNotFound) {
+			s.writeErrorResponse(w, r, blob.HTTPErrorStatus(serr), "not_found", "Not Found", "File blob unavailable.", false)
+			return
+		} else if rec.Width != nil && rec.Height != nil && *rec.Width > 0 && *rec.Height > 0 && *rec.Width <= maxEdge && *rec.Height <= maxEdge {
+			info, oserr := s3b.Stat(ctx, origKey)
+			if oserr != nil {
+				s.writeErrorResponse(w, r, blob.HTTPErrorStatus(oserr), "not_found", "Not Found", "File blob unavailable.", false)
+				return
+			}
+			objectKey = origKey
+			servedMIME = rec.MIME
+			etag = blob.VariantETag(rec.SHA256, "")
+			objInfo = info
+		} else {
+			origRC, origInfo, oerr := s.blobSvc.Store().OpenStream(ctx, rec.SHA256)
+			if oerr != nil {
+				s.writeErrorResponse(w, r, blob.HTTPErrorStatus(oerr), "not_found", "Not Found", "File blob unavailable.", false)
+				return
+			}
+			variantBytes, variantMIME, genErr := blob.GenerateImageVariant(origRC, rec.MIME, maxEdge)
+			_ = origRC.Close()
+			if genErr != nil {
+				if errors.Is(genErr, blob.ErrVariantNotNeeded) || errors.Is(genErr, image.ErrFormat) || errors.Is(genErr, blob.ErrUnsupportedMediaType) {
+					objectKey = origKey
+					servedMIME = rec.MIME
+					etag = blob.VariantETag(rec.SHA256, "")
+					objInfo = origInfo
+				} else {
+					s.writeErrorResponse(w, r, blob.HTTPErrorStatus(genErr), "not_found", "Not Found", "File blob unavailable.", false)
+					return
+				}
+			} else {
+				putSize, perr := s3b.PutWithContentType(ctx, variantKey, bytes.NewReader(variantBytes), variantMIME)
+				if perr != nil {
+					s.writeErrorResponse(w, r, blob.HTTPErrorStatus(perr), "internal", "Internal Server Error", "Unable to store image variant.", true)
+					return
+				}
+				objectKey = variantKey
+				servedMIME = variantMIME
+				etag = blob.VariantETag(rec.SHA256, normSize)
+				objInfo = blob.ObjectInfo{Size: putSize, ModTime: s.nowFn().UTC()}
+			}
+		}
+	}
+
+	blob.ServingHeaders(w, servedMIME, rec.Name, etag)
+	applyInlinePDFHeaders(w, r, servedMIME, allowInlinePDF)
+	if !objInfo.ModTime.IsZero() {
+		w.Header().Set("Last-Modified", objInfo.ModTime.UTC().Format(http.TimeFormat))
+	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+		etagMatchesIfNoneMatch(r.Header.Get("If-None-Match"), w.Header().Get("ETag")) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if r.Method == http.MethodHead {
+		if objInfo.Size >= 0 {
+			w.Header().Set("Content-Length", strconv.FormatInt(objInfo.Size, 10))
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	cleanKey, ok := cleanAccelObjectKey(objectKey)
+	if !ok {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Invalid blob storage key.", true)
+		return
+	}
+	presignedURL, err := s3b.PresignGet(cleanKey, 60*time.Second)
+	if err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to sign blob offload URL.", true)
+		return
+	}
+	accelTarget := strings.TrimRight(accelPrefix, "/") + presignedURL.EscapedPath()
+	if presignedURL.RawQuery != "" {
+		accelTarget += "?" + presignedURL.RawQuery
+	}
+	if strings.ContainsAny(accelTarget, "\r\n\x00") {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Invalid blob accel target.", true)
+		return
+	}
+	w.Header().Set(accelHeader, accelTarget)
+	w.WriteHeader(http.StatusOK)
+}
+
+func applyInlinePDFHeaders(w http.ResponseWriter, r *http.Request, servedMIME string, allowInlinePDF bool) {
+	if allowInlinePDF && r.URL.Query().Get("inline") == "1" && strings.EqualFold(strings.TrimSpace(servedMIME), "application/pdf") {
+		if cd := w.Header().Get("Content-Disposition"); strings.HasPrefix(cd, "attachment") {
+			w.Header().Set("Content-Disposition", "inline"+strings.TrimPrefix(cd, "attachment"))
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'")
+	}
 }
 
 func cleanAccelObjectKey(key string) (string, bool) {

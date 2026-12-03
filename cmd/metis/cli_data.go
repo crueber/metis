@@ -82,10 +82,11 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 	case "login":
 		fs := flag.NewFlagSet("auth login", flag.ContinueOnError)
 		fs.SetOutput(stderr)
-		var urlStr, token, ws string
+		var urlStr, token, tokFile, ws string
 		var tokStdin, asJSON bool
 		fs.StringVar(&urlStr, "url", "", "Metis web server URL (e.g. https://notes.example.com)")
-		fs.StringVar(&token, "token", "", "OAuth Bearer access token (prefer --token-stdin)")
+		fs.StringVar(&token, "token", "", "OAuth Bearer access token (deprecated: prefer --token-file, --token-stdin, or METIS_TOKEN)")
+		fs.StringVar(&tokFile, "token-file", "", "read Bearer access token from file")
 		fs.BoolVar(&tokStdin, "token-stdin", false, "read Bearer access token from stdin")
 		fs.StringVar(&ws, "workspace", "", "default workspace slug or ID")
 		fs.StringVar(&ws, "w", "", "default workspace slug or ID")
@@ -103,16 +104,24 @@ func runAuth(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 		if urlStr == "" && getenv != nil {
 			urlStr = strings.TrimSpace(getenv("METIS_URL"))
 		}
-		if tokStdin {
-			b, err := io.ReadAll(io.LimitReader(stdin, 4096))
-			if err != nil {
-				fmt.Fprintf(stderr, "read token: %v\n", err)
-				return 1
-			}
-			token = strings.TrimRight(string(b), "\r\n")
+		resolvedToken, err := resolveSecretInput(secretInputSpec{
+			Name:      "bearer token",
+			RawFlag:   "--token",
+			FileFlag:  "--token-file",
+			StdinFlag: "--token-stdin",
+			RawValue:  token,
+			FilePath:  tokFile,
+			FromStdin: tokStdin,
+			EnvVars:   []string{"METIS_TOKEN"},
+			MaxBytes:  4096,
+		}, stdin, stderr, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "read token: %v\n", err)
+			return 2
 		}
+		token = resolvedToken
 		if urlStr == "" || token == "" {
-			fmt.Fprintln(stderr, "usage: metis auth login --url <url> (--token <tok> | --token-stdin) [--workspace <slug>]")
+			fmt.Fprintln(stderr, "usage: metis auth login --url <url> (--token-file <path> | --token-stdin | METIS_TOKEN) [--workspace <slug>]")
 			return 2
 		}
 		ctx := context.Background()

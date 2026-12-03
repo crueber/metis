@@ -55,6 +55,8 @@ type AuditEvent struct {
 // that occur outside a specific workspace (e.g., login failures, signups, password resets).
 const SystemAuditWorkspaceID = "system"
 
+const pgAuditChainLockID int64 = 781234901235
+
 // TruncateIP masks IPv4 addresses to /24 and IPv6 addresses to /48 before audit persistence (F7).
 // Empty or unparseable values return "".
 func TruncateIP(raw string) string {
@@ -106,24 +108,46 @@ func (s *Store) AppendAuditEvent(ctx context.Context, tx *sql.Tx, in AuditEventI
 
 	var evt AuditEvent
 	appendFn := func(t *sql.Tx) error {
-		now := in.CreatedAt.UTC()
-		if in.CreatedAt.IsZero() {
-			now = time.Now().UTC()
+		if s.isPostgres() {
+			if _, err := t.ExecContext(ctx, `SELECT pg_advisory_xact_lock(?);`, pgAuditChainLockID); err != nil {
+				return err
+			}
 		}
-		createdAtStr := formatTime(now)
-		id := ids.New()
 
+		id := ids.New()
 		var prevHash sql.NullString
-		err := t.QueryRowContext(ctx, "SELECT hash FROM audit_event ORDER BY created_at DESC, id DESC LIMIT 1;").Scan(&prevHash)
+		var prevCreatedAt SQLTime
+		var prevID string
+		havePrev := false
+
+		err := t.QueryRowContext(ctx, "SELECT hash, created_at, id FROM audit_event ORDER BY created_at DESC, id DESC LIMIT 1;").Scan(&prevHash, &prevCreatedAt, &prevID)
 		if errors.Is(err, sql.ErrNoRows) {
 			// If all earlier events were checkpoint-pruned, chain onto the latest checkpoint hash.
 			var cpHash sql.NullString
-			if cerr := t.QueryRowContext(ctx, "SELECT last_pruned_hash FROM audit_checkpoint ORDER BY created_at DESC, id DESC LIMIT 1;").Scan(&cpHash); cerr == nil && cpHash.Valid {
+			if cerr := t.QueryRowContext(ctx, "SELECT last_pruned_hash FROM audit_checkpoint ORDER BY created_at DESC, id DESC LIMIT 1;").Scan(&cpHash); cerr != nil && !errors.Is(cerr, sql.ErrNoRows) {
+				return cerr
+			} else if cerr == nil && cpHash.Valid {
 				prevHash = cpHash
 			}
 		} else if err != nil {
 			return err
+		} else {
+			havePrev = true
 		}
+
+		now := in.CreatedAt.UTC()
+		if in.CreatedAt.IsZero() {
+			now = time.Now().UTC()
+			if havePrev {
+				prevTS := prevCreatedAt.Time()
+				prevStr := formatTime(prevTS)
+				curStr := formatTime(now)
+				if curStr < prevStr || (curStr == prevStr && id <= prevID) {
+					now = prevTS.Add(time.Millisecond)
+				}
+			}
+		}
+		createdAtStr := formatTime(now)
 
 		piiDigest := computeAuditPIIDigest(in.ActorID, in.TargetID, in.Metadata, in.IP, in.UserAgent)
 		hash := computeAuditHashV2(
@@ -412,6 +436,11 @@ type AuditRetentionResult struct {
 func (s *Store) PruneAndPseudonymizeAuditEvents(ctx context.Context, pseudonymizeBefore, pruneBefore time.Time) (AuditRetentionResult, error) {
 	var res AuditRetentionResult
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		if s.isPostgres() {
+			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(?);`, pgAuditChainLockID); err != nil {
+				return err
+			}
+		}
 		// Fail closed: never launder tampering during maintenance.
 		ok, err := verifyAuditChainQ(ctx, tx)
 		if err != nil {
@@ -457,7 +486,7 @@ func (s *Store) PruneAndPseudonymizeAuditEvents(ctx context.Context, pseudonymiz
 		// 2) Pseudonymize PII on rows older than pseudonymizeBefore (keeping hash, prev_hash, pii_digest intact).
 		if !pseudonymizeBefore.IsZero() {
 			pseudoStr := formatTime(pseudonymizeBefore.UTC())
-			updRes, err := tx.ExecContext(ctx, `
+			pseudoSQL := `
 				UPDATE audit_event
 				SET actor_id = NULL,
 					ip = NULL,
@@ -481,8 +510,34 @@ func (s *Store) PruneAndPseudonymizeAuditEvents(ctx context.Context, pseudonymiz
 					OR ip IS NOT NULL
 					OR user_agent IS NOT NULL
 					OR COALESCE(json_extract(metadata, '$.pseudonymized'), 0) != 1
-				  );`,
-				pseudoStr)
+				  );`
+			if s.isPostgres() {
+				pseudoSQL = `
+				UPDATE audit_event
+				SET actor_id = NULL,
+					ip = NULL,
+					user_agent = NULL,
+					target_id = CASE
+						WHEN target_type IN ('user', 'invite', 'email', 'member', 'membership') OR target_id LIKE '%@%'
+						THEN 'redacted'
+						ELSE target_id
+					END,
+					metadata = (
+						CASE
+							WHEN jsonb_typeof(metadata) = 'object' THEN metadata - ARRAY['email', 'invite_email', 'invited_email', 'target_email', 'actor_email', 'ip', 'user_agent', 'name', 'display_name']
+							ELSE '{}'::jsonb
+						END
+					) || '{"pseudonymized":1}'::jsonb
+				WHERE created_at < ?
+				  AND pii_digest IS NOT NULL
+				  AND (
+					actor_id IS NOT NULL
+					OR ip IS NOT NULL
+					OR user_agent IS NOT NULL
+					OR NOT (metadata @> '{"pseudonymized":1}'::jsonb)
+				  );`
+			}
+			updRes, err := tx.ExecContext(ctx, pseudoSQL, pseudoStr)
 			if err != nil {
 				return err
 			}

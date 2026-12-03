@@ -3,6 +3,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -239,4 +242,195 @@ func TestBackupEncryptedOffhostShipAndRestoreDrill(t *testing.T) {
 	if len(uploaded[manifest.EncryptedFile]) == 0 || len(uploaded[manifest.ManifestFile]) == 0 {
 		t.Fatalf("expected HTTP off-host target to receive encrypted file and manifest, got keys=%v", uploaded)
 	}
+}
+
+func TestBackupEncryptionKeyNormalizationKIDAndTamperFailClosed(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	backupDir := t.TempDir()
+
+	// Seed a blob so manifest.Blobs is populated and bound into AEAD AAD.
+	blobRel := filepath.Join("aa", "bb", strings.Repeat("c", 64))
+	blobPath := filepath.Join(dataDir, "blobs", blobRel)
+	if err := os.MkdirAll(filepath.Dir(blobPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blobPath, []byte("verified-blob-payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(ctx, dataDir, filepath.Join(dataDir, "metis.db"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateUser(ctx, "hardened@example.com", "Hardened", "hash-hardened", true); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := st.Backup(ctx, backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+
+	plainPath := filepath.Join(backupDir, manifest.DBFile)
+	info, err := os.Stat(plainPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("plaintext VACUUM INTO snapshot permissions = %o, want 0600", perm)
+	}
+
+	rawKey := make([]byte, 32)
+	if _, err := rand.Read(rawKey); err != nil {
+		t.Fatal(err)
+	}
+	hexKey := hex.EncodeToString(rawKey)
+	b64Key := base64.StdEncoding.EncodeToString(rawKey)
+
+	// 1. Weak / short key rejected.
+	if _, _, _, err := EncryptBackupFileWithManifest(ctx, plainPath, "short-weak", "", &manifest); err == nil {
+		t.Fatal("expected short backup key to fail")
+	}
+	if _, _, _, err := EncryptBackupFileWithManifest(ctx, plainPath, strings.Repeat("aa", 32), "", &manifest); err == nil {
+		t.Fatal("expected zero-entropy backup key to fail")
+	}
+
+	// 2. Encrypt with trailing newline/whitespace using hex key; decrypt without whitespace AND with base64 encoding of same 32-byte key!
+	encPath, cipherName, encSum, err := EncryptBackupFileWithManifest(ctx, plainPath, "  "+hexKey+"\n", "", &manifest)
+	if err != nil {
+		t.Fatalf("EncryptBackupFileWithManifest failed: %v", err)
+	}
+	if cipherName != "xchacha20poly1305" || manifest.KeyID == "" {
+		t.Fatalf("expected KeyID and xchacha20poly1305, got cipher=%q key_id=%q", cipherName, manifest.KeyID)
+	}
+	manifest.Encrypted = true
+	manifest.Cipher = cipherName
+	manifest.EncryptedFile = filepath.Base(encPath)
+	manifest.EncryptedSHA256 = encSum
+	snapManifestPath := SnapshotManifestPath(plainPath)
+	if err := WriteBackupManifestFiles(backupDir, snapManifestPath, manifest); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong key reports explicit key_id mismatch error.
+	wrongKey := strings.Repeat("0123456789abcdef", 4)
+	err = RestoreWithOptions(encPath, filepath.Join(dataDir, "blobs"), t.TempDir(), RestoreOptions{
+		Decrypt:   true,
+		BackupKey: wrongKey,
+	})
+	if err == nil || !strings.Contains(err.Error(), "key_id=") {
+		t.Fatalf("expected explicit key_id mismatch error for wrong key, got: %v", err)
+	}
+
+	// Decrypt with trimmed base64 equivalent + newline works!
+	restoreOK := t.TempDir()
+	if err := RestoreWithOptions(encPath, filepath.Join(dataDir, "blobs"), restoreOK, RestoreOptions{
+		Decrypt:   true,
+		BackupKey: b64Key + "\r\n",
+	}); err != nil {
+		t.Fatalf("RestoreWithOptions with whitespace/base64 parity failed: %v", err)
+	}
+
+	// 3. Rename .enc file (removing .enc suffix) -> Decrypt: true still decrypts and verifies!
+	renamedDir := t.TempDir()
+	renamedEnc := filepath.Join(renamedDir, "snapshot-renamed.bin")
+	rawEnc, err := os.ReadFile(encPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(renamedEnc, rawEnc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mb, err := os.ReadFile(snapManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(renamedDir, "snapshot-renamed.manifest.json"), mb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restoreNoExt := t.TempDir()
+	if err := RestoreWithOptions(renamedEnc, filepath.Join(dataDir, "blobs"), restoreNoExt, RestoreOptions{
+		Decrypt:   true,
+		BackupKey: hexKey,
+	}); err != nil {
+		t.Fatalf("RestoreWithOptions without .enc suffix failed: %v", err)
+	}
+
+	// 4. Seed a live target DB + blobs and prove every fail-closed condition leaves live state untouched!
+	liveTarget := t.TempDir()
+	liveDBPath := filepath.Join(liveTarget, "metis.db")
+	liveSentinel := []byte("LIVE-DB-SENTINEL")
+	if err := os.WriteFile(liveDBPath, liveSentinel, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	liveBlobPath := filepath.Join(liveTarget, "blobs", "keep.txt")
+	if err := os.MkdirAll(filepath.Dir(liveBlobPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(liveBlobPath, []byte("KEEP-BLOB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertLiveIntact := func(label string) {
+		t.Helper()
+		if got, rerr := os.ReadFile(liveDBPath); rerr != nil || !bytes.Equal(got, liveSentinel) {
+			t.Fatalf("%s: live DB was clobbered! got=%q err=%v", label, string(got), rerr)
+		}
+		if got, rerr := os.ReadFile(liveBlobPath); rerr != nil || string(got) != "KEEP-BLOB" {
+			t.Fatalf("%s: live blob was clobbered! got=%q err=%v", label, string(got), rerr)
+		}
+	}
+
+	// 4a. Missing manifest fails closed.
+	noManifestDir := t.TempDir()
+	noManifestEnc := filepath.Join(noManifestDir, "orphan.db.enc")
+	if err := os.WriteFile(noManifestEnc, rawEnc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestoreWithOptions(noManifestEnc, "", liveTarget, RestoreOptions{Decrypt: true, BackupKey: hexKey}); err == nil {
+		t.Fatal("expected missing manifest to fail closed")
+	}
+	assertLiveIntact("missing-manifest")
+
+	// 4b. Corrupt manifest fails closed.
+	corruptManifestDir := t.TempDir()
+	corruptEnc := filepath.Join(corruptManifestDir, "corrupt.db.enc")
+	_ = os.WriteFile(corruptEnc, rawEnc, 0o600)
+	_ = os.WriteFile(SnapshotManifestPath(corruptEnc), []byte("{corrupt-json"), 0o600)
+	if err := RestoreWithOptions(corruptEnc, "", liveTarget, RestoreOptions{Decrypt: true, BackupKey: hexKey}); err == nil {
+		t.Fatal("expected corrupt manifest to fail closed")
+	}
+	assertLiveIntact("corrupt-manifest")
+
+	// 4c. Tampered manifest (swapped blob SHA256) fails AEAD authentication!
+	tamperedManifestDir := t.TempDir()
+	tamperedEnc := filepath.Join(tamperedManifestDir, filepath.Base(encPath))
+	_ = os.WriteFile(tamperedEnc, rawEnc, 0o600)
+	tampered := manifest
+	tampered.Blobs = append([]BlobManifestEntry(nil), manifest.Blobs...)
+	tampered.Blobs[0].SHA256 = strings.Repeat("d", 64)
+	_ = WriteBackupManifestFiles(tamperedManifestDir, SnapshotManifestPath(tamperedEnc), tampered)
+	if err := RestoreWithOptions(tamperedEnc, filepath.Join(dataDir, "blobs"), liveTarget, RestoreOptions{Decrypt: true, BackupKey: hexKey}); err == nil {
+		t.Fatal("expected tampered manifest to fail AEAD authentication")
+	}
+	assertLiveIntact("tampered-manifest")
+
+	// 4d. Tampered blob bytes fail SHA-256 verification and preserve live DB.
+	tamperedBlobsDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Dir(filepath.Join(tamperedBlobsDir, blobRel)), 0o700)
+	_ = os.WriteFile(filepath.Join(tamperedBlobsDir, blobRel), []byte("TAMPERED-BLOB-BYTES!!"), 0o600)
+	if err := RestoreWithOptions(encPath, tamperedBlobsDir, liveTarget, RestoreOptions{Decrypt: true, BackupKey: hexKey}); err == nil {
+		t.Fatal("expected tampered blob to fail SHA-256 check")
+	}
+	assertLiveIntact("tampered-blob")
+
+	// 4e. Missing blob fails verification and preserves live DB.
+	emptyBlobsDir := t.TempDir()
+	if err := RestoreWithOptions(encPath, emptyBlobsDir, liveTarget, RestoreOptions{Decrypt: true, BackupKey: hexKey}); err == nil {
+		t.Fatal("expected missing blob to fail restore")
+	}
+	assertLiveIntact("missing-blob")
 }

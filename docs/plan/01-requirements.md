@@ -12,11 +12,11 @@ Requirement IDs are stable; never renumber, supersede with a new ID. Priority: *
 | FR-002 | Switch between workspaces from the sidebar footer; remember the last-used workspace per member | [wf: workspace switcher] | P0 | Reloading after a switch returns to the same workspace and screen. |
 | FR-003 | Sidebar exposes Quick Find, Inbox, Home, Favorites, Teamspaces, and Private; section collapse state persists per member | [wf: sidebar] | P0 | Collapsing a section and reloading preserves the collapsed state. |
 | FR-004 | Inbox nav item shows unread count and hides the badge at zero | [wf: sidebar] | P0 | Badge equals the unread notification count and is absent when that count is 0. |
-| FR-005 | "New page" creates an untitled page in the current context (teamspace or Private) and opens it | [wf: sidebar: new page] | P0 | After creation the page exists, is focused in the title field, and is reachable from the sidebar. |
+| FR-005 | "New page" creates an untitled page in the current context (workspace Pages tree or Private) and opens it | [wf: sidebar: new page] | P0 | After creation the page exists, is focused in the title field, and is reachable from the sidebar. |
 | FR-006 | Breadcrumbs render the full ancestry from workspace to current page; every ancestor segment is a link | [wf: topbar] | P0 | Breadcrumb text equals the page ancestry and clicking a segment navigates to that ancestor. |
 | FR-007 | Browser back/forward restores the previous screen, page, and scroll offset | [wf: topbar] | P1 | Back after scrolling returns to the same page at the previous offset. |
-| FR-008 | Favorite/unfavorite a page or teamspace; favorites appear in the sidebar and on Home | [wf: sidebar: favorites], [wf: home] | P0 | Toggling favorite updates both the sidebar section and the Home favorites list without reload. |
-| FR-009 | Pin a page into a teamspace's navigation list independent of its tree depth | [wf: sidebar: teamspaces] | P1 | A pinned nested page appears as a teamspace nav row and its breadcrumb still shows full ancestry. |
+| FR-008 | Favorite/unfavorite a page; favorites appear in the sidebar and on Home | [wf: sidebar: favorites], [wf: home] | P0 | Toggling favorite updates both the sidebar section and the Home favorites list without reload. |
+| FR-009 | Pin/favorite a page into sidebar navigation independent of its tree depth | [wf: sidebar] | P1 | A favorited nested page appears in the sidebar and its breadcrumb still shows full ancestry. |
 | FR-010 | Toggle Light Paper / Warm Dark; persist per member across sessions | [wf: workspace footer: theme] | P1 | Reloading preserves the chosen theme with no flash of the other theme. |
 | FR-011 | Toggle Compact / Tight density; persist per member | [wf: workspace footer: density] | P2 | Density change applies within one frame and survives reload. |
 | FR-012 | Below 1024px, the sidebar collapses to an overlay opened by the top-bar menu button | [wf: topbar: menu] | P1 | At 900px the sidebar is hidden until the menu button is pressed, and Esc closes it. |
@@ -25,7 +25,7 @@ Requirement IDs are stable; never renumber, supersede with a new ID. Priority: *
 
 | ID | Requirement | Source | Pri | Acceptance criterion |
 |---|---|---|---|---|
-| FR-013 | Create a page with a title and empty body in a teamspace or Private space | [wf: sidebar], [wf: page editor] | P0 | A created page has a unique ID, an owner, a parent container, and an empty editable body. |
+| FR-013 | Create a page with a title and empty body in a workspace or Private space | [wf: sidebar], [wf: page editor] | P0 | A created page has a unique ID, an owner, a parent container, and an empty editable body. |
 | FR-014 | Rename a page inline from the title; the title updates everywhere without reload | [wf: page editor: title] | P0 | Renaming updates the sidebar row, breadcrumb, and page document title after save. |
 | FR-015 | Canonical page URLs use the opaque page ID (`/w/{workspace_slug}/p/{page_id}`); the human-readable slug is cosmetic and a legacy `/p/{slug}` 301s to canonical | [wf: share: copy link] | P0 | Opening a pre-rename `/p/{slug}` URL resolves to the page via 301 and the canonical URL is unchanged by the rename. |
 | FR-016 | Create a subpage from the page menu and from the `/` menu; page nesting is capped at 10 levels | [wf: breadcrumb ancestry] | P1 | A subpage's breadcrumb includes its parent, permissions default to inherited, and an 11th level returns 422. |
@@ -39,7 +39,7 @@ Requirement IDs are stable; never renumber, supersede with a new ID. Priority: *
 | FR-024 | To-do blocks toggle done state; done items render struck through and muted | [wf: page editor: checklist] | P0 | Toggling persists the boolean and the visual state survives reload. |
 | FR-025 | Code blocks record a language, render highlighted, and offer Copy | [wf: page editor: code block] | P0 | Copy places the exact block text on the clipboard and shows a confirmation toast. |
 | FR-026 | Callout blocks render an icon, an emphasis rule, and rich inline content | [wf: page editor: callout] | P1 | A callout keeps its icon and body after reload and prints without the rule bleeding. |
-| FR-027 | Page header shows last-updated relative time, owning teamspace, version, and sync state | [wf: page meta] | P0 | The pill reads `v{n} · synced` after a successful save and `v{n} · saving` while pending. |
+| FR-027 | Page header shows last-updated relative time, owning workspace, version, and sync state | [wf: page meta] | P0 | The pill reads `v{n} · synced` after a successful save and `v{n} · saving` while pending. |
 | FR-028 | Undo/redo covers text, block, and formatting actions within the session; property and comment undo are deferred | [wf: page editor] | P1 | ⌘Z after a formatting change restores the prior spans; redo reapplies it. |
 
 ### Rich text
@@ -107,7 +107,7 @@ Requirement IDs are stable; never renumber, supersede with a new ID. Priority: *
 | ID | Requirement | Source | Pri | Acceptance criterion |
 |---|---|---|---|---|
 | FR-069 | Quick Find searches page titles, block text, and paths from one input | [wf: quick find] | P0 | A term appearing only in body text returns its page with a matching snippet. |
-| FR-070 | Filter chips restrict results by title-only, teamspace, author, and last 30 days | [wf: quick find: chips] | P0 | Combining "In: Engineering" and "By: Maya" returns only pages satisfying both. |
+| FR-070 | Filter chips restrict results by title-only, type, author, and last 30 days | [wf: quick find: chips] | P0 | Combining filter chips narrows results within the active workspace. |
 | FR-071 | Results show title, path, and snippet with every query term highlighted | [wf: quick find: results] | P0 | Each occurrence of the query is wrapped in a highlight mark, case-insensitively. |
 | FR-072 | ↑/↓ move focus, Enter opens, Esc closes; focus is trapped while open | [wf: quick find: footer] | P0 | Keyboard-only users can open a result without touching the mouse. |
 | FR-073 | Empty query shows a Recent group of last-opened pages | [wf: quick find: recent] | P1 | Recent order matches actual open history for the member. |
@@ -122,7 +122,7 @@ Requirement IDs are stable; never renumber, supersede with a new ID. Priority: *
 | FR-077 | Four access levels: Full access, Can edit, Can comment, Can view | [wf: share modal] | P0 | Each level permits exactly its capability set in the authorization matrix and nothing more. |
 | FR-078 | Invite a person by email at a chosen page level: an existing workspace member is granted immediately, an unknown email receives a workspace invite carrying that page grant (pending until accepted). Groups are not supported in v1 | [wf: share modal: invite] | P0 | An invited email receives a join link, the pending grant is visible, and acceptance applies exactly the chosen level. |
 | FR-079 | People-with-access list supports changing a level and removing access | [wf: share modal: access list] | P0 | Changing a level takes effect within 5s and removal revokes the next request. |
-| FR-080 | Inherited grants render distinctly with their source; they are changed at the source, not locally | [wf: share modal: inherited row] | P0 | The inherited row is read-only and links to the teamspace share dialog. |
+| FR-080 | Inherited grants render distinctly with their source; they are changed at the source, not locally | [wf: share modal: inherited row] | P0 | The inherited row is read-only and links to the workspace/ancestor share settings. |
 | FR-081 | General access: Only invited / Can view / Can comment / Can edit for workspace members | [wf: share modal: general access] | P0 | Setting "Can view" lets any workspace member open the page but not edit it. |
 | FR-082 | Copy page link from the share dialog and from the page menu | [wf: share modal: copy link] | P0 | The copied URL opens the same page for a member with access and 403/404 for others. |
 | FR-083 | Create a view/comment-only share link with an unguessable token, optional expiry, optional password, and optional revocation; it never creates a session | Platform prerequisite | P1 | A revoked or expired token returns 410 and is absent from search results; using the link grants no session cookie. |
