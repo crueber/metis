@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"git.packden.us/crueber/metis/internal/acl"
@@ -53,6 +55,98 @@ func (s *Server) handleSettingsServersGet(w http.ResponseWriter, r *http.Request
 		CanManageWorkspace: isWorkspaceAdmin(wctx.mem.Role),
 		Notice:             settingsNoticeFromQuery(r),
 	})
+}
+
+func (s *Server) handleSettingsMCPGet(w http.ResponseWriter, r *http.Request) {
+	wctx, ok := s.resolveWorkspace(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
+	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
+	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
+
+	isLocal := wctx.principal.IsStandalone
+	accessSummary := "Read & write (respects page edit protection)"
+	if !isLocal && (wctx.principal.OIDCTier == "metis_guest" || wctx.mem.Role == "guest") {
+		accessSummary = "Read-only (Guest)"
+	}
+
+	mcpInfo := &view.MCPInfo{
+		IsLocal:       isLocal,
+		WorkspaceID:   wctx.ws.ID,
+		WorkspaceName: wctx.ws.Name,
+		AccessSummary: accessSummary,
+		ToolCount:     17,
+	}
+
+	if isLocal {
+		dataDir := strings.TrimSpace(s.deps.Config.DataDir)
+		args, cmdStr := mcpLocalCommand(dataDir)
+		cfgJSON, _ := json.MarshalIndent(map[string]any{
+			"mcpServers": map[string]any{
+				"metis": map[string]any{
+					"command": "metis",
+					"args":    args,
+				},
+			},
+		}, "", "  ")
+		remotes, _ := s.deps.Store.ListRemoteConnections(ctx, wctx.principal.UserID)
+		mcpInfo.DataDir = dataDir
+		mcpInfo.LocalCommand = cmdStr
+		mcpInfo.ClientConfigJSON = string(cfgJSON)
+		mcpInfo.ConnectedRemotesCount = len(remotes)
+	} else {
+		base := s.effectiveBaseURL(r)
+		endpoint := base + "/mcp"
+		cfgJSON, _ := json.MarshalIndent(map[string]any{
+			"mcpServers": map[string]any{
+				"metis": map[string]any{
+					"url": endpoint,
+				},
+			},
+		}, "", "  ")
+		mcpInfo.HostedAvailable = s.mcpHTTP != nil
+		mcpInfo.OIDCConfigured = s.oidcProv != nil
+		mcpInfo.EndpointURL = endpoint
+		mcpInfo.ProtectedResourceURL = base + "/.well-known/oauth-protected-resource"
+		mcpInfo.AuthServerMetadataURL = base + "/.well-known/oauth-authorization-server"
+		mcpInfo.Scopes = strings.Join(oauthSupportedScopes, " ")
+		mcpInfo.ClientConfigJSON = string(cfgJSON)
+	}
+
+	crumbs := []view.Breadcrumb{
+		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
+		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
+		{Label: "MCP", IsCurrent: true},
+	}
+	shell := s.buildShellData(ctx, w, r, wctx, "settings_mcp", "MCP", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	s.renderHTML(w, http.StatusOK, "settings_mcp", view.SettingsData{
+		Shell:              shell,
+		ActiveSection:      "mcp",
+		CanManageWorkspace: isWorkspaceAdmin(wctx.mem.Role),
+		Notice:             settingsNoticeFromQuery(r),
+		MCP:                mcpInfo,
+	})
+}
+
+func mcpLocalCommand(dataDir string) ([]string, string) {
+	cleaned := filepath.Clean(strings.TrimSpace(dataDir))
+	if cleaned == "" || cleaned == "." {
+		return []string{"mcp"}, "metis mcp"
+	}
+	if cfgBase, err := os.UserConfigDir(); err == nil {
+		if cleaned == filepath.Clean(filepath.Join(cfgBase, "Metis")) {
+			return []string{"mcp"}, "metis mcp"
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		if cleaned == filepath.Clean(filepath.Join(home, ".metis")) {
+			return []string{"mcp"}, "metis mcp"
+		}
+	}
+	return []string{"mcp", "--data-dir", cleaned}, fmt.Sprintf("metis mcp --data-dir %q", cleaned)
 }
 
 func (s *Server) handleSettingsAppearanceGet(w http.ResponseWriter, r *http.Request) {
@@ -372,7 +466,7 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 	case "change_role":
 		membershipID := strings.TrimSpace(r.FormValue("membership_id"))
 		newRole := strings.TrimSpace(r.FormValue("role"))
-		if newRole != "owner" && newRole != "admin" && newRole != "member" {
+		if newRole != "owner" && newRole != "admin" && newRole != "member" && newRole != "guest" {
 			s.renderSettingsMembers(w, r, wctx, http.StatusUnprocessableEntity, "", "Invalid role.")
 			return
 		}

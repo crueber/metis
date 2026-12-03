@@ -13,6 +13,7 @@ function initCommentsDrawer() {
     drawer.classList.toggle('hidden', !open);
     document.body.classList.toggle('drawer-open', open);
     if (toggleBtn) { toggleBtn.classList.toggle('active', open); aria(toggleBtn, 'expanded', open); }
+    if (open) autoSizeReply($('#comment-reply-input', drawer));
   };
   const getPageId = () => $('.drawer-shell', drawer)?.dataset.pageId;
   const selectTab = (name) => {
@@ -20,6 +21,7 @@ function initCommentsDrawer() {
     if (tab) setTabActive($$('.drawer-tab', drawer), tab);
     for (const t of ['comments', 'backlinks', 'history']) $(`#drawer-panel-${t}`, drawer)?.classList.toggle('hidden', name !== t);
     $('#drawer-reply-footer', drawer)?.classList.toggle('hidden', name !== 'comments');
+    if (name === 'comments') autoSizeReply($('#comment-reply-input', drawer));
     if (name === 'history') loadHistory();
   };
   async function loadHistory() {
@@ -82,11 +84,33 @@ function initCommentsDrawer() {
   const updateOpenCount = (delta) => {
     for (const c of [$('#topbar-comment-count'), $('#drawer-open-count')]) if (c) c.textContent = Math.max(0, Number(c.textContent || 0) + delta);
   };
+  const autoSizeReply = (inp) => {
+    if (!inp) return;
+    const maxH = Math.max(88, Math.floor((drawer.clientHeight || window.innerHeight || 600) / 3));
+    inp.style.height = 'auto';
+    const h = Math.max(30, Math.min(inp.scrollHeight, maxH));
+    inp.style.height = `${h}px`;
+    inp.style.overflowY = inp.scrollHeight > maxH ? 'auto' : 'hidden';
+  };
   const syncSendDisabled = () => {
     const inp = $('#comment-reply-input', drawer), sub = $('#comment-reply-submit', drawer);
     if (inp && sub) sub.disabled = !inp.value.trim();
   };
-  drawer.addEventListener('input', (e) => { if (e.target.id === 'comment-reply-input') syncSendDisabled(); });
+  drawer.addEventListener('input', (e) => {
+    if (e.target.id === 'comment-reply-input') {
+      autoSizeReply(e.target);
+      syncSendDisabled();
+    }
+  });
+  drawer.addEventListener('keydown', (e) => {
+    if (e.target.id === 'comment-reply-input' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      e.target.form?.requestSubmit();
+    }
+  });
+  window.addEventListener('resize', () => {
+    if (!drawer.classList.contains('hidden')) autoSizeReply($('#comment-reply-input', drawer));
+  });
 
   drawer.addEventListener('click', async (e) => {
     if (hit(e, '#close-drawer')) { setDrawerOpen(false); if (toggleBtn) focusElement(toggleBtn); return; }
@@ -220,7 +244,7 @@ function initCommentsDrawer() {
         pendingBlockId = '';
         targetThreadId = tid;
       }
-      if (input) { input.value = ''; input.placeholder = 'Reply or start thread...'; }
+      if (input) { input.value = ''; input.placeholder = 'Reply or start thread...'; autoSizeReply(input); }
       syncSendDisabled();
       showToast('Reply posted');
     } catch (err) { fail(err); syncSendDisabled(); }

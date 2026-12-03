@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+- **Settings → MCP Section (`GET /w/{ws}/settings/mcp`)**:
+  - Added a dedicated **MCP** section under workspace Settings (`internal/server/handlers_d1_settings.go`, `web/templates/screens/settings_mcp.html`, `web/templates/partials/settings_nav.html`) available to all workspace members (`CapMember`).
+  - Displays live MCP availability, tailored connection prerequisites, workspace ID & effective access level, copyable values/client JSON config snippets (`data-copy-target` in `web/src/islands/chrome.js`), and the 17 ACL-enforced MCP tools for both hosted Streamable HTTP (`/mcp` + OAuth 2.1 metadata) and standalone local workspaces (`metis mcp` over stdio).
 - **Page Context Menu & Desktop Settings UI Polish**:
   - Removed `"Turn into..."` entries from the block handle menu (`#block-menu`), rendered `#block-menu` and `#slash-popover` as responsive 2-column full-view grids (`web/static/app.css`), and gated callout tone/icon actions and hosted-only `copy-link` dynamically (`web/src/js/editor-blocks.js`, `page.html`, `row_detail.html`).
   - Added a right-click context menu on any page across the sidebar, Favorites, Home cards, and page canvas/header/breadcrumbs (`web/src/blocks/federation/index.js` `openPageContextMenu`, `web/src/islands/chrome.js`) with **New subpage**, **Duplicate page**, **Pin / Unpin from Home**, **Copy page link** (hosted workspaces only), **Export as PNG**, and **Delete page**, and reordered `#page-menu` (`⋯`) so all context-menu actions sit in the lower section below remaining page-view options.

@@ -1,0 +1,197 @@
+{{define "title"}}MCP — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="settings-shell">
+  {{template "settings_nav" .}}
+  <div class="settings-content-wrap">
+    <div class="settings-content">
+      <div class="settings-header">
+        <h1 class="settings-title">MCP</h1>
+        <p class="settings-subtitle">Connect AI assistants and coding agents to your Metis workspaces with the Model Context Protocol.</p>
+      </div>
+
+      {{if .Notice}}
+      <div class="form-notice" role="status">{{.Notice}}</div>
+      {{end}}
+      {{if .Error}}
+      <div class="form-error" role="alert">{{.Error}}</div>
+      {{end}}
+
+      {{if .MCP}}
+      <section class="settings-section" aria-labelledby="sec-mcp-status">
+        <h2 class="settings-section-title" id="sec-mcp-status">Availability</h2>
+        <div class="settings-card">
+          {{if .MCP.IsLocal}}
+          <div class="mcp-status-row">
+            <span class="badge-verified">Available locally</span>
+            <span class="badge-neutral">Local stdio · Zero ports</span>
+          </div>
+          <p class="mcp-status-title">MCP is available for this local workspace via <code>metis mcp</code>.</p>
+          <p class="settings-section-desc">Metis Desktop opens zero listening ports. AI clients launch <code>metis mcp</code> over stdio to work directly with your local workspaces{{if gt .MCP.ConnectedRemotesCount 0}} and automatically bridge your {{.MCP.ConnectedRemotesCount}} connected hosted server{{if ne .MCP.ConnectedRemotesCount 1}}s{{end}}{{end}}.</p>
+          {{else if .MCP.HostedAvailable}}
+          <div class="mcp-status-row">
+            <span class="badge-verified">Available</span>
+            <span class="badge-neutral">Hosted · Streamable HTTP + OAuth 2.1</span>
+          </div>
+          <p class="mcp-status-title">MCP is available on this hosted server.</p>
+          <p class="settings-section-desc">AI clients connect over HTTPS to <code>/mcp</code> and authenticate via OAuth 2.1 using your Metis account and live workspace permissions.</p>
+          {{else}}
+          <div class="mcp-status-row">
+            <span class="badge-neutral">Unavailable</span>
+          </div>
+          <p class="mcp-status-title">Hosted MCP is currently unavailable on this server.</p>
+          <p class="settings-section-desc">The Streamable HTTP <code>/mcp</code> endpoint is not initialized on this instance.</p>
+          {{end}}
+        </div>
+      </section>
+
+      {{if .MCP.IsLocal}}
+      <section class="settings-section" aria-labelledby="sec-mcp-connect">
+        <h2 class="settings-section-title" id="sec-mcp-connect">Connect to this local workspace</h2>
+        <p class="settings-section-desc">Configure your MCP client to run the Metis CLI stdio bridge against your local data directory.</p>
+        <div class="settings-card">
+          <div class="mcp-subheading">What you need</div>
+          <ul class="mcp-checklist">
+            <li>The <code>metis</code> CLI binary installed on this machine (on your <code>PATH</code>, or referenced by absolute path).</li>
+            <li>An MCP client that supports stdio servers (such as Claude Desktop, Cursor, Zed, or VS Code).</li>
+            <li>Read/write access to your local Metis data directory below. No OIDC setup, tokens, or listening ports are required — <code>metis mcp</code> runs safely alongside the open Metis Desktop app.</li>
+            <li>Any hosted servers you connect under <a href="/w/{{.Shell.Workspace.Slug}}/settings/servers">Hosted Servers</a> are automatically exposed in the same <code>metis mcp</code> session using your saved OAuth tokens (<code>remote:&lt;connID&gt;:&lt;workspaceID&gt;</code>).</li>
+          </ul>
+          <dl class="mcp-kv-list">
+            <div class="mcp-kv-row">
+              <dt>Command</dt>
+              <dd>
+                <code id="mcp-local-cmd">{{.MCP.LocalCommand}}</code>
+                <button class="btn btn-xs" type="button" data-copy-target="mcp-local-cmd">Copy</button>
+              </dd>
+            </div>
+            <div class="mcp-kv-row">
+              <dt>Data directory</dt>
+              <dd>
+                <code id="mcp-data-dir">{{.MCP.DataDir}}</code>
+                <button class="btn btn-xs" type="button" data-copy-target="mcp-data-dir">Copy</button>
+              </dd>
+            </div>
+            <div class="mcp-kv-row">
+              <dt>Workspace ID</dt>
+              <dd>
+                <span><code id="mcp-workspace-id">{{.MCP.WorkspaceID}}</code> <span class="settings-muted">({{.MCP.WorkspaceName}})</span></span>
+                <button class="btn btn-xs" type="button" data-copy-target="mcp-workspace-id">Copy</button>
+              </dd>
+            </div>
+            <div class="mcp-kv-row">
+              <dt>Access</dt>
+              <dd><span>{{.MCP.AccessSummary}}</span></dd>
+            </div>
+          </dl>
+          <div class="code-block">
+            <div class="code-header">
+              <span>JSON · Local stdio (Claude Desktop / Cursor / Zed)</span>
+              <button class="btn btn-xs" type="button" data-copy-target="mcp-client-config">Copy</button>
+            </div>
+            <pre class="code-pre"><code id="mcp-client-config">{{.MCP.ClientConfigJSON}}</code></pre>
+          </div>
+        </div>
+      </section>
+      {{else if .MCP.HostedAvailable}}
+      <section class="settings-section" aria-labelledby="sec-mcp-connect">
+        <h2 class="settings-section-title" id="sec-mcp-connect">Connect to this hosted server</h2>
+        <p class="settings-section-desc">Point a Streamable HTTP MCP client at this server's endpoint and authorize in your browser.</p>
+        <div class="settings-card">
+          <div class="mcp-subheading">What you need</div>
+          <ul class="mcp-checklist">
+            <li>An MCP client that supports Streamable HTTP and OAuth 2.1 with PKCE (<code>S256</code>) (such as Claude Desktop, Cursor, VS Code, or Windsurf).</li>
+            <li>Your Metis account ({{if .MCP.OIDCConfigured}}signs in through this server's configured OIDC provider{{else}}signs in through this server's active login flow{{end}}) — no static API keys required.</li>
+            <li>On first connect, Metis returns an RFC 9728 OAuth challenge so compliant clients automatically discover the OAuth 2.1 metadata, register dynamically, and open a browser sign-in prompt.</li>
+            <li>Effective access in <strong>{{.MCP.WorkspaceName}}</strong>: {{.MCP.AccessSummary}}.</li>
+          </ul>
+          <dl class="mcp-kv-list">
+            <div class="mcp-kv-row">
+              <dt>MCP endpoint</dt>
+              <dd>
+                <code id="mcp-endpoint">{{.MCP.EndpointURL}}</code>
+                <button class="btn btn-xs" type="button" data-copy-target="mcp-endpoint">Copy</button>
+              </dd>
+            </div>
+            <div class="mcp-kv-row">
+              <dt>Workspace ID</dt>
+              <dd>
+                <span><code id="mcp-workspace-id">{{.MCP.WorkspaceID}}</code> <span class="settings-muted">({{.MCP.WorkspaceName}})</span></span>
+                <button class="btn btn-xs" type="button" data-copy-target="mcp-workspace-id">Copy</button>
+              </dd>
+            </div>
+            <div class="mcp-kv-row">
+              <dt>Protected resource metadata</dt>
+              <dd><code>{{.MCP.ProtectedResourceURL}}</code></dd>
+            </div>
+            <div class="mcp-kv-row">
+              <dt>OAuth server metadata</dt>
+              <dd><code>{{.MCP.AuthServerMetadataURL}}</code></dd>
+            </div>
+            <div class="mcp-kv-row">
+              <dt>Scopes</dt>
+              <dd><code>{{.MCP.Scopes}}</code></dd>
+            </div>
+          </dl>
+          <div class="code-block">
+            <div class="code-header">
+              <span>JSON · Hosted Streamable HTTP</span>
+              <button class="btn btn-xs" type="button" data-copy-target="mcp-client-config">Copy</button>
+            </div>
+            <pre class="code-pre"><code id="mcp-client-config">{{.MCP.ClientConfigJSON}}</code></pre>
+          </div>
+          <p class="settings-muted">Using Metis Desktop for local workspaces as well? Local workspaces do not expose an HTTP port — connect them via <code>metis mcp</code> over stdio.</p>
+        </div>
+      </section>
+      {{end}}
+
+      <section class="settings-section" aria-labelledby="sec-mcp-tools">
+        <h2 class="settings-section-title" id="sec-mcp-tools">Available tools &amp; permissions</h2>
+        <p class="settings-section-desc">Metis exposes {{.MCP.ToolCount}} ACL-enforced content tools across both hosted HTTP and local stdio transports.</p>
+        <div class="settings-card">
+          <div class="mcp-tools-grid">
+            <div class="mcp-tool-group">
+              <div class="mcp-tool-group-title">Workspaces &amp; Search</div>
+              <div class="mcp-tool-list">
+                <code class="mcp-tool-chip">metis_list_workspaces</code>
+                <code class="mcp-tool-chip">metis_search</code>
+              </div>
+            </div>
+            <div class="mcp-tool-group">
+              <div class="mcp-tool-group-title">Pages</div>
+              <div class="mcp-tool-list">
+                <code class="mcp-tool-chip">metis_list_pages</code>
+                <code class="mcp-tool-chip">metis_get_page</code>
+                <code class="mcp-tool-chip">metis_create_page</code>
+                <code class="mcp-tool-chip">metis_update_page</code>
+                <code class="mcp-tool-chip">metis_delete_page</code>
+              </div>
+            </div>
+            <div class="mcp-tool-group">
+              <div class="mcp-tool-group-title">Blocks &amp; Attachments</div>
+              <div class="mcp-tool-list">
+                <code class="mcp-tool-chip">metis_list_blocks</code>
+                <code class="mcp-tool-chip">metis_create_block</code>
+                <code class="mcp-tool-chip">metis_update_block</code>
+                <code class="mcp-tool-chip">metis_delete_block</code>
+                <code class="mcp-tool-chip">metis_upload_attachment</code>
+              </div>
+            </div>
+            <div class="mcp-tool-group">
+              <div class="mcp-tool-group-title">Databases &amp; Comments</div>
+              <div class="mcp-tool-list">
+                <code class="mcp-tool-chip">metis_list_databases</code>
+                <code class="mcp-tool-chip">metis_query_database</code>
+                <code class="mcp-tool-chip">metis_add_database_row</code>
+                <code class="mcp-tool-chip">metis_list_comments</code>
+                <code class="mcp-tool-chip">metis_add_comment</code>
+              </div>
+            </div>
+          </div>
+          <p class="settings-muted">Workspace creation/deletion and member or role management are intentionally excluded from MCP. All calls enforce live workspace roles and page edit protection.</p>
+        </div>
+      </section>
+      {{end}}
+    </div>
+  </div>
+</div>
+{{end}}

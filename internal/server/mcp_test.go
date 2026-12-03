@@ -444,3 +444,118 @@ func TestMCPAuthAndFullToolsetWithACLAndFederation(t *testing.T) {
 		t.Fatalf("expected remote diagram block persisted on Server B, got %+v", remBlksOut.Blocks)
 	}
 }
+
+func TestSettingsMCPHostedAndStandalone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. Hosted server: OIDC owner + shared workspace + guest member
+	env := newTestEnv(t, true, false)
+	base := "https://metis.example.com"
+	env.server.deps.Config.BaseURL = base
+
+	idp := newMockPassageDynamic(t)
+	idp.configureEnv(t, env, base)
+
+	idp.sub, idp.email, idp.name, idp.groups = "sub-smcp-own", "smcp-own@example.org", "SMCP Owner", []string{"metis_user"}
+	ownRec := oidcRoundTrip(t, env, idp, base, "/")
+	rawOwnCookies, _ := sessionCookiesWithCSRF(t, env, ownRec)
+	ownSess, _, _ := env.auth.ValidateSession(ctx, rawOwnCookies[0].Value)
+	ownCSRF, _ := auth.GenerateCSRFToken(env.server.secretKey, ownSess.ID)
+	ownCookies := []*http.Cookie{
+		rawOwnCookies[0],
+		{Name: auth.CSRFCookieName, Value: ownCSRF},
+		{Name: auth.DevCSRFCookieName, Value: ownCSRF},
+	}
+
+	idp.sub, idp.email, idp.name, idp.groups = "sub-smcp-gst", "smcp-gst@example.org", "SMCP Guest", []string{"metis_guest"}
+	gstRec := oidcRoundTrip(t, env, idp, base, "/")
+	gstCookies, _ := sessionCookiesWithCSRF(t, env, gstRec)
+	gstUser, err := env.store.GetUserByEmail(ctx, "smcp-gst@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recWS := doAuthedJSON(env, http.MethodPost, base+"/api/v1/workspaces", ownCookies, ownCSRF, map[string]any{
+		"name": "Settings MCP WS",
+		"kind": "shared",
+	})
+	if recWS.Code != http.StatusCreated {
+		t.Fatalf("create workspace: got %d (%s)", recWS.Code, recWS.Body.String())
+	}
+	var wsResp struct {
+		Workspace struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"workspace"`
+	}
+	if err := json.Unmarshal(recWS.Body.Bytes(), &wsResp); err != nil {
+		t.Fatal(err)
+	}
+
+	recGrant := doAuthedJSON(env, http.MethodPost, base+"/api/v1/workspaces/"+wsResp.Workspace.ID+"/members", ownCookies, ownCSRF, map[string]any{
+		"user_id": gstUser.ID,
+		"role":    "guest",
+	})
+	if recGrant.Code != http.StatusOK {
+		t.Fatalf("grant guest: got %d (%s)", recGrant.Code, recGrant.Body.String())
+	}
+
+	// Unauthenticated request -> 303 /login
+	recUnauth := env.serve(httptest.NewRequest(http.MethodGet, base+"/w/"+wsResp.Workspace.Slug+"/settings/mcp", nil))
+	if recUnauth.Code != http.StatusSeeOther || !strings.HasPrefix(recUnauth.Header().Get("Location"), "/login") {
+		t.Fatalf("unauthenticated GET /settings/mcp: got %d loc=%q", recUnauth.Code, recUnauth.Header().Get("Location"))
+	}
+
+	// Authenticated owner sees hosted MCP details and zero server DataDir leakage
+	recOwnMCP := doAuthedForm(env, http.MethodGet, base+"/w/"+wsResp.Workspace.Slug+"/settings/mcp", ownCookies, nil)
+	if recOwnMCP.Code != http.StatusOK {
+		t.Fatalf("owner GET /settings/mcp: got %d body=%s", recOwnMCP.Code, recOwnMCP.Body.String())
+	}
+	ownBody := recOwnMCP.Body.String()
+	for _, want := range []string{
+		"MCP is available on this hosted server.",
+		base + "/mcp",
+		base + "/.well-known/oauth-protected-resource",
+		base + "/.well-known/oauth-authorization-server",
+		wsResp.Workspace.ID,
+		"Read &amp; write (respects page edit protection)",
+		"metis_list_workspaces",
+		"metis_add_comment",
+	} {
+		if !strings.Contains(ownBody, want) {
+			t.Fatalf("hosted owner /settings/mcp missing %q", want)
+		}
+	}
+	if env.server.deps.Config.DataDir != "" && strings.Contains(ownBody, env.server.deps.Config.DataDir) {
+		t.Fatalf("hosted /settings/mcp leaked server DataDir %q", env.server.deps.Config.DataDir)
+	}
+
+	// Authenticated guest gets 200 and read-only indicator
+	recGstMCP := doAuthedForm(env, http.MethodGet, base+"/w/"+wsResp.Workspace.Slug+"/settings/mcp", gstCookies, nil)
+	if recGstMCP.Code != http.StatusOK || !strings.Contains(recGstMCP.Body.String(), "Read-only (Guest)") {
+		t.Fatalf("guest GET /settings/mcp: got %d body=%s", recGstMCP.Code, recGstMCP.Body.String())
+	}
+
+	// 2. Standalone local workspace: reports local stdio & DataDir
+	localEnv := newTestEnv(t, false, true)
+	recLocalMCP := localEnv.serve(httptest.NewRequest(http.MethodGet, "/w/local/settings/mcp", nil))
+	if recLocalMCP.Code != http.StatusOK {
+		t.Fatalf("standalone GET /w/local/settings/mcp: got %d body=%s", recLocalMCP.Code, recLocalMCP.Body.String())
+	}
+	localBody := recLocalMCP.Body.String()
+	for _, want := range []string{
+		"Available locally",
+		"Local stdio · Zero ports",
+		"metis mcp",
+		localEnv.server.deps.Config.DataDir,
+		"/settings/servers",
+	} {
+		if !strings.Contains(localBody, want) {
+			t.Fatalf("standalone /settings/mcp missing %q", want)
+		}
+	}
+	if strings.Contains(localBody, "MCP is available on this hosted server.") {
+		t.Fatalf("standalone /settings/mcp rendered hosted availability banner")
+	}
+}

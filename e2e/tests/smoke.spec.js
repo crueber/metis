@@ -249,12 +249,30 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       const afterWidth = await page.locator('.page-canvas').evaluate((el) => el.getBoundingClientRect().width);
       expect(Math.abs(afterWidth - beforeWidth)).toBeLessThanOrEqual(1);
 
+      const layout = await page.evaluate(() => {
+        const inp = document.getElementById('comment-reply-input').getBoundingClientRect();
+        const sub = document.getElementById('comment-reply-submit').getBoundingClientRect();
+        const hist = document.querySelector('.drawer-tab[data-drawer-tab="history"]').getBoundingClientRect();
+        const cls = document.getElementById('close-drawer').getBoundingClientRect();
+        const drawer = document.getElementById('right-drawer').getBoundingClientRect();
+        return { inpH: inp.height, subH: sub.height, histRight: hist.right, clsLeft: cls.left, drawerH: drawer.height };
+      });
+      expect(Math.abs(layout.inpH - layout.subH)).toBeLessThanOrEqual(1);
+      expect(layout.histRight).toBeLessThanOrEqual(layout.clsLeft + 1);
+
+      await page.fill('#comment-reply-input', Array.from({ length: 24 }, (_, i) => `Line ${i + 1}`).join('\n'));
+      const grownH = await page.locator('#comment-reply-input').evaluate((el) => el.getBoundingClientRect().height);
+      expect(grownH).toBeGreaterThan(layout.inpH);
+      expect(grownH).toBeLessThanOrEqual(Math.floor(layout.drawerH / 3) + 2);
+
       await page.fill('#comment-reply-input', 'Drawer smoke comment');
       await Promise.all([
         page.waitForResponse((r) => r.url().includes('/threads') && r.request().method() === 'POST'),
         page.click('#comment-reply-submit'),
       ]);
       await expect(page.locator('#comment-thread-list')).toContainText('Drawer smoke comment');
+      const resetH = await page.locator('#comment-reply-input').evaluate((el) => el.getBoundingClientRect().height);
+      expect(Math.abs(resetH - layout.inpH)).toBeLessThanOrEqual(1);
       await monitor.assertClean('S09');
     } finally {
       await context.close();

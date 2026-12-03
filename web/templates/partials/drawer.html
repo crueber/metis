@@ -82,8 +82,8 @@
   <div class="drawer-footer{{if or (eq .ActiveTab "backlinks") (eq .ActiveTab "history")}} hidden{{end}}" id="drawer-reply-footer">
     <form class="reply-form" id="comment-reply-form" method="POST" action="/api/v1/pages/{{.PageID}}/threads">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <input class="input-compact" id="comment-reply-input" name="body" type="text" placeholder="Reply or start thread..." autocomplete="off" aria-label="Comment text">
-      <button class="btn btn-accent btn-xs" id="comment-reply-submit" type="submit" disabled>Send</button>
+      <textarea class="input-compact reply-textarea" id="comment-reply-input" name="body" rows="1" placeholder="Reply or start thread..." autocomplete="off" aria-label="Comment text"></textarea>
+      <button class="btn btn-accent reply-submit" id="comment-reply-submit" type="submit" disabled>Send</button>
     </form>
   </div>
   {{end}}

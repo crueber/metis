@@ -12,7 +12,7 @@
       {{if .Forbidden}}
       <div class="denied-panel" role="alert">
         <h2>You don't have access to workspace settings</h2>
-        <p>Only workspace Owners and Admins can view or manage workspace members.</p>
+        <p>Only workspace Owners and Managers can view or manage workspace members.</p>
       </div>
       {{else}}
       {{if .Notice}}
@@ -27,7 +27,7 @@
         <p class="settings-section-desc">Assign roles to users who have signed in via OIDC on this host.</p>
         <div class="settings-card" id="oidc-directory-panel" data-workspace-id="{{.Shell.Workspace.ID}}" data-is-owner="{{.IsOwner}}">
           <form id="oidc-grant-form">
-            <div class="settings-form-row">
+            <div class="settings-form-row settings-form-row-wide">
               <div class="form-field">
                 <label for="oidc-dir-user">User</label>
                 <select class="select-compact" id="oidc-dir-user" name="user_id" required>
@@ -44,7 +44,7 @@
               </div>
             </div>
             <div class="settings-actions">
-              <button class="btn btn-primary" type="submit">Grant access</button>
+              <button class="btn btn-primary" id="oidc-grant-submit" type="submit">Grant access</button>
             </div>
           </form>
         </div>
@@ -57,7 +57,7 @@
           <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/members">
             <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
             <input type="hidden" name="action" value="invite">
-            <div class="settings-form-row">
+            <div class="settings-form-row settings-form-row-wide">
               <div class="form-field">
                 <label for="invite_email">Email address</label>
                 <input class="input-compact" id="invite_email" name="email" type="email" required placeholder="teammate@example.com">
@@ -65,9 +65,8 @@
               <div class="form-field">
                 <label for="invite_role">Role</label>
                 <select class="select-compact" id="invite_role" name="role">
-                  <option value="member" selected>Member</option>
-                  <option value="admin">Admin</option>
-                  {{if .IsOwner}}<option value="owner">Owner</option>{{end}}
+                  <option value="member" selected>User (read/write)</option>
+                  <option value="admin">Manager</option>
                 </select>
               </div>
             </div>
@@ -80,8 +79,9 @@
 
       <section class="settings-section" aria-labelledby="sec-members-list">
         <h2 class="settings-section-title" id="sec-members-list">Workspace members</h2>
+        <p class="settings-section-desc">People who currently have access to {{.Shell.Workspace.Name}}.</p>
         <div class="db-table-wrap" tabindex="0" role="region" aria-label="Workspace members">
-          <table class="db-table">
+          <table class="db-table settings-table">
             <thead>
               <tr>
                 <th>Member</th>
@@ -92,7 +92,7 @@
             </thead>
             <tbody>
               {{range .Members}}
-              <tr>
+              <tr data-member-email="{{.Email}}">
                 <td>
                   <span class="settings-inline-row">
                     <span class="avatar-pill {{avatarClass .AvatarColor}}" aria-hidden="true">{{.Initials}}</span>
@@ -101,20 +101,22 @@
                 </td>
                 <td>{{.Email}}</td>
                 <td>
-                  <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/settings/members" class="inline-form">
+                  {{if .IsSoleOwner}}
+                  <span class="badge-neutral">Owner</span>
+                  {{else}}
+                  <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/settings/members" class="inline-form settings-role-form">
                     <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
                     <input type="hidden" name="action" value="change_role">
                     <input type="hidden" name="membership_id" value="{{.MembershipID}}">
-                    <select class="select-compact" name="role" aria-label="Role for {{.DisplayName}}" data-member-role-select data-membership-id="{{.MembershipID}}" data-current-role="{{.Role}}"{{if .IsSoleOwner}} disabled{{end}}>
+                    <select class="select-compact" name="role" aria-label="Role for {{.DisplayName}}" data-member-role-select data-membership-id="{{.MembershipID}}" data-current-role="{{.Role}}">
                       <option value="owner"{{if eq .Role "owner"}} selected{{end}}>Owner</option>
                       <option value="admin"{{if eq .Role "admin"}} selected{{end}}>Manager</option>
                       <option value="member"{{if eq .Role "member"}} selected{{end}}>User</option>
                       <option value="guest"{{if eq .Role "guest"}} selected{{end}}>Guest</option>
                     </select>
-                    {{if not .IsSoleOwner}}
                     <button class="btn btn-xs" type="submit">Update</button>
-                    {{end}}
                   </form>
+                  {{end}}
                 </td>
                 <td>
                   {{if not .IsSoleOwner}}
@@ -125,7 +127,7 @@
                     <button class="btn btn-danger btn-xs" type="submit">Remove</button>
                   </form>
                   {{else}}
-                  <span class="badge-neutral">Sole owner</span>
+                  <span class="settings-muted">Sole owner</span>
                   {{end}}
                 </td>
               </tr>
@@ -142,8 +144,9 @@
       {{if .Invites}}
       <section class="settings-section" aria-labelledby="sec-pending-invites">
         <h2 class="settings-section-title" id="sec-pending-invites">Pending invites</h2>
+        <p class="settings-section-desc">Invitations sent by email that have not been accepted yet.</p>
         <div class="db-table-wrap" tabindex="0" role="region" aria-label="Pending invites">
-          <table class="db-table">
+          <table class="db-table settings-table">
             <thead>
               <tr>
                 <th>Email</th>
@@ -157,7 +160,7 @@
               {{range .Invites}}
               <tr>
                 <td>{{.Email}}</td>
-                <td>{{.Role}}</td>
+                <td>{{if eq .Role "admin"}}Manager{{else if eq .Role "member"}}User{{else if eq .Role "guest"}}Guest{{else if eq .Role "owner"}}Owner{{else}}{{.Role}}{{end}}</td>
                 <td>{{.ExpiresLabel}}</td>
                 <td><span class="badge-neutral">{{.Status}}</span></td>
                 <td>

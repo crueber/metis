@@ -340,6 +340,7 @@ func (s *Server) registerRoutes() error {
 		{"GET /w/{ws}/settings/account", CapMember, s.handleSettingsAccountGet},
 		{"POST /w/{ws}/settings/account", CapMember, s.handleSettingsAccountPost},
 		{"GET /w/{ws}/settings/servers", CapMember, s.handleSettingsServersGet},
+		{"GET /w/{ws}/settings/mcp", CapMember, s.handleSettingsMCPGet},
 		{"GET /w/{ws}/settings/appearance", CapMember, s.handleSettingsAppearanceGet},
 		{"POST /w/{ws}/settings/appearance", CapMember, s.handleSettingsAppearancePost},
 		{"GET /w/{ws}/settings/members", CapWorkspaceAdmin, s.handleSettingsMembersGet},

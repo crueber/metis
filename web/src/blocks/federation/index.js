@@ -263,17 +263,39 @@ export default {
   async initDirectory(panel, { get, post, fail, showToast }) {
     const wsId = panel.dataset.workspaceId;
     const sel = document.getElementById('oidc-dir-user');
+    const submit = document.getElementById('oidc-grant-submit');
     const form = document.getElementById('oidc-grant-form');
     if (!wsId || !sel || !form) return;
+    const existingEmails = new Set(
+      Array.from(document.querySelectorAll('[data-member-email]'))
+        .map((el) => (el.dataset.memberEmail || '').trim().toLowerCase())
+        .filter(Boolean),
+    );
     try {
       const res = await get('/api/v1/users/directory');
+      const candidates = (res?.users || []).filter((u) => {
+        const email = (u.email || '').trim().toLowerCase();
+        return !email || !existingEmails.has(email);
+      });
       sel.replaceChildren();
-      for (const u of res?.users || []) {
-        sel.appendChild(makeOption(u.id, `${u.display_name} (${u.email}) — ${u.oidc_tier}`));
+      for (const u of candidates) {
+        const name = (u.display_name || '').trim() || u.email || 'User';
+        const emailPart = u.email ? ` (${u.email})` : '';
+        const tierNote = u.oidc_tier === 'metis_guest' ? ' · Guest' : '';
+        sel.appendChild(makeOption(u.id, `${name}${emailPart}${tierNote}`));
       }
-      if (!sel.options.length) sel.replaceChildren(makeOption('', 'No OIDC users yet'));
+      if (!sel.options.length) {
+        sel.replaceChildren(makeOption('', 'All signed-in OIDC users already have access'));
+        sel.disabled = true;
+        if (submit) submit.disabled = true;
+      } else {
+        sel.disabled = false;
+        if (submit) submit.disabled = false;
+      }
     } catch {
       sel.replaceChildren(makeOption('', 'Unavailable for current tier'));
+      sel.disabled = true;
+      if (submit) submit.disabled = true;
     }
     form.addEventListener('submit', async (e) => {
       e.preventDefault();

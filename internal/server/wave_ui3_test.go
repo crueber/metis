@@ -88,8 +88,27 @@ func TestUIWave3SettingsAuthHomeAndCollections(t *testing.T) {
 	}
 	recMem := httptest.NewRecorder()
 	env.server.Handler().ServeHTTP(recMem, reqMem)
-	if !strings.Contains(recMem.Body.String(), "invitee@acme.test") || !strings.Contains(recMem.Body.String(), `value="revoke_invite"`) || !strings.Contains(recMem.Body.String(), `value="resend_invite"`) {
+	body := recMem.Body.String()
+	if !strings.Contains(body, "invitee@acme.test") || !strings.Contains(body, `value="revoke_invite"`) || !strings.Contains(body, `value="resend_invite"`) {
 		t.Fatalf("settings/members missing pending invite actions")
+	}
+	for _, want := range []string{
+		`data-member-email="ui3-alice@acme.test"`,
+		`data-member-email="ui3-bob@acme.test"`,
+		`User (read/write)`,
+		`<span class="badge-neutral">Owner</span>`,
+		`<span class="settings-muted">Sole owner</span>`,
+		`<td>User</td>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("settings/members missing expected markup %q", want)
+		}
+	}
+	if _, afterInviteRole, ok := strings.Cut(body, `id="invite_role"`); ok {
+		inviteSelect, _, _ := strings.Cut(afterInviteRole, `</select>`)
+		if strings.Contains(inviteSelect, `value="owner"`) {
+			t.Fatalf("invite_role should not include owner option: %s", inviteSelect)
+		}
 	}
 	recResend := postForm("/w/"+ws.Slug+"/settings/members", url.Values{
 		"csrf_token": {aliceCSRF}, "action": {"resend_invite"}, "invite_id": {invites[0].ID},

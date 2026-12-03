@@ -727,10 +727,29 @@ type TeamspaceDetail struct {
 	Members       []TeamspaceMemberItem
 }
 
-// SettingsData is the ViewModel for settings_account, settings_members, settings_workspace, and settings_teamspaces.
+// MCPInfo carries availability and connection details for Settings -> MCP.
+type MCPInfo struct {
+	IsLocal               bool   // true for standalone desktop / local workspaces
+	HostedAvailable       bool   // true when hosted Streamable HTTP /mcp is active
+	OIDCConfigured        bool   // true when server OIDC login is configured
+	EndpointURL           string // hosted: "<base>/mcp"
+	ProtectedResourceURL  string // hosted: "<base>/.well-known/oauth-protected-resource"
+	AuthServerMetadataURL string // hosted: "<base>/.well-known/oauth-authorization-server"
+	Scopes                string // hosted: "mcp metis:read metis:write"
+	WorkspaceID           string
+	WorkspaceName         string
+	AccessSummary         string // e.g. "Read-only (Guest)" or "Read & write (respects page edit protection)"
+	DataDir               string // standalone only; NEVER populated on hosted server
+	LocalCommand          string // standalone only: "metis mcp" or "metis mcp --data-dir \"...\""
+	ClientConfigJSON      string // formatted JSON snippet for MCP clients
+	ConnectedRemotesCount int    // standalone: number of connected hosted servers bridged by metis mcp
+	ToolCount             int    // 17
+}
+
+// SettingsData is the ViewModel for settings_account, settings_servers, settings_mcp, settings_members, settings_workspace, and settings_teamspaces.
 type SettingsData struct {
 	Shell                   ShellData
-	ActiveSection           string // "account" | "appearance" | "members" | "workspace" | "teamspaces"
+	ActiveSection           string // "account" | "appearance" | "servers" | "mcp" | "members" | "workspace" | "teamspaces"
 	CanManageWorkspace      bool
 	CanManageTeamspace      bool
 	Forbidden               bool
@@ -758,4 +777,5 @@ type SettingsData struct {
 	OwnerTransferCandidates []MemberItem
 	Teamspaces              []TeamspaceItem
 	SelectedTeamspace       *TeamspaceDetail
+	MCP                     *MCPInfo
 }

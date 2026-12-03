@@ -360,6 +360,21 @@ func TestD1SettingsRBACSignoutAllAndDangerZone(t *testing.T) {
 		t.Fatalf("demoting sole owner: got %d, want 409", recDemoteSole.Code)
 	}
 
+	// 3a. Owner changes member role to guest via settings/members POST form
+	recGuestRole := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/members", ownerCookies, url.Values{
+		"csrf_token":    {ownerCSRF},
+		"action":        {"change_role"},
+		"membership_id": {memberMemID},
+		"role":          {"guest"},
+	})
+	if recGuestRole.Code != http.StatusSeeOther || recGuestRole.Header().Get("Location") != "/w/"+ws.Slug+"/settings/members?notice=member_updated" {
+		t.Fatalf("POST /settings/members change_role guest: got %d loc=%q body=%s", recGuestRole.Code, recGuestRole.Header().Get("Location"), recGuestRole.Body.String())
+	}
+	updatedMem, err := env.store.GetWorkspaceMembership(ctx, ws.ID, member.ID)
+	if err != nil || updatedMem.Role != "guest" {
+		t.Fatalf("expected updated membership role guest, got %+v err=%v", updatedMem, err)
+	}
+
 	// 3b. Owner sends workspace invitation via settings/members POST form
 	recInvitePost := doAuthedForm(env, http.MethodPost, base+"/w/"+ws.Slug+"/settings/members", ownerCookies, url.Values{
 		"csrf_token": {ownerCSRF},

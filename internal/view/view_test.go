@@ -250,8 +250,22 @@ func TestNewRendererD1Screens(t *testing.T) {
 				Members: []MemberItem{
 					{MembershipID: "m1", UserID: "usr_1", DisplayName: "Maya Lin", Email: "maya@acme.test", Initials: "ML", AvatarColor: "av-m", Role: "owner", IsSelf: true, IsSoleOwner: true},
 				},
+				Invites: []InviteItem{
+					{ID: "inv_1", Email: "guest@acme.test", Role: "member", ExpiresLabel: "in 7 days", Status: "Pending"},
+				},
 			},
-			wantText: []string{"Invite member", "Workspace members", "Maya Lin (You)", "Sole owner"},
+			wantText: []string{
+				"Invite member",
+				"User (read/write)",
+				"Workspace members",
+				"Maya Lin (You)",
+				`data-member-email="maya@acme.test"`,
+				`<span class="badge-neutral">Owner</span>`,
+				`<span class="settings-muted">Sole owner</span>`,
+				"settings-table",
+				"<td>User</td>",
+			},
+			avoidText: []string{"data-member-role-select"},
 		},
 		{
 			name: "settings_members_forbidden",
@@ -260,7 +274,7 @@ func TestNewRendererD1Screens(t *testing.T) {
 				ActiveSection: "members",
 				Forbidden:     true,
 			},
-			wantText:  []string{"You don't have access to workspace settings"},
+			wantText:  []string{"You don't have access to workspace settings", "Owners and Managers"},
 			avoidText: []string{"Invite member", "data-member-role-select"},
 		},
 		{
@@ -271,6 +285,61 @@ func TestNewRendererD1Screens(t *testing.T) {
 				CanManageWorkspace: true,
 			},
 			wantText: []string{"Hosted Servers", "Connect a hosted server", "Create a workspace"},
+		},
+		{
+			name: "settings_mcp",
+			data: SettingsData{
+				Shell:         sampleShell("settings_mcp", false),
+				ActiveSection: "mcp",
+				MCP: &MCPInfo{
+					HostedAvailable:       true,
+					OIDCConfigured:        true,
+					EndpointURL:           "https://notes.example.com/mcp",
+					ProtectedResourceURL:  "https://notes.example.com/.well-known/oauth-protected-resource",
+					AuthServerMetadataURL: "https://notes.example.com/.well-known/oauth-authorization-server",
+					Scopes:                "mcp metis:read metis:write",
+					WorkspaceID:           "ws_1",
+					WorkspaceName:         "Acme Metis",
+					AccessSummary:         "Read & write (respects page edit protection)",
+					ClientConfigJSON:      "{\n  \"mcpServers\": {\n    \"metis\": {\n      \"url\": \"https://notes.example.com/mcp\"\n    }\n  }\n}",
+					ToolCount:             17,
+				},
+			},
+			wantText: []string{
+				"MCP is available on this hosted server.",
+				"https://notes.example.com/mcp",
+				"/.well-known/oauth-protected-resource",
+				"/.well-known/oauth-authorization-server",
+				`data-copy-target="mcp-client-config"`,
+				"metis_list_workspaces",
+				"metis_add_comment",
+			},
+		},
+		{
+			name: "settings_mcp_local",
+			data: SettingsData{
+				Shell:         sampleShell("settings_mcp", true),
+				ActiveSection: "mcp",
+				MCP: &MCPInfo{
+					IsLocal:               true,
+					WorkspaceID:           "ws_local",
+					WorkspaceName:         "Personal",
+					AccessSummary:         "Read & write (respects page edit protection)",
+					DataDir:               "/tmp/metis-desktop",
+					LocalCommand:          `metis mcp --data-dir "/tmp/metis-desktop"`,
+					ClientConfigJSON:      "{\n  \"mcpServers\": {\n    \"metis\": {\n      \"command\": \"metis\",\n      \"args\": [\n        \"mcp\",\n        \"--data-dir\",\n        \"/tmp/metis-desktop\"\n      ]\n    }\n  }\n}",
+					ConnectedRemotesCount: 1,
+					ToolCount:             17,
+				},
+			},
+			wantText: []string{
+				"Available locally",
+				"Local stdio · Zero ports",
+				"metis mcp",
+				"/tmp/metis-desktop",
+				"1 connected hosted server",
+				"/settings/servers",
+			},
 		},
 		{
 			name: "settings_workspace",
@@ -311,6 +380,9 @@ func TestNewRendererD1Screens(t *testing.T) {
 		screen := tc.name
 		if screen == "settings_members_forbidden" {
 			screen = "settings_members"
+		}
+		if screen == "settings_mcp_local" {
+			screen = "settings_mcp"
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -1093,8 +1165,8 @@ func TestStandaloneNewWorkspaceModalAndChromeJS(t *testing.T) {
 		t.Fatalf("Render settings standalone: %v", err)
 	}
 	settingsStandaloneHTML := recSettingsStandalone.Body.String()
-	if strings.Contains(settingsStandaloneHTML, `/settings/members`) || strings.Contains(settingsStandaloneHTML, `/settings/teamspaces`) || !strings.Contains(settingsStandaloneHTML, `/settings/servers`) {
-		t.Fatalf("expected settings_nav on standalone workspace to include Hosted Servers and omit Members/Teamspaces")
+	if strings.Contains(settingsStandaloneHTML, `/settings/members`) || strings.Contains(settingsStandaloneHTML, `/settings/teamspaces`) || !strings.Contains(settingsStandaloneHTML, `/settings/servers`) || !strings.Contains(settingsStandaloneHTML, `/settings/mcp`) {
+		t.Fatalf("expected settings_nav on standalone workspace to include Hosted Servers and MCP and omit Members/Teamspaces")
 	}
 
 	shHosted.Workspace.Kind = "shared"
@@ -1107,8 +1179,8 @@ func TestStandaloneNewWorkspaceModalAndChromeJS(t *testing.T) {
 		t.Fatalf("Render settings hosted shared: %v", err)
 	}
 	settingsHostedSharedHTML := recSettingsHostedShared.Body.String()
-	if !strings.Contains(settingsHostedSharedHTML, `/settings/members`) || strings.Contains(settingsHostedSharedHTML, `/settings/teamspaces`) || !strings.Contains(settingsHostedSharedHTML, `/settings/servers`) {
-		t.Fatalf("expected settings_nav on hosted shared workspace to include Hosted Servers and Members and omit Teamspaces")
+	if !strings.Contains(settingsHostedSharedHTML, `/settings/members`) || strings.Contains(settingsHostedSharedHTML, `/settings/teamspaces`) || !strings.Contains(settingsHostedSharedHTML, `/settings/servers`) || !strings.Contains(settingsHostedSharedHTML, `/settings/mcp`) {
+		t.Fatalf("expected settings_nav on hosted shared workspace to include Hosted Servers, MCP, and Members and omit Teamspaces")
 	}
 }
 

@@ -254,6 +254,10 @@ function initSettingsEnhancements() {
     syncDeleteBtn();
     slugInput.addEventListener('input', syncDeleteBtn);
   }
+  on(document, 'click', '[data-copy-target]', (_e, b) => {
+    const t = document.getElementById(b.dataset.copyTarget)?.textContent?.trim();
+    if (t) copyText(t).then((ok) => showToast(ok ? 'Copied to clipboard' : 'Copy failed'));
+  });
   on(document, 'change', '[data-member-role-select]', (_e, sel) => {
     const id = sel.dataset.membershipId, prev = sel.dataset.currentRole || sel.value, next = sel.value;
     if (!id || next === prev) return;

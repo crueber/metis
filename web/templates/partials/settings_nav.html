@@ -3,6 +3,7 @@
   <div class="settings-nav-label">Settings</div>
   <a class="settings-nav-item{{if or (eq .ActiveSection "account") (eq .ActiveSection "appearance")}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/settings/account"{{if or (eq .ActiveSection "account") (eq .ActiveSection "appearance")}} aria-current="page"{{end}}>Account</a>
   <a class="settings-nav-item{{if eq .ActiveSection "servers"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/settings/servers"{{if eq .ActiveSection "servers"}} aria-current="page"{{end}}>Hosted Servers</a>
+  <a class="settings-nav-item{{if eq .ActiveSection "mcp"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/settings/mcp"{{if eq .ActiveSection "mcp"}} aria-current="page"{{end}}>MCP</a>
   {{if and .CanManageWorkspace (not .Shell.User.IsStandalone) (eq .Shell.Workspace.Kind "shared")}}
   <a class="settings-nav-item{{if eq .ActiveSection "members"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/settings/members"{{if eq .ActiveSection "members"}} aria-current="page"{{end}}>Members</a>
   {{end}}
