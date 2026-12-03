@@ -57,7 +57,7 @@ jobs:
             *) VERSION="dev-${SHORT_SHA}" ;;
           esac
 
-          buildah bud --storage-driver vfs --isolation=chroot \
+          buildah bud --format docker --storage-driver vfs --isolation=chroot \
             --build-arg "VERSION=${VERSION}" \
             --build-arg "COMMIT=${SHORT_SHA}" \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
@@ -79,18 +79,14 @@ jobs:
         env:
           REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
-          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
-          LOGIN_USER="${REGISTRY_USER:-$ACTOR}"
-          LOGIN_TOKEN="${REGISTRY_TOKEN:-$FORGEJO_TOKEN}"
-          if [ -z "${LOGIN_TOKEN}" ]; then
-            echo "ERROR: neither REGISTRY_TOKEN nor GITHUB_TOKEN is available for registry login" >&2
+          if [ -z "${REGISTRY_USER}" ] || [ -z "${REGISTRY_TOKEN}" ]; then
+            echo "ERROR: REGISTRY_USER and REGISTRY_TOKEN repository secrets (Forgejo token with package write scope) are required to push container images to git.packden.us" >&2
             exit 1
           fi
           IMG="git.packden.us/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          printf '%s' "${LOGIN_TOKEN}" | buildah login -u "${LOGIN_USER}" --password-stdin git.packden.us
+          printf '%s' "${REGISTRY_TOKEN}" | buildah login -u "${REGISTRY_USER}" --password-stdin git.packden.us
           buildah --storage-driver vfs push "${IMG}:${GITHUB_SHA}"
           buildah --storage-driver vfs push "${IMG}:latest"
           case "${GITHUB_REF}" in
