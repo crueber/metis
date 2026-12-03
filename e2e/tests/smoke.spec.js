@@ -56,10 +56,10 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
         };
       });
       expect(layout.rootFontPx).toBe(16);
-      expect(layout.bgCanvas).toBe('#FAF8F5');
-      expect(layout.accent).toBe('#C25934');
-      expect(layout.sidebarWidth).toBe(224);
-      expect(layout.topbarHeight).toBe(38);
+      expect(layout.bgCanvas).toBe('#F7F3EB');
+      expect(layout.accent).toBe('#1D4E78');
+      expect(layout.sidebarWidth).toBe(240);
+      expect(layout.topbarHeight).toBe(44);
       await expectNoA11yViolations(page, 'S01-Home');
       await monitor.assertClean('S01');
     } finally {

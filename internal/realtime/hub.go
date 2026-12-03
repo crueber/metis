@@ -19,18 +19,21 @@ import (
 const (
 	Subprotocol = "metis.v1"
 
-	DefaultHeartbeat       = 30 * time.Second
-	DefaultIdleTimeout     = 90 * time.Second
-	DefaultSubTimeout      = 5 * time.Second
-	DefaultWriteTimeout    = 10 * time.Second
-	DefaultSubCooldown     = 2 * time.Second
-	DefaultOutboundBuf     = 64
-	DefaultSlowCutoff      = 256
-	DefaultMaxConnsPerUser = 5
-	DefaultReadLimit       = 64 * 1024
-	ReplayBufferMaxFrames  = 4096
-	ReplayBufferTTL        = 5 * time.Minute
-	PresenceTTL            = 10 * time.Second
+	DefaultHeartbeat                   = 30 * time.Second
+	DefaultIdleTimeout                 = 90 * time.Second
+	DefaultSubTimeout                  = 5 * time.Second
+	DefaultWriteTimeout                = 10 * time.Second
+	DefaultSubCooldown                 = 2 * time.Second
+	DefaultOutboundBuf                 = 64
+	DefaultSlowCutoff                  = 256
+	DefaultMaxConnsPerUser             = 5
+	DefaultReadLimit                   = 64 * 1024
+	DefaultMaxPresencePerTopic         = 50
+	DefaultMaxWorkspacePresenceClients = 100
+	DefaultPresenceBroadcastInterval   = 500 * time.Millisecond
+	ReplayBufferMaxFrames              = 4096
+	ReplayBufferTTL                    = 5 * time.Minute
+	PresenceTTL                        = 10 * time.Second
 
 	CloseSubTimeout websocket.StatusCode = 4408
 )
@@ -46,11 +49,13 @@ const (
 	FrameResync     = "resync"
 	FrameError      = "error"
 	FrameACLChanged = "acl.changed"
+	FramePageEdited = "page_edited"
 )
 
 // Frame represents a WebSocket or Wails local-sink JSON frame.
 type Frame struct {
 	Type        string           `json:"type"`
+	Kind        string           `json:"kind,omitempty"`
 	ConnID      string           `json:"conn_id,omitempty"`
 	Epoch       string           `json:"epoch,omitempty"`
 	Seq         int64            `json:"seq,omitempty"`
@@ -61,9 +66,13 @@ type Frame struct {
 	Versions    map[string]int64 `json:"versions,omitempty"`
 	Topic       string           `json:"topic,omitempty"`
 	Version     int64            `json:"version,omitempty"`
+	Rev         int64            `json:"rev,omitempty"`
 	Parts       []string         `json:"parts,omitempty"`
+	Changed     []string         `json:"changed,omitempty"`
+	UpdatedBy   string           `json:"updated_by,omitempty"`
 	OriginConn  string           `json:"origin_conn,omitempty"`
 	Users       []PresenceEntry  `json:"users,omitempty"`
+	TotalUsers  int              `json:"total_users,omitempty"`
 	BlockID     string           `json:"block_id,omitempty"`
 	Field       string           `json:"field,omitempty"`
 	Holder      *UserRef         `json:"holder,omitempty"`
@@ -104,24 +113,29 @@ type subPayload struct {
 }
 
 type HubOptions struct {
-	Tickets           *TicketManager
-	AllowedOrigins    []string
-	AuthorizeTopic    func(ctx context.Context, userID, workspaceID, topic string) bool
-	ValidateSession   func(ctx context.Context, sessionID, userID string) bool
-	TopicVersion      func(ctx context.Context, topic string) int64
-	LookupUser        func(ctx context.Context, userID string) UserRef
-	SnapshotURL       func(topic string) string
-	HeartbeatInterval time.Duration
-	IdleTimeout       time.Duration
-	SubTimeout        time.Duration
-	WriteTimeout      time.Duration
-	SubCooldown       time.Duration
-	OutboundBufSize   int
-	SlowCutoff        int
-	MaxConnsPerUser   int
-	ReadLimit         int64
-	Now               func() time.Time
-	Metrics           *metrics.Registry
+	Broker                      Broker
+	NodeID                      string
+	Tickets                     *TicketManager
+	AllowedOrigins              []string
+	AuthorizeTopic              func(ctx context.Context, userID, workspaceID, topic string) bool
+	ValidateSession             func(ctx context.Context, sessionID, userID string) bool
+	TopicVersion                func(ctx context.Context, topic string) int64
+	LookupUser                  func(ctx context.Context, userID string) UserRef
+	SnapshotURL                 func(topic string) string
+	HeartbeatInterval           time.Duration
+	IdleTimeout                 time.Duration
+	SubTimeout                  time.Duration
+	WriteTimeout                time.Duration
+	SubCooldown                 time.Duration
+	OutboundBufSize             int
+	SlowCutoff                  int
+	MaxConnsPerUser             int
+	MaxPresencePerTopic         int
+	MaxWorkspacePresenceClients int
+	PresenceBroadcastInterval   time.Duration
+	ReadLimit                   int64
+	Now                         func() time.Time
+	Metrics                     *metrics.Registry
 }
 
 type bufferedFrame struct {
@@ -153,6 +167,18 @@ type presenceRecord struct {
 	expiresAt time.Time
 }
 
+type topicKey struct {
+	wsID  string
+	topic string
+}
+
+type presenceBroadcastState struct {
+	lastSent time.Time
+	dirty    bool
+	timer    *time.Timer
+	gen      uint64
+}
+
 type clientConn struct {
 	id          string
 	hub         *Hub
@@ -173,53 +199,93 @@ type clientConn struct {
 	closeMsg  string
 }
 
+type brokerTopicSub struct {
+	mu    sync.Mutex
+	count int
+	unsub func()
+}
+
 // Hub manages WebSocket connections, workspace replay buffers, coalescing,
 // presence, and zero-port Wails v3 in-process event sinks.
 type Hub struct {
-	epoch           string
-	tickets         *TicketManager
-	allowedOrigins  map[string]bool
-	authorizeTopic  func(ctx context.Context, userID, workspaceID, topic string) bool
-	validateSession func(ctx context.Context, sessionID, userID string) bool
-	topicVersion    func(ctx context.Context, topic string) int64
-	lookupUser      func(ctx context.Context, userID string) UserRef
-	snapshotURL     func(topic string) string
-	heartbeat       time.Duration
-	idleTimeout     time.Duration
-	subTimeout      time.Duration
-	writeTimeout    time.Duration
-	subCooldown     time.Duration
-	outboundBuf     int
-	slowCutoff      int
-	maxConnsUser    int
-	readLimit       int64
-	nowFn           func() time.Time
-	metrics         *metrics.Registry
+	epoch                string
+	nodeID               string
+	broker               Broker
+	hasTickets           bool
+	hasOrigins           bool
+	hasAuthTopic         bool
+	hasValSess           bool
+	hasTopicVer          bool
+	hasLookup            bool
+	hasNow               bool
+	hasMetrics           bool
+	tickets              *TicketManager
+	allowedOrigins       map[string]bool
+	authorizeTopic       func(ctx context.Context, userID, workspaceID, topic string) bool
+	validateSession      func(ctx context.Context, sessionID, userID string) bool
+	topicVersion         func(ctx context.Context, topic string) int64
+	lookupUser           func(ctx context.Context, userID string) UserRef
+	snapshotURL          func(topic string) string
+	heartbeat            time.Duration
+	idleTimeout          time.Duration
+	subTimeout           time.Duration
+	writeTimeout         time.Duration
+	subCooldown          time.Duration
+	outboundBuf          int
+	slowCutoff           int
+	maxConnsUser         int
+	maxPresencePerTopic  int
+	maxWSPresenceClients int
+	presenceInterval     time.Duration
+	readLimit            int64
+	nowFn                func() time.Time
+	metrics              *metrics.Registry
 
-	mu          sync.Mutex
-	workspaces  map[string]*wsWorkspaceState
-	conns       map[string]*clientConn
-	userConns   map[string]map[string]*clientConn
-	sinks       map[string]localSink
-	presence    map[presenceKey]presenceRecord
-	activeCount int64
-	stopCh      chan struct{}
-	closeOnce   sync.Once
+	mu                 sync.Mutex
+	workspaces         map[string]*wsWorkspaceState
+	conns              map[string]*clientConn
+	userConns          map[string]map[string]*clientConn
+	wsConnCounts       map[string]int
+	sinks              map[string]localSink
+	brokerSubs         map[string]*brokerTopicSub
+	presence           map[presenceKey]presenceRecord
+	presenceBroadcasts map[topicKey]*presenceBroadcastState
+	activeCount        int64
+	closed             bool
+	stopCh             chan struct{}
+	closeOnce          sync.Once
+	wg                 sync.WaitGroup
+}
+
+// NewHubWithOptions constructs a realtime Hub using opts (alias for NewHub).
+func NewHubWithOptions(opts HubOptions) *Hub {
+	return NewHub(opts)
 }
 
 // NewHub constructs an in-process realtime Hub.
 func NewHub(opts HubOptions) *Hub {
 	nowFn := opts.Now
+	hasNow := nowFn != nil
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
 	tickets := opts.Tickets
+	hasTickets := tickets != nil
 	if tickets == nil {
 		tickets = NewTicketManager(nil, nowFn)
 	}
 	m := opts.Metrics
+	hasMetrics := m != nil
 	if m == nil {
 		m = metrics.DefaultRegistry
+	}
+	broker := opts.Broker
+	if broker == nil {
+		broker = NewInProcessBroker()
+	}
+	nodeID := strings.TrimSpace(opts.NodeID)
+	if nodeID == "" {
+		nodeID = ids.New()
 	}
 
 	origins := make(map[string]bool, len(opts.AllowedOrigins))
@@ -228,6 +294,7 @@ func NewHub(opts HubOptions) *Hub {
 			origins[norm] = true
 		}
 	}
+	hasOrigins := len(origins) > 0
 
 	hb := opts.HeartbeatInterval
 	if hb <= 0 {
@@ -261,12 +328,25 @@ func NewHub(opts HubOptions) *Hub {
 	if maxConns <= 0 {
 		maxConns = DefaultMaxConnsPerUser
 	}
+	maxPres := opts.MaxPresencePerTopic
+	if maxPres <= 0 {
+		maxPres = DefaultMaxPresencePerTopic
+	}
+	maxWSPres := opts.MaxWorkspacePresenceClients
+	if maxWSPres <= 0 {
+		maxWSPres = DefaultMaxWorkspacePresenceClients
+	}
+	presInterval := opts.PresenceBroadcastInterval
+	if presInterval <= 0 {
+		presInterval = DefaultPresenceBroadcastInterval
+	}
 	readLim := opts.ReadLimit
 	if readLim <= 0 {
 		readLim = DefaultReadLimit
 	}
 
 	authFn := opts.AuthorizeTopic
+	hasAuthTopic := authFn != nil
 	if authFn == nil {
 		authFn = func(context.Context, string, string, string) bool { return false }
 	}
@@ -276,37 +356,120 @@ func NewHub(opts HubOptions) *Hub {
 	}
 
 	h := &Hub{
-		epoch:           ids.New(),
-		tickets:         tickets,
-		allowedOrigins:  origins,
-		authorizeTopic:  authFn,
-		validateSession: opts.ValidateSession,
-		topicVersion:    opts.TopicVersion,
-		lookupUser:      opts.LookupUser,
-		snapshotURL:     snapFn,
-		heartbeat:       hb,
-		idleTimeout:     idle,
-		subTimeout:      subTO,
-		writeTimeout:    writeTO,
-		subCooldown:     subCool,
-		outboundBuf:     outBuf,
-		slowCutoff:      slowCut,
-		maxConnsUser:    maxConns,
-		readLimit:       readLim,
-		nowFn:           nowFn,
-		metrics:         m,
-		workspaces:      make(map[string]*wsWorkspaceState),
-		conns:           make(map[string]*clientConn),
-		userConns:       make(map[string]map[string]*clientConn),
-		sinks:           make(map[string]localSink),
-		presence:        make(map[presenceKey]presenceRecord),
-		stopCh:          make(chan struct{}),
+		epoch:                ids.New(),
+		nodeID:               nodeID,
+		broker:               broker,
+		hasTickets:           hasTickets,
+		hasOrigins:           hasOrigins,
+		hasAuthTopic:         hasAuthTopic,
+		hasValSess:           opts.ValidateSession != nil,
+		hasTopicVer:          opts.TopicVersion != nil,
+		hasLookup:            opts.LookupUser != nil,
+		hasNow:               hasNow,
+		hasMetrics:           hasMetrics,
+		tickets:              tickets,
+		allowedOrigins:       origins,
+		authorizeTopic:       authFn,
+		validateSession:      opts.ValidateSession,
+		topicVersion:         opts.TopicVersion,
+		lookupUser:           opts.LookupUser,
+		snapshotURL:          snapFn,
+		heartbeat:            hb,
+		idleTimeout:          idle,
+		subTimeout:           subTO,
+		writeTimeout:         writeTO,
+		subCooldown:          subCool,
+		outboundBuf:          outBuf,
+		slowCutoff:           slowCut,
+		maxConnsUser:         maxConns,
+		maxPresencePerTopic:  maxPres,
+		maxWSPresenceClients: maxWSPres,
+		presenceInterval:     presInterval,
+		readLimit:            readLim,
+		nowFn:                nowFn,
+		metrics:              m,
+		workspaces:           make(map[string]*wsWorkspaceState),
+		conns:                make(map[string]*clientConn),
+		userConns:            make(map[string]map[string]*clientConn),
+		wsConnCounts:         make(map[string]int),
+		sinks:                make(map[string]localSink),
+		brokerSubs:           make(map[string]*brokerTopicSub),
+		presence:             make(map[presenceKey]presenceRecord),
+		presenceBroadcasts:   make(map[topicKey]*presenceBroadcastState),
+		stopCh:               make(chan struct{}),
 	}
+	h.wg.Add(1)
 	go h.presenceSweeperLoop()
 	return h
 }
 
+// AttachServerDefaults populates server authentication/authorization callbacks and
+// ticket signing settings on a pre-built Hub when they were not explicitly configured.
+// Intended to be invoked once during server initialization before serving requests.
+func (h *Hub) AttachServerDefaults(opts HubOptions) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.hasNow && opts.Now != nil {
+		h.nowFn = opts.Now
+		h.hasNow = true
+	}
+	if !h.hasTickets && opts.Tickets != nil {
+		h.tickets = opts.Tickets
+		h.hasTickets = true
+	}
+	if !h.hasOrigins && len(opts.AllowedOrigins) > 0 {
+		origins := make(map[string]bool, len(opts.AllowedOrigins))
+		for _, o := range opts.AllowedOrigins {
+			if norm := NormalizeOrigin(o); norm != "" {
+				origins[norm] = true
+			}
+		}
+		h.allowedOrigins = origins
+		h.hasOrigins = len(origins) > 0
+	}
+	if !h.hasAuthTopic && opts.AuthorizeTopic != nil {
+		h.authorizeTopic = opts.AuthorizeTopic
+		h.hasAuthTopic = true
+	}
+	if !h.hasValSess && opts.ValidateSession != nil {
+		h.validateSession = opts.ValidateSession
+		h.hasValSess = true
+	}
+	if !h.hasTopicVer && opts.TopicVersion != nil {
+		h.topicVersion = opts.TopicVersion
+		h.hasTopicVer = true
+	}
+	if !h.hasLookup && opts.LookupUser != nil {
+		h.lookupUser = opts.LookupUser
+		h.hasLookup = true
+	}
+	if !h.hasMetrics && opts.Metrics != nil {
+		h.metrics = opts.Metrics
+		h.hasMetrics = true
+	}
+}
+
+// Broker returns the Broker configured on this Hub.
+func (h *Hub) Broker() Broker {
+	if h == nil {
+		return nil
+	}
+	return h.broker
+}
+
+// AllowWatchNotify gates watched-page edit notifications per (pageID, userID) via the Hub's Broker.
+func (h *Hub) AllowWatchNotify(ctx context.Context, pageID, userID string, cooldown time.Duration) (bool, error) {
+	if h == nil || h.broker == nil {
+		return true, nil
+	}
+	return h.broker.AllowWatchNotify(ctx, pageID, userID, cooldown)
+}
+
 func (h *Hub) presenceSweeperLoop() {
+	defer h.wg.Done()
 	interval := PresenceTTL / 5
 	if interval <= 0 {
 		interval = 2 * time.Second
@@ -353,6 +516,28 @@ func (h *Hub) ActiveConnections() int {
 	return len(h.conns)
 }
 
+// WorkspaceConnections returns the count of active WebSocket connections in workspaceID.
+func (h *Hub) WorkspaceConnections(workspaceID string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.wsConnCounts[workspaceID]
+}
+
+// AllowWorkspacePresence reports whether workspace-wide presence:<ws> subscriptions
+// and broadcasts are permitted given MaxWorkspacePresenceClients.
+func (h *Hub) AllowWorkspacePresence(workspaceID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.allowWorkspacePresenceLocked(workspaceID)
+}
+
+func (h *Hub) allowWorkspacePresenceLocked(workspaceID string) bool {
+	if h.maxWSPresenceClients <= 0 {
+		return true
+	}
+	return h.wsConnCounts[workspaceID] <= h.maxWSPresenceClients
+}
+
 // Close closes all active WebSocket connections and clears local sinks for graceful shutdown.
 func (h *Hub) Close() error {
 	h.closeOnce.Do(func() {
@@ -361,16 +546,34 @@ func (h *Hub) Close() error {
 		}
 	})
 	h.mu.Lock()
+	h.closed = true
+	for _, st := range h.presenceBroadcasts {
+		if st.timer != nil {
+			st.timer.Stop()
+			st.timer = nil
+		}
+		st.dirty = false
+	}
+	h.presenceBroadcasts = make(map[topicKey]*presenceBroadcastState)
 	conns := make([]*clientConn, 0, len(h.conns))
 	for _, c := range h.conns {
 		conns = append(conns, c)
 	}
 	h.sinks = make(map[string]localSink)
+	subs := make(map[string]*brokerTopicSub, len(h.brokerSubs))
+	for t, st := range h.brokerSubs {
+		st.count = 0
+		subs[t] = st
+	}
 	h.mu.Unlock()
 
+	for t, st := range subs {
+		h.reconcileBrokerSub(t, st)
+	}
 	for _, c := range conns {
 		c.closeWith(websocket.StatusGoingAway, "server shutting down")
 	}
+	h.wg.Wait()
 	return nil
 }
 
@@ -551,6 +754,7 @@ func (h *Hub) registerConn(c *clientConn) bool {
 		h.userConns[c.userID] = make(map[string]*clientConn)
 	}
 	h.userConns[c.userID][c.id] = c
+	h.wsConnCounts[c.workspaceID]++
 	h.activeCount = int64(len(h.conns))
 	h.metrics.SetGaugeWithLabels("metis_ws_connections", metrics.Labels{"state": "open"}, h.activeCount)
 	return true
@@ -562,6 +766,7 @@ func (h *Hub) unregisterConn(c *clientConn) {
 	for t := range c.topics {
 		prevTopics = append(prevTopics, t)
 	}
+	c.topics = nil
 	c.mu.Unlock()
 
 	h.mu.Lock()
@@ -572,6 +777,11 @@ func (h *Hub) unregisterConn(c *clientConn) {
 			delete(h.userConns, c.userID)
 		}
 	}
+	if n := h.wsConnCounts[c.workspaceID]; n <= 1 {
+		delete(h.wsConnCounts, c.workspaceID)
+	} else {
+		h.wsConnCounts[c.workspaceID] = n - 1
+	}
 	h.activeCount = int64(len(h.conns))
 	h.metrics.SetGaugeWithLabels("metis_ws_connections", metrics.Labels{"state": "open"}, h.activeCount)
 	h.mu.Unlock()
@@ -581,6 +791,7 @@ func (h *Hub) unregisterConn(c *clientConn) {
 			h.removeUserPresenceIfUnconnected(c.workspaceID, t, c.userID)
 		}
 	}
+	h.releaseTopics(prevTopics)
 	_ = c.ws.CloseNow()
 }
 
@@ -735,9 +946,15 @@ func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
 	}
 
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
 	prevTopics := c.topics
 	c.topics = topicSet
 	c.mu.Unlock()
+
+	c.hub.applyTopicDelta(prevTopics, topicSet)
 
 	curSeq, replay, needResync, resyncReason := c.hub.collectReplay(c.workspaceID, topicSet, msg.Since, msg.Epoch)
 	c.enqueue(Frame{
@@ -855,6 +1072,19 @@ func (c *clientConn) enqueue(frame Frame) {
 				if frame.Version >= q.Version {
 					c.queue[i] = frame
 				}
+				c.mu.Unlock()
+				c.signalWriter()
+				return
+			}
+		}
+	}
+
+	// Coalesce pending presence snapshots for the same topic.
+	if frame.Type == FramePresence {
+		for i := len(c.queue) - 1; i >= 0; i-- {
+			q := c.queue[i]
+			if q.Type == FramePresence && q.Topic == frame.Topic {
+				c.queue[i] = frame
 				c.mu.Unlock()
 				c.signalWriter()
 				return
@@ -1037,7 +1267,35 @@ func (h *Hub) PublishInv(workspaceID, topic string, version int64, parts []strin
 			s.emit(FrameInv, frame)
 		}
 	}
+	h.publishToBroker(workspaceID, topic, frame)
 	return seq
+}
+
+// PublishPresence broadcasts an ephemeral presence frame locally and via the configured Broker.
+func (h *Hub) PublishPresence(workspaceID, topic string, frame Frame) {
+	if frame.Type == "" {
+		frame.Type = FramePresence
+	}
+	if frame.Topic == "" {
+		frame.Topic = topic
+	}
+	h.broadcastEphemeral(workspaceID, topic, frame)
+}
+
+// PublishFrame broadcasts an arbitrary frame locally and via the configured Broker,
+// preserving frame.Kind.
+func (h *Hub) PublishFrame(workspaceID, topic string, frame Frame) {
+	if frame.Topic == "" {
+		frame.Topic = topic
+	}
+	if frame.WorkspaceID == "" {
+		frame.WorkspaceID = workspaceID
+	}
+	if frame.Type == "" && frame.Kind != "" {
+		frame.Type = frame.Kind
+	}
+	h.deliverLocalFrame(workspaceID, topic, frame)
+	h.publishToBroker(workspaceID, topic, frame)
 }
 
 // PublishLease broadcasts an ephemeral lease state frame ("granted", "released", "expired").
@@ -1055,11 +1313,23 @@ func (h *Hub) PublishLease(workspaceID, topic, blockID, field string, holder Use
 }
 
 // UpdatePresence records a user's presence on a topic (10s TTL) and broadcasts active users.
+// Consecutive updates on the same topic within PresenceBroadcastInterval are coalesced after an
+// immediate leading-edge broadcast.
 func (h *Hub) UpdatePresence(workspaceID, topic string, user UserRef, blockID string) {
 	now := h.nowFn()
+	wallNow := time.Now()
 	pk := presenceKey{workspaceID: workspaceID, topic: topic, userID: user.ID}
+	tk := topicKey{wsID: workspaceID, topic: topic}
 
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	if strings.HasPrefix(topic, "presence:") && !h.allowWorkspacePresenceLocked(workspaceID) {
+		h.mu.Unlock()
+		return
+	}
 	h.presence[pk] = presenceRecord{
 		entry: PresenceEntry{
 			ID:      user.ID,
@@ -1071,6 +1341,15 @@ func (h *Hub) UpdatePresence(workspaceID, topic string, user UserRef, blockID st
 		expiresAt: now.Add(PresenceTTL),
 	}
 
+	frame, shouldSend := h.schedulePresenceBroadcastLocked(tk, now, wallNow)
+	h.mu.Unlock()
+
+	if shouldSend {
+		h.broadcastEphemeral(workspaceID, topic, frame)
+	}
+}
+
+func (h *Hub) buildPresenceFrameLocked(workspaceID, topic string, now time.Time) Frame {
 	var active []PresenceEntry
 	for k, rec := range h.presence {
 		if !now.Before(rec.expiresAt) {
@@ -1081,18 +1360,79 @@ func (h *Hub) UpdatePresence(workspaceID, topic string, user UserRef, blockID st
 			active = append(active, rec.entry)
 		}
 	}
-	h.mu.Unlock()
-
 	slices.SortFunc(active, func(a, b PresenceEntry) int {
 		return strings.Compare(a.ID, b.ID)
 	})
-
-	frame := Frame{
-		Type:  FramePresence,
-		Topic: topic,
-		Users: active,
+	total := len(active)
+	users := active
+	if h.maxPresencePerTopic > 0 && len(users) > h.maxPresencePerTopic {
+		users = users[:h.maxPresencePerTopic]
 	}
-	h.broadcastEphemeral(workspaceID, topic, frame)
+	if users == nil {
+		users = []PresenceEntry{}
+	}
+	return Frame{
+		Type:       FramePresence,
+		Topic:      topic,
+		Users:      users,
+		TotalUsers: total,
+	}
+}
+
+func (h *Hub) schedulePresenceBroadcastLocked(tk topicKey, now, wallNow time.Time) (Frame, bool) {
+	st := h.presenceBroadcasts[tk]
+	if st == nil {
+		st = &presenceBroadcastState{}
+		h.presenceBroadcasts[tk] = st
+	}
+	if st.timer != nil {
+		st.dirty = true
+		return Frame{}, false
+	}
+	if h.presenceInterval <= 0 || st.lastSent.IsZero() || wallNow.Sub(st.lastSent) >= h.presenceInterval {
+		st.lastSent = wallNow
+		st.dirty = false
+		return h.buildPresenceFrameLocked(tk.wsID, tk.topic, now), true
+	}
+	delay := h.presenceInterval - wallNow.Sub(st.lastSent)
+	st.dirty = true
+	st.gen++
+	gen := st.gen
+	st.timer = time.AfterFunc(delay, func() {
+		h.flushPresenceBroadcast(tk, gen)
+	})
+	return Frame{}, false
+}
+
+func (h *Hub) flushPresenceBroadcast(tk topicKey, gen uint64) {
+	now := h.nowFn()
+	wallNow := time.Now()
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	st := h.presenceBroadcasts[tk]
+	if st == nil || st.gen != gen {
+		h.mu.Unlock()
+		return
+	}
+	st.timer = nil
+	if !st.dirty {
+		h.mu.Unlock()
+		return
+	}
+	st.dirty = false
+	st.lastSent = wallNow
+	if strings.HasPrefix(tk.topic, "presence:") && !h.allowWorkspacePresenceLocked(tk.wsID) {
+		h.mu.Unlock()
+		return
+	}
+	frame := h.buildPresenceFrameLocked(tk.wsID, tk.topic, now)
+	h.mu.Unlock()
+
+	h.broadcastEphemeral(tk.wsID, tk.topic, frame)
 }
 
 // ListPresence returns currently live presence entries for (workspaceID, topic).
@@ -1121,10 +1461,7 @@ func (h *Hub) ListPresence(workspaceID, topic string) []PresenceEntry {
 // for every affected (workspace, topic).
 func (h *Hub) SweepExpiredPresence() int {
 	now := h.nowFn()
-	type topicKey struct {
-		wsID  string
-		topic string
-	}
+	wallNow := time.Now()
 	affected := make(map[topicKey]bool)
 	removed := 0
 
@@ -1136,38 +1473,39 @@ func (h *Hub) SweepExpiredPresence() int {
 			removed++
 		}
 	}
-	if len(affected) == 0 {
+	for tk, st := range h.presenceBroadcasts {
+		if st.timer == nil && !st.dirty && wallNow.Sub(st.lastSent) >= h.presenceInterval {
+			delete(h.presenceBroadcasts, tk)
+		}
+	}
+	if len(affected) == 0 || h.closed {
 		h.mu.Unlock()
-		return 0
+		return removed
 	}
-	broadcasts := make(map[topicKey][]PresenceEntry, len(affected))
+
+	type pendingSend struct {
+		tk    topicKey
+		frame Frame
+	}
+	sends := make([]pendingSend, 0, len(affected))
 	for tk := range affected {
-		broadcasts[tk] = []PresenceEntry{}
-	}
-	for k, rec := range h.presence {
-		tk := topicKey{wsID: k.workspaceID, topic: k.topic}
-		if _, ok := broadcasts[tk]; ok {
-			broadcasts[tk] = append(broadcasts[tk], rec.entry)
+		if frame, ok := h.schedulePresenceBroadcastLocked(tk, now, wallNow); ok {
+			sends = append(sends, pendingSend{tk: tk, frame: frame})
 		}
 	}
 	h.mu.Unlock()
 
-	for tk, active := range broadcasts {
-		slices.SortFunc(active, func(a, b PresenceEntry) int {
-			return strings.Compare(a.ID, b.ID)
-		})
-		h.broadcastEphemeral(tk.wsID, tk.topic, Frame{
-			Type:  FramePresence,
-			Topic: tk.topic,
-			Users: active,
-		})
+	for _, s := range sends {
+		h.broadcastEphemeral(s.tk.wsID, s.tk.topic, s.frame)
 	}
 	return removed
 }
 
 func (h *Hub) removeUserPresenceIfUnconnected(workspaceID, topic, userID string) {
 	now := h.nowFn()
+	wallNow := time.Now()
 	pk := presenceKey{workspaceID: workspaceID, topic: topic, userID: userID}
+	tk := topicKey{wsID: workspaceID, topic: topic}
 
 	h.mu.Lock()
 	if _, exists := h.presence[pk]; !exists {
@@ -1187,26 +1525,16 @@ func (h *Hub) removeUserPresenceIfUnconnected(workspaceID, topic, userID string)
 		}
 	}
 	delete(h.presence, pk)
-	active := make([]PresenceEntry, 0)
-	for k, rec := range h.presence {
-		if !now.Before(rec.expiresAt) {
-			delete(h.presence, k)
-			continue
-		}
-		if k.workspaceID == workspaceID && k.topic == topic {
-			active = append(active, rec.entry)
-		}
+	if h.closed {
+		h.mu.Unlock()
+		return
 	}
+	frame, shouldSend := h.schedulePresenceBroadcastLocked(tk, now, wallNow)
 	h.mu.Unlock()
 
-	slices.SortFunc(active, func(a, b PresenceEntry) int {
-		return strings.Compare(a.ID, b.ID)
-	})
-	h.broadcastEphemeral(workspaceID, topic, Frame{
-		Type:  FramePresence,
-		Topic: topic,
-		Users: active,
-	})
+	if shouldSend {
+		h.broadcastEphemeral(workspaceID, topic, frame)
+	}
 }
 
 // RevokeUser immediately closes all active WebSocket connections belonging to userID (e.g., password reset / deactivation).
@@ -1332,8 +1660,14 @@ func (h *Hub) RevalidateWorkspace(ctx context.Context, workspaceID string, aclEp
 			if strings.HasPrefix(t, "page:") {
 				if !h.authorizeTopic(ctx, c.userID, workspaceID, t) {
 					c.mu.Lock()
-					delete(c.topics, t)
+					wasPresent := c.topics[t]
+					if wasPresent {
+						delete(c.topics, t)
+					}
 					c.mu.Unlock()
+					if wasPresent {
+						h.releaseTopicRef(t)
+					}
 					h.removeUserPresenceIfUnconnected(workspaceID, t, c.userID)
 					c.enqueue(Frame{
 						Type:        FrameACLChanged,
@@ -1417,8 +1751,14 @@ func (h *Hub) PublishACLChanged(ctx context.Context, workspaceID, pageID string,
 			f := baseFrame
 			if !authorized {
 				c.mu.Lock()
-				delete(c.topics, topic)
+				wasPresent := c.topics[topic]
+				if wasPresent {
+					delete(c.topics, topic)
+				}
 				c.mu.Unlock()
+				if wasPresent {
+					h.releaseTopicRef(topic)
+				}
 				h.removeUserPresenceIfUnconnected(workspaceID, topic, c.userID)
 				f.Revoked = true
 			}
@@ -1440,17 +1780,36 @@ func (h *Hub) PublishACLChanged(ctx context.Context, workspaceID, pageID string,
 }
 
 func (h *Hub) broadcastEphemeral(workspaceID, topic string, frame Frame) {
+	h.deliverLocalFrame(workspaceID, topic, frame)
+	h.publishToBroker(workspaceID, topic, frame)
+}
+
+func (h *Hub) deliverLocalFrame(workspaceID, topic string, frame Frame) {
+	if topic == "" {
+		topic = frame.Topic
+	}
+	if workspaceID == "" {
+		workspaceID = frame.WorkspaceID
+	}
+	if frame.Topic == "" {
+		frame.Topic = topic
+	}
+
 	var targets []*clientConn
 	var sinks []localSink
 
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
 	for _, c := range h.conns {
-		if c.workspaceID == workspaceID {
+		if workspaceID == "" || c.workspaceID == workspaceID {
 			targets = append(targets, c)
 		}
 	}
 	for _, s := range h.sinks {
-		if s.workspaceID == workspaceID {
+		if workspaceID == "" || s.workspaceID == workspaceID {
 			sinks = append(sinks, s)
 		}
 	}
@@ -1464,9 +1823,157 @@ func (h *Hub) broadcastEphemeral(workspaceID, topic string, frame Frame) {
 			c.enqueue(frame)
 		}
 	}
+	ev := frame.Type
+	if ev == "" {
+		ev = frame.Kind
+	}
 	for _, s := range sinks {
-		if h.authorizeTopic(context.Background(), s.userID, workspaceID, topic) {
-			s.emit(frame.Type, frame)
+		wsID := workspaceID
+		if wsID == "" {
+			wsID = s.workspaceID
+		}
+		if h.authorizeTopic(context.Background(), s.userID, wsID, topic) {
+			s.emit(ev, frame)
 		}
 	}
+}
+
+func (h *Hub) publishToBroker(workspaceID, topic string, frame Frame) {
+	if h == nil || h.broker == nil || topic == "" {
+		return
+	}
+	pub := frame
+	if pub.Topic == "" {
+		pub.Topic = topic
+	}
+	if pub.WorkspaceID == "" {
+		pub.WorkspaceID = workspaceID
+	}
+	_ = h.broker.Publish(context.Background(), topic, pub)
+}
+
+func (h *Hub) applyTopicDelta(prevTopics, nextTopics map[string]bool) {
+	if h == nil || h.broker == nil {
+		return
+	}
+	type topicAction struct {
+		topic string
+		st    *brokerTopicSub
+	}
+	var actions []topicAction
+
+	h.mu.Lock()
+	for t := range nextTopics {
+		if !prevTopics[t] {
+			st := h.brokerSubs[t]
+			if st == nil {
+				st = &brokerTopicSub{}
+				h.brokerSubs[t] = st
+			}
+			st.count++
+			if st.count == 1 {
+				actions = append(actions, topicAction{topic: t, st: st})
+			}
+		}
+	}
+	for t := range prevTopics {
+		if !nextTopics[t] {
+			if st := h.brokerSubs[t]; st != nil {
+				if st.count > 0 {
+					st.count--
+				}
+				if st.count == 0 {
+					actions = append(actions, topicAction{topic: t, st: st})
+				}
+			}
+		}
+	}
+	h.mu.Unlock()
+
+	for _, a := range actions {
+		h.reconcileBrokerSub(a.topic, a.st)
+	}
+}
+
+func (h *Hub) releaseTopicRef(topic string) {
+	h.releaseTopics([]string{topic})
+}
+
+func (h *Hub) releaseTopics(topics []string) {
+	if h == nil || h.broker == nil || len(topics) == 0 {
+		return
+	}
+	type topicAction struct {
+		topic string
+		st    *brokerTopicSub
+	}
+	var actions []topicAction
+
+	h.mu.Lock()
+	for _, t := range topics {
+		st := h.brokerSubs[t]
+		if st == nil {
+			continue
+		}
+		if st.count > 0 {
+			st.count--
+		}
+		if st.count == 0 {
+			actions = append(actions, topicAction{topic: t, st: st})
+		}
+	}
+	h.mu.Unlock()
+
+	for _, a := range actions {
+		h.reconcileBrokerSub(a.topic, a.st)
+	}
+}
+
+func (h *Hub) reconcileBrokerSub(topic string, st *brokerTopicSub) {
+	if h == nil || h.broker == nil || st == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	h.mu.Lock()
+	active := !h.closed && st.count > 0
+	h.mu.Unlock()
+
+	if active {
+		if st.unsub != nil {
+			return
+		}
+		unsub, err := h.broker.Subscribe(context.Background(), topic, func(f Frame) {
+			h.deliverLocalFrame(f.WorkspaceID, topic, f)
+		})
+		if err != nil || unsub == nil {
+			return
+		}
+		h.mu.Lock()
+		stillActive := !h.closed && st.count > 0
+		h.mu.Unlock()
+		if !stillActive {
+			unsub()
+			h.mu.Lock()
+			if st.count == 0 && st.unsub == nil && h.brokerSubs[topic] == st {
+				delete(h.brokerSubs, topic)
+			}
+			h.mu.Unlock()
+			return
+		}
+		st.unsub = unsub
+		return
+	}
+
+	if st.unsub != nil {
+		unsub := st.unsub
+		st.unsub = nil
+		unsub()
+	}
+	h.mu.Lock()
+	if st.count == 0 && st.unsub == nil && h.brokerSubs[topic] == st {
+		delete(h.brokerSubs, topic)
+	}
+	h.mu.Unlock()
 }

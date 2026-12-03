@@ -2,6 +2,9 @@
 {{- $p := .Page -}}
 {{- $ws := .WorkspaceSlug -}}
 <div class="nav-row-wrap">
+  {{- if and $p.HasChildren (not $p.Children)}}
+  <button class="nav-expand" type="button" data-lazy-expand="{{$p.ID}}" aria-expanded="false" aria-label="Expand {{$p.Title}}">▸</button>
+  {{- end}}
   <a class="nav-item{{if $p.IsActive}} active{{end}}" href="/w/{{$ws}}/p/{{$p.ID}}" data-page-id="{{$p.ID}}" data-drop-parent="{{$p.ID}}" draggable="true">
     <span class="nav-item-left">
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>
@@ -16,6 +19,8 @@
     {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $ws)}}
   {{- end}}
 </div>
+{{- else if $p.HasChildren}}
+<div class="nav-nested" data-lazy-children="{{$p.ID}}" hidden></div>
 {{- end}}
 {{end}}
 
@@ -23,8 +28,8 @@
 <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
   <div class="sidebar-brand">
     <a class="brand-lockup" href="/w/{{.Workspace.Slug}}/home">
-      <span class="brand-mark" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 32 32" fill="none"><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27H4.5Z" fill="#0F4C81" fill-opacity="0.12"/><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27" stroke="#0F4C81" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10.5" cy="18.2" r="2.2" fill="#EA580C"/><circle cx="21.5" cy="18.2" r="2.2" fill="#EA580C"/><path d="M13.2 22.2L16 26.2L18.8 22.2H13.2Z" fill="#EA580C"/></svg></span>
-      <span>Metis</span>
+      <span class="brand-mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 32 32" fill="none"><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27H4.5Z" fill="currentColor" fill-opacity="0.12"/><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/><circle cx="21.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/><path d="M13.2 22.2L16 26.2L18.8 22.2H13.2Z" fill="var(--accent-secondary)"/></svg></span>
+      <span class="brand-wordmark">Metis</span>
     </a>
     <div class="sidebar-brand-actions">
       <div class="new-split-btn">
@@ -124,6 +129,9 @@
           {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}
         {{else}}
           <div class="nav-empty">No pages yet</div>
+        {{end}}
+        {{if .HasMorePages}}
+          <button class="nav-load-more" type="button" data-lazy-more-root="{{.NextPagesOffset}}">Load more pages…</button>
         {{end}}
       </div>
     </div>

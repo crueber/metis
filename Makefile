@@ -8,7 +8,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 FUZZTIME ?= 10s
 
-.PHONY: help dev dev-desktop dev-server fmt fmt-check lint test test-slow cover-check fuzz bench e2e security assets assets-check build build-server build-desktop docker-build docker-up docker-down package install-smoke check repo-check release publish verify-release
+.PHONY: help dev dev-desktop dev-server fmt fmt-check lint test test-slow test-pg cover-check fuzz bench e2e security assets assets-check build build-server build-desktop docker-build docker-up docker-down package install-smoke check repo-check release publish verify-release
 
 help: ## List every target
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -55,6 +55,15 @@ test-slow: ## Run full test suite with race detector
 	mkdir -p reports
 	$(GO) test -race -count=1 ./...
 
+test-pg: ## Run PostgreSQL store conformance tests (requires METIS_TEST_PG_DSN)
+	@if [ -z "$${METIS_TEST_PG_DSN:-}" ]; then \
+		echo "METIS_TEST_PG_DSN is not set; skipping PostgreSQL conformance tests."; \
+		echo "Set METIS_TEST_PG_DSN=postgres://... to run live PostgreSQL tests."; \
+	else \
+		echo "==> Running PostgreSQL store conformance tests"; \
+		$(GO) test -race -count=1 ./internal/store; \
+	fi
+
 cover-check: ## Run tests and enforce per-package coverage thresholds
 	@bash scripts/check-coverage.sh
 
@@ -69,6 +78,11 @@ bench: ## Run benchmarks
 	@echo "==> Running benchmarks"
 	@mkdir -p reports
 	@set -o pipefail; $(GO) test -run=^$$ -bench=. -benchmem ./... | tee reports/bench.txt
+
+bench-scale: ## Run ADR-034 multi-thousand-user scale verification benchmarks
+	@echo "==> Running ADR-034 scale verification benchmarks"
+	@mkdir -p reports
+	@set -o pipefail; $(GO) test -run=^$$ -bench='Benchmark(HubPresence1000Clients|WatchNotifyDebounce10k|WindowedSidebarRender500Pages|VisitTrackerCoalesce10k|HTTPWorkspaceSearch100kACL)' -benchtime=25x -benchmem ./internal/realtime ./internal/server | tee reports/bench-scale.txt
 
 e2e: ## Run portable Playwright E2E smoke suite (12 journeys)
 	@echo "==> Running Playwright E2E smoke suite"

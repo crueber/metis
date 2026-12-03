@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="studio-workbench" data-theme="light" data-accent="signature">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Home — Studio Workbench — Metis Prototype</title>
+  <link rel="stylesheet" href="../shared.css" />
+</head>
+<body data-screen="home">
+  <div class="app-frame">
+    <div class="proto-bar">
+      <div class="proto-bar-left">
+        <a class="proto-back" href="../index.html">← All Prototypes</a>
+        <span class="proto-skin-badge"><span class="proto-skin-dot"></span>02 · Studio Workbench</span>
+        <nav class="proto-seg" aria-label="Screens">
+          <a class="active" href="./home.html">Home</a>
+          <a href="./inbox.html">Inbox</a>
+          <a href="./page.html">Page</a>
+        </nav>
+      </div>
+      <div class="proto-bar-right">
+        <div class="proto-seg" role="group" aria-label="Accent palette">
+          <button type="button" class="active" data-accent-choice="signature"><span class="proto-swatch" style="background:#2D5BFF"></span>Signature</button>
+          <button type="button" data-accent-choice="cobalt"><span class="proto-swatch" style="background:#1D4ED8"></span>Cobalt</button>
+          <button type="button" data-accent-choice="ember"><span class="proto-swatch" style="background:#B93822"></span>Ember</button>
+        </div>
+        <button class="proto-theme-btn" type="button" data-proto-theme-toggle aria-pressed="false">Mode: <strong data-theme-label>Light</strong></button>
+      </div>
+    </div>
+
+    <div class="workspace-shell">
+      <div class="sidebar-scrim" id="sidebar-scrim"></div>
+      <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+        <div class="sidebar-top">
+          <a class="brand-lockup" href="./home.html">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 32 32" fill="none"><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/><circle cx="21.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/></svg>
+            </span>
+            <span>Metis</span>
+          </a>
+          <button class="sidebar-new-btn" type="button" data-open-quickfind>+ Page</button>
+        </div>
+
+        <div class="sidebar-search-wrap">
+          <button class="quickfind-trigger" type="button" data-open-quickfind>
+            <span class="quickfind-trigger-left"><span>⌘</span><span>Command / Find</span></span>
+            <span class="kbd">⌘K</span>
+          </button>
+        </div>
+
+        <nav class="sidebar-nav">
+          <div class="nav-group">
+            <a class="nav-item" href="./inbox.html"><span class="nav-item-left">📥 <span class="nav-label">Inbox</span></span><span class="badge-count">4</span></a>
+            <a class="nav-item active" href="./home.html"><span class="nav-item-left">⚡ <span class="nav-label">Workspace</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🗑️ <span class="nav-label">Trash</span></span></a>
+          </div>
+          <div class="nav-group">
+            <div class="nav-section-label"><span>Favorites</span></div>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">📐 <span class="nav-label">Q4 Architecture &amp; Scale Brief</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🗂️ <span class="nav-label">Task Tracker</span></span></a>
+          </div>
+          <div class="nav-group">
+            <div class="nav-section-label"><span>Pages</span><span>24</span></div>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">📐 <span class="nav-label">Q4 Architecture &amp; Scale Brief</span></span></a>
+            <div class="nav-nested">
+              <a class="nav-item" href="./page.html"><span class="nav-item-left">📄 <span class="nav-label">PostgreSQL Parity Notes</span></span></a>
+              <a class="nav-item" href="./page.html"><span class="nav-item-left">📄 <span class="nav-label">Valkey 8 Presence Spec</span></span></a>
+            </div>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🗂️ <span class="nav-label">Task Tracker</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">✅ <span class="nav-label">Release 1.4 Checklist</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🧩 <span class="nav-label">Whiteboard: Sync Topology</span></span></a>
+          </div>
+        </nav>
+
+        <div class="sidebar-footer">
+          <button class="ws-switcher" id="ws-switcher" type="button" aria-expanded="false">
+            <span class="ws-info">
+              <span class="ws-avatar" id="active-ws-avatar">ME</span>
+              <span class="ws-meta">
+                <span class="ws-name" id="active-ws-name">Metis Engineering</span>
+                <span class="ws-plan" id="active-ws-plan">Shared · 14 members</span>
+              </span>
+            </span>
+            <span>↕</span>
+          </button>
+          <div class="ws-menu" id="ws-menu" hidden>
+            <button class="ws-menu-item" type="button" data-ws-pick="Metis Engineering" data-ws-kind="Shared · 14 members" data-ws-initials="ME"><span>Metis Engineering</span><span>✓</span></button>
+            <button class="ws-menu-item" type="button" data-ws-pick="Personal Notes" data-ws-kind="Private · Local" data-ws-initials="PN"><span>Personal Notes</span><span class="kbd">Local</span></button>
+            <button class="ws-menu-item" type="button" data-ws-pick="Design Guild" data-ws-kind="Remote · notes.packden.us" data-ws-initials="DG"><span>Design Guild</span><span class="kbd">Fed</span></button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open navigation">☰</button>
+            <nav class="breadcrumbs"><span class="crumb-current">Metis Engineering</span><span>/</span><span>Workbench Home</span></nav>
+          </div>
+          <div class="topbar-right">
+            <button class="sw-cmd-pill" style="min-width:170px;padding:4px 10px" type="button" data-open-quickfind>
+              <span>Search pages…</span><span class="kbd">⌘K</span>
+            </button>
+            <div class="avatar-stack">
+              <span class="avatar-chip av-teal">ML</span>
+              <span class="avatar-chip av-indigo">AC</span>
+              <span class="avatar-chip av-terra">CR</span>
+            </div>
+          </div>
+        </header>
+
+        <main class="screen-scroll">
+          <div style="max-width:1040px;margin:0 auto">
+            <section class="card sw-command-hero">
+              <div>
+                <div class="section-kicker">Thursday · Dec 3 · Metis Engineering</div>
+                <h1 style="margin:4px 0 0;font-size:24px;letter-spacing:-0.025em">Good morning, Christopher</h1>
+              </div>
+              <button class="sw-cmd-pill" type="button" data-open-quickfind>
+                <span>Jump to page, command, or task…</span>
+                <span class="kbd">⌘K</span>
+              </button>
+            </section>
+
+            <section class="sw-metrics" aria-label="Workspace pulse">
+              <a class="card" style="padding:14px" href="./page.html">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <span class="section-kicker">Active Brief</span>
+                  <span class="status-pill st-prog">Live</span>
+                </div>
+                <strong style="font-size:14.5px;display:block;margin-bottom:3px">Q4 Architecture &amp; Scale Brief</strong>
+                <span style="font-size:12px;color:var(--ink-secondary)">Maya editing Block 3 · v48</span>
+              </a>
+              <a class="card" style="padding:14px" href="./inbox.html">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <span class="section-kicker">Inbox Triage</span>
+                  <span class="status-pill st-review">4 Unread</span>
+                </div>
+                <strong style="font-size:14.5px;display:block;margin-bottom:3px">Roadmap Review Mention</strong>
+                <span style="font-size:12px;color:var(--ink-secondary)">+1 pending Editor request</span>
+              </a>
+              <a class="card" style="padding:14px" href="./page.html">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <span class="section-kicker">Database</span>
+                  <span class="status-pill st-todo">8 Open</span>
+                </div>
+                <strong style="font-size:14.5px;display:block;margin-bottom:3px">Task Tracker</strong>
+                <span style="font-size:12px;color:var(--ink-secondary)">2 milestones due this week</span>
+              </a>
+              <a class="card" style="padding:14px" href="./page.html">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                  <span class="section-kicker">Canvas</span>
+                  <span class="status-pill st-done">Synced</span>
+                </div>
+                <strong style="font-size:14.5px;display:block;margin-bottom:3px">Whiteboard: Sync Topology</strong>
+                <span style="font-size:12px;color:var(--ink-secondary)">3 comment threads</span>
+              </a>
+            </section>
+
+            <section class="sw-sheet-grid">
+              <div class="card" style="padding:16px">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+                  <span class="section-kicker">Task Tracker · Assigned to Me</span>
+                  <a class="btn btn-xs" href="./page.html">Open full table ↗</a>
+                </div>
+                <div class="db-table-wrap" style="border:1px solid var(--border-hairline);box-shadow:none;margin-bottom:14px">
+                  <table class="db-table">
+                    <thead><tr><th>ID</th><th>Title</th><th>Status</th><th>Due</th></tr></thead>
+                    <tbody>
+                      <tr><td class="task-id">MET-142</td><td><strong>Ship PostgreSQL dialect layer</strong></td><td><span class="status-pill st-prog"><span class="status-dot"></span>In Progress</span></td><td class="task-id">Dec 5</td></tr>
+                      <tr><td class="task-id">MET-139</td><td><strong>Add page_watch toast notifier</strong></td><td><span class="status-pill st-review"><span class="status-dot"></span>In Review</span></td><td class="task-id">Dec 4</td></tr>
+                      <tr><td class="task-id">MET-135</td><td><strong>Audit 18 KiB app.css gzip budget</strong></td><td><span class="status-pill st-done"><span class="status-dot"></span>Done</span></td><td class="task-id">Dec 2</td></tr>
+                      <tr><td class="task-id">MET-144</td><td><strong>Wire OAuth 2.1 PKCE consent UI</strong></td><td><span class="status-pill st-todo"><span class="status-dot"></span>Todo</span></td><td class="task-id">Dec 9</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="section-kicker" style="margin-bottom:6px">Quick Checklist</div>
+                <div class="checklist-row done">
+                  <button class="chk-btn checked" type="button" data-toggle-todo aria-checked="true">✓</button>
+                  <span class="chk-text">Verify ADR-034 dialect parity tests</span>
+                  <span class="chk-src">Brief</span>
+                </div>
+                <div class="checklist-row">
+                  <button class="chk-btn" type="button" data-toggle-todo aria-checked="false"></button>
+                  <span class="chk-text">Review Maya's block-lease timeout PR</span>
+                  <span class="chk-src">Valkey 8</span>
+                </div>
+              </div>
+
+              <div class="card" style="padding:16px;display:flex;flex-direction:column;gap:12px">
+                <div style="display:flex;align-items:center;justify-content:space-between">
+                  <span class="section-kicker">Watched Pages &amp; Requests</span>
+                  <a class="btn btn-xs" href="./inbox.html">Inbox</a>
+                </div>
+                <div style="padding:10px;border-radius:var(--radius-control);background:var(--surface-subtle);border:1px solid var(--border-hairline)">
+                  <div style="font-size:12.5px;font-weight:600;margin-bottom:4px">Sam Rivera · Access Request</div>
+                  <div style="font-size:12px;color:var(--ink-secondary);margin-bottom:8px">Requests Editor role in Metis Engineering</div>
+                  <div style="display:flex;gap:6px" data-req-wrap>
+                    <button class="btn btn-accent btn-xs" type="button" data-req-action="approve">Approve</button>
+                    <button class="btn btn-xs" type="button" data-req-action="decline">Deny</button>
+                  </div>
+                </div>
+                <a href="./page.html" style="padding:10px;border-radius:var(--radius-control);border:1px solid var(--border-hairline);display:block">
+                  <div style="font-size:12.5px;font-weight:600">Valkey 8 Presence Spec</div>
+                  <div style="font-size:11.5px;color:var(--ink-secondary)">Updated 1h ago by Alex Chen · View diff</div>
+                </a>
+                <a href="./page.html" style="padding:10px;border-radius:var(--radius-control);border:1px solid var(--border-hairline);display:block">
+                  <div style="font-size:12.5px;font-weight:600">Release 1.4 Checklist</div>
+                  <div style="font-size:11.5px;color:var(--ink-secondary)">Pinned · 6/6 migration gates green</div>
+                </a>
+              </div>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <div class="qf-backdrop" id="qf-modal" hidden>
+    <div class="qf-dialog" role="dialog" aria-label="Command Palette">
+      <div class="qf-input-row">
+        <span class="kbd">⌘K</span>
+        <input class="qf-input" id="qf-search-input" type="search" placeholder="Type a page title or action..." />
+        <button class="btn btn-xs" type="button" data-close-qf>Esc</button>
+      </div>
+      <div class="qf-list">
+        <a class="qf-item" href="./page.html"><span>📐 Q4 Architecture &amp; Scale Brief</span><span class="kbd">Open Page</span></a>
+        <a class="qf-item" href="./inbox.html"><span>📥 Inbox — Keyboard Triage (J/K)</span><span class="kbd">Open Inbox</span></a>
+        <a class="qf-item" href="./page.html"><span>🗂️ Task Tracker</span><span class="kbd">Database</span></a>
+        <a class="qf-item" href="./page.html"><span>🧩 Whiteboard: Sync Topology</span><span class="kbd">Canvas</span></a>
+      </div>
+    </div>
+  </div>
+  <script defer src="../shared.js"></script>
+</body>
+</html>

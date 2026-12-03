@@ -372,20 +372,25 @@ type UserWorkspaceACLSnapshot struct {
 
 // WorkspaceBundle holds everything resolveWorkspace and per-request ACL batching need in 1 SQL query.
 type WorkspaceBundle struct {
-	Workspace      Workspace
-	Workspaces     []Workspace
-	WorkspaceRoles map[string]string
-	Membership     Membership
-	Prefs          UserPreferences
-	DisplayName    string
-	EmailVerified  bool
-	SidebarPages   []Page
-	ACLSnapshot    UserWorkspaceACLSnapshot
+	Workspace        Workspace
+	Workspaces       []Workspace
+	WorkspaceRoles   map[string]string
+	Membership       Membership
+	Prefs            UserPreferences
+	DisplayName      string
+	EmailVerified    bool
+	SidebarPages     []Page
+	SidebarTruncated bool
+	ACLSnapshot      UserWorkspaceACLSnapshot
 }
 
 // ResolveWorkspaceBundle loads workspaces, active membership, user preferences/status,
-// live sidebar pages, and page_acl grants in 1 SQL query.
+// live sidebar pages (bounded at DefaultSidebarInlineLimit), and page_acl grants in 1 SQL query.
 func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug string) (WorkspaceBundle, error) {
+	if s.isPostgres() {
+		return s.resolveWorkspaceBundlePostgres(ctx, userID, wsSlug)
+	}
+
 	const q = `
 		WITH target_ws AS (
 			SELECT w.id, m.id AS mem_id FROM workspace w
@@ -423,8 +428,8 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 		FROM page_acl pa
 		WHERE pa.workspace_id = (SELECT id FROM target_ws) AND pa.user_id = ?
 		UNION ALL
-		SELECT 'page',
-			json_object(
+		SELECT 'page', payload FROM (
+			SELECT json_object(
 				'id', p.id, 'workspace_id', p.workspace_id,
 				'parent_page_id', p.parent_page_id, 'collection_id', p.collection_id,
 				'owner_member_id', p.owner_member_id, 'general_role', p.general_role,
@@ -433,13 +438,16 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 				'order_key', p.order_key, 'version', p.version, 'acl_epoch', p.acl_epoch,
 				'created_by', p.created_by, 'updated_by', p.updated_by,
 				'created_at', p.created_at, 'updated_at', p.updated_at
-			)
-		FROM page p
-		WHERE p.workspace_id = (SELECT id FROM target_ws)
-		  AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.kind != 'row'
-		  AND (p.owner_member_id IS NULL OR p.owner_member_id = (SELECT mem_id FROM target_ws));`
+			) AS payload
+			FROM page p
+			WHERE p.workspace_id = (SELECT id FROM target_ws)
+			  AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.kind != 'row'
+			  AND (p.owner_member_id IS NULL OR p.owner_member_id = (SELECT mem_id FROM target_ws))
+			ORDER BY p.depth ASC, p.parent_page_id ASC, p.order_key ASC, p.id ASC
+			LIMIT ?
+		);`
 
-	rows, err := s.reader.QueryContext(ctx, q, userID, wsSlug, userID, userID, userID)
+	rows, err := s.reader.QueryContext(ctx, q, userID, wsSlug, userID, userID, userID, DefaultSidebarInlineLimit+1)
 	if err != nil {
 		return WorkspaceBundle{}, err
 	}
@@ -614,6 +622,15 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 	if !foundWS {
 		return WorkspaceBundle{}, ErrNotFound
 	}
+	finalizeWorkspaceBundle(&bundle)
+	return bundle, nil
+}
+
+func finalizeWorkspaceBundle(bundle *WorkspaceBundle) {
+	if len(bundle.SidebarPages) > DefaultSidebarInlineLimit {
+		bundle.SidebarTruncated = true
+		bundle.SidebarPages = bundle.SidebarPages[:DefaultSidebarInlineLimit]
+	}
 	sort.Slice(bundle.SidebarPages, func(i, j int) bool {
 		a, b := bundle.SidebarPages[i], bundle.SidebarPages[j]
 		if a.Depth != b.Depth {
@@ -640,6 +657,204 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 		}
 		return bundle.Workspaces[i].CreatedAt.Before(bundle.Workspaces[j].CreatedAt)
 	})
+}
+
+func (s *Store) resolveWorkspaceBundlePostgres(ctx context.Context, userID, wsSlug string) (WorkspaceBundle, error) {
+	bundle := WorkspaceBundle{
+		WorkspaceRoles: make(map[string]string),
+		Prefs: UserPreferences{
+			Theme:             "light",
+			Density:           "compact",
+			CollapsedSections: map[string]bool{},
+		},
+		ACLSnapshot: UserWorkspaceACLSnapshot{
+			UserID:     userID,
+			PageGrants: make(map[string]string),
+		},
+	}
+
+	wsRows, err := s.reader.QueryContext(ctx, `
+		SELECT w.id, w.slug, w.name, w.plan, w.kind, w.owner_user_id,
+			w.acl_epoch, w.tree_version, w.settings::text, w.created_at, w.updated_at,
+			m.id, m.role, m.invited_by, m.created_at, m.updated_at
+		FROM workspace w
+		JOIN membership m ON m.workspace_id = w.id AND m.user_id = ?
+		WHERE w.deleted_at IS NULL
+		ORDER BY w.created_at ASC, w.id ASC;`, userID)
+	if err != nil {
+		return WorkspaceBundle{}, err
+	}
+	defer wsRows.Close()
+
+	foundWS := false
+	for wsRows.Next() {
+		var ws Workspace
+		var ownerUserID, invitedBy sql.NullString
+		var wsCreated, wsUpdated, memCreated, memUpdated SQLTime
+		var memID, memRole string
+		if err := wsRows.Scan(
+			&ws.ID, &ws.Slug, &ws.Name, &ws.Plan, &ws.Kind, &ownerUserID,
+			&ws.ACLEpoch, &ws.TreeVersion, &ws.Settings, &wsCreated, &wsUpdated,
+			&memID, &memRole, &invitedBy, &memCreated, &memUpdated,
+		); err != nil {
+			return WorkspaceBundle{}, err
+		}
+		if ownerUserID.Valid {
+			v := ownerUserID.String
+			ws.OwnerUserID = &v
+		}
+		ws.CreatedAt = wsCreated.Time()
+		ws.UpdatedAt = wsUpdated.Time()
+		bundle.Workspaces = append(bundle.Workspaces, ws)
+		bundle.WorkspaceRoles[ws.ID] = memRole
+
+		if ws.Slug == wsSlug {
+			foundWS = true
+			bundle.Workspace = ws
+			bundle.ACLSnapshot.WorkspaceID = ws.ID
+			mem := Membership{
+				ID:          memID,
+				WorkspaceID: ws.ID,
+				UserID:      userID,
+				Role:        memRole,
+				CreatedAt:   memCreated.Time(),
+				UpdatedAt:   memUpdated.Time(),
+			}
+			if invitedBy.Valid {
+				v := invitedBy.String
+				mem.InvitedBy = &v
+			}
+			bundle.Membership = mem
+		}
+	}
+	if err := wsRows.Err(); err != nil {
+		return WorkspaceBundle{}, err
+	}
+	if !foundWS {
+		return WorkspaceBundle{}, ErrNotFound
+	}
+
+	var (
+		displayName     string
+		emailVerified   SQLBool
+		disabled        SQLBool
+		isInstanceAdmin SQLBool
+		oidcTier        string
+		prefsRaw        string
+	)
+	uErr := s.reader.QueryRowContext(ctx, `
+		SELECT u.display_name,
+			(u.email_verified_at IS NOT NULL),
+			(u.deactivated_at IS NOT NULL),
+			(u.is_instance_admin AND u.oidc_issuer IS NOT NULL AND u.oidc_tier = 'metis_admin'),
+			u.oidc_tier,
+			u.preferences::text
+		FROM app_user u
+		WHERE u.id = ?;`, userID).Scan(
+		&displayName, &emailVerified, &disabled, &isInstanceAdmin, &oidcTier, &prefsRaw,
+	)
+	if uErr == nil {
+		bundle.DisplayName = displayName
+		bundle.EmailVerified = bool(emailVerified)
+		bundle.ACLSnapshot.UserDisabled = bool(disabled)
+		bundle.ACLSnapshot.UserIsInstanceAdmin = bool(isInstanceAdmin)
+		bundle.ACLSnapshot.UserOIDCTier = oidcTier
+		bundle.Prefs = decodePreferences(prefsRaw)
+	} else if !errors.Is(uErr, sql.ErrNoRows) {
+		return WorkspaceBundle{}, uErr
+	}
+
+	aclRows, err := s.reader.QueryContext(ctx, `
+		SELECT pa.page_id, pa.role
+		FROM page_acl pa
+		WHERE pa.workspace_id = ? AND pa.user_id = ?;`,
+		bundle.Workspace.ID, userID)
+	if err != nil {
+		return WorkspaceBundle{}, err
+	}
+	defer aclRows.Close()
+	for aclRows.Next() {
+		var pageID, role string
+		if err := aclRows.Scan(&pageID, &role); err != nil {
+			return WorkspaceBundle{}, err
+		}
+		if pageID != "" {
+			bundle.ACLSnapshot.PageGrants[pageID] = role
+		}
+	}
+	if err := aclRows.Err(); err != nil {
+		return WorkspaceBundle{}, err
+	}
+
+	pageRows, err := s.reader.QueryContext(ctx, `
+		SELECT p.id, p.workspace_id, p.parent_page_id, p.collection_id,
+			p.owner_member_id, p.general_role, p.kind, p.title, p.icon, p.slug,
+			p.depth, p.restricted, p.edit_protected, p.protect_managers, p.row_number,
+			p.order_key, p.version, p.acl_epoch, p.created_by, p.updated_by,
+			p.created_at, p.updated_at
+		FROM page p
+		WHERE p.workspace_id = ?
+			AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.kind <> 'row'
+			AND (p.owner_member_id IS NULL OR p.owner_member_id = ?)
+		ORDER BY p.depth ASC, p.parent_page_id ASC NULLS FIRST, p.order_key ASC, p.id ASC
+		LIMIT ?;`,
+		bundle.Workspace.ID, bundle.Membership.ID, DefaultSidebarInlineLimit+1)
+	if err != nil {
+		return WorkspaceBundle{}, err
+	}
+	defer pageRows.Close()
+
+	for pageRows.Next() {
+		var pg Page
+		var parentPageID, collectionID, ownerMemberID, generalRole, icon sql.NullString
+		var rowNum sql.NullInt64
+		var restricted, editProtected, protectManagers SQLBool
+		var createdAt, updatedAt SQLTime
+		if err := pageRows.Scan(
+			&pg.ID, &pg.WorkspaceID, &parentPageID, &collectionID,
+			&ownerMemberID, &generalRole, &pg.Kind, &pg.Title, &icon, &pg.Slug,
+			&pg.Depth, &restricted, &editProtected, &protectManagers, &rowNum,
+			&pg.OrderKey, &pg.Version, &pg.ACLEpoch, &pg.CreatedBy, &pg.UpdatedBy,
+			&createdAt, &updatedAt,
+		); err != nil {
+			return WorkspaceBundle{}, err
+		}
+		if parentPageID.Valid {
+			v := parentPageID.String
+			pg.ParentPageID = &v
+		}
+		if collectionID.Valid {
+			v := collectionID.String
+			pg.CollectionID = &v
+		}
+		if ownerMemberID.Valid {
+			v := ownerMemberID.String
+			pg.OwnerMemberID = &v
+		}
+		if generalRole.Valid {
+			v := generalRole.String
+			pg.GeneralRole = &v
+		}
+		if icon.Valid {
+			v := icon.String
+			pg.Icon = &v
+		}
+		if rowNum.Valid {
+			v := int(rowNum.Int64)
+			pg.RowNumber = &v
+		}
+		pg.Restricted = bool(restricted)
+		pg.EditProtected = bool(editProtected)
+		pg.ProtectManagers = bool(protectManagers)
+		pg.CreatedAt = createdAt.Time()
+		pg.UpdatedAt = updatedAt.Time()
+		bundle.SidebarPages = append(bundle.SidebarPages, pg)
+	}
+	if err := pageRows.Err(); err != nil {
+		return WorkspaceBundle{}, err
+	}
+
+	finalizeWorkspaceBundle(&bundle)
 	return bundle, nil
 }
 
@@ -685,7 +900,10 @@ func isUniqueViolation(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "SQLITE_CONSTRAINT_UNIQUE")
+	return strings.Contains(msg, "UNIQUE constraint failed") ||
+		strings.Contains(msg, "SQLITE_CONSTRAINT_UNIQUE") ||
+		strings.Contains(msg, "SQLSTATE 23505") ||
+		strings.Contains(msg, "duplicate key value violates unique constraint")
 }
 
 func isForeignKeyViolation(err error) bool {
@@ -693,5 +911,8 @@ func isForeignKeyViolation(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "FOREIGN KEY constraint failed") || strings.Contains(msg, "SQLITE_CONSTRAINT_FOREIGNKEY")
+	return strings.Contains(msg, "FOREIGN KEY constraint failed") ||
+		strings.Contains(msg, "SQLITE_CONSTRAINT_FOREIGNKEY") ||
+		strings.Contains(msg, "SQLSTATE 23503") ||
+		strings.Contains(msg, "violates foreign key constraint")
 }

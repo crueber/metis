@@ -82,7 +82,13 @@ func (s *Server) authorizeRealtimeTopic(ctx context.Context, userID, workspaceID
 
 	case strings.HasPrefix(topic, "presence:"):
 		targetWS := strings.TrimPrefix(topic, "presence:")
-		return targetWS != "" && targetWS == workspaceID
+		if targetWS == "" || targetWS != workspaceID {
+			return false
+		}
+		if s.hub != nil && !s.hub.AllowWorkspacePresence(workspaceID) {
+			return false
+		}
+		return true
 
 	default:
 		return false

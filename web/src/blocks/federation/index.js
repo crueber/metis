@@ -513,4 +513,148 @@ export default {
       window.removeEventListener('resize', onResize);
     };
   },
+
+  async handleSidebarLazy(btn, { bootstrap, get, el, fail, pageHref }) {
+    const rMatch = location.pathname.match(/^(\/r\/[^/]+)/);
+    const rPrefix = rMatch ? rMatch[1] : '';
+    const wsId = bootstrap?.workspace_id || '';
+    const wsSlug = bootstrap?.workspace_slug || '';
+    const makePageIcon = () => {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', '12');
+      svg.setAttribute('height', '12');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.4');
+      svg.setAttribute('aria-hidden', 'true');
+      const p1 = document.createElementNS(ns, 'path');
+      p1.setAttribute('d', 'M4 2.5h6l2.5 2.5v8.5h-8.5z');
+      const p2 = document.createElementNS(ns, 'path');
+      p2.setAttribute('d', 'M9.5 2.5v3h3');
+      svg.append(p1, p2);
+      return svg;
+    };
+    const renderNode = (pg) => {
+      const wrap = el('div', { className: 'nav-row-wrap' });
+      if (pg.has_children) {
+        wrap.append(el('button', {
+          className: 'nav-expand',
+          type: 'button',
+          dataset: { lazyExpand: pg.id },
+          ariaExpanded: 'false',
+          ariaLabel: `Expand ${pg.title || 'Untitled'}`,
+        }, '▸'));
+      }
+      const link = el('a', {
+        className: `nav-item${pg.id === bootstrap?.page_id ? ' active' : ''}`,
+        href: rPrefix + pageHref(wsSlug, pg.id),
+        dataset: { pageId: pg.id, dropParent: pg.id },
+        draggable: true,
+      }, el('span', { className: 'nav-item-left' }, makePageIcon(), el('span', { className: 'nav-label' }, pg.title || 'Untitled')));
+      wrap.append(
+        link,
+        el('button', {
+          className: 'nav-quick-add',
+          type: 'button',
+          dataset: { quickNewParent: pg.id },
+          ariaLabel: `New subpage in ${pg.title || 'Untitled'}`,
+          title: 'New subpage',
+        }, '+')
+      );
+      const frag = document.createDocumentFragment();
+      frag.append(wrap);
+      if (pg.has_children) {
+        frag.append(el('div', { className: 'nav-nested', dataset: { lazyChildren: pg.id }, hidden: true }));
+      }
+      return frag;
+    };
+
+    if ('lazyExpand' in btn.dataset) {
+      const pid = btn.dataset.lazyExpand;
+      const box = btn.closest('.nav-row-wrap')?.nextElementSibling;
+      if (!box || box.dataset.lazyChildren !== pid) return;
+      if (btn.dataset.loaded === '1') {
+        const nextOpen = box.hidden;
+        box.hidden = !nextOpen;
+        btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+        btn.textContent = nextOpen ? '▾' : '▸';
+        return;
+      }
+      if (btn.dataset.loading === '1') return;
+      btn.dataset.loading = '1';
+      try {
+        const url = `${rPrefix}/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=${encodeURIComponent(pid)}&limit=100&offset=0`;
+        const res = await get(url);
+        const frag = document.createDocumentFragment();
+        for (const pg of res?.pages || []) frag.append(renderNode(pg));
+        if (res?.has_more && res?.next_offset > 0) {
+          frag.append(el('button', {
+            className: 'nav-load-more',
+            type: 'button',
+            dataset: { lazyMoreParent: pid, offset: String(res.next_offset) },
+          }, 'Load more pages…'));
+        }
+        box.replaceChildren(frag);
+        box.hidden = false;
+        btn.dataset.loaded = '1';
+        btn.setAttribute('aria-expanded', 'true');
+        btn.textContent = '▾';
+        if (!box.dataset.boundMore) {
+          box.dataset.boundMore = '1';
+          box.addEventListener('click', (ev) => {
+            const moreBtn = ev.target.closest?.('[data-lazy-more-parent]');
+            if (moreBtn) {
+              ev.preventDefault(); ev.stopPropagation();
+              const off = Number(moreBtn.dataset.offset || 0);
+              const pUrl = `${rPrefix}/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=${encodeURIComponent(pid)}&limit=100&offset=${off}`;
+              moreBtn.disabled = true;
+              get(pUrl).then((r) => {
+                const f = document.createDocumentFragment();
+                for (const p of r?.pages || []) f.append(renderNode(p));
+                moreBtn.replaceWith(f);
+                if (r?.has_more && r?.next_offset > 0) {
+                  box.append(el('button', {
+                    className: 'nav-load-more',
+                    type: 'button',
+                    dataset: { lazyMoreParent: pid, offset: String(r.next_offset) },
+                  }, 'Load more pages…'));
+                }
+              }).catch((err) => { moreBtn.disabled = false; fail(err); });
+            }
+          });
+        }
+      } catch (err) {
+        fail(err);
+      } finally {
+        delete btn.dataset.loading;
+      }
+      return;
+    }
+
+    if ('lazyMoreRoot' in btn.dataset) {
+      if (btn.disabled) return;
+      const offset = Number(btn.dataset.lazyMoreRoot || 0);
+      btn.disabled = true;
+      try {
+        const url = `${rPrefix}/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=root&limit=100&offset=${offset}`;
+        const res = await get(url);
+        const tree = document.getElementById('tree-pages');
+        const frag = document.createDocumentFragment();
+        for (const pg of res?.pages || []) frag.append(renderNode(pg));
+        btn.replaceWith(frag);
+        if (tree && res?.has_more && res?.next_offset > 0) {
+          tree.append(el('button', {
+            className: 'nav-load-more',
+            type: 'button',
+            dataset: { lazyMoreRoot: String(res.next_offset) },
+          }, 'Load more pages…'));
+        }
+      } catch (err) {
+        btn.disabled = false;
+        fail(err);
+      }
+    }
+  },
 };

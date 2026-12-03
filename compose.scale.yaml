@@ -1,0 +1,163 @@
+x-metis-replica: &metis-replica
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: git.packden.us/crueber/metis:latest
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    METIS_MODE: server
+    METIS_DATA_DIR: /data
+    METIS_DB_URL: postgres://metis:${POSTGRES_PASSWORD:-}@postgres:5432/${POSTGRES_DB:-metis}?sslmode=${POSTGRES_SSLMODE:-disable}
+    # Optional read replica for read-only SSR/search offload (ADR-034 Phase 4):
+    # METIS_DB_READ_URL: postgres://metis:${POSTGRES_PASSWORD:-}@postgres-replica:5432/${POSTGRES_DB:-metis}?sslmode=${POSTGRES_SSLMODE:-disable}
+    METIS_VALKEY_ADDR: valkey:6379
+    METIS_VALKEY_PASSWORD: ${METIS_VALKEY_PASSWORD:-}
+    METIS_VALKEY_DB: ${METIS_VALKEY_DB:-0}
+    METIS_VALKEY_TLS: ${METIS_VALKEY_TLS:-false}
+    METIS_BLOB_BACKEND: s3
+    METIS_BLOB_S3_ENDPOINT: http://rustfs:9000
+    METIS_BLOB_S3_BUCKET: ${METIS_BLOB_S3_BUCKET:-metis-blobs}
+    METIS_BLOB_S3_REGION: ${METIS_BLOB_S3_REGION:-us-east-1}
+    METIS_BLOB_S3_ACCESS_KEY: ${METIS_BLOB_S3_ACCESS_KEY:-}
+    METIS_BLOB_S3_SECRET_KEY: ${METIS_BLOB_S3_SECRET_KEY:-}
+    METIS_BLOB_S3_PATH_STYLE: "true"
+    METIS_BLOB_ACCEL_HEADER: X-Accel-Redirect
+    METIS_BLOB_ACCEL_PREFIX: /_internal_blobs
+    METIS_ADDR: 0.0.0.0:8080
+    METIS_ADMIN_ADDR: 127.0.0.1:9090
+    METIS_BASE_URL: ${METIS_BASE_URL:-https://localhost}
+    METIS_DEV: ${METIS_DEV:-0}
+    METIS_SECRET_KEY: ${METIS_SECRET_KEY:-}
+    METIS_TRUST_PROXY: "1"
+    METIS_TRUSTED_PROXY_CIDRS: ${METIS_TRUSTED_PROXY_CIDRS:-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+    METIS_OIDC_ISSUER: ${METIS_OIDC_ISSUER:-}
+    METIS_OIDC_CLIENT_ID: ${METIS_OIDC_CLIENT_ID:-}
+    METIS_OIDC_CLIENT_SECRET: ${METIS_OIDC_CLIENT_SECRET:-}
+    METIS_OIDC_SCOPES: ${METIS_OIDC_SCOPES:-openid profile email groups}
+    METIS_OIDC_GROUPS_CLAIM: ${METIS_OIDC_GROUPS_CLAIM:-groups}
+    METIS_OIDC_GROUP_ADMIN: ${METIS_OIDC_GROUP_ADMIN:-metis_admin}
+    METIS_OIDC_GROUP_USER: ${METIS_OIDC_GROUP_USER:-metis_user}
+    METIS_OIDC_GROUP_GUEST: ${METIS_OIDC_GROUP_GUEST:-metis_guest}
+    METIS_FEDERATION_ALLOW_PRIVATE_NETWORK: ${METIS_FEDERATION_ALLOW_PRIVATE_NETWORK:-0}
+    METIS_MAILER: ${METIS_MAILER:-smtp}
+    METIS_SMTP_ADDR: ${METIS_SMTP_ADDR:-}
+    METIS_SMTP_FROM: ${METIS_SMTP_FROM:-noreply@metis.local}
+    METIS_SMTP_USERNAME: ${METIS_SMTP_USERNAME:-}
+    METIS_SMTP_PASSWORD: ${METIS_SMTP_PASSWORD:-}
+    METIS_SMTP_TLS: ${METIS_SMTP_TLS:-auto}
+  depends_on:
+    postgres:
+      condition: service_healthy
+    valkey:
+      condition: service_healthy
+    rustfs:
+      condition: service_started
+  networks:
+    - metis-internal
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 15s
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: metis-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-metis}
+      POSTGRES_USER: ${POSTGRES_USER:-metis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks:
+      - metis-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-metis} -d $${POSTGRES_DB:-metis}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: metis-valkey
+    restart: unless-stopped
+    command: >
+      sh -c 'if [ -n "$$METIS_VALKEY_PASSWORD" ]; then
+        exec valkey-server --appendonly yes --requirepass "$$METIS_VALKEY_PASSWORD";
+      else
+        exec valkey-server --appendonly yes;
+      fi'
+    environment:
+      METIS_VALKEY_PASSWORD: ${METIS_VALKEY_PASSWORD:-}
+    volumes:
+      - valkey-data:/data
+    networks:
+      - metis-internal
+    healthcheck:
+      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # Private S3-compatible object store: internal network only, zero published host ports.
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: metis-rustfs
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${METIS_BLOB_S3_ACCESS_KEY:-}
+      RUSTFS_SECRET_KEY: ${METIS_BLOB_S3_SECRET_KEY:-}
+    volumes:
+      - rustfs-data:/data
+    networks:
+      - metis-internal
+
+  metis-1:
+    <<: *metis-replica
+    container_name: metis-1
+    volumes:
+      - metis-1-data:/data
+
+  metis-2:
+    <<: *metis-replica
+    container_name: metis-2
+    volumes:
+      - metis-2-data:/data
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: metis-proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/proxy/nginx.scale.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      metis-1:
+        condition: service_healthy
+      metis-2:
+        condition: service_healthy
+    networks:
+      - metis-internal
+      - metis-edge
+
+networks:
+  metis-internal:
+    internal: true
+  metis-edge:
+
+volumes:
+  postgres-data:
+  valkey-data:
+  rustfs-data:
+  metis-1-data:
+  metis-2-data:

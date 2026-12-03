@@ -490,6 +490,10 @@ function initPageMenu() {
   }
   const sb = $('#sidebar');
   if (sb) {
+    on(sb, 'click', '[data-lazy-expand],[data-lazy-more-root]', (e, b) => {
+      e.preventDefault(); e.stopPropagation();
+      import('/static/blocks/federation/index.js').then((m) => m.default.handleSidebarLazy(b, { bootstrap, get, el, fail, pageHref })).catch(fail);
+    });
     on(sb, 'click', '[data-quick-new-root],[data-quick-new-parent]', (e, b) => {
       e.preventDefault(); e.stopPropagation();
       mkPage('quickNewParent' in b.dataset ? { parent_page_id: b.dataset.quickNewParent } : {});

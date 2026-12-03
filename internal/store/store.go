@@ -33,9 +33,17 @@ type Store struct {
 	reader     *sql.DB
 	dataDir    string
 	dbPath     string
+	dialect    Dialect
 	lockFile   *os.File
 	noLock     bool
 	queryCount atomic.Int64
+}
+
+func (s *Store) isPostgres() bool {
+	if s == nil {
+		return false
+	}
+	return s.dialect == DialectPostgres || s.Dialect() == DialectPostgres
 }
 
 type countingConnector struct {
@@ -135,11 +143,17 @@ func (s *Store) ResetQueryCount() { s.queryCount.Store(0) }
 type Options struct {
 	NoLock    bool
 	NoMigrate bool
+	ReadDBURL string
 }
 
 // Open initializes the data directory lock, opens SQLite WAL writer and reader pools
-// with mandatory PRAGMAs, verifies FTS5 support, and runs pending migrations.
+// with mandatory PRAGMAs (or PostgreSQL pools when dbPath is a postgres:// URL),
+// verifies FTS support, and runs pending migrations.
 func Open(ctx context.Context, dataDir, dbPath string, opts Options) (*Store, error) {
+	if DetectDialect(dbPath) == DialectPostgres {
+		return openPostgres(ctx, dbPath, opts)
+	}
+
 	if dataDir == "" {
 		home, _ := os.UserHomeDir()
 		if home == "" {
@@ -183,6 +197,7 @@ func Open(ctx context.Context, dataDir, dbPath string, opts Options) (*Store, er
 	s := &Store{
 		dataDir:  dataDir,
 		dbPath:   dbPath,
+		dialect:  DialectSQLite,
 		lockFile: lockFile,
 		noLock:   opts.NoLock,
 	}
@@ -228,11 +243,16 @@ func (s *Store) DBPath() string  { return s.dbPath }
 
 // Close optimizes SQLite statistics, truncates the WAL, closes connection pools, and releases the lock.
 func (s *Store) Close() error {
-	_, _ = s.writer.Exec("PRAGMA optimize;")
-	_, _ = s.writer.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+	if !s.isPostgres() {
+		_, _ = s.writer.Exec("PRAGMA optimize;")
+		_, _ = s.writer.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
+	}
 
 	errWriter := s.writer.Close()
-	errReader := s.reader.Close()
+	var errReader error
+	if s.reader != nil && s.reader != s.writer {
+		errReader = s.reader.Close()
+	}
 
 	if s.lockFile != nil {
 		releaseLockFile(s.lockFile)
@@ -245,8 +265,11 @@ func (s *Store) Close() error {
 	return errReader
 }
 
-// CheckpointWAL checkpoints the WAL and updates the wal size metric.
+// CheckpointWAL checkpoints the WAL and updates the wal size metric (no-op for PostgreSQL).
 func (s *Store) CheckpointWAL(ctx context.Context) error {
+	if s.isPostgres() {
+		return nil
+	}
 	if _, err := s.writer.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE);"); err != nil {
 		return err
 	}
@@ -300,8 +323,17 @@ func (s *Store) WithTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return nil
 }
 
-// VerifyFTS5 checks PRAGMA compile_options for ENABLE_FTS5 and probes FTS5 virtual table creation.
+// VerifyFTS5 checks PRAGMA compile_options for ENABLE_FTS5 and probes FTS5 virtual table creation
+// on SQLite, or verifies PostgreSQL tsvector FTS readiness on PostgreSQL.
 func (s *Store) VerifyFTS5(ctx context.Context) error {
+	if s.isPostgres() {
+		var vec string
+		if err := s.writer.QueryRowContext(ctx, "SELECT to_tsvector('english', 'metis')::text;").Scan(&vec); err != nil {
+			return fmt.Errorf("PostgreSQL tsvector FTS check failed: %w", err)
+		}
+		return nil
+	}
+
 	rows, err := s.writer.QueryContext(ctx, "PRAGMA compile_options;")
 	if err != nil {
 		return fmt.Errorf("failed to query SQLite compile_options: %w", err)

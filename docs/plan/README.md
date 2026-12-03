@@ -39,6 +39,8 @@ is built, and how it ships.
 | 11 | [Delivery](11-delivery.md) | What ships in which phase, and what proves it? |
 | 12 | [Operations](12-operations.md) | How is it run, backed up and observed? |
 | 13 | [Decisions](13-decisions.md) | Why were the consequential choices made? |
+| 14 | [Pre-GA scale architecture](14-pre-ga-scale-architecture.md) | Dual-mode SQLite / Postgres + Valkey 8 + RustFS rollout (ADR-034) |
+| 15 | [UI design review](15-ui-design-review.md) | Critique, skinnable token contract, and [redesign prototypes](prototypes/index.html) |
 
 ## Wireframes
 

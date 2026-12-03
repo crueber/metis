@@ -26,6 +26,7 @@
       </div>
       {{else}}
       <div class="page-header">
+        <div class="page-kicker">{{if .Shell.Workspace.Name}}{{.Shell.Workspace.Name}} · {{end}}{{if eq .Page.Kind "collection"}}Database{{else}}Document{{end}}{{if .Page.EditProtected}} · Protected{{end}}</div>
         <div class="page-title-row">
           {{if and .Page.CanEdit (not .Page.IsArchived) (not .Shell.IsOffline)}}
           <div class="page-icon-wrap">

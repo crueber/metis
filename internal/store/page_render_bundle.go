@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"sort"
 	"time"
@@ -41,13 +42,17 @@ type RecentPageState struct {
 }
 
 // LoadPageRenderBundle fetches blocks (+ total count), user favorites/recents, unread notifications,
-// threads/comments, backlinks, and (when includeShare is true) share modal data in ONE SQL query.
+// threads/comments, backlinks, and (when includeShare is true) share modal data in ONE SQL query
+// on SQLite, or clean ANSI SQL queries on PostgreSQL.
 func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, pageID string, blockLimit int, includeShare bool, now time.Time) (PageRenderBundle, error) {
 	if blockLimit <= 0 {
 		blockLimit = 500
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
+	}
+	if s.isPostgres() {
+		return s.loadPageRenderBundlePostgres(ctx, workspaceID, userID, pageID, blockLimit, includeShare, now)
 	}
 	nowStr := formatTime(now)
 	shareFlag := 0
@@ -513,6 +518,11 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 		return PageRenderBundle{}, err
 	}
 
+	finalizePageRenderBundle(&bundle, blockLimit)
+	return bundle, nil
+}
+
+func finalizePageRenderBundle(bundle *PageRenderBundle, blockLimit int) {
 	if len(bundle.Blocks) > blockLimit {
 		bundle.HasMore = true
 		bundle.Blocks = bundle.Blocks[:blockLimit]
@@ -548,6 +558,321 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 	sort.Slice(bundle.ShareLinks, func(i, j int) bool {
 		return bundle.ShareLinks[i].CreatedAt.After(bundle.ShareLinks[j].CreatedAt)
 	})
+}
 
+func (s *Store) loadPageRenderBundlePostgres(ctx context.Context, workspaceID, userID, pageID string, blockLimit int, includeShare bool, now time.Time) (PageRenderBundle, error) {
+	bundle := PageRenderBundle{
+		FavoriteIDs: make(map[string]time.Time),
+	}
+
+	blkRows, err := s.reader.QueryContext(ctx, `
+		SELECT id, workspace_id, page_id, parent_block_id, type, props::text, plain_text,
+			order_key, depth, version, created_by, updated_by, created_at, updated_at,
+			COUNT(*) OVER () AS total_cnt
+		FROM block
+		WHERE page_id = ? AND deleted_at IS NULL
+		ORDER BY depth ASC, parent_block_id ASC NULLS FIRST, order_key ASC, id ASC
+		LIMIT ?;`, pageID, blockLimit+1)
+	if err != nil {
+		return PageRenderBundle{}, err
+	}
+	defer blkRows.Close()
+	for blkRows.Next() {
+		var b Block
+		var parentID sql.NullString
+		var createdAt, updatedAt SQLTime
+		var total int
+		if err := blkRows.Scan(
+			&b.ID, &b.WorkspaceID, &b.PageID, &parentID, &b.Type, &b.Props, &b.PlainText,
+			&b.OrderKey, &b.Depth, &b.Version, &b.CreatedBy, &b.UpdatedBy, &createdAt, &updatedAt,
+			&total,
+		); err != nil {
+			return PageRenderBundle{}, err
+		}
+		if parentID.Valid {
+			v := parentID.String
+			b.ParentBlockID = &v
+		}
+		b.CreatedAt = createdAt.Time()
+		b.UpdatedAt = updatedAt.Time()
+		bundle.Blocks = append(bundle.Blocks, b)
+		if total > bundle.TotalBlocks {
+			bundle.TotalBlocks = total
+		}
+	}
+	if err := blkRows.Err(); err != nil {
+		return PageRenderBundle{}, err
+	}
+
+	upsRows, err := s.reader.QueryContext(ctx, `
+		SELECT page_id, last_opened_at, favorited_at
+		FROM user_page_state
+		WHERE workspace_id = ? AND user_id = ?
+			AND (favorited_at IS NOT NULL OR last_opened_at IS NOT NULL);`, workspaceID, userID)
+	if err != nil {
+		return PageRenderBundle{}, err
+	}
+	defer upsRows.Close()
+	for upsRows.Next() {
+		var pID string
+		var lastOpened, favorited SQLNullTime
+		if err := upsRows.Scan(&pID, &lastOpened, &favorited); err != nil {
+			return PageRenderBundle{}, err
+		}
+		if pID == "" {
+			continue
+		}
+		if favorited.Valid {
+			bundle.FavoriteIDs[pID] = favorited.Time
+		}
+		if lastOpened.Valid {
+			bundle.RecentStates = append(bundle.RecentStates, RecentPageState{
+				PageID:       pID,
+				LastOpenedAt: lastOpened.Time,
+			})
+		}
+	}
+	if err := upsRows.Err(); err != nil {
+		return PageRenderBundle{}, err
+	}
+
+	if err := s.reader.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM notification
+		WHERE workspace_id = ? AND user_id = ? AND read_at IS NULL;`, workspaceID, userID).Scan(&bundle.UnreadCount); err != nil {
+		return PageRenderBundle{}, err
+	}
+
+	thRows, err := s.reader.QueryContext(ctx, `
+		SELECT id, workspace_id, page_id, block_id, anchor::text, status,
+			resolved_by, resolved_at, created_by, created_at, updated_at
+		FROM thread
+		WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL;`, workspaceID, pageID)
+	if err != nil {
+		return PageRenderBundle{}, err
+	}
+	defer thRows.Close()
+	for thRows.Next() {
+		var th Thread
+		var blockID, resolvedBy sql.NullString
+		var resolvedAt SQLNullTime
+		var createdAt, updatedAt SQLTime
+		if err := thRows.Scan(
+			&th.ID, &th.WorkspaceID, &th.PageID, &blockID, &th.Anchor, &th.Status,
+			&resolvedBy, &resolvedAt, &th.CreatedBy, &createdAt, &updatedAt,
+		); err != nil {
+			return PageRenderBundle{}, err
+		}
+		if blockID.Valid {
+			v := blockID.String
+			th.BlockID = &v
+		}
+		if resolvedBy.Valid {
+			v := resolvedBy.String
+			th.ResolvedBy = &v
+		}
+		th.ResolvedAt = resolvedAt.Ptr()
+		th.CreatedAt = createdAt.Time()
+		th.UpdatedAt = updatedAt.Time()
+		bundle.Threads = append(bundle.Threads, th)
+	}
+	if err := thRows.Err(); err != nil {
+		return PageRenderBundle{}, err
+	}
+
+	cmRows, err := s.reader.QueryContext(ctx, `
+		SELECT c.id, c.workspace_id, c.thread_id, c.page_id, c.author_id,
+			COALESCE(u.display_name, 'Member'), COALESCE(u.avatar_color, 'av-l'),
+			c.body::text, c.body_text, c.client_op_id, c.created_at, c.edited_at, c.deleted_at
+		FROM comment c
+		LEFT JOIN app_user u ON u.id = c.author_id
+		WHERE c.workspace_id = ? AND c.page_id = ?;`, workspaceID, pageID)
+	if err != nil {
+		return PageRenderBundle{}, err
+	}
+	defer cmRows.Close()
+	for cmRows.Next() {
+		var cm Comment
+		var clientOpID sql.NullString
+		var createdAt SQLTime
+		var editedAt, deletedAt SQLNullTime
+		if err := cmRows.Scan(
+			&cm.ID, &cm.WorkspaceID, &cm.ThreadID, &cm.PageID, &cm.AuthorID,
+			&cm.AuthorName, &cm.AuthorColor, &cm.Body, &cm.BodyText, &clientOpID,
+			&createdAt, &editedAt, &deletedAt,
+		); err != nil {
+			return PageRenderBundle{}, err
+		}
+		if clientOpID.Valid {
+			v := clientOpID.String
+			cm.ClientOpID = &v
+		}
+		cm.CreatedAt = createdAt.Time()
+		cm.EditedAt = editedAt.Ptr()
+		cm.DeletedAt = deletedAt.Ptr()
+		bundle.Comments = append(bundle.Comments, cm)
+	}
+	if err := cmRows.Err(); err != nil {
+		return PageRenderBundle{}, err
+	}
+
+	blRows, err := s.reader.QueryContext(ctx, `
+		SELECT pl.source_page_id, p.title, p.slug,
+			COALESCE(pl.block_id::text, ''), COALESCE(b.plain_text, ''), pl.created_at
+		FROM page_link pl
+		JOIN page p ON p.workspace_id = pl.workspace_id AND p.id = pl.source_page_id
+		LEFT JOIN block b ON b.id = pl.block_id AND b.deleted_at IS NULL
+		WHERE pl.workspace_id = ? AND pl.target_page_id = ? AND p.deleted_at IS NULL;`, workspaceID, pageID)
+	if err != nil {
+		return PageRenderBundle{}, err
+	}
+	defer blRows.Close()
+	for blRows.Next() {
+		var bl Backlink
+		var createdAt SQLTime
+		if err := blRows.Scan(&bl.SourcePageID, &bl.SourceTitle, &bl.SourceSlug, &bl.BlockID, &bl.Snippet, &createdAt); err != nil {
+			return PageRenderBundle{}, err
+		}
+		bl.UpdatedAt = createdAt.Time()
+		bundle.Backlinks = append(bundle.Backlinks, bl)
+	}
+	if err := blRows.Err(); err != nil {
+		return PageRenderBundle{}, err
+	}
+
+	if includeShare {
+		aclRows, err := s.reader.QueryContext(ctx, `
+			SELECT pa.id, pa.workspace_id, pa.page_id, pa.user_id, pa.role, pa.created_by,
+				u.email, u.display_name, u.avatar_color, pa.created_at, pa.updated_at
+			FROM page_acl pa
+			JOIN app_user u ON u.id = pa.user_id
+			WHERE pa.workspace_id = ? AND pa.page_id = ?;`, workspaceID, pageID)
+		if err != nil {
+			return PageRenderBundle{}, err
+		}
+		defer aclRows.Close()
+		for aclRows.Next() {
+			var g PageACL
+			var createdBy sql.NullString
+			var createdAt, updatedAt SQLTime
+			if err := aclRows.Scan(
+				&g.ID, &g.WorkspaceID, &g.PageID, &g.UserID, &g.Role, &createdBy,
+				&g.UserEmail, &g.UserDisplayName, &g.UserAvatarColor, &createdAt, &updatedAt,
+			); err != nil {
+				return PageRenderBundle{}, err
+			}
+			if createdBy.Valid {
+				v := createdBy.String
+				g.CreatedBy = &v
+			}
+			g.CreatedAt = createdAt.Time()
+			g.UpdatedAt = updatedAt.Time()
+			bundle.PageACLs = append(bundle.PageACLs, g)
+		}
+		if err := aclRows.Err(); err != nil {
+			return PageRenderBundle{}, err
+		}
+
+		slRows, err := s.reader.QueryContext(ctx, `
+			SELECT sl.id, sl.workspace_id, sl.page_id, sl.kind, sl.slug, sl.token_hash, sl.role,
+				sl.password_hash, sl.allow_index, sl.max_uses, sl.use_count,
+				sl.expires_at, sl.revoked_at, sl.created_by, sl.created_at, sl.last_used_at
+			FROM share_link sl
+			WHERE sl.workspace_id = ? AND sl.page_id = ?;`, workspaceID, pageID)
+		if err != nil {
+			return PageRenderBundle{}, err
+		}
+		defer slRows.Close()
+		for slRows.Next() {
+			var sl ShareLink
+			var pID, tokenHash, pwHash sql.NullString
+			var allowIndex SQLBool
+			var maxUses sql.NullInt64
+			var expiresAt, revokedAt, lastUsedAt SQLNullTime
+			var createdAt SQLTime
+			if err := slRows.Scan(
+				&sl.ID, &sl.WorkspaceID, &pID, &sl.Kind, &sl.Slug, &tokenHash, &sl.Role,
+				&pwHash, &allowIndex, &maxUses, &sl.UseCount,
+				&expiresAt, &revokedAt, &sl.CreatedBy, &createdAt, &lastUsedAt,
+			); err != nil {
+				return PageRenderBundle{}, err
+			}
+			if pID.Valid {
+				v := pID.String
+				sl.PageID = &v
+			}
+			if tokenHash.Valid {
+				v := tokenHash.String
+				sl.TokenHash = &v
+			}
+			if pwHash.Valid {
+				v := pwHash.String
+				sl.PasswordHash = &v
+			}
+			sl.AllowIndex = bool(allowIndex)
+			if maxUses.Valid {
+				v := int(maxUses.Int64)
+				sl.MaxUses = &v
+			}
+			sl.ExpiresAt = expiresAt.Ptr()
+			sl.RevokedAt = revokedAt.Ptr()
+			sl.CreatedAt = createdAt.Time()
+			sl.LastUsedAt = lastUsedAt.Ptr()
+			bundle.ShareLinks = append(bundle.ShareLinks, sl)
+		}
+		if err := slRows.Err(); err != nil {
+			return PageRenderBundle{}, err
+		}
+
+		memRows, err := s.reader.QueryContext(ctx, `
+			SELECT m.id, m.workspace_id, m.user_id, u.email, u.display_name, u.avatar_color,
+				m.role, m.created_at, m.updated_at
+			FROM membership m
+			JOIN app_user u ON u.id = m.user_id
+			WHERE m.workspace_id = ? AND u.deactivated_at IS NULL;`, workspaceID)
+		if err != nil {
+			return PageRenderBundle{}, err
+		}
+		defer memRows.Close()
+		for memRows.Next() {
+			var m WorkspaceMember
+			var createdAt, updatedAt SQLTime
+			if err := memRows.Scan(
+				&m.MembershipID, &m.WorkspaceID, &m.UserID, &m.Email, &m.DisplayName, &m.AvatarColor,
+				&m.Role, &createdAt, &updatedAt,
+			); err != nil {
+				return PageRenderBundle{}, err
+			}
+			m.CreatedAt = createdAt.Time()
+			m.UpdatedAt = updatedAt.Time()
+			bundle.Members = append(bundle.Members, m)
+		}
+		if err := memRows.Err(); err != nil {
+			return PageRenderBundle{}, err
+		}
+	}
+
+	leaseRows, err := s.reader.QueryContext(ctx, `
+		SELECT l.id, l.block_id, l.field, l.holder_id, COALESCE(u.display_name, ''), l.expires_at
+		FROM lease l
+		LEFT JOIN app_user u ON u.id = l.holder_id
+		WHERE l.page_id = ? AND l.expires_at > ?;`, pageID, now.UTC())
+	if err != nil {
+		return PageRenderBundle{}, err
+	}
+	defer leaseRows.Close()
+	for leaseRows.Next() {
+		var lr ActiveLeaseRecord
+		var expiresAt SQLTime
+		if err := leaseRows.Scan(&lr.ID, &lr.BlockID, &lr.Field, &lr.HolderID, &lr.HolderName, &expiresAt); err != nil {
+			return PageRenderBundle{}, err
+		}
+		lr.ExpiresAt = expiresAt.Time()
+		bundle.Leases = append(bundle.Leases, lr)
+	}
+	if err := leaseRows.Err(); err != nil {
+		return PageRenderBundle{}, err
+	}
+
+	finalizePageRenderBundle(&bundle, blockLimit)
 	return bundle, nil
 }

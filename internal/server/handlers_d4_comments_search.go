@@ -405,6 +405,12 @@ func (s *Server) buildRecentPagesFromBundle(ctx context.Context, wctx workspaceC
 			break
 		}
 		pg, ok := pageByID[st.PageID]
+		if !ok && wctx.sidebarTruncated {
+			if loaded, lerr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, st.PageID); lerr == nil {
+				pg = loaded
+				ok = true
+			}
+		}
 		if !ok || pg.DeletedAt != nil || !s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, pg) {
 			continue
 		}

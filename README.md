@@ -28,7 +28,7 @@ Metis is pre-1.0. See [Status](#status) before relying on it in high-stakes envi
 | Target | Auth & Storage | Networking |
 |---|---|---|
 | **Desktop App (`cmd/metis-desktop`)** | Offline-first SQLite WAL + blobs in local config dir; auto-bootstraps local `Owner`; **zero OIDC required** | Opens **no TCP ports**; connects outbound only to hosted Metis servers you explicitly link |
-| **Hosted Server & Web UI (`cmd/metis serve`)** | Single static binary / Docker container; SQLite WAL + blobs; **OIDC-only** (`metis_admin`, `metis_user`, `metis_guest`) | Serves SSR HTML + vanilla JS web UI, shared workspaces, `/oauth/*` OAuth 2.1 AS, `/mcp`, and `/r/{connID}/...` federation |
+| **Hosted Server & Web UI (`cmd/metis serve`)** | Single static binary / Docker container; SQLite WAL (small) or PostgreSQL + Valkey 8 + private RustFS (scaled, ADR-034); **OIDC-only** (`metis_admin`, `metis_user`, `metis_guest`) | Serves SSR HTML + vanilla JS web UI, shared workspaces, `/oauth/*` OAuth 2.1 AS, `/mcp`, `/r/{connID}/...`, and optional reverse-proxy media offload |
 | **Local MCP (`metis mcp`)** | Reads local SQLite + `<DataDir>/secret.key` (`0600`) concurrently with Desktop (`NoLock`/`NoScheduler`) | **Stdio JSON-RPC only** (no HTTP listener); accesses local workspaces and forwards remote calls via saved OAuth tokens |
 
 ---
@@ -338,6 +338,7 @@ Run `metis serve` on `127.0.0.1:8080` and terminate TLS in front of it. Referenc
 
 - `/healthz` reports liveness and `/readyz` verifies SQLite, migrations, and FTS5.
 - Admin telemetry (`http://127.0.0.1:9090/metrics` and `/debug/pprof/`) stays bound to loopback.
+- **Private S3 / RustFS object storage & reverse-proxy offload:** Set `METIS_BLOB_BACKEND=s3` with `METIS_BLOB_S3_ENDPOINT`, `METIS_BLOB_S3_BUCKET`, `METIS_BLOB_S3_REGION`, `METIS_BLOB_S3_ACCESS_KEY`, `METIS_BLOB_S3_SECRET_KEY`, and `METIS_BLOB_S3_PATH_STYLE=true` to store uploads and derived `?size=thumb|preview` image variants on private RustFS/S3 without adding any SDK dependencies. Pair with `METIS_BLOB_ACCEL_HEADER=X-Accel-Redirect` and `METIS_BLOB_ACCEL_PREFIX=/_internal_blobs` so Metis authorizes `/f/{fileID}` and lets your reverse proxy stream bytes directly from private RustFS (zero public S3 exposure).
 
 ### Backups & restore drills
 
@@ -374,7 +375,7 @@ Further reading: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/OPERATIO
 
 ## Status
 
-Metis is **pre-1.0** (`0.1.0-dev`). Core features are backed by automated unit, integration, race, coverage, fuzz, Obscura, and Playwright checks, while macOS/Windows desktop builds remain unsigned/unnotarized and the server remains single-node SQLite WAL by design.
+Metis is **pre-1.0** (`0.1.0-dev`). Core features are backed by automated unit, integration, race, coverage, fuzz, Obscura, and Playwright checks, while macOS/Windows desktop builds remain unsigned/unnotarized. Single-node deployments default to SQLite WAL + local disk blobs, while pre-GA horizontal scaling (PostgreSQL + Valkey 8 + private S3/RustFS behind a reverse proxy, already including app-layer batching, scoped presence, lazy sidebar trees, and pure-stdlib S3 `blob.Backend` / `X-Accel-Redirect` offload) is specified in [`docs/plan/14-pre-ga-scale-architecture.md`](docs/plan/14-pre-ga-scale-architecture.md) and **ADR-034**.
 
 ## License
 

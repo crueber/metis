@@ -4,7 +4,7 @@
   <div class="inbox-list-pane">
     <div class="inbox-pane-header">
       <div class="inbox-title-row">
-        <h1 class="doc-h2">Inbox</h1>
+        <h1 class="inbox-h1">Inbox</h1>
         <form method="POST" action="/api/v1/notifications/read-all" class="inline-form" id="mark-all-read-form">
           <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
           <input type="hidden" name="filter" value="{{.Filter}}" id="mark-all-read-filter">
@@ -26,13 +26,16 @@
       {{range .Items}}
       <div class="notif-item{{if not .Unread}} is-read{{end}}{{if .IsSelected}} selected{{end}}" data-notif-id="{{.ID}}">
         <a class="notif-row-link" href="/w/{{$.Shell.Workspace.Slug}}/inbox?item={{.ID}}&filter={{$.Filter}}">
+          <div class="notif-head">
+            <span class="notif-type-badge{{if or .IsMention (eq .Type "mention")}} mention{{else if eq .Type "access_request"}} request{{else if eq .Type "reply"}} watch{{end}}">{{if eq .Type "access_request"}}Access Request{{else if or .IsMention (eq .Type "mention")}}Mention{{else if eq .Type "reply"}}Reply{{else}}Update{{end}}</span>
+            <span class="notif-time">{{.TimeLabel}}</span>
+          </div>
           <div class="notif-top">
             <div class="notif-actor-row">
               <span class="unread-dot" aria-hidden="true"></span>
               {{if .Unread}}<span class="sr-only">Unread: </span>{{end}}
               <span class="notif-headline">{{.Headline}}</span>
             </div>
-            <span class="notif-time">{{.TimeLabel}}</span>
           </div>
           {{if .Snippet}}
           <div class="notif-sub">{{.Snippet}}</div>
@@ -79,11 +82,11 @@
     </div>
 
     <div class="preview-card">
-      <div class="section-kicker">Referenced block</div>
+      <div class="section-kicker">Quoted block</div>
       <h2 class="doc-h2">{{.Selected.PageTitle}}</h2>
-      <div class="doc-callout">
+      <blockquote class="doc-callout preview-quote">
         <div>{{if .Selected.BlockPreview}}{{.Selected.BlockPreview}}{{else}}Original block is no longer available.{{end}}</div>
-      </div>
+      </blockquote>
     </div>
 
     <div class="preview-thread-card">

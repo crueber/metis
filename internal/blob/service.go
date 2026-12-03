@@ -1,9 +1,14 @@
 package blob
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"image"
 	"io"
+	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"git.packden.us/crueber/metis/internal/ids"
@@ -96,6 +101,106 @@ func (s *Service) OpenFile(ctx context.Context, workspaceID, fileID string) (sto
 		return store.FileRecord{}, nil, nil, err
 	}
 	return rec, f, info, nil
+}
+
+// VariantETag returns a deterministic ETag value for a blob or derived image variant.
+func VariantETag(sha256Hex, size string) string {
+	normSHA := strings.ToLower(strings.TrimSpace(sha256Hex))
+	normSize, _, ok := NormalizeVariantSize(size)
+	if !ok || normSHA == "" {
+		return normSHA
+	}
+	return normSHA + "-" + normSize
+}
+
+// OpenVariant loads a ready file record for workspaceID and opens either the original
+// blob (when size is empty/unknown, the file is not an image, or no downscaling is
+// needed/supported) or a cached/generated image variant ("thumb" or "preview").
+func (s *Service) OpenVariant(ctx context.Context, workspaceID, fileID, size string) (store.FileRecord, io.ReadSeekCloser, time.Time, string, string, error) {
+	rec, err := s.store.GetFileByID(ctx, workspaceID, fileID)
+	if err != nil {
+		return store.FileRecord{}, nil, time.Time{}, "", "", ErrBlobNotFound
+	}
+	if rec.Status != "ready" || rec.DeletedAt != nil {
+		return store.FileRecord{}, nil, time.Time{}, "", "", ErrBlobNotFound
+	}
+
+	normSize, maxEdge, isVariant := NormalizeVariantSize(size)
+	if !isVariant || !IsResizableImageMIME(rec.MIME) {
+		return s.openOriginalStream(ctx, rec)
+	}
+
+	backend := s.blobs.Backend()
+	variantKey := VariantStorageKey(normSize, rec.SHA256)
+	if backend == nil || variantKey == "" {
+		return s.openOriginalStream(ctx, rec)
+	}
+
+	if rc, info, berr := backend.Open(ctx, variantKey); berr == nil {
+		servedMIME, serr := sniffStreamMIME(rc, rec.MIME)
+		if serr != nil {
+			_ = rc.Close()
+			return store.FileRecord{}, nil, time.Time{}, "", "", serr
+		}
+		return rec, rc, info.ModTime, servedMIME, VariantETag(rec.SHA256, normSize), nil
+	} else if !errors.Is(berr, ErrBlobNotFound) {
+		return store.FileRecord{}, nil, time.Time{}, "", "", berr
+	}
+
+	origRC, origInfo, oerr := s.blobs.OpenStream(ctx, rec.SHA256)
+	if oerr != nil {
+		return store.FileRecord{}, nil, time.Time{}, "", "", oerr
+	}
+
+	variantBytes, variantMIME, genErr := GenerateImageVariant(origRC, rec.MIME, maxEdge)
+	if genErr != nil {
+		if errors.Is(genErr, ErrVariantNotNeeded) || errors.Is(genErr, image.ErrFormat) || errors.Is(genErr, ErrUnsupportedMediaType) {
+			if _, serr := origRC.Seek(0, io.SeekStart); serr == nil {
+				return rec, origRC, origInfo.ModTime, rec.MIME, rec.SHA256, nil
+			}
+			_ = origRC.Close()
+			return s.openOriginalStream(ctx, rec)
+		}
+		_ = origRC.Close()
+		return store.FileRecord{}, nil, time.Time{}, "", "", genErr
+	}
+	_ = origRC.Close()
+
+	if _, perr := backend.Put(ctx, variantKey, bytes.NewReader(variantBytes)); perr != nil {
+		return store.FileRecord{}, nil, time.Time{}, "", "", perr
+	}
+	rc, info, berr := backend.Open(ctx, variantKey)
+	if berr != nil {
+		return store.FileRecord{}, nil, time.Time{}, "", "", berr
+	}
+	return rec, rc, info.ModTime, variantMIME, VariantETag(rec.SHA256, normSize), nil
+}
+
+func (s *Service) openOriginalStream(ctx context.Context, rec store.FileRecord) (store.FileRecord, io.ReadSeekCloser, time.Time, string, string, error) {
+	rc, info, err := s.blobs.OpenStream(ctx, rec.SHA256)
+	if err != nil {
+		return store.FileRecord{}, nil, time.Time{}, "", "", err
+	}
+	return rec, rc, info.ModTime, rec.MIME, rec.SHA256, nil
+}
+
+func sniffStreamMIME(rs io.ReadSeeker, fallbackMIME string) (string, error) {
+	var buf [512]byte
+	n, err := io.ReadFull(rs, buf[:])
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return "", err
+	}
+	if _, serr := rs.Seek(0, io.SeekStart); serr != nil {
+		return "", serr
+	}
+	if n == 0 {
+		return fallbackMIME, nil
+	}
+	detected, merr := normalizeMIME(http.DetectContentType(buf[:n]))
+	if merr != nil || !allowedMIMEs[detected] {
+		return fallbackMIME, nil
+	}
+	return detected, nil
 }
 
 // SoftDelete marks a file record as deleted so 30-day blob GC can reclaim unreferenced blobs.

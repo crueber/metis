@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="studio-workbench" data-theme="light" data-accent="signature">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Page — Studio Workbench — Metis Prototype</title>
+  <link rel="stylesheet" href="../shared.css" />
+</head>
+<body data-screen="page">
+  <div class="app-frame">
+    <div class="proto-bar">
+      <div class="proto-bar-left">
+        <a class="proto-back" href="../index.html">← All Prototypes</a>
+        <span class="proto-skin-badge"><span class="proto-skin-dot"></span>02 · Studio Workbench</span>
+        <nav class="proto-seg" aria-label="Screens">
+          <a href="./home.html">Home</a>
+          <a href="./inbox.html">Inbox</a>
+          <a class="active" href="./page.html">Page</a>
+        </nav>
+      </div>
+      <div class="proto-bar-right">
+        <div class="proto-seg" role="group" aria-label="Accent palette">
+          <button type="button" class="active" data-accent-choice="signature"><span class="proto-swatch" style="background:#2D5BFF"></span>Signature</button>
+          <button type="button" data-accent-choice="cobalt"><span class="proto-swatch" style="background:#1D4ED8"></span>Cobalt</button>
+          <button type="button" data-accent-choice="ember"><span class="proto-swatch" style="background:#B93822"></span>Ember</button>
+        </div>
+        <button class="proto-theme-btn" type="button" data-proto-theme-toggle aria-pressed="false">Mode: <strong data-theme-label>Light</strong></button>
+      </div>
+    </div>
+
+    <div class="workspace-shell">
+      <div class="sidebar-scrim" id="sidebar-scrim"></div>
+      <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+        <div class="sidebar-top">
+          <a class="brand-lockup" href="./home.html">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 32 32" fill="none"><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/><circle cx="21.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/></svg>
+            </span>
+            <span>Metis</span>
+          </a>
+          <button class="sidebar-new-btn" type="button" data-open-quickfind>+ Page</button>
+        </div>
+        <div class="sidebar-search-wrap">
+          <button class="quickfind-trigger" type="button" data-open-quickfind>
+            <span class="quickfind-trigger-left"><span>⌘</span><span>Command / Find</span></span>
+            <span class="kbd">⌘K</span>
+          </button>
+        </div>
+        <nav class="sidebar-nav">
+          <div class="nav-group">
+            <a class="nav-item" href="./inbox.html"><span class="nav-item-left">📥 <span class="nav-label">Inbox</span></span><span class="badge-count">4</span></a>
+            <a class="nav-item" href="./home.html"><span class="nav-item-left">⚡ <span class="nav-label">Workspace</span></span></a>
+          </div>
+          <div class="nav-group">
+            <div class="nav-section-label"><span>Pages</span></div>
+            <a class="nav-item active" href="./page.html"><span class="nav-item-left">📐 <span class="nav-label">Q4 Architecture &amp; Scale Brief</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🗂️ <span class="nav-label">Task Tracker</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🧩 <span class="nav-label">Whiteboard: Sync Topology</span></span></a>
+          </div>
+        </nav>
+        <div class="sidebar-footer">
+          <button class="ws-switcher" id="ws-switcher" type="button" aria-expanded="false">
+            <span class="ws-info"><span class="ws-avatar">ME</span><span class="ws-meta"><span class="ws-name">Metis Engineering</span><span class="ws-plan">Shared · 14 members</span></span></span>
+            <span>↕</span>
+          </button>
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open navigation">☰</button>
+            <nav class="breadcrumbs"><a href="./home.html">Metis Engineering</a><span>/</span><span class="crumb-current">Q4 Architecture &amp; Scale Brief</span></nav>
+          </div>
+          <div class="topbar-right">
+            <span class="sw-lease-chip" title="Valkey distributed block lease active">● Maya Lin editing Block 3 · Auto-saved</span>
+            <button class="btn btn-xs" type="button" data-toggle-fav aria-pressed="true">★</button>
+            <button class="btn btn-xs" type="button" data-toggle-watch aria-pressed="true">Watching ✓</button>
+            <button class="btn btn-xs" type="button" data-toggle-drawer>Inspector (2)</button>
+          </div>
+        </header>
+
+        <div class="page-split">
+          <main class="page-canvas-wrap">
+            <!-- Watched-Page Subtle Toast Notifier -->
+            <div class="card" style="max-width:760px;margin:0 auto 14px;padding:9px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;border-left:3px solid var(--accent-primary)">
+              <span style="font-size:12.5px">🔔 <strong>Updated by Alex Chen</strong> 12m ago (Section 2 diagram &amp; lease TTL)</span>
+              <button class="btn btn-xs" type="button" data-toggle-diff>View diff</button>
+            </div>
+            <div class="card" id="sw-diff-card" hidden style="max-width:760px;margin:0 auto 16px;padding:12px 14px;font-family:var(--font-mono);font-size:12px">
+              <div style="color:var(--status-danger)">- Block 3 Lease TTL: 30s</div>
+              <div style="color:var(--status-done)">+ Block 3 Lease TTL: 15s · Auto-saved via Valkey lease heartbeat</div>
+            </div>
+
+            <article class="page-canvas card" style="padding:28px 32px">
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:14px">
+                <div style="display:flex;align-items:center;gap:10px">
+                  <span style="width:32px;height:32px;border-radius:var(--radius-control);background:var(--accent-tint);display:grid;place-items:center;font-size:17px">📐</span>
+                  <div>
+                    <div class="section-kicker">Architecture Spec · ADR-034</div>
+                    <h1 style="margin:2px 0 0;font-size:24px;letter-spacing:-0.02em" contenteditable="true" spellcheck="false">Q4 Architecture &amp; Scale Brief</h1>
+                  </div>
+                </div>
+                <span class="status-pill st-done"><span class="status-dot"></span>Auto-saved · v48</span>
+              </div>
+
+              <aside class="doc-callout" role="note">
+                <span>⚡</span>
+                <div>
+                  <strong>Dual-Mode Scale Target:</strong> SQLite WAL remains canonical for local desktop &amp; small single-node installs; PostgreSQL + Valkey 8 + private RustFS handle 1,000–10,000+ concurrent collaborators.
+                </div>
+              </aside>
+
+              <!-- Live Block Lease Visual Indicator -->
+              <div class="sw-leased-block" style="margin:16px 0">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+                  <span class="section-kicker" style="color:var(--accent-secondary)">Block 3 · Active Lease (Maya Lin)</span>
+                  <span class="task-id">TTL 14s · Valkey</span>
+                </div>
+                <p style="margin:0">
+                  Block edit leases prevent silent clobbering across hosted nodes while maintaining sub-30ms read TTFB and 500 ms coalesced presence heartbeats.
+                </p>
+              </div>
+
+              <h2 style="font-size:16px;margin:22px 0 10px">Embedded Task Tracker</h2>
+              <div class="db-table-wrap" style="box-shadow:none">
+                <table class="db-table">
+                  <thead><tr><th>ID</th><th>Deliverable</th><th>Status</th><th>Due</th></tr></thead>
+                  <tbody>
+                    <tr><td class="task-id">MET-142</td><td>PostgreSQL dialect layer</td><td><span class="status-pill st-prog"><span class="status-dot"></span>In Progress</span></td><td class="task-id">Dec 5</td></tr>
+                    <tr><td class="task-id">MET-139</td><td>Valkey page_watch toast</td><td><span class="status-pill st-review"><span class="status-dot"></span>In Review</span></td><td class="task-id">Dec 4</td></tr>
+                    <tr><td class="task-id">MET-135</td><td>18 KiB app.css audit</td><td><span class="status-pill st-done"><span class="status-dot"></span>Done</span></td><td class="task-id">Dec 2</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <figure class="wb-card" style="box-shadow:none;margin-top:20px">
+                <div class="wb-head">
+                  <strong>🧩 Whiteboard: Sync Topology</strong>
+                  <span class="status-pill st-prog">3 comments</span>
+                </div>
+                <div class="wb-canvas">
+                  <svg class="wb-svg" viewBox="0 0 640 150" fill="none" aria-label="Sync topology diagram">
+                    <rect x="16" y="42" width="128" height="58" rx="6" fill="var(--surface-elevated)" stroke="var(--accent-primary)" stroke-width="1.6"/>
+                    <text x="80" y="68" text-anchor="middle" fill="var(--ink-primary)" font-size="12" font-weight="600">Browser / Wails</text>
+                    <text x="80" y="86" text-anchor="middle" fill="var(--ink-secondary)" font-size="10">Vanilla Islands</text>
+                    <path d="M144 71h56" stroke="var(--accent-secondary)" stroke-width="1.8"/>
+                    <rect x="200" y="42" width="140" height="58" rx="6" fill="var(--accent-tint)" stroke="var(--accent-primary)" stroke-width="1.6"/>
+                    <text x="270" y="68" text-anchor="middle" fill="var(--ink-primary)" font-size="12" font-weight="600">Metis Node</text>
+                    <text x="270" y="86" text-anchor="middle" fill="var(--ink-secondary)" font-size="10">store + realtime.Hub</text>
+                    <path d="M340 58l58-24M340 71h58M340 85l58 26" stroke="var(--border-strong)" stroke-width="1.5"/>
+                    <rect x="398" y="12" width="212" height="34" rx="6" fill="var(--surface-elevated)" stroke="var(--border-strong)"/>
+                    <text x="504" y="33" text-anchor="middle" fill="var(--ink-primary)" font-size="11.5" font-weight="600">SQLite WAL / PostgreSQL</text>
+                    <rect x="398" y="54" width="212" height="34" rx="6" fill="var(--surface-elevated)" stroke="var(--border-strong)"/>
+                    <text x="504" y="75" text-anchor="middle" fill="var(--ink-primary)" font-size="11.5" font-weight="600">Valkey 8 Leases &amp; Watch</text>
+                    <rect x="398" y="96" width="212" height="34" rx="6" fill="var(--surface-elevated)" stroke="var(--border-strong)"/>
+                    <text x="504" y="117" text-anchor="middle" fill="var(--ink-primary)" font-size="11.5" font-weight="600">Private RustFS (S3)</text>
+                  </svg>
+                </div>
+              </figure>
+            </article>
+          </main>
+
+          <aside class="right-drawer" id="right-drawer" aria-label="Page inspector">
+            <div class="drawer-head">
+              <div class="drawer-tabs">
+                <button class="drawer-tab active" type="button" data-drawer-tab="comments">Comments (2)</button>
+                <button class="drawer-tab" type="button" data-drawer-tab="backlinks">Backlinks (2)</button>
+                <button class="drawer-tab" type="button" data-drawer-tab="history">History</button>
+              </div>
+              <button class="btn btn-ghost btn-xs" type="button" data-close-drawer>✕</button>
+            </div>
+            <div class="drawer-body" data-drawer-panel="comments" id="drawer-thread-list">
+              <article class="thread-group">
+                <div class="anchor-banner"><span>Block 4 · 8m ago</span><button class="btn btn-ghost btn-xs" type="button" data-thread-resolve>Resolve</button></div>
+                <div class="comment-card"><strong style="font-size:12px">Maya Lin</strong><div style="font-size:12.5px;margin-top:3px">Cap Valkey presence fan-out at 64 viewers per page?</div></div>
+              </article>
+              <article class="thread-group">
+                <div class="anchor-banner"><span>Whiteboard · 3h ago</span><button class="btn btn-ghost btn-xs" type="button" data-thread-resolve>Resolve</button></div>
+                <div class="comment-card"><strong style="font-size:12px">Elena Vance</strong><div style="font-size:12.5px;margin-top:3px">nginx X-Accel-Redirect verified on staging.</div></div>
+              </article>
+            </div>
+            <div class="drawer-body" data-drawer-panel="backlinks" hidden>
+              <div class="card" style="padding:10px"><strong>Release 1.4 Checklist</strong><div style="font-size:11.5px;color:var(--ink-secondary)">References ADR-034 dual-mode topology.</div></div>
+            </div>
+            <div class="drawer-body" data-drawer-panel="history" hidden>
+              <div class="card" style="padding:10px;font-size:12px"><strong>v48 · Alex Chen</strong> · 12m ago</div>
+            </div>
+            <form class="drawer-footer" id="drawer-reply-form">
+              <input class="input-compact" type="text" placeholder="Reply or start thread..." />
+              <button class="btn btn-accent btn-xs" type="submit">Send</button>
+            </form>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script defer src="../shared.js"></script>
+</body>
+</html>

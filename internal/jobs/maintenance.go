@@ -114,7 +114,7 @@ func (p *Pool) handlePurgeTrash(ctx context.Context, job store.Job) error {
 
 func (p *Pool) handlePruneRevisions(ctx context.Context, job store.Job) error {
 	cutoff := p.clock().UTC().Add(-RevisionRetention)
-	_, err := p.store.PruneOldRevisions(ctx, cutoff)
+	_, err := p.store.PruneBlockRevisionsBatched(ctx, cutoff, 1000)
 	return err
 }
 
@@ -212,8 +212,11 @@ func (p *Pool) handleReindexSearch(ctx context.Context, job store.Job) error {
 }
 
 type ExportWorkspacePayload struct {
-	WorkspaceID string `json:"workspace_id"`
-	DestPath    string `json:"dest_path,omitempty"`
+	WorkspaceID          string `json:"workspace_id"`
+	DestPath             string `json:"dest_path,omitempty"`
+	ExcludeBlobs         bool   `json:"exclude_blobs,omitempty"`
+	MaxInlineBlobBytes   int64  `json:"max_inline_blob_bytes,omitempty"`
+	IncludeMediaManifest bool   `json:"include_media_manifest,omitempty"`
 }
 
 func (p *Pool) handleExportWorkspace(ctx context.Context, job store.Job) error {
@@ -237,14 +240,43 @@ func (p *Pool) handleExportWorkspace(ctx context.Context, job store.Job) error {
 		}
 		destPath = filepath.Join(p.exportDir, fmt.Sprintf("export-%s-%s.zip", wsID, job.ID))
 	}
-	_, err := BuildWorkspaceExportZip(ctx, p.store, p.blobs, wsID, destPath)
+	_, err := BuildWorkspaceExportZipWithOptions(ctx, p.store, p.blobs, wsID, destPath, ExportOptions{
+		ExcludeBlobs:         payload.ExcludeBlobs,
+		MaxInlineBlobBytes:   payload.MaxInlineBlobBytes,
+		IncludeMediaManifest: payload.IncludeMediaManifest,
+	})
 	return err
+}
+
+// ExportOptions controls optional blob inclusion and manifest emission for workspace ZIP exports.
+type ExportOptions struct {
+	ExcludeBlobs         bool
+	MaxInlineBlobBytes   int64
+	IncludeMediaManifest bool
+}
+
+// MediaManifestEntry describes a referenced file in media-manifest.json within a workspace export ZIP.
+type MediaManifestEntry struct {
+	FileID     string  `json:"file_id"`
+	PageID     *string `json:"page_id"`
+	Name       string  `json:"name"`
+	MIME       string  `json:"mime"`
+	SHA256     string  `json:"sha256"`
+	SizeBytes  int64   `json:"size_bytes"`
+	StorageKey string  `json:"storage_key"`
+	Included   bool    `json:"included"`
 }
 
 // BuildWorkspaceExportZip streams a workspace export directly to a ZIP archive containing
 // workspace.json, Markdown pages (pages/*.md), and deduplicated content-addressed blobs (blobs/<sha256>),
 // strictly excluding password hashes, sessions, share-link secrets, and audit internals.
 func BuildWorkspaceExportZip(ctx context.Context, st *store.Store, blobSvc *blob.Service, workspaceID, destPath string) (string, error) {
+	return BuildWorkspaceExportZipWithOptions(ctx, st, blobSvc, workspaceID, destPath, ExportOptions{})
+}
+
+// BuildWorkspaceExportZipWithOptions streams a workspace export directly to a ZIP archive with
+// configurable blob inlining thresholds (using zip.Store for blobs) and optional media-manifest.json.
+func BuildWorkspaceExportZipWithOptions(ctx context.Context, st *store.Store, blobSvc *blob.Service, workspaceID, destPath string, opts ExportOptions) (string, error) {
 	if st == nil {
 		return "", errors.New("store is required")
 	}
@@ -308,26 +340,64 @@ func BuildWorkspaceExportZip(ctx context.Context, st *store.Store, blobSvc *blob
 		}
 	}
 
-	// 3. Deduplicated referenced blobs
-	if blobSvc != nil && blobSvc.Store() != nil {
-		seenSHA := make(map[string]bool)
-		for _, ref := range files {
-			if ref.SHA256 == "" || seenSHA[ref.SHA256] {
-				continue
+	// 3. Deduplicated referenced blobs stored uncompressed (zip.Store) unless excluded or over threshold.
+	seenSHA := make(map[string]bool)
+	includedSHA := make(map[string]bool)
+	manifest := make([]MediaManifestEntry, 0, len(files))
+
+	for _, ref := range files {
+		included := false
+		shouldInline := !opts.ExcludeBlobs &&
+			(opts.MaxInlineBlobBytes <= 0 || ref.SizeBytes <= opts.MaxInlineBlobBytes) &&
+			ref.SHA256 != "" &&
+			blobSvc != nil && blobSvc.Store() != nil
+
+		if shouldInline {
+			if includedSHA[ref.SHA256] {
+				included = true
+			} else if !seenSHA[ref.SHA256] {
+				seenSHA[ref.SHA256] = true
+				bf, _, err := blobSvc.Store().Open(ref.SHA256)
+				if err == nil {
+					bw, createErr := zw.CreateHeader(&zip.FileHeader{
+						Name:   "blobs/" + ref.SHA256,
+						Method: zip.Store,
+					})
+					if createErr != nil {
+						_ = bf.Close()
+						return "", createErr
+					}
+					_, copyErr := io.Copy(bw, bf)
+					_ = bf.Close()
+					if copyErr != nil {
+						return "", copyErr
+					}
+					includedSHA[ref.SHA256] = true
+					included = true
+				}
 			}
-			seenSHA[ref.SHA256] = true
-			bf, _, err := blobSvc.Store().Open(ref.SHA256)
-			if err != nil {
-				continue
-			}
-			bw, createErr := zw.Create("blobs/" + ref.SHA256)
-			if createErr == nil {
-				_, _ = io.Copy(bw, bf)
-			}
-			_ = bf.Close()
-			if createErr != nil {
-				return "", createErr
-			}
+		}
+
+		manifest = append(manifest, MediaManifestEntry{
+			FileID:     ref.ID,
+			PageID:     ref.PageID,
+			Name:       ref.Name,
+			MIME:       ref.MIME,
+			SHA256:     ref.SHA256,
+			SizeBytes:  ref.SizeBytes,
+			StorageKey: ref.StorageKey,
+			Included:   included,
+		})
+	}
+
+	// 4. Optional media-manifest.json
+	if opts.IncludeMediaManifest || opts.ExcludeBlobs || opts.MaxInlineBlobBytes > 0 {
+		mmw, err := zw.Create("media-manifest.json")
+		if err != nil {
+			return "", err
+		}
+		if err := json.NewEncoder(mmw).Encode(manifest); err != nil {
+			return "", err
 		}
 	}
 

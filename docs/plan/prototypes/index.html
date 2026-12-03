@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="atelier-press" data-theme="light" data-accent="signature">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Metis UI Redesign Prototypes — Gallery Hub</title>
+  <link rel="stylesheet" href="./shared.css" />
+  <style>
+    body { overflow-y: auto; height: auto; }
+    .hub-wrap { max-width: 1200px; margin: 0 auto; padding: 32px 24px 72px; }
+    .hub-head {
+      display: flex; align-items: flex-end; justify-content: space-between;
+      flex-wrap: wrap; gap: 16px; padding-bottom: 20px;
+      border-bottom: 1px solid var(--border-hairline); margin-bottom: 28px;
+    }
+    .hub-title {
+      font-family: 'New York', Charter, Georgia, serif;
+      font-size: 32px; font-weight: 600; letter-spacing: -0.02em; margin: 4px 0 6px;
+    }
+    .hub-sub { color: var(--ink-secondary); max-width: 68ch; margin: 0; font-size: 14px; }
+    .hub-grid {
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px;
+      margin-bottom: 36px;
+    }
+    .theme-card {
+      background: var(--surface-card);
+      border: 1px solid var(--border-hairline);
+      border-radius: 12px;
+      padding: 20px;
+      display: flex; flex-direction: column; gap: 14px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.04);
+    }
+    .theme-mini {
+      height: 112px; border-radius: 8px; overflow: hidden;
+      border: 1px solid var(--border-hairline);
+      display: flex;
+    }
+    .theme-mini-sb { width: 30%; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+    .theme-mini-cv { flex: 1; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+    .mini-bar { height: 7px; border-radius: 4px; width: 78%; opacity: 0.75; }
+    .mini-sheet { flex: 1; border-radius: 6px; padding: 8px; border: 1px solid rgba(128,128,128,0.2); }
+    .swatch-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+    .swatch-chip {
+      display: flex; flex-direction: column; gap: 4px; font-size: 10.5px;
+      font-family: var(--font-mono); color: var(--ink-secondary);
+    }
+    .swatch-box { height: 24px; border-radius: 5px; border: 1px solid rgba(128,128,128,0.25); }
+    .craft-list { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--ink-secondary); display: flex; flex-direction: column; gap: 4px; }
+    .screen-links { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: auto; padding-top: 8px; }
+    .screen-link {
+      display: flex; align-items: center; justify-content: center; gap: 4px;
+      padding: 8px 6px; border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      font-size: 12px; font-weight: 600;
+      transition: transform 0.1s ease, background 0.1s ease;
+    }
+    .screen-link:hover { background: var(--accent-tint); color: var(--accent-ink); border-color: var(--accent-border); }
+    @media (max-width: 980px) { .hub-grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="proto-bar">
+    <div class="proto-bar-left">
+      <span class="proto-skin-badge"><span class="proto-skin-dot"></span>Metis UI Redesign Prototypes (100% Offline)</span>
+      <a class="proto-back" href="../15-ui-design-review.md">Read Design Review (15-ui-design-review.md)</a>
+    </div>
+    <div class="proto-bar-right">
+      <button class="proto-theme-btn" type="button" data-proto-theme-toggle aria-pressed="false">
+        Theme: <strong data-theme-label>Light</strong>
+      </button>
+    </div>
+  </header>
+
+  <main class="hub-wrap">
+    <div class="hub-head">
+      <div>
+        <div class="section-kicker">Pre-GA Design Exploration · Zero External CDNs</div>
+        <h1 class="hub-title">Three Skinnable Directions for Metis</h1>
+        <p class="hub-sub">
+          Every prototype shares identical realistic workspace data (<em>Metis Engineering</em>, <em>Q4 Architecture &amp; Scale Brief</em>, <em>Task Tracker</em>, <em>Whiteboard: Sync Topology</em>) and implements the semantic CSS token contract for Light/Dark polarity, 3 Accent Palettes, and responsive 390px mobile drawers.
+        </p>
+      </div>
+    </div>
+
+    <section class="hub-grid" aria-label="Design directions">
+      <!-- Theme 1 -->
+      <article class="theme-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span class="section-kicker">Direction 01</span>
+          <span class="tag-pill">Tactile Editorial</span>
+        </div>
+        <h2 style="margin:0;font-family:'New York',Charter,Georgia,serif;font-size:22px">Atelier Press</h2>
+        <p style="margin:0;font-size:13px;color:var(--ink-secondary)">
+          Warm archival ivory &amp; linen surfaces, crisp charcoal-sepia ink, refined serif display typography, Prussian Blue &amp; Warm Vermilion accents, and architectural hairline rules.
+        </p>
+        <div class="theme-mini" aria-hidden="true">
+          <div class="theme-mini-sb" style="background:#EFE9DD">
+            <div class="mini-bar" style="background:#1D4E78"></div>
+            <div class="mini-bar" style="background:#8C8277;width:62%"></div>
+            <div class="mini-bar" style="background:#8C8277;width:70%"></div>
+          </div>
+          <div class="theme-mini-cv" style="background:#F7F3EB">
+            <div style="height:2px;background:#1F1B18;width:100%"></div>
+            <div class="mini-sheet" style="background:#FCFBF9;border-top:2px solid #1D4E78">
+              <div class="mini-bar" style="background:#1F1B18;width:55%"></div>
+              <div class="mini-bar" style="background:#C25934;width:35%;margin-top:6px"></div>
+            </div>
+          </div>
+        </div>
+        <div class="swatch-row">
+          <div class="swatch-chip"><span class="swatch-box" style="background:#F7F3EB"></span>#F7F3EB</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#EFE9DD"></span>#EFE9DD</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#1F1B18"></span>#1F1B18</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#1D4E78"></span>#1D4E78</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#C25934"></span>#C25934</div>
+        </div>
+        <ul class="craft-list">
+          <li><strong>Home:</strong> Newspaper-calm date masthead, Pinned Reads &amp; Activity Timeline</li>
+          <li><strong>Inbox:</strong> Split-pane with quoted block preview + one-click resolve/reply</li>
+          <li><strong>Page:</strong> Kicker breadcrumb, watcher strip, callout, Task Tracker &amp; whiteboard</li>
+        </ul>
+        <div class="screen-links">
+          <a class="screen-link" href="./01-atelier-press/home.html">Home</a>
+          <a class="screen-link" href="./01-atelier-press/inbox.html">Inbox</a>
+          <a class="screen-link" href="./01-atelier-press/page.html">Page</a>
+        </div>
+      </article>
+
+      <!-- Theme 2 -->
+      <article class="theme-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span class="section-kicker">Direction 02</span>
+          <span class="tag-pill">Pro Tool Craft</span>
+        </div>
+        <h2 style="margin:0;font-size:22px;letter-spacing:-0.02em">Studio Workbench</h2>
+        <p style="margin:0;font-size:13px;color:var(--ink-secondary)">
+          Cool alabaster shell framing crisp elevated paper sheets, ultra-crisp 1px slate hairlines, prominent <code>⌘K</code> command trigger, jewel-tone status chips, and keyboard-first triage.
+        </p>
+        <div class="theme-mini" aria-hidden="true">
+          <div class="theme-mini-sb" style="background:#E8EBF0">
+            <div class="mini-bar" style="background:#2D5BFF"></div>
+            <div class="mini-bar" style="background:#828D9E;width:65%"></div>
+            <div class="mini-bar" style="background:#828D9E;width:50%"></div>
+          </div>
+          <div class="theme-mini-cv" style="background:#F1F3F6">
+            <div class="mini-sheet" style="background:#FFFFFF;box-shadow:0 1px 3px rgba(0,0,0,0.08)">
+              <div class="mini-bar" style="background:#11161F;width:60%"></div>
+              <div class="mini-bar" style="background:#2D5BFF;width:42%;margin-top:6px"></div>
+            </div>
+          </div>
+        </div>
+        <div class="swatch-row">
+          <div class="swatch-chip"><span class="swatch-box" style="background:#F1F3F6"></span>#F1F3F6</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#FFFFFF"></span>#FFFFFF</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#11161F"></span>#11161F</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#2D5BFF"></span>#2D5BFF</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#0F766E"></span>#0F766E</div>
+        </div>
+        <ul class="craft-list">
+          <li><strong>Home:</strong> Prominent <code>⌘K</code> command bar, elevated metric sheets &amp; task table</li>
+          <li><strong>Inbox:</strong> <code>J/K</code> triage shortcuts + inline Approve/Deny workspace request</li>
+          <li><strong>Page:</strong> Live block-lease presence chip + watched-page diff toast notifier</li>
+        </ul>
+        <div class="screen-links">
+          <a class="screen-link" href="./02-studio-workbench/home.html">Home</a>
+          <a class="screen-link" href="./02-studio-workbench/inbox.html">Inbox</a>
+          <a class="screen-link" href="./02-studio-workbench/page.html">Page</a>
+        </div>
+      </article>
+
+      <!-- Theme 3 -->
+      <article class="theme-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <span class="section-kicker">Direction 03</span>
+          <span class="tag-pill">Organic Blocking</span>
+        </div>
+        <h2 style="margin:0;font-size:22px;letter-spacing:-0.01em">Nordic Daylight</h2>
+        <p style="margin:0;font-size:13px;color:var(--ink-secondary)">
+          Tactile sage-mist sidebar, warm stone &amp; sand tinted summary surfaces, generous 14px rounded geometry, deep pine teal &amp; warm terracotta accents, and spatial calm.
+        </p>
+        <div class="theme-mini" aria-hidden="true">
+          <div class="theme-mini-sb" style="background:#E8EFEA">
+            <div class="mini-bar" style="background:#1F5E5B;border-radius:9px"></div>
+            <div class="mini-bar" style="background:#7C8E87;width:72%;border-radius:9px"></div>
+            <div class="mini-bar" style="background:#7C8E87;width:54%;border-radius:9px"></div>
+          </div>
+          <div class="theme-mini-cv" style="background:#F8F7F4">
+            <div class="mini-sheet" style="background:#F1EDE4;border-radius:10px">
+              <div class="mini-bar" style="background:#182420;width:58%"></div>
+              <div class="mini-bar" style="background:#C86446;width:38%;margin-top:6px"></div>
+            </div>
+          </div>
+        </div>
+        <div class="swatch-row">
+          <div class="swatch-chip"><span class="swatch-box" style="background:#F8F7F4"></span>#F8F7F4</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#E8EFEA"></span>#E8EFEA</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#182420"></span>#182420</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#1F5E5B"></span>#1F5E5B</div>
+          <div class="swatch-chip"><span class="swatch-box" style="background:#C86446"></span>#C86446</div>
+        </div>
+        <ul class="craft-list">
+          <li><strong>Home:</strong> Bento-grid dashboard with greeting hero, Pinned Spaces &amp; checklist</li>
+          <li><strong>Inbox:</strong> Conversational card-grouped triage with generous breathing room</li>
+          <li><strong>Page:</strong> Interactive Table / Board database toggle + floating inspector pill</li>
+        </ul>
+        <div class="screen-links">
+          <a class="screen-link" href="./03-nordic-daylight/home.html">Home</a>
+          <a class="screen-link" href="./03-nordic-daylight/inbox.html">Inbox</a>
+          <a class="screen-link" href="./03-nordic-daylight/page.html">Page</a>
+        </div>
+      </article>
+    </section>
+
+    <section class="card" style="padding:20px">
+      <div class="section-kicker" style="margin-bottom:8px">Shared Token Contract (Inside 18 KiB Gzip app.css Budget)</div>
+      <div class="db-table-wrap" style="border:0;box-shadow:none">
+        <table class="db-table">
+          <thead>
+            <tr>
+              <th>Token Layer</th>
+              <th>CSS Custom Properties</th>
+              <th>Live Switcher Axes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Surfaces</strong></td>
+              <td><code>--surface-canvas</code>, <code>--surface-sidebar</code>, <code>--surface-card</code>, <code>--surface-elevated</code>, <code>--surface-subtle</code></td>
+              <td><code>data-skin</code> × <code>data-theme="light|dark"</code></td>
+            </tr>
+            <tr>
+              <td><strong>Ink</strong></td>
+              <td><code>--ink-primary</code>, <code>--ink-secondary</code>, <code>--ink-muted</code>, <code>--ink-on-accent</code></td>
+              <td><code>data-theme="light|dark"</code></td>
+            </tr>
+            <tr>
+              <td><strong>Accents</strong></td>
+              <td><code>--accent-primary</code>, <code>--accent-secondary</code>, <code>--accent-tint</code>, <code>--accent-border</code>, <code>--accent-ink</code></td>
+              <td><code>data-accent="signature|cobalt|ember"</code></td>
+            </tr>
+            <tr>
+              <td><strong>Type &amp; Geometry</strong></td>
+              <td><code>--font-display</code>, <code>--font-sans</code>, <code>--font-mono</code>, <code>--radius-card</code>, <code>--radius-control</code>, <code>--shadow-card</code></td>
+              <td><code>data-skin</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script defer src="./shared.js"></script>
+</body>
+</html>

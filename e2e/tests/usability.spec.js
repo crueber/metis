@@ -104,7 +104,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         const wsMatch = page.url().match(/\/w\/([^/]+)\/home/);
         expect(wsMatch).toBeTruthy();
 
-        // Assert Editorial Paper CSS loaded, tokens, sidebar 224px, topbar 38px
+        // Assert Atelier Press CSS loaded, tokens, sidebar 240px, topbar 44px
         const layout = await page.evaluate(() => {
           const html = document.documentElement;
           const bodyStyle = getComputedStyle(document.body);
@@ -125,10 +125,10 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
         });
 
         expect(layout.theme).toBe('light');
-        expect(layout.bgCanvas.toUpperCase()).toBe('#FAF8F5');
-        expect(layout.accent.toUpperCase()).toBe('#C25934');
-        expect(layout.sidebarWidth).toBe(224);
-        expect(layout.topbarHeight).toBe(38);
+        expect(layout.bgCanvas.toUpperCase()).toBe('#F7F3EB');
+        expect(layout.accent.toUpperCase()).toBe('#1D4E78');
+        expect(layout.sidebarWidth).toBe(240);
+        expect(layout.topbarHeight).toBe(44);
         expect(layout.bodyFont).toMatch(/Inter|sans-serif/i);
         expect(layout.h1Font).toMatch(/Newsreader|Georgia|serif/i);
 

@@ -121,7 +121,7 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		t.Fatalf("GET home got %d", recHome.Code)
 	}
 	homeHTML := recHome.Body.String()
-	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `href="/favicon.ico"`, `apple-touch-icon.png`, `stroke="#0F4C81"`, `id="btn-new-menu"`, `id="new-page-menu"`, `data-tpl="meeting"`, `data-kind="collection" data-tpl="tasks"`, `data-kind="collection" data-tpl="notes"`, `data-kind="collection" data-tpl="reading"`} {
+	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `href="/favicon.ico"`, `apple-touch-icon.png`, `class="brand-mark"`, `stroke="currentColor"`, `id="btn-new-menu"`, `id="new-page-menu"`, `data-tpl="meeting"`, `data-kind="collection" data-tpl="tasks"`, `data-kind="collection" data-tpl="notes"`, `data-kind="collection" data-tpl="reading"`} {
 		if !strings.Contains(homeHTML, want) {
 			t.Errorf("home HTML missing %s", want)
 		}

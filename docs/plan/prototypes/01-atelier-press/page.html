@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="atelier-press" data-theme="light" data-accent="signature">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Page — Atelier Press — Metis Prototype</title>
+  <link rel="stylesheet" href="../shared.css" />
+</head>
+<body data-screen="page">
+  <div class="app-frame">
+    <div class="proto-bar">
+      <div class="proto-bar-left">
+        <a class="proto-back" href="../index.html">← All Prototypes</a>
+        <span class="proto-skin-badge"><span class="proto-skin-dot"></span>01 · Atelier Press</span>
+        <nav class="proto-seg" aria-label="Screens">
+          <a href="./home.html">Home</a>
+          <a href="./inbox.html">Inbox</a>
+          <a class="active" href="./page.html">Page</a>
+        </nav>
+      </div>
+      <div class="proto-bar-right">
+        <div class="proto-seg" role="group" aria-label="Accent palette">
+          <button type="button" class="active" data-accent-choice="signature"><span class="proto-swatch" style="background:#1D4E78"></span>Signature</button>
+          <button type="button" data-accent-choice="cobalt"><span class="proto-swatch" style="background:#1D4ED8"></span>Cobalt</button>
+          <button type="button" data-accent-choice="ember"><span class="proto-swatch" style="background:#B93822"></span>Ember</button>
+        </div>
+        <button class="proto-theme-btn" type="button" data-proto-theme-toggle aria-pressed="false">Mode: <strong data-theme-label>Light</strong></button>
+      </div>
+    </div>
+
+    <div class="workspace-shell">
+      <div class="sidebar-scrim" id="sidebar-scrim"></div>
+      <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+        <div class="sidebar-top">
+          <a class="brand-lockup" href="./home.html">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 32 32" fill="none"><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/><circle cx="21.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/></svg>
+            </span>
+            <span style="font-family:var(--font-display)">Metis</span>
+          </a>
+          <button class="sidebar-new-btn" type="button" data-open-quickfind>+ New</button>
+        </div>
+        <div class="sidebar-search-wrap">
+          <button class="quickfind-trigger" type="button" data-open-quickfind>
+            <span class="quickfind-trigger-left"><span>🔍</span><span>Quick Find</span></span>
+            <span class="kbd">⌘K</span>
+          </button>
+        </div>
+        <nav class="sidebar-nav">
+          <div class="nav-group">
+            <a class="nav-item" href="./inbox.html"><span class="nav-item-left">📥 <span class="nav-label">Inbox</span></span><span class="badge-count">4</span></a>
+            <a class="nav-item" href="./home.html"><span class="nav-item-left">🏠 <span class="nav-label">Home</span></span></a>
+          </div>
+          <div class="nav-group">
+            <div class="nav-section-label"><span>Pages</span></div>
+            <a class="nav-item active" href="./page.html"><span class="nav-item-left">📐 <span class="nav-label">Q4 Architecture &amp; Scale Brief</span></span></a>
+            <div class="nav-nested">
+              <a class="nav-item" href="./page.html"><span class="nav-item-left">📄 <span class="nav-label">PostgreSQL Parity Notes</span></span></a>
+              <a class="nav-item" href="./page.html"><span class="nav-item-left">📄 <span class="nav-label">Valkey 8 Presence Spec</span></span></a>
+            </div>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🗂️ <span class="nav-label">Task Tracker</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🧩 <span class="nav-label">Whiteboard: Sync Topology</span></span></a>
+          </div>
+        </nav>
+        <div class="sidebar-footer">
+          <button class="ws-switcher" id="ws-switcher" type="button" aria-expanded="false">
+            <span class="ws-info"><span class="ws-avatar">ME</span><span class="ws-meta"><span class="ws-name">Metis Engineering</span><span class="ws-plan">Shared · 14 members</span></span></span>
+            <span>↕</span>
+          </button>
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open navigation">☰</button>
+            <nav class="breadcrumbs"><a href="./home.html">Metis Engineering</a><span>/</span><span>Architecture</span><span>/</span><span class="crumb-current">Q4 Architecture &amp; Scale Brief</span></nav>
+          </div>
+          <div class="topbar-right">
+            <div class="avatar-stack" title="Maya Lin & Alex Chen viewing">
+              <span class="avatar-chip av-teal">ML</span>
+              <span class="avatar-chip av-indigo">AC</span>
+            </div>
+            <button class="btn btn-xs" type="button" data-toggle-fav aria-pressed="true">★</button>
+            <button class="btn btn-xs" type="button" data-toggle-watch aria-pressed="true">Watching ✓</button>
+            <button class="btn btn-xs" type="button" data-toggle-drawer>Comments (2)</button>
+          </div>
+        </header>
+
+        <div class="page-split">
+          <main class="page-canvas-wrap">
+            <article class="page-canvas">
+              <header style="border-bottom:1px solid var(--border-hairline);padding-bottom:16px;margin-bottom:20px">
+                <div class="ap-kicker">Architecture Brief · Metis Engineering / ADR-034</div>
+                <div style="display:flex;align-items:center;gap:12px;margin:6px 0 10px">
+                  <span style="width:38px;height:38px;border-radius:var(--radius-card);background:var(--surface-subtle);border:1px solid var(--border-strong);display:grid;place-items:center;font-size:20px">📐</span>
+                  <h1 class="ap-display-h1" contenteditable="true" spellcheck="false">Q4 Architecture &amp; Scale Brief</h1>
+                </div>
+                <div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px;font-size:12px;color:var(--ink-secondary)">
+                  <span>Edited 12m ago by <strong>Alex Chen</strong></span>
+                  <span class="status-pill st-done"><span class="status-dot"></span>Saved · v48</span>
+                  <span class="tag-pill">3 Watchers · Maya editing Block 3</span>
+                </div>
+              </header>
+
+              <aside class="doc-callout" role="note">
+                <span style="font-size:16px">📌</span>
+                <div>
+                  <strong>Dual-Mode Scale Target (ADR-034):</strong> Single-file SQLite WAL remains canonical for standalone desktop and small teams; PostgreSQL + Valkey 8 + private RustFS unlock multi-node hosted clusters without per-workspace sharding.
+                </div>
+              </aside>
+
+              <h2 style="font-family:var(--font-display);font-size:20px;margin:22px 0 8px">1. Bounded Realtime Presence &amp; Block Leases</h2>
+              <p style="margin:0 0 12px">
+                Each page maintains an ephemeral presence topic capped at 50 active avatars with 500 ms coalescing. Block edit leases acquire cleanly for 15 seconds so collaborators avoid overlapping edits while preserving serene prose flow.
+              </p>
+
+              <div class="card" style="padding:10px 12px;margin:14px 0">
+                <div class="checklist-row done">
+                  <button class="chk-btn checked" type="button" data-toggle-todo aria-checked="true">✓</button>
+                  <span class="chk-text">Ship batched async visit_tracker writes off GET /p/{id}</span>
+                </div>
+                <div class="checklist-row">
+                  <button class="chk-btn" type="button" data-toggle-todo aria-checked="false"></button>
+                  <span class="chk-text">Validate Postgres pgx/v5 runtime parity in CI matrix</span>
+                </div>
+              </div>
+
+              <h2 style="font-family:var(--font-display);font-size:20px;margin:24px 0 10px">2. Embedded Task Tracker</h2>
+              <div class="db-table-wrap">
+                <table class="db-table">
+                  <thead><tr><th>ID</th><th>Deliverable</th><th>Owner</th><th>Status</th><th>Due</th></tr></thead>
+                  <tbody>
+                    <tr><td class="task-id">MET-142</td><td>PostgreSQL dialect layer</td><td>Alex Chen</td><td><span class="status-pill st-prog"><span class="status-dot"></span>In Progress</span></td><td>Dec 5</td></tr>
+                    <tr><td class="task-id">MET-139</td><td>Valkey page_watch toast</td><td>Maya Lin</td><td><span class="status-pill st-review"><span class="status-dot"></span>In Review</span></td><td>Dec 4</td></tr>
+                    <tr><td class="task-id">MET-135</td><td>18 KiB app.css audit</td><td>Christopher</td><td><span class="status-pill st-done"><span class="status-dot"></span>Done</span></td><td>Dec 2</td></tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <h2 style="font-family:var(--font-display);font-size:20px;margin:26px 0 10px">3. Whiteboard: Sync Topology</h2>
+              <figure class="wb-card">
+                <div class="wb-head">
+                  <strong>🧩 Whiteboard: Sync Topology</strong>
+                  <span class="tag-pill">3 comments · 120%</span>
+                </div>
+                <div class="wb-canvas">
+                  <svg class="wb-svg" viewBox="0 0 640 160" fill="none" aria-label="Sync topology diagram">
+                    <rect x="16" y="48" width="124" height="60" rx="8" fill="var(--surface-elevated)" stroke="var(--accent-primary)" stroke-width="1.6"/>
+                    <text x="78" y="75" text-anchor="middle" fill="var(--ink-primary)" font-size="12" font-weight="600">Browser / Wails</text>
+                    <text x="78" y="93" text-anchor="middle" fill="var(--ink-secondary)" font-size="10">Vanilla Islands</text>
+                    <path d="M140 78h56" stroke="var(--accent-secondary)" stroke-width="1.8" stroke-dasharray="4 3"/>
+                    <rect x="196" y="48" width="144" height="60" rx="8" fill="var(--accent-tint)" stroke="var(--accent-primary)" stroke-width="1.6"/>
+                    <text x="268" y="75" text-anchor="middle" fill="var(--ink-primary)" font-size="12" font-weight="600">Metis App Node</text>
+                    <text x="268" y="93" text-anchor="middle" fill="var(--ink-secondary)" font-size="10">internal/store + Hub</text>
+                    <path d="M340 65l58-26M340 78h58M340 92l58 28" stroke="var(--border-strong)" stroke-width="1.5"/>
+                    <rect x="398" y="16" width="210" height="36" rx="6" fill="var(--surface-elevated)" stroke="var(--border-strong)"/>
+                    <text x="503" y="38" text-anchor="middle" fill="var(--ink-primary)" font-size="11.5" font-weight="600">SQLite WAL / PostgreSQL</text>
+                    <rect x="398" y="60" width="210" height="36" rx="6" fill="var(--surface-elevated)" stroke="var(--border-strong)"/>
+                    <text x="503" y="82" text-anchor="middle" fill="var(--ink-primary)" font-size="11.5" font-weight="600">Valkey 8 (Pub/Sub + Leases)</text>
+                    <rect x="398" y="104" width="210" height="36" rx="6" fill="var(--surface-elevated)" stroke="var(--border-strong)"/>
+                    <text x="503" y="126" text-anchor="middle" fill="var(--ink-primary)" font-size="11.5" font-weight="600">Private RustFS (X-Accel)</text>
+                  </svg>
+                </div>
+              </figure>
+            </article>
+          </main>
+
+          <aside class="right-drawer" id="right-drawer" aria-label="Page inspector">
+            <div class="drawer-head">
+              <div class="drawer-tabs">
+                <button class="drawer-tab active" type="button" data-drawer-tab="comments">Comments (2)</button>
+                <button class="drawer-tab" type="button" data-drawer-tab="backlinks">Backlinks (2)</button>
+                <button class="drawer-tab" type="button" data-drawer-tab="history">History</button>
+              </div>
+              <button class="btn btn-ghost btn-xs" type="button" data-close-drawer>✕</button>
+            </div>
+
+            <div class="drawer-body" data-drawer-panel="comments" id="drawer-thread-list">
+              <article class="thread-group">
+                <div class="anchor-banner">
+                  <span>Anchored on <code>b-04</code> · 8m ago</span>
+                  <button class="btn btn-ghost btn-xs" type="button" data-thread-resolve>Resolve</button>
+                </div>
+                <div class="comment-card">
+                  <div style="font-weight:600;font-size:12px;margin-bottom:3px">Maya Lin</div>
+                  <div style="font-size:12.5px">Should we cap Valkey presence fan-out at 64 viewers per page?</div>
+                </div>
+              </article>
+              <article class="thread-group">
+                <div class="anchor-banner">
+                  <span>Whiteboard · 3h ago</span>
+                  <button class="btn btn-ghost btn-xs" type="button" data-thread-resolve>Resolve</button>
+                </div>
+                <div class="comment-card">
+                  <div style="font-weight:600;font-size:12px;margin-bottom:3px">Elena Vance</div>
+                  <div style="font-size:12.5px">Confirmed nginx X-Accel-Redirect keeps RustFS completely private.</div>
+                </div>
+              </article>
+            </div>
+
+            <div class="drawer-body" data-drawer-panel="backlinks" hidden>
+              <div class="card" style="padding:10px">
+                <strong style="font-size:12.5px">Release 1.4 Checklist</strong>
+                <div style="font-size:11.5px;color:var(--ink-secondary);margin-top:4px">“Links to Q4 Architecture &amp; Scale Brief for S3 migration gate.”</div>
+              </div>
+              <div class="card" style="padding:10px">
+                <strong style="font-size:12.5px">Valkey 8 Presence Spec</strong>
+                <div style="font-size:11.5px;color:var(--ink-secondary);margin-top:4px">“Parent brief defining 50-avatar cap and lease TTL.”</div>
+              </div>
+            </div>
+
+            <div class="drawer-body" data-drawer-panel="history" hidden>
+              <div class="card" style="padding:10px;font-size:12px">
+                <strong>v48 · Alex Chen</strong> · 12m ago<br><span style="color:var(--ink-secondary)">Updated S3 RustFS diagram</span>
+              </div>
+              <div class="card" style="padding:10px;font-size:12px">
+                <strong>v47 · Maya Lin</strong> · 2h ago<br><span style="color:var(--ink-secondary)">Added Valkey presence note</span>
+              </div>
+            </div>
+
+            <form class="drawer-footer" id="drawer-reply-form">
+              <input class="input-compact" type="text" placeholder="Add a comment..." />
+              <button class="btn btn-accent btn-xs" type="submit">Send</button>
+            </form>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script defer src="../shared.js"></script>
+</body>
+</html>

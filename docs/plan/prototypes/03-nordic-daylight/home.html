@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="nordic-daylight" data-theme="light" data-accent="signature">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Home — Nordic Daylight — Metis Prototype</title>
+  <link rel="stylesheet" href="../shared.css" />
+</head>
+<body data-screen="home">
+  <div class="app-frame">
+    <div class="proto-bar">
+      <div class="proto-bar-left">
+        <a class="proto-back" href="../index.html">← All Prototypes</a>
+        <span class="proto-skin-badge"><span class="proto-skin-dot"></span>03 · Nordic Daylight</span>
+        <nav class="proto-seg" aria-label="Screens">
+          <a class="active" href="./home.html">Home</a>
+          <a href="./inbox.html">Inbox</a>
+          <a href="./page.html">Page</a>
+        </nav>
+      </div>
+      <div class="proto-bar-right">
+        <div class="proto-seg" role="group" aria-label="Accent palette">
+          <button type="button" class="active" data-accent-choice="signature"><span class="proto-swatch" style="background:#1F5E5B"></span>Signature</button>
+          <button type="button" data-accent-choice="cobalt"><span class="proto-swatch" style="background:#1D4ED8"></span>Cobalt</button>
+          <button type="button" data-accent-choice="ember"><span class="proto-swatch" style="background:#B93822"></span>Ember</button>
+        </div>
+        <button class="proto-theme-btn" type="button" data-proto-theme-toggle aria-pressed="false">Mode: <strong data-theme-label>Light</strong></button>
+      </div>
+    </div>
+
+    <div class="workspace-shell">
+      <div class="sidebar-scrim" id="sidebar-scrim"></div>
+      <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+        <div class="sidebar-top">
+          <a class="brand-lockup" href="./home.html">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 32 32" fill="none"><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/><circle cx="21.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/></svg>
+            </span>
+            <span>Metis</span>
+          </a>
+          <button class="sidebar-new-btn" type="button" data-open-quickfind>+ Create</button>
+        </div>
+        <div class="sidebar-search-wrap">
+          <button class="quickfind-trigger" type="button" data-open-quickfind>
+            <span class="quickfind-trigger-left"><span>🔍</span><span>Find anything…</span></span>
+            <span class="kbd">⌘K</span>
+          </button>
+        </div>
+        <nav class="sidebar-nav">
+          <div class="nav-group">
+            <a class="nav-item" href="./inbox.html"><span class="nav-item-left">📥 <span class="nav-label">Inbox</span></span><span class="badge-count">4</span></a>
+            <a class="nav-item active" href="./home.html"><span class="nav-item-left">🌿 <span class="nav-label">Home</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🗑️ <span class="nav-label">Trash</span></span></a>
+          </div>
+          <div class="nav-group">
+            <div class="nav-section-label"><span>Favorites</span></div>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">📐 <span class="nav-label">Q4 Architecture &amp; Scale Brief</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🗂️ <span class="nav-label">Task Tracker</span></span></a>
+          </div>
+          <div class="nav-group">
+            <div class="nav-section-label"><span>Pages</span></div>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">📐 <span class="nav-label">Q4 Architecture &amp; Scale Brief</span></span></a>
+            <div class="nav-nested">
+              <a class="nav-item" href="./page.html"><span class="nav-item-left">📄 <span class="nav-label">PostgreSQL Parity Notes</span></span></a>
+              <a class="nav-item" href="./page.html"><span class="nav-item-left">📄 <span class="nav-label">Valkey 8 Presence Spec</span></span></a>
+            </div>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🗂️ <span class="nav-label">Task Tracker</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">✅ <span class="nav-label">Release 1.4 Checklist</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🧩 <span class="nav-label">Whiteboard: Sync Topology</span></span></a>
+          </div>
+        </nav>
+        <div class="sidebar-footer">
+          <button class="ws-switcher" id="ws-switcher" type="button" aria-expanded="false">
+            <span class="ws-info">
+              <span class="ws-avatar" id="active-ws-avatar">ME</span>
+              <span class="ws-meta">
+                <span class="ws-name" id="active-ws-name">Metis Engineering</span>
+                <span class="ws-plan" id="active-ws-plan">Shared · 14 members</span>
+              </span>
+            </span>
+            <span>↕</span>
+          </button>
+          <div class="ws-menu" id="ws-menu" hidden>
+            <button class="ws-menu-item" type="button" data-ws-pick="Metis Engineering" data-ws-kind="Shared · 14 members" data-ws-initials="ME"><span>Metis Engineering</span><span>✓</span></button>
+            <button class="ws-menu-item" type="button" data-ws-pick="Personal Notes" data-ws-kind="Private · Local" data-ws-initials="PN"><span>Personal Notes</span><span class="kbd">Local</span></button>
+            <button class="ws-menu-item" type="button" data-ws-pick="Design Guild" data-ws-kind="Remote · notes.packden.us" data-ws-initials="DG"><span>Design Guild</span><span class="kbd">Fed</span></button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open navigation">☰</button>
+            <nav class="breadcrumbs"><span class="crumb-current">Metis Engineering</span><span>/</span><span>Home</span></nav>
+          </div>
+          <div class="topbar-right">
+            <div class="avatar-stack">
+              <span class="avatar-chip av-teal">ML</span>
+              <span class="avatar-chip av-indigo">AC</span>
+              <span class="avatar-chip av-terra">CR</span>
+            </div>
+            <a class="btn btn-accent btn-xs" href="./inbox.html">4 Inbox Updates</a>
+          </div>
+        </header>
+
+        <main class="screen-scroll">
+          <div style="max-width:1040px;margin:0 auto">
+            <div class="nd-bento">
+              <!-- Hero Greeting Card -->
+              <section class="nd-hero-card">
+                <div class="section-kicker" style="color:var(--accent-ink)">Thursday, Dec 3 · Metis Engineering</div>
+                <h1 style="margin:6px 0 8px;font-size:28px;letter-spacing:-0.02em">Good morning, Christopher</h1>
+                <p style="margin:0 0 16px;color:var(--ink-secondary);max-width:52ch">
+                  Maya mentioned you in <strong>Q4 Architecture &amp; Scale Brief</strong>, Sam Rivera requested Editor access, and 3 tasks are lined up for this week.
+                </p>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <a class="btn btn-accent" href="./page.html">Resume Q4 Scale Brief →</a>
+                  <a class="btn" href="./inbox.html">Open Inbox (4)</a>
+                </div>
+              </section>
+
+              <!-- Pinned Spaces -->
+              <section class="card nd-spaces-card">
+                <div class="section-kicker" style="margin-bottom:10px">Pinned Spaces</div>
+                <div style="display:flex;flex-direction:column;gap:8px">
+                  <a href="./page.html" style="padding:10px 12px;border-radius:var(--radius-control);background:var(--surface-subtle);display:flex;align-items:center;justify-content:space-between">
+                    <span><strong>📐 Q4 Scale Brief</strong></span><span style="font-size:11.5px;color:var(--ink-secondary)">12m</span>
+                  </a>
+                  <a href="./page.html" style="padding:10px 12px;border-radius:var(--radius-control);background:var(--surface-subtle);display:flex;align-items:center;justify-content:space-between">
+                    <span><strong>🗂️ Task Tracker</strong></span><span style="font-size:11.5px;color:var(--ink-secondary)">8 open</span>
+                  </a>
+                  <a href="./page.html" style="padding:10px 12px;border-radius:var(--radius-control);background:var(--surface-subtle);display:flex;align-items:center;justify-content:space-between">
+                    <span><strong>🧩 Sync Topology</strong></span><span style="font-size:11.5px;color:var(--ink-secondary)">3 notes</span>
+                  </a>
+                </div>
+              </section>
+
+              <!-- Checklist & Tasks -->
+              <section class="card nd-tasks-card">
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+                  <span class="section-kicker">Today's Focus</span>
+                  <a style="font-size:12px;color:var(--accent-ink);font-weight:600" href="./page.html">Task Tracker →</a>
+                </div>
+                <div class="checklist-row done">
+                  <button class="chk-btn checked" type="button" data-toggle-todo aria-checked="true">✓</button>
+                  <span class="chk-text">Verify ADR-034 dialect parity tests</span>
+                  <span class="chk-src">Scale Brief</span>
+                </div>
+                <div class="checklist-row">
+                  <button class="chk-btn" type="button" data-toggle-todo aria-checked="false"></button>
+                  <span class="chk-text">Review Maya's block-lease timeout PR</span>
+                  <span class="chk-src">Valkey 8</span>
+                </div>
+                <div class="checklist-row" style="margin-bottom:12px">
+                  <button class="chk-btn" type="button" data-toggle-todo aria-checked="false"></button>
+                  <span class="chk-text">Finalize S3 accel-header nginx snippet</span>
+                  <span class="chk-src">Release 1.4</span>
+                </div>
+                <div class="db-table-wrap" style="box-shadow:none">
+                  <table class="db-table">
+                    <thead><tr><th>ID</th><th>Task</th><th>Status</th><th>Due</th></tr></thead>
+                    <tbody>
+                      <tr><td class="task-id">MET-142</td><td>Ship PostgreSQL dialect layer</td><td><span class="status-pill st-prog"><span class="status-dot"></span>In Progress</span></td><td>Dec 5</td></tr>
+                      <tr><td class="task-id">MET-139</td><td>Add page_watch toast notifier</td><td><span class="status-pill st-review"><span class="status-dot"></span>In Review</span></td><td>Dec 4</td></tr>
+                      <tr><td class="task-id">MET-135</td><td>Audit 18 KiB app.css gzip budget</td><td><span class="status-pill st-done"><span class="status-dot"></span>Done</span></td><td>Dec 2</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <!-- Quick Recents -->
+              <section class="card nd-recents-card">
+                <div class="section-kicker" style="margin-bottom:10px">Quick Recents</div>
+                <div style="display:flex;flex-direction:column;gap:10px">
+                  <a href="./page.html" style="padding:12px;border-radius:var(--radius-control);border:1px solid var(--border-hairline);display:block">
+                    <div style="font-weight:600;margin-bottom:3px">Valkey 8 Presence Spec</div>
+                    <div style="font-size:12px;color:var(--ink-secondary)">Edited 2h ago by Alex Chen · Watching</div>
+                  </a>
+                  <a href="./page.html" style="padding:12px;border-radius:var(--radius-control);border:1px solid var(--border-hairline);display:block">
+                    <div style="font-weight:600;margin-bottom:3px">Release 1.4 Checklist</div>
+                    <div style="font-size:12px;color:var(--ink-secondary)">Edited yesterday · 6/6 green</div>
+                  </a>
+                  <a href="./inbox.html" style="padding:12px;border-radius:var(--radius-control);background:var(--accent-tint);border:1px solid var(--accent-border);display:block">
+                    <div style="font-weight:600;color:var(--accent-ink);margin-bottom:3px">Sam Rivera requested Editor</div>
+                    <div style="font-size:12px;color:var(--ink-secondary)">Approve or decline in Inbox →</div>
+                  </a>
+                </div>
+              </section>
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+
+  <div class="qf-backdrop" id="qf-modal" hidden>
+    <div class="qf-dialog" role="dialog" aria-label="Quick Find">
+      <div class="qf-input-row">
+        <span>🔍</span>
+        <input class="qf-input" id="qf-search-input" type="search" placeholder="Find pages, tasks, or canvases..." />
+        <button class="btn btn-xs" type="button" data-close-qf>Esc</button>
+      </div>
+      <div class="qf-list">
+        <a class="qf-item" href="./page.html"><span>📐 Q4 Architecture &amp; Scale Brief</span><span class="kbd">Page</span></a>
+        <a class="qf-item" href="./inbox.html"><span>📥 Inbox — Conversational Triage</span><span class="kbd">Inbox</span></a>
+        <a class="qf-item" href="./page.html"><span>🗂️ Task Tracker (Table / Board)</span><span class="kbd">Database</span></a>
+      </div>
+    </div>
+  </div>
+  <script defer src="../shared.js"></script>
+</body>
+</html>

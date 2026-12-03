@@ -2,10 +2,22 @@
 {{define "content"}}
 <div class="screen-scroll home-wrap">
   <div class="home-inner">
-    <div class="home-greeting">
-      <h1 class="home-h1">{{.Greeting}}</h1>
-      <div class="home-date">{{.DateLabel}} · {{.Shell.Workspace.Name}}</div>
-    </div>
+    <header class="home-greeting">
+      <div class="home-masthead-copy">
+        <div class="home-date">{{.DateLabel}} · {{.Shell.Workspace.Name}}</div>
+        <h1 class="home-h1">{{.Greeting}}</h1>
+      </div>
+      {{if or (gt .Shell.InboxUnreadCount 0) (gt (len .Tasks) 0)}}
+      <div class="home-pulse">
+        {{if gt .Shell.InboxUnreadCount 0}}
+        <a class="tag-pill" href="/w/{{.Shell.Workspace.Slug}}/inbox">{{.Shell.InboxUnreadCount}} unread in Inbox</a>
+        {{end}}
+        {{if gt (len .Tasks) 0}}
+        <span class="status-pill st-progress"><span class="status-dot" aria-hidden="true"></span>{{len .Tasks}} active {{if eq (len .Tasks) 1}}task{{else}}tasks{{end}}</span>
+        {{end}}
+      </div>
+      {{end}}
+    </header>
 
     {{if .Error}}
     <div class="form-error" role="alert">{{.Error}}</div>

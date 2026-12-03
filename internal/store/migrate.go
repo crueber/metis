@@ -23,6 +23,10 @@ type migrationFile struct {
 }
 
 func loadEmbeddedSQLiteMigrations() ([]migrationFile, error) {
+	return loadEmbeddedMigrations(".sqlite.sql")
+}
+
+func loadEmbeddedMigrations(suffix string) ([]migrationFile, error) {
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read migrations FS: %w", err)
@@ -30,7 +34,7 @@ func loadEmbeddedSQLiteMigrations() ([]migrationFile, error) {
 
 	var mFiles []migrationFile
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sqlite.sql") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), suffix) {
 			continue
 		}
 		var version int
@@ -57,9 +61,12 @@ func loadEmbeddedSQLiteMigrations() ([]migrationFile, error) {
 }
 
 // Migrate verifies applied migration checksums, takes a pre-migration VACUUM INTO backup
-// when pending migrations exist, and applies pending migrations transactionally.
+// on SQLite when pending migrations exist, and applies pending migrations transactionally.
 func (s *Store) Migrate(ctx context.Context) error {
-	mFiles, err := loadEmbeddedSQLiteMigrations()
+	if s.isPostgres() {
+		return migratePostgres(ctx, s.writer)
+	}
+	mFiles, err := loadEmbeddedMigrations(".sqlite.sql")
 	if err != nil {
 		return err
 	}
@@ -177,9 +184,72 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return nil
 }
 
+// migratePostgres verifies applied PostgreSQL migration checksums and applies pending .pg.sql
+// migrations transactionally without SQLite VACUUM INTO or PRAGMA checks.
+func migratePostgres(ctx context.Context, writer *sql.DB) error {
+	mFiles, err := loadEmbeddedMigrations(".pg.sql")
+	if err != nil {
+		return err
+	}
+
+	_, err = writer.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migration (
+			version    BIGINT PRIMARY KEY,
+			name       TEXT NOT NULL,
+			checksum   TEXT NOT NULL,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		);
+	`)
+	if err != nil {
+		return fmt.Errorf("failed to ensure postgres schema_migration table: %w", err)
+	}
+
+	var pending []migrationFile
+	for _, m := range mFiles {
+		var existingChecksum string
+		err := writer.QueryRowContext(ctx, "SELECT checksum FROM schema_migration WHERE version = $1;", m.version).Scan(&existingChecksum)
+		if err == nil {
+			if existingChecksum != m.checksum {
+				return fmt.Errorf("migration checksum mismatch for version %d (%s): database has %s, embedded has %s", m.version, m.name, existingChecksum, m.checksum)
+			}
+			continue
+		} else if err != sql.ErrNoRows {
+			return fmt.Errorf("failed to check postgres migration version %d: %w", m.version, err)
+		}
+		pending = append(pending, m)
+	}
+
+	if len(pending) == 0 {
+		return nil
+	}
+
+	for _, m := range pending {
+		tx, err := writer.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("failed to begin tx for postgres migration %s: %w", m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, m.content); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("failed to execute postgres migration %s: %w", m.name, err)
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migration (version, name, checksum) VALUES ($1, $2, $3);", m.version, m.name, m.checksum); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("failed to record postgres migration %s: %w", m.name, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("failed to commit postgres migration %s: %w", m.name, err)
+		}
+	}
+	return nil
+}
+
 // VerifyMigrationChecksums verifies that applied migrations match the embedded ledger.
 func (s *Store) VerifyMigrationChecksums(ctx context.Context) error {
-	mFiles, err := loadEmbeddedSQLiteMigrations()
+	suffix := ".sqlite.sql"
+	if s.isPostgres() {
+		suffix = ".pg.sql"
+	}
+	mFiles, err := loadEmbeddedMigrations(suffix)
 	if err != nil {
 		return err
 	}

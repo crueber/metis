@@ -50,6 +50,7 @@ type NavPage struct {
 	ParentPageID string    `json:"parent_page_id,omitempty"`
 	IsFavorited  bool      `json:"is_favorited"`
 	IsActive     bool      `json:"is_active"`
+	HasChildren  bool      `json:"has_children,omitempty"`
 	Children     []NavPage `json:"children,omitempty"`
 }
 
@@ -108,6 +109,8 @@ type ShellData struct {
 	Breadcrumbs              []Breadcrumb
 	Favorites                []NavPage
 	Pages                    []NavPage
+	HasMorePages             bool
+	NextPagesOffset          int
 	SidebarCollapsed         SidebarCollapseState
 	ShowPageControls         bool
 	IsPageFavorited          bool

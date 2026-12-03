@@ -26,6 +26,7 @@ type Config struct {
 	BaseURL                       string        `json:"base_url"`
 	DataDir                       string        `json:"data_dir"`
 	DBURL                         string        `json:"db_url"`
+	DBReadURL                     string        `json:"-"`
 	DBKey                         string        `json:"db_key"`
 	Addr                          string        `json:"addr"`
 	AdminAddr                     string        `json:"admin_addr"`
@@ -56,6 +57,20 @@ type Config struct {
 	OIDCGroupUser                 string        `json:"oidc_group_user"`
 	OIDCGroupGuest                string        `json:"oidc_group_guest"`
 	FederationAllowPrivateNetwork bool          `json:"federation_allow_private_network"`
+	BlobBackend                   string        `json:"blob_backend"`
+	BlobS3Endpoint                string        `json:"blob_s3_endpoint"`
+	BlobS3Bucket                  string        `json:"blob_s3_bucket"`
+	BlobS3Region                  string        `json:"blob_s3_region"`
+	BlobS3AccessKey               string        `json:"-"`
+	BlobS3SecretKey               string        `json:"-"`
+	BlobS3Prefix                  string        `json:"blob_s3_prefix"`
+	BlobS3PathStyle               bool          `json:"blob_s3_path_style"`
+	BlobAccelHeader               string        `json:"blob_accel_header"`
+	BlobAccelPrefix               string        `json:"blob_accel_prefix"`
+	ValkeyAddr                    string        `json:"valkey_addr"`
+	ValkeyPassword                string        `json:"-"`
+	ValkeyDB                      int           `json:"valkey_db"`
+	ValkeyTLS                     bool          `json:"valkey_tls"`
 	Dev                           bool          `json:"dev"`
 }
 
@@ -87,6 +102,9 @@ func DefaultConfig() Config {
 		OIDCGroupUser:                 "metis_user",
 		OIDCGroupGuest:                "metis_guest",
 		FederationAllowPrivateNetwork: false,
+		BlobBackend:                   "local",
+		BlobS3Region:                  "us-east-1",
+		BlobS3PathStyle:               true,
 		Dev:                           false,
 	}
 }
@@ -96,6 +114,7 @@ var validEnvKeys = map[string]bool{
 	"METIS_BASE_URL":                         true,
 	"METIS_DATA_DIR":                         true,
 	"METIS_DB_URL":                           true,
+	"METIS_DB_READ_URL":                      true,
 	"METIS_DB_KEY":                           true,
 	"METIS_ADDR":                             true,
 	"METIS_ADMIN_ADDR":                       true,
@@ -126,6 +145,20 @@ var validEnvKeys = map[string]bool{
 	"METIS_OIDC_GROUP_USER":                  true,
 	"METIS_OIDC_GROUP_GUEST":                 true,
 	"METIS_FEDERATION_ALLOW_PRIVATE_NETWORK": true,
+	"METIS_BLOB_BACKEND":                     true,
+	"METIS_BLOB_S3_ENDPOINT":                 true,
+	"METIS_BLOB_S3_BUCKET":                   true,
+	"METIS_BLOB_S3_REGION":                   true,
+	"METIS_BLOB_S3_ACCESS_KEY":               true,
+	"METIS_BLOB_S3_SECRET_KEY":               true,
+	"METIS_BLOB_S3_PREFIX":                   true,
+	"METIS_BLOB_S3_PATH_STYLE":               true,
+	"METIS_BLOB_ACCEL_HEADER":                true,
+	"METIS_BLOB_ACCEL_PREFIX":                true,
+	"METIS_VALKEY_ADDR":                      true,
+	"METIS_VALKEY_PASSWORD":                  true,
+	"METIS_VALKEY_DB":                        true,
+	"METIS_VALKEY_TLS":                       true,
 	"METIS_DEV":                              true,
 }
 
@@ -256,6 +289,7 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 	resolveString("base-url", &cfg.BaseURL, "METIS_BASE_URL")
 	resolveString("data-dir", &cfg.DataDir, "METIS_DATA_DIR")
 	resolveString("db-url", &cfg.DBURL, "METIS_DB_URL")
+	resolveString("db-read-url", &cfg.DBReadURL, "METIS_DB_READ_URL")
 	resolveString("db-key", &cfg.DBKey, "METIS_DB_KEY")
 	resolveString("addr", &cfg.Addr, "METIS_ADDR")
 	resolveString("admin-addr", &cfg.AdminAddr, "METIS_ADMIN_ADDR")
@@ -298,6 +332,30 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 	if err := resolveBool("federation-allow-private-network", &cfg.FederationAllowPrivateNetwork, "METIS_FEDERATION_ALLOW_PRIVATE_NETWORK"); err != nil {
 		return cfg, err
 	}
+	resolveString("blob-backend", &cfg.BlobBackend, "METIS_BLOB_BACKEND")
+	resolveString("blob-s3-endpoint", &cfg.BlobS3Endpoint, "METIS_BLOB_S3_ENDPOINT")
+	resolveString("blob-s3-bucket", &cfg.BlobS3Bucket, "METIS_BLOB_S3_BUCKET")
+	resolveString("blob-s3-region", &cfg.BlobS3Region, "METIS_BLOB_S3_REGION")
+	resolveString("blob-s3-access-key", &cfg.BlobS3AccessKey, "METIS_BLOB_S3_ACCESS_KEY")
+	resolveString("blob-s3-secret-key", &cfg.BlobS3SecretKey, "METIS_BLOB_S3_SECRET_KEY")
+	resolveString("blob-s3-prefix", &cfg.BlobS3Prefix, "METIS_BLOB_S3_PREFIX")
+	if err := resolveBool("blob-s3-path-style", &cfg.BlobS3PathStyle, "METIS_BLOB_S3_PATH_STYLE"); err != nil {
+		return cfg, err
+	}
+	resolveString("blob-accel-header", &cfg.BlobAccelHeader, "METIS_BLOB_ACCEL_HEADER")
+	resolveString("blob-accel-prefix", &cfg.BlobAccelPrefix, "METIS_BLOB_ACCEL_PREFIX")
+	resolveString("valkey-addr", &cfg.ValkeyAddr, "METIS_VALKEY_ADDR")
+	resolveString("valkey-password", &cfg.ValkeyPassword, "METIS_VALKEY_PASSWORD")
+	if rawValkeyDB, ok := resolveRaw("valkey-db", "METIS_VALKEY_DB"); ok {
+		parsed, perr := strconv.Atoi(strings.TrimSpace(rawValkeyDB))
+		if perr != nil {
+			return cfg, fmt.Errorf("invalid integer for METIS_VALKEY_DB: %w", perr)
+		}
+		cfg.ValkeyDB = parsed
+	}
+	if err := resolveBool("valkey-tls", &cfg.ValkeyTLS, "METIS_VALKEY_TLS"); err != nil {
+		return cfg, err
+	}
 	if err := resolveBool("dev", &cfg.Dev, "METIS_DEV"); err != nil {
 		return cfg, err
 	}
@@ -336,6 +394,15 @@ func (c *Config) Validate() error {
 
 	if err := validateSMTPTLS(c.SMTPTLS); err != nil {
 		return err
+	}
+	if err := c.validateBlobConfig(); err != nil {
+		return err
+	}
+	if err := c.validateDBReadURL(); err != nil {
+		return err
+	}
+	if c.ValkeyDB < 0 {
+		return fmt.Errorf("invalid valkey_db: %d (must be >= 0)", c.ValkeyDB)
 	}
 
 	if c.Mode == ModeStandalone {
@@ -431,9 +498,74 @@ func validateSMTPTLS(v string) error {
 	}
 }
 
+func (c *Config) validateBlobConfig() error {
+	backend := strings.ToLower(strings.TrimSpace(c.BlobBackend))
+	if backend == "" {
+		backend = "local"
+	}
+	c.BlobBackend = backend
+
+	if strings.TrimSpace(c.BlobS3Region) == "" {
+		c.BlobS3Region = "us-east-1"
+	}
+
+	switch backend {
+	case "local":
+	case "s3":
+		rawEP := strings.TrimSpace(c.BlobS3Endpoint)
+		u, err := url.Parse(rawEP)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("invalid blob_s3_endpoint: %q", c.BlobS3Endpoint)
+		}
+		if strings.TrimSpace(c.BlobS3Bucket) == "" {
+			return errors.New("blob_s3_bucket is required when blob_backend is s3")
+		}
+		if strings.TrimSpace(c.BlobS3AccessKey) == "" || c.BlobS3SecretKey == "" {
+			return errors.New("blob_s3_access_key and blob_s3_secret_key are required when blob_backend is s3")
+		}
+	default:
+		return fmt.Errorf("invalid blob_backend: %s (must be local or s3)", c.BlobBackend)
+	}
+
+	if strings.ContainsAny(c.BlobAccelHeader, "\r\n \t:") {
+		return fmt.Errorf("invalid blob_accel_header: %q", c.BlobAccelHeader)
+	}
+	c.BlobAccelHeader = strings.TrimSpace(c.BlobAccelHeader)
+	c.BlobAccelPrefix = strings.TrimSpace(c.BlobAccelPrefix)
+	if strings.ContainsAny(c.BlobAccelPrefix, "\r\n \t") {
+		return fmt.Errorf("invalid blob_accel_prefix: %q", c.BlobAccelPrefix)
+	}
+	if c.BlobAccelHeader != "" {
+		if !strings.HasPrefix(c.BlobAccelPrefix, "/") {
+			return errors.New("blob_accel_prefix must start with '/' when blob_accel_header is set")
+		}
+	}
+	return nil
+}
+
+func isPostgresURL(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://")
+}
+
+func (c *Config) validateDBReadURL() error {
+	c.DBReadURL = strings.TrimSpace(c.DBReadURL)
+	if c.DBReadURL == "" {
+		return nil
+	}
+	if !isPostgresURL(c.DBReadURL) {
+		return fmt.Errorf("invalid db_read_url: must use postgres:// or postgresql:// scheme")
+	}
+	if !isPostgresURL(c.DBURL) {
+		return errors.New("db_read_url requires db_url to use postgres:// or postgresql://")
+	}
+	return nil
+}
+
 // Redacted returns a copy of the configuration with sensitive values masked.
 func (c Config) Redacted() map[string]string {
 	dbURLRedacted := redactDBURL(c.DBURL)
+	dbReadURLRedacted := redactDBURL(c.DBReadURL)
 
 	secretMask := ""
 	if c.SecretKey != "" {
@@ -456,12 +588,25 @@ func (c Config) Redacted() map[string]string {
 	if c.OIDCClientSecret != "" {
 		oidcSecretMask = "[REDACTED]"
 	}
+	blobS3AccessMask := ""
+	if c.BlobS3AccessKey != "" {
+		blobS3AccessMask = "[REDACTED]"
+	}
+	blobS3SecretMask := ""
+	if c.BlobS3SecretKey != "" {
+		blobS3SecretMask = "[REDACTED]"
+	}
+	valkeyPassMask := ""
+	if c.ValkeyPassword != "" {
+		valkeyPassMask = "[REDACTED]"
+	}
 
 	return map[string]string{
 		"mode":                             string(c.Mode),
 		"base_url":                         c.BaseURL,
 		"data_dir":                         c.DataDir,
 		"db_url":                           dbURLRedacted,
+		"db_read_url":                      dbReadURLRedacted,
 		"db_key":                           dbKeyMask,
 		"addr":                             c.Addr,
 		"admin_addr":                       c.AdminAddr,
@@ -491,6 +636,20 @@ func (c Config) Redacted() map[string]string {
 		"oidc_group_user":                  c.OIDCGroupUser,
 		"oidc_group_guest":                 c.OIDCGroupGuest,
 		"federation_allow_private_network": fmt.Sprintf("%t", c.FederationAllowPrivateNetwork),
+		"blob_backend":                     c.BlobBackend,
+		"blob_s3_endpoint":                 c.BlobS3Endpoint,
+		"blob_s3_bucket":                   c.BlobS3Bucket,
+		"blob_s3_region":                   c.BlobS3Region,
+		"blob_s3_access_key":               blobS3AccessMask,
+		"blob_s3_secret_key":               blobS3SecretMask,
+		"blob_s3_prefix":                   c.BlobS3Prefix,
+		"blob_s3_path_style":               fmt.Sprintf("%t", c.BlobS3PathStyle),
+		"blob_accel_header":                c.BlobAccelHeader,
+		"blob_accel_prefix":                c.BlobAccelPrefix,
+		"valkey_addr":                      c.ValkeyAddr,
+		"valkey_password":                  valkeyPassMask,
+		"valkey_db":                        fmt.Sprintf("%d", c.ValkeyDB),
+		"valkey_tls":                       fmt.Sprintf("%t", c.ValkeyTLS),
 		"dev":                              fmt.Sprintf("%t", c.Dev),
 	}
 }

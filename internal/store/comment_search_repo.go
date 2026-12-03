@@ -444,6 +444,24 @@ func (s *Store) ListBacklinks(ctx context.Context, workspaceID, targetPageID str
 			AND p.deleted_at IS NULL AND p.archived_at IS NULL
 		GROUP BY p.id
 		ORDER BY p.updated_at DESC, p.id ASC;`
+	if s.isPostgres() {
+		query = `
+			SELECT sub.id, sub.title, sub.slug, sub.block_id, sub.plain_text, sub.updated_at
+			FROM (
+				SELECT DISTINCT ON (p.id)
+					p.id, p.title, p.slug,
+					COALESCE(pl.block_id::text, '') AS block_id,
+					COALESCE(b.plain_text, '') AS plain_text,
+					p.updated_at
+				FROM page_link pl
+				JOIN page p ON p.id = pl.source_page_id AND p.workspace_id = pl.workspace_id
+				LEFT JOIN block b ON b.id = pl.block_id AND b.page_id = p.id AND b.deleted_at IS NULL
+				WHERE pl.workspace_id = ? AND pl.target_page_id = ?
+					AND p.deleted_at IS NULL AND p.archived_at IS NULL
+				ORDER BY p.id ASC, pl.created_at DESC, pl.id ASC
+			) sub
+			ORDER BY sub.updated_at DESC, sub.id ASC;`
+	}
 	rows, err := s.reader.QueryContext(ctx, query, workspaceID, targetPageID)
 	if err != nil {
 		return nil, err
@@ -453,24 +471,22 @@ func (s *Store) ListBacklinks(ctx context.Context, workspaceID, targetPageID str
 	var backlinks []Backlink
 	for rows.Next() {
 		var bl Backlink
-		var updatedStr string
-		if err := rows.Scan(&bl.SourcePageID, &bl.SourceTitle, &bl.SourceSlug, &bl.BlockID, &bl.Snippet, &updatedStr); err != nil {
+		var updatedAt SQLTime
+		if err := rows.Scan(&bl.SourcePageID, &bl.SourceTitle, &bl.SourceSlug, &bl.BlockID, &bl.Snippet, &updatedAt); err != nil {
 			return nil, err
 		}
 		if len(bl.Snippet) > 140 {
 			bl.Snippet = bl.Snippet[:140] + "…"
 		}
-		if t, err := parseTime(updatedStr); err == nil {
-			bl.UpdatedAt = t
-		}
+		bl.UpdatedAt = updatedAt.Time()
 		backlinks = append(backlinks, bl)
 	}
 	return backlinks, rows.Err()
 }
 
-// Search (FTS5)
+// Search (FTS5 / PostgreSQL tsvector)
 
-// SearchWorkspaceFTS runs two ranked FTS5 queries (page_fts titles + block_fts body),
+// SearchWorkspaceFTS runs two ranked full-text queries (titles + block body),
 // merges and deduplicates by page_id, and returns top hits with <mark> snippets and timing.
 func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchResult, error) {
 	start := time.Now()
@@ -491,15 +507,19 @@ func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchRe
 	}
 	q.Kind = normKind
 
+	var sinceStr string
+	if q.Since != nil {
+		sinceStr = formatTime(*q.Since)
+	}
+
+	if s.isPostgres() {
+		return s.searchWorkspacePostgres(ctx, q, sinceStr, maxCand, start)
+	}
+
 	titleExpr := buildFTSQuery(q.Query, "title")
 	blockExpr := buildFTSQuery(q.Query, "")
 	if blockExpr == "" {
 		return SearchResult{TookMS: time.Since(start).Milliseconds()}, nil
-	}
-
-	var sinceStr string
-	if q.Since != nil {
-		sinceStr = formatTime(*q.Since)
 	}
 
 	// Query 1: page_fts (titles)
@@ -557,6 +577,168 @@ func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchRe
 		Hits:   merged,
 		TookMS: time.Since(start).Milliseconds(),
 	}, nil
+}
+
+func (s *Store) searchWorkspacePostgres(ctx context.Context, q SearchQuery, sinceStr string, maxCand int, start time.Time) (SearchResult, error) {
+	rawQuery := strings.TrimSpace(q.Query)
+	if rawQuery == "" {
+		return SearchResult{TookMS: time.Since(start).Milliseconds()}, nil
+	}
+
+	titleHits, err := s.queryPageFTSPostgres(ctx, q, rawQuery, sinceStr, maxCand)
+	if err != nil {
+		return SearchResult{}, err
+	}
+
+	var blockHits []SearchHit
+	if !q.TitleOnly {
+		blockHits, err = s.queryBlockFTSPostgres(ctx, q, rawQuery, sinceStr, maxCand)
+		if err != nil {
+			return SearchResult{}, err
+		}
+	}
+
+	merged := make([]SearchHit, 0, len(titleHits)+len(blockHits))
+	seen := make(map[string]int)
+	for _, h := range titleHits {
+		h.Rank += 1.0 // boost title matches slightly over body-only matches
+		seen[h.PageID] = len(merged)
+		merged = append(merged, h)
+	}
+	for _, h := range blockHits {
+		if idx, ok := seen[h.PageID]; ok {
+			if merged[idx].Snippet == "" {
+				merged[idx].Snippet = h.Snippet
+				merged[idx].BlockID = h.BlockID
+			}
+			continue
+		}
+		seen[h.PageID] = len(merged)
+		merged = append(merged, h)
+	}
+
+	// Sort descending by ts_rank (larger = stronger PostgreSQL tsvector match), then updated_at DESC
+	for i := 1; i < len(merged); i++ {
+		for j := i; j > 0; j-- {
+			if merged[j].Rank > merged[j-1].Rank || (merged[j].Rank == merged[j-1].Rank && merged[j].UpdatedAt.After(merged[j-1].UpdatedAt)) {
+				merged[j], merged[j-1] = merged[j-1], merged[j]
+			} else {
+				break
+			}
+		}
+	}
+
+	if len(merged) > maxCand {
+		merged = merged[:maxCand]
+	}
+	return SearchResult{
+		Hits:   merged,
+		TookMS: time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (s *Store) queryPageFTSPostgres(ctx context.Context, q SearchQuery, rawQuery, sinceStr string, limit int) ([]SearchHit, error) {
+	const query = `
+		WITH q AS (
+			SELECT websearch_to_tsquery('english', ?) AS tsq
+		)
+		SELECT p.id, p.parent_page_id, p.title, p.slug, p.kind,
+			p.created_by,
+			ts_headline('english', p.title, q.tsq, 'StartSel=<mark>, StopSel=</mark>, MaxFragments=1, MaxWords=18') AS snip,
+			ts_rank(p.search, q.tsq) AS rnk,
+			p.updated_at
+		FROM page p, q
+		WHERE p.workspace_id = ?
+			AND p.deleted_at IS NULL AND p.archived_at IS NULL
+			AND p.search @@ q.tsq
+			AND (? = '' OR p.created_by::text = ?)
+			AND (? = '' OR p.kind = ?)
+			AND (? = '' OR p.updated_at >= NULLIF(?, '')::timestamptz)
+		ORDER BY rnk DESC, p.updated_at DESC
+		LIMIT ?;`
+
+	rows, err := s.reader.QueryContext(ctx, query,
+		rawQuery, q.WorkspaceID,
+		q.AuthorID, q.AuthorID,
+		q.Kind, q.Kind,
+		sinceStr, sinceStr,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var hits []SearchHit
+	for rows.Next() {
+		var h SearchHit
+		var parentID sql.NullString
+		var updatedAt SQLTime
+		if err := rows.Scan(&h.PageID, &parentID, &h.Title, &h.Slug, &h.Kind, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedAt); err != nil {
+			return nil, err
+		}
+		if parentID.Valid {
+			v := parentID.String
+			h.ParentPageID = &v
+		}
+		h.MatchKind = "title"
+		h.UpdatedAt = updatedAt.Time()
+		hits = append(hits, h)
+	}
+	return hits, rows.Err()
+}
+
+func (s *Store) queryBlockFTSPostgres(ctx context.Context, q SearchQuery, rawQuery, sinceStr string, limit int) ([]SearchHit, error) {
+	const query = `
+		WITH q AS (
+			SELECT websearch_to_tsquery('english', ?) AS tsq
+		)
+		SELECT p.id, p.parent_page_id, b.id, p.title, p.slug, p.kind,
+			b.created_by,
+			ts_headline('english', b.plain_text, q.tsq, 'StartSel=<mark>, StopSel=</mark>, MaxFragments=1, MaxWords=18') AS snip,
+			ts_rank(b.search, q.tsq) AS rnk,
+			p.updated_at
+		FROM block b
+		JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
+		CROSS JOIN q
+		WHERE b.workspace_id = ?
+			AND b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL
+			AND b.search @@ q.tsq
+			AND (? = '' OR b.created_by::text = ? OR p.created_by::text = ?)
+			AND (? = '' OR p.kind = ?)
+			AND (? = '' OR p.updated_at >= NULLIF(?, '')::timestamptz)
+		ORDER BY rnk DESC, p.updated_at DESC
+		LIMIT ?;`
+
+	rows, err := s.reader.QueryContext(ctx, query,
+		rawQuery, q.WorkspaceID,
+		q.AuthorID, q.AuthorID, q.AuthorID,
+		q.Kind, q.Kind,
+		sinceStr, sinceStr,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var hits []SearchHit
+	for rows.Next() {
+		var h SearchHit
+		var parentID sql.NullString
+		var updatedAt SQLTime
+		if err := rows.Scan(&h.PageID, &parentID, &h.BlockID, &h.Title, &h.Slug, &h.Kind, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedAt); err != nil {
+			return nil, err
+		}
+		if parentID.Valid {
+			v := parentID.String
+			h.ParentPageID = &v
+		}
+		h.MatchKind = "block"
+		h.UpdatedAt = updatedAt.Time()
+		hits = append(hits, h)
+	}
+	return hits, rows.Err()
 }
 
 func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceStr string, limit int) ([]SearchHit, error) {
@@ -684,8 +866,30 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 	return hits, rows.Err()
 }
 
-// ReindexWorkspaceSearch rebuilds page_fts and block_fts for all live non-archived pages/blocks in workspaceID.
+// ReindexWorkspaceSearch rebuilds page_fts and block_fts (or PostgreSQL tsvector columns)
+// for all live non-archived pages/blocks in workspaceID.
 func (s *Store) ReindexWorkspaceSearch(ctx context.Context, workspaceID string) error {
+	if s.isPostgres() {
+		return s.WithTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE block
+				SET search = to_tsvector('english', coalesce(plain_text, ''))
+				WHERE workspace_id = ? AND deleted_at IS NULL;`, workspaceID); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `
+				UPDATE page p
+				SET search = setweight(to_tsvector('english', coalesce(p.title, '')), 'A') ||
+					setweight(to_tsvector('english', coalesce((
+						SELECT string_agg(b.plain_text, E'\n')
+						FROM block b
+						WHERE b.page_id = p.id AND b.deleted_at IS NULL AND b.plain_text <> ''
+					), '')), 'B')
+				WHERE p.workspace_id = ? AND p.deleted_at IS NULL AND p.archived_at IS NULL;`, workspaceID)
+			return err
+		})
+	}
+
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE workspace_id = ?;`, workspaceID); err != nil {
 			return err
@@ -745,9 +949,10 @@ func buildFTSQuery(raw, col string) string {
 
 func scanThread(row rowScanner) (Thread, error) {
 	var th Thread
-	var blockID, resolvedBy, resolvedAt, deleted sql.NullString
-	var createdStr, updatedStr string
-	if err := row.Scan(&th.ID, &th.WorkspaceID, &th.PageID, &blockID, &th.Anchor, &th.Status, &resolvedBy, &resolvedAt, &th.CreatedBy, &createdStr, &updatedStr, &deleted); err != nil {
+	var blockID, resolvedBy sql.NullString
+	var resolvedAt, deleted SQLNullTime
+	var createdAt, updatedAt SQLTime
+	if err := row.Scan(&th.ID, &th.WorkspaceID, &th.PageID, &blockID, &th.Anchor, &th.Status, &resolvedBy, &resolvedAt, &th.CreatedBy, &createdAt, &updatedAt, &deleted); err != nil {
 		return Thread{}, err
 	}
 	if blockID.Valid {
@@ -758,48 +963,27 @@ func scanThread(row rowScanner) (Thread, error) {
 		v := resolvedBy.String
 		th.ResolvedBy = &v
 	}
-	if resolvedAt.Valid {
-		if t, err := parseTime(resolvedAt.String); err == nil {
-			th.ResolvedAt = &t
-		}
-	}
-	if t, err := parseTime(createdStr); err == nil {
-		th.CreatedAt = t
-	}
-	if t, err := parseTime(updatedStr); err == nil {
-		th.UpdatedAt = t
-	}
-	if deleted.Valid {
-		if t, err := parseTime(deleted.String); err == nil {
-			th.DeletedAt = &t
-		}
-	}
+	th.ResolvedAt = resolvedAt.Ptr()
+	th.CreatedAt = createdAt.Time()
+	th.UpdatedAt = updatedAt.Time()
+	th.DeletedAt = deleted.Ptr()
 	return th, nil
 }
 
 func scanComment(row rowScanner) (Comment, error) {
 	var cm Comment
-	var clientOpID, edited, deleted sql.NullString
-	var createdStr string
-	if err := row.Scan(&cm.ID, &cm.WorkspaceID, &cm.ThreadID, &cm.PageID, &cm.AuthorID, &cm.AuthorName, &cm.AuthorColor, &cm.Body, &cm.BodyText, &clientOpID, &createdStr, &edited, &deleted); err != nil {
+	var clientOpID sql.NullString
+	var edited, deleted SQLNullTime
+	var createdAt SQLTime
+	if err := row.Scan(&cm.ID, &cm.WorkspaceID, &cm.ThreadID, &cm.PageID, &cm.AuthorID, &cm.AuthorName, &cm.AuthorColor, &cm.Body, &cm.BodyText, &clientOpID, &createdAt, &edited, &deleted); err != nil {
 		return Comment{}, err
 	}
 	if clientOpID.Valid {
 		v := clientOpID.String
 		cm.ClientOpID = &v
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		cm.CreatedAt = t
-	}
-	if edited.Valid {
-		if t, err := parseTime(edited.String); err == nil {
-			cm.EditedAt = &t
-		}
-	}
-	if deleted.Valid {
-		if t, err := parseTime(deleted.String); err == nil {
-			cm.DeletedAt = &t
-		}
-	}
+	cm.CreatedAt = createdAt.Time()
+	cm.EditedAt = edited.Ptr()
+	cm.DeletedAt = deleted.Ptr()
 	return cm, nil
 }

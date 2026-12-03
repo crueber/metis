@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 
@@ -644,14 +645,7 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		_, f, info, err := s.blobSvc.OpenFile(r.Context(), claims.WorkspaceID, rec.ID)
-		if err != nil {
-			s.writeErrorResponse(w, r, blob.HTTPErrorStatus(err), "not_found", "Not Found", "File blob unavailable.", false)
-			return
-		}
-		defer f.Close()
-		blob.ServingHeaders(w, rec.MIME, rec.Name, rec.SHA256)
-		http.ServeContent(w, r, rec.Name, info.ModTime(), f)
+		s.serveFileVariant(w, r, claims.WorkspaceID, rec.ID, false)
 		return
 	}
 
@@ -708,21 +702,94 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	_, f, info, err := s.blobSvc.OpenFile(r.Context(), matchedWS.ID, rec.ID)
+	s.serveFileVariant(w, r, matchedWS.ID, rec.ID, true)
+}
+
+func (s *Server) serveFileVariant(w http.ResponseWriter, r *http.Request, workspaceID, fileID string, allowInlinePDF bool) {
+	size := strings.TrimSpace(r.URL.Query().Get("size"))
+	rec, rc, modTime, servedMIME, etag, err := s.blobSvc.OpenVariant(r.Context(), workspaceID, fileID, size)
 	if err != nil {
 		s.writeErrorResponse(w, r, blob.HTTPErrorStatus(err), "not_found", "Not Found", "File blob unavailable.", false)
 		return
 	}
-	defer f.Close()
+	defer rc.Close()
 
-	blob.ServingHeaders(w, rec.MIME, rec.Name, rec.SHA256)
-	if r.URL.Query().Get("inline") == "1" && strings.EqualFold(strings.TrimSpace(rec.MIME), "application/pdf") {
+	blob.ServingHeaders(w, servedMIME, rec.Name, etag)
+	if allowInlinePDF && r.URL.Query().Get("inline") == "1" && strings.EqualFold(strings.TrimSpace(servedMIME), "application/pdf") {
 		if cd := w.Header().Get("Content-Disposition"); strings.HasPrefix(cd, "attachment") {
 			w.Header().Set("Content-Disposition", "inline"+strings.TrimPrefix(cd, "attachment"))
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'")
 	}
-	http.ServeContent(w, r, rec.Name, info.ModTime(), f)
+
+	accelHeader := strings.TrimSpace(s.deps.Config.BlobAccelHeader)
+	accelPrefix := strings.TrimSpace(s.deps.Config.BlobAccelPrefix)
+	if accelHeader != "" && accelPrefix != "" {
+		if !modTime.IsZero() {
+			w.Header().Set("Last-Modified", modTime.UTC().Format(http.TimeFormat))
+		}
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			etagMatchesIfNoneMatch(r.Header.Get("If-None-Match"), w.Header().Get("ETag")) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		objectKey := rec.StorageKey
+		if normSize, _, isVariant := blob.NormalizeVariantSize(size); isVariant && etag == blob.VariantETag(rec.SHA256, normSize) {
+			objectKey = blob.VariantStorageKey(normSize, rec.SHA256)
+		}
+		if objectKey == "" {
+			objectKey = blob.StorageKey(rec.SHA256)
+		}
+		cleanKey, ok := cleanAccelObjectKey(objectKey)
+		if !ok {
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Invalid blob storage key.", true)
+			return
+		}
+		accelTarget := strings.TrimRight(accelPrefix, "/") + "/" + cleanKey
+		if strings.ContainsAny(accelTarget, "\r\n\x00") {
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Invalid blob accel target.", true)
+			return
+		}
+		w.Header().Set(accelHeader, accelTarget)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	http.ServeContent(w, r, rec.Name, modTime, rc)
+}
+
+func cleanAccelObjectKey(key string) (string, bool) {
+	if key == "" || strings.HasPrefix(key, "/") || strings.ContainsAny(key, "\\\r\n\x00") {
+		return "", false
+	}
+	for _, seg := range strings.Split(key, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	cleaned := path.Clean(key)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, "../") {
+		return "", false
+	}
+	return cleaned, true
+}
+
+func etagMatchesIfNoneMatch(headerVal, currentETag string) bool {
+	if strings.TrimSpace(headerVal) == "" || currentETag == "" {
+		return false
+	}
+	for _, part := range strings.Split(headerVal, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "*" {
+			return true
+		}
+		cand = strings.TrimPrefix(cand, "W/")
+		cand = strings.TrimSpace(cand)
+		if cand == currentETag {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) pageLiveBlocksReferenceFile(ctx context.Context, pageID, fileID string) bool {

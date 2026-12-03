@@ -185,9 +185,188 @@ func TestMaintenanceHandlersAndScheduler(t *testing.T) {
 			hasMarkdown = true
 		case zf.Name == "blobs/"+uploaded.SHA256:
 			hasBlob = true
+			if zf.Method != zip.Store {
+				t.Errorf("expected blob %s to use zip.Store, got method %d", zf.Name, zf.Method)
+			}
 		}
 	}
 	if !hasWorkspaceJSON || !hasMarkdown || !hasBlob {
 		t.Errorf("export zip missing entries: json=%t md=%t blob=%t", hasWorkspaceJSON, hasMarkdown, hasBlob)
+	}
+}
+
+func TestBuildWorkspaceExportZipWithOptionsAndPayload(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx := context.Background()
+	st, err := store.Open(ctx, tmpDir, filepath.Join(tmpDir, "metis.db"), store.Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Unix(1700000000, 0).UTC()
+	clock := func() time.Time { return now }
+
+	bs, err := blob.NewStore(tmpDir, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobSvc := blob.NewService(st, bs, clock)
+
+	owner, ws, err := st.EnsureStandaloneOwner(ctx, "owner@local.metis", "$argon2id$SECRET", "Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := st.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Media Page",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	smallFile, err := blobSvc.Upload(ctx, blob.UploadInput{
+		WorkspaceID:  ws.ID,
+		PageID:       &page.ID,
+		UploaderID:   owner.ID,
+		Filename:     "small.txt",
+		DeclaredMIME: "text/plain",
+		Body:         strings.NewReader("tiny"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeContent := strings.Repeat("A", 512)
+	largeFile, err := blobSvc.Upload(ctx, blob.UploadInput{
+		WorkspaceID:  ws.ID,
+		PageID:       &page.ID,
+		UploaderID:   owner.ID,
+		Filename:     "large.txt",
+		DeclaredMIME: "text/plain",
+		Body:         strings.NewReader(largeContent),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ExcludeBlobs: true -> zero blobs/* entries, valid media-manifest.json present
+	excludeZipPath := filepath.Join(tmpDir, "exports", "exclude-blobs.zip")
+	if _, err := BuildWorkspaceExportZipWithOptions(ctx, st, blobSvc, ws.ID, excludeZipPath, ExportOptions{
+		ExcludeBlobs: true,
+	}); err != nil {
+		t.Fatalf("BuildWorkspaceExportZipWithOptions(ExcludeBlobs): %v", err)
+	}
+
+	zrEx, err := zip.OpenReader(excludeZipPath)
+	if err != nil {
+		t.Fatalf("open exclude-blobs zip: %v", err)
+	}
+	defer zrEx.Close()
+
+	var manifestBytes []byte
+	for _, zf := range zrEx.File {
+		if strings.HasPrefix(zf.Name, "blobs/") {
+			t.Fatalf("expected zero blobs/* entries when ExcludeBlobs=true, found %s", zf.Name)
+		}
+		if zf.Name == "media-manifest.json" {
+			rc, err := zf.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifestBytes, err = io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(manifestBytes) == 0 {
+		t.Fatal("expected media-manifest.json when ExcludeBlobs=true")
+	}
+	var exManifest []MediaManifestEntry
+	if err := json.Unmarshal(manifestBytes, &exManifest); err != nil {
+		t.Fatalf("unmarshal media-manifest.json: %v", err)
+	}
+	if len(exManifest) != 2 {
+		t.Fatalf("expected 2 manifest entries, got %d", len(exManifest))
+	}
+	for _, entry := range exManifest {
+		if entry.Included {
+			t.Errorf("expected included=false when ExcludeBlobs=true, got %+v", entry)
+		}
+		if entry.FileID == "" || entry.PageID == nil || *entry.PageID != page.ID || entry.StorageKey == "" || entry.SHA256 == "" {
+			t.Errorf("manifest entry missing metadata: %+v", entry)
+		}
+	}
+
+	// 2. MaxInlineBlobBytes threshold + zip.Store verification via export_workspace job payload
+	pool := NewPool(st, mailer.NewNoopMailer(), Options{
+		BackupDir: filepath.Join(tmpDir, "backups"),
+		ExportDir: filepath.Join(tmpDir, "exports"),
+		Blobs:     blobSvc,
+		Clock:     clock,
+	})
+	thresholdZipPath := filepath.Join(tmpDir, "exports", "threshold.zip")
+	payloadBytes, _ := json.Marshal(ExportWorkspacePayload{
+		WorkspaceID:        ws.ID,
+		DestPath:           thresholdZipPath,
+		MaxInlineBlobBytes: 64,
+	})
+	if _, err := st.EnqueueJob(ctx, &ws.ID, KindExportWorkspace, string(payloadBytes), now, 5); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := pool.RunOnce(ctx, "export-worker")
+	if err != nil || !claimed {
+		t.Fatalf("RunOnce export_workspace failed: claimed=%t err=%v", claimed, err)
+	}
+
+	zrTh, err := zip.OpenReader(thresholdZipPath)
+	if err != nil {
+		t.Fatalf("open threshold zip: %v", err)
+	}
+	defer zrTh.Close()
+
+	var sawSmallBlob, sawLargeBlob bool
+	var thManifest []MediaManifestEntry
+	for _, zf := range zrTh.File {
+		switch zf.Name {
+		case "blobs/" + smallFile.SHA256:
+			sawSmallBlob = true
+			if zf.Method != zip.Store {
+				t.Errorf("expected small blob to use zip.Store, got method %d", zf.Method)
+			}
+		case "blobs/" + largeFile.SHA256:
+			sawLargeBlob = true
+		case "media-manifest.json":
+			rc, err := zf.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := io.ReadAll(rc)
+			_ = rc.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(b, &thManifest); err != nil {
+				t.Fatalf("unmarshal threshold media-manifest.json: %v", err)
+			}
+		}
+	}
+	if !sawSmallBlob || sawLargeBlob {
+		t.Fatalf("unexpected blob inclusion: small=%t (want true), large=%t (want false)", sawSmallBlob, sawLargeBlob)
+	}
+	if len(thManifest) != 2 {
+		t.Fatalf("expected 2 entries in threshold media-manifest.json, got %d", len(thManifest))
+	}
+	byID := make(map[string]MediaManifestEntry, len(thManifest))
+	for _, e := range thManifest {
+		byID[e.FileID] = e
+	}
+	if !byID[smallFile.ID].Included || byID[smallFile.ID].StorageKey != smallFile.StorageKey {
+		t.Errorf("expected smallFile included=true with storage_key=%q, got %+v", smallFile.StorageKey, byID[smallFile.ID])
+	}
+	if byID[largeFile.ID].Included || byID[largeFile.ID].StorageKey != largeFile.StorageKey {
+		t.Errorf("expected largeFile included=false with storage_key=%q, got %+v", largeFile.StorageKey, byID[largeFile.ID])
 	}
 }

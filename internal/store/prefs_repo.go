@@ -31,6 +31,14 @@ type UserPreferences struct {
 	Extra             map[string]any  `json:"-"`
 }
 
+// PageVisit represents a page view timestamp to persist to user_page_state.
+type PageVisit struct {
+	UserID      string
+	WorkspaceID string
+	PageID      string
+	VisitedAt   time.Time
+}
+
 func (s *Store) RecordPageVisit(ctx context.Context, userID, workspaceID, pageID string, now time.Time) error {
 	nowStr := formatTime(now)
 	_, err := s.writer.ExecContext(ctx, `
@@ -39,6 +47,29 @@ func (s *Store) RecordPageVisit(ctx context.Context, userID, workspaceID, pageID
 		ON CONFLICT(user_id, page_id) DO UPDATE SET last_opened_at = excluded.last_opened_at;`,
 		userID, pageID, workspaceID, nowStr)
 	return err
+}
+
+// RecordPageVisitsBatch writes a batch of page visit timestamps in a single transaction.
+func (s *Store) RecordPageVisitsBatch(ctx context.Context, visits []PageVisit) error {
+	if len(visits) == 0 {
+		return nil
+	}
+	return s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmt, err := tx.PrepareContext(ctx, `
+			INSERT INTO user_page_state (user_id, page_id, workspace_id, last_opened_at)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT(user_id, page_id) DO UPDATE SET last_opened_at = excluded.last_opened_at;`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, v := range visits {
+			if _, err := stmt.ExecContext(ctx, v.UserID, v.PageID, v.WorkspaceID, formatTime(v.VisitedAt)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) SetPageFavorite(ctx context.Context, userID, workspaceID, pageID string, favorite bool, now time.Time) (*time.Time, error) {

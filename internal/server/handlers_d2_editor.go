@@ -249,6 +249,11 @@ func (s *Server) handleAPIPageOps(w http.ResponseWriter, r *http.Request) {
 			for _, uid := range resp.NotifiedUserIDs {
 				s.hub.PublishInv(ws.ID, "inbox:"+uid, s.nowFn().UTC().UnixMilli(), []string{"inbox"}, "")
 			}
+			actorName := strings.TrimSpace(p.DisplayName)
+			if actorName == "" {
+				actorName = p.Email
+			}
+			s.notifyPageWatchers(ctx, ws.ID, pg.ID, pg.Title, int64(resp.PageVersion), p.UserID, actorName)
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)

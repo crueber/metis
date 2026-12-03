@@ -2,6 +2,7 @@ package blob
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -68,6 +69,7 @@ type Store struct {
 	dataDir        string
 	blobsDir       string
 	tmpDir         string
+	backend        Backend
 	maxFileBytes   int64
 	workspaceQuota int64
 }
@@ -76,6 +78,23 @@ type Store struct {
 func NewStore(dataDir string, maxFileBytes, workspaceQuota int64) (*Store, error) {
 	if dataDir == "" {
 		return nil, errors.New("dataDir is required")
+	}
+	blobsDir := filepath.Join(dataDir, "blobs")
+	backend, err := NewLocalFSBackend(blobsDir)
+	if err != nil {
+		return nil, fmt.Errorf("init local blob backend: %w", err)
+	}
+	return NewStoreWithBackend(dataDir, backend, maxFileBytes, workspaceQuota)
+}
+
+// NewStoreWithBackend initializes a content-addressed blob store rooted at dataDir
+// using the supplied Backend for object persistence and streaming.
+func NewStoreWithBackend(dataDir string, backend Backend, maxFileBytes, workspaceQuota int64) (*Store, error) {
+	if dataDir == "" {
+		return nil, errors.New("dataDir is required")
+	}
+	if backend == nil {
+		return nil, errors.New("backend is required")
 	}
 	if maxFileBytes <= 0 {
 		maxFileBytes = DefaultMaxFileBytes
@@ -95,9 +114,15 @@ func NewStore(dataDir string, maxFileBytes, workspaceQuota int64) (*Store, error
 		dataDir:        dataDir,
 		blobsDir:       blobsDir,
 		tmpDir:         tmpDir,
+		backend:        backend,
 		maxFileBytes:   maxFileBytes,
 		workspaceQuota: workspaceQuota,
 	}, nil
+}
+
+// Backend returns the object storage backend used by this Store.
+func (s *Store) Backend() Backend {
+	return s.backend
 }
 
 // Ingest streams r through data/tmp, enforces size and workspace quota limits,
@@ -245,6 +270,35 @@ func (s *Store) Ingest(r io.Reader, declaredMIME string, currentWorkspaceUsageBy
 }
 
 func (s *Store) commitTempFile(tmpPath, sha256Hex string) error {
+	key := StorageKey(sha256Hex)
+	if key == "" {
+		return ErrInvalidSHA256
+	}
+	if s.backend != nil {
+		if _, isLocal := s.backend.(*LocalFSBackend); !isLocal {
+			exists, err := s.backend.Exists(context.Background(), key)
+			if err != nil {
+				return err
+			}
+			if exists {
+				_ = os.Remove(tmpPath)
+				return nil
+			}
+			// #nosec G304 -- tmpPath is created by Ingest inside s.tmpDir
+			f, err := os.Open(tmpPath)
+			if err != nil {
+				return err
+			}
+			_, putErr := s.backend.Put(context.Background(), key, f)
+			_ = f.Close()
+			if putErr != nil {
+				return putErr
+			}
+			_ = os.Remove(tmpPath)
+			return nil
+		}
+	}
+
 	destPath, err := s.BlobPath(sha256Hex)
 	if err != nil {
 		return err
@@ -317,8 +371,39 @@ func (s *Store) Open(sha256Hex string) (*os.File, os.FileInfo, error) {
 	return f, info, nil
 }
 
-// Delete removes a blob file from disk by SHA-256 digest (used by 30-day GC).
+// OpenStream opens a stored blob by SHA-256 digest via the configured Backend.
+func (s *Store) OpenStream(ctx context.Context, sha256Hex string) (ReadSeekCloser, ObjectInfo, error) {
+	key := StorageKey(sha256Hex)
+	if key == "" {
+		return nil, ObjectInfo{}, ErrInvalidSHA256
+	}
+	if s.backend != nil {
+		return s.backend.Open(ctx, key)
+	}
+	f, info, err := s.Open(sha256Hex)
+	if err != nil {
+		return nil, ObjectInfo{}, err
+	}
+	return f, ObjectInfo{Size: info.Size(), ModTime: info.ModTime()}, nil
+}
+
+// Delete removes a blob file (and any cached image variants) by SHA-256 digest (used by 30-day GC).
 func (s *Store) Delete(sha256Hex string) error {
+	key := StorageKey(sha256Hex)
+	if key == "" {
+		return ErrInvalidSHA256
+	}
+	if s.backend != nil {
+		if err := s.backend.Delete(context.Background(), key); err != nil {
+			return err
+		}
+		for _, size := range []string{"thumb", "preview"} {
+			if vKey := VariantStorageKey(size, sha256Hex); vKey != "" {
+				_ = s.backend.Delete(context.Background(), vKey)
+			}
+		}
+		return nil
+	}
 	p, err := s.BlobPath(sha256Hex)
 	if err != nil {
 		return err

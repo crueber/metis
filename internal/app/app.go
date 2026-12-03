@@ -148,14 +148,19 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 	reg := metrics.DefaultRegistry
 	reg.SetGaugeWithLabels("metis_build_info", metrics.Labels{"version": build, "commit": commit}, 1)
 
-	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{NoMigrate: opts.NoMigrate, NoLock: opts.NoLock})
+	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{NoMigrate: opts.NoMigrate, NoLock: opts.NoLock, ReadDBURL: cfg.DBReadURL})
 	if err != nil {
 		return nil, fmt.Errorf("store open: %w", err)
 	}
 
+	var hub *realtime.Hub
 	cleanup := true
 	defer func() {
 		if cleanup {
+			if hub != nil {
+				_ = hub.Close()
+				_ = hub.Broker().Close()
+			}
 			_ = st.Close()
 		}
 	}()
@@ -183,7 +188,25 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 
 	var blobSvc *blob.Service
 	if cfg.DataDir != "" {
-		bs, berr := blob.NewStore(cfg.DataDir, cfg.MaxUploadBytes, cfg.WorkspaceQuotaBytes)
+		var bs *blob.Store
+		var berr error
+		if cfg.BlobBackend == "s3" {
+			s3b, s3err := blob.NewS3Backend(blob.S3Config{
+				Endpoint:  cfg.BlobS3Endpoint,
+				Bucket:    cfg.BlobS3Bucket,
+				Region:    cfg.BlobS3Region,
+				AccessKey: cfg.BlobS3AccessKey,
+				SecretKey: cfg.BlobS3SecretKey,
+				Prefix:    cfg.BlobS3Prefix,
+				PathStyle: cfg.BlobS3PathStyle,
+			})
+			if s3err != nil {
+				return nil, fmt.Errorf("s3 blob backend init: %w", s3err)
+			}
+			bs, berr = blob.NewStoreWithBackend(cfg.DataDir, s3b, cfg.MaxUploadBytes, cfg.WorkspaceQuotaBytes)
+		} else {
+			bs, berr = blob.NewStore(cfg.DataDir, cfg.MaxUploadBytes, cfg.WorkspaceQuotaBytes)
+		}
 		if berr != nil {
 			return nil, fmt.Errorf("blob store init: %w", berr)
 		}
@@ -227,6 +250,22 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		}
 	}
 
+	if strings.TrimSpace(cfg.ValkeyAddr) != "" {
+		vkBroker, berr := realtime.NewValkeyBroker(realtime.ValkeyConfig{
+			Addr:     cfg.ValkeyAddr,
+			Password: cfg.ValkeyPassword,
+			DB:       cfg.ValkeyDB,
+			TLS:      cfg.ValkeyTLS,
+		})
+		if berr != nil {
+			return nil, fmt.Errorf("valkey broker init: %w", berr)
+		}
+		hub = realtime.NewHubWithOptions(realtime.HubOptions{
+			Broker:  vkBroker,
+			Metrics: reg,
+		})
+	}
+
 	srv, err := server.New(server.Deps{
 		Config:          cfg,
 		Store:           st,
@@ -239,6 +278,7 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		Logger:          logger,
 		Build:           build,
 		Blob:            blobSvc,
+		Hub:             hub,
 		StandaloneOwner: standaloneOwner,
 	})
 	if err != nil {
@@ -250,6 +290,7 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		var jobsCtx context.Context
 		jobsCtx, jobsCancel = context.WithCancel(context.Background())
 		runner.Start(jobsCtx)
+		srv.StartVisitTracker(jobsCtx)
 		go func() {
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
@@ -345,12 +386,18 @@ func (a *App) Close(ctx context.Context) error {
 	a.closeOnce.Do(func() {
 		if a.server != nil && a.server.Hub() != nil {
 			_ = a.server.Hub().Close()
+			if b := a.server.Hub().Broker(); b != nil {
+				_ = b.Close()
+			}
 		}
 		if a.jobsCancel != nil {
 			a.jobsCancel()
 		}
 		if a.jobs != nil {
 			a.jobs.Stop()
+		}
+		if a.server != nil {
+			_ = a.server.Close(ctx)
 		}
 		if a.store != nil {
 			_ = a.store.CheckpointWAL(ctx)

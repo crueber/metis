@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en" data-skin="nordic-daylight" data-theme="light" data-accent="signature">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Inbox — Nordic Daylight — Metis Prototype</title>
+  <link rel="stylesheet" href="../shared.css" />
+</head>
+<body data-screen="inbox">
+  <div class="app-frame">
+    <div class="proto-bar">
+      <div class="proto-bar-left">
+        <a class="proto-back" href="../index.html">← All Prototypes</a>
+        <span class="proto-skin-badge"><span class="proto-skin-dot"></span>03 · Nordic Daylight</span>
+        <nav class="proto-seg" aria-label="Screens">
+          <a href="./home.html">Home</a>
+          <a class="active" href="./inbox.html">Inbox</a>
+          <a href="./page.html">Page</a>
+        </nav>
+      </div>
+      <div class="proto-bar-right">
+        <div class="proto-seg" role="group" aria-label="Accent palette">
+          <button type="button" class="active" data-accent-choice="signature"><span class="proto-swatch" style="background:#1F5E5B"></span>Signature</button>
+          <button type="button" data-accent-choice="cobalt"><span class="proto-swatch" style="background:#1D4ED8"></span>Cobalt</button>
+          <button type="button" data-accent-choice="ember"><span class="proto-swatch" style="background:#B93822"></span>Ember</button>
+        </div>
+        <button class="proto-theme-btn" type="button" data-proto-theme-toggle aria-pressed="false">Mode: <strong data-theme-label>Light</strong></button>
+      </div>
+    </div>
+
+    <div class="workspace-shell">
+      <div class="sidebar-scrim" id="sidebar-scrim"></div>
+      <aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+        <div class="sidebar-top">
+          <a class="brand-lockup" href="./home.html">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 32 32" fill="none"><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/><circle cx="21.5" cy="18.2" r="2.2" fill="var(--accent-secondary)"/></svg>
+            </span>
+            <span>Metis</span>
+          </a>
+          <button class="sidebar-new-btn" type="button" data-open-quickfind>+ Create</button>
+        </div>
+        <div class="sidebar-search-wrap">
+          <button class="quickfind-trigger" type="button" data-open-quickfind>
+            <span class="quickfind-trigger-left"><span>🔍</span><span>Find anything…</span></span>
+            <span class="kbd">⌘K</span>
+          </button>
+        </div>
+        <nav class="sidebar-nav">
+          <div class="nav-group">
+            <a class="nav-item active" href="./inbox.html"><span class="nav-item-left">📥 <span class="nav-label">Inbox</span></span><span class="badge-count" data-unread-counter>4</span></a>
+            <a class="nav-item" href="./home.html"><span class="nav-item-left">🌿 <span class="nav-label">Home</span></span></a>
+          </div>
+          <div class="nav-group">
+            <div class="nav-section-label"><span>Pages</span></div>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">📐 <span class="nav-label">Q4 Architecture &amp; Scale Brief</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🗂️ <span class="nav-label">Task Tracker</span></span></a>
+            <a class="nav-item" href="./page.html"><span class="nav-item-left">🧩 <span class="nav-label">Whiteboard: Sync Topology</span></span></a>
+          </div>
+        </nav>
+        <div class="sidebar-footer">
+          <button class="ws-switcher" id="ws-switcher" type="button" aria-expanded="false">
+            <span class="ws-info"><span class="ws-avatar">ME</span><span class="ws-meta"><span class="ws-name">Metis Engineering</span><span class="ws-plan">Shared · 14 members</span></span></span>
+            <span>↕</span>
+          </button>
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open navigation">☰</button>
+            <nav class="breadcrumbs"><a href="./home.html">Metis Engineering</a><span>/</span><span class="crumb-current">Inbox</span></nav>
+          </div>
+          <div class="topbar-right">
+            <button class="btn btn-xs" id="mark-all-read-btn" type="button">Mark all read</button>
+          </div>
+        </header>
+
+        <div class="inbox-shell has-selection" id="inbox-shell">
+          <div class="inbox-list-pane" style="background:var(--surface-canvas)">
+            <div class="inbox-pane-head">
+              <div class="inbox-title-row">
+                <h1 style="margin:0;font-size:20px">Conversations</h1>
+                <span class="tag-pill"><span data-unread-counter>4</span> new</span>
+              </div>
+              <div class="inbox-tabs">
+                <button class="inbox-tab active" type="button" data-inbox-filter="all">All (5)</button>
+                <button class="inbox-tab" type="button" data-inbox-filter="unread">Unread (<span data-unread-counter>4</span>)</button>
+                <button class="inbox-tab" type="button" data-inbox-filter="mentions">Mentions</button>
+                <button class="inbox-tab" type="button" data-inbox-filter="requests">Requests</button>
+              </div>
+            </div>
+
+            <div class="inbox-items" style="gap:10px;padding:12px">
+              <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;color:var(--ink-muted);padding:2px 4px">Needs Attention</div>
+
+              <div class="notif-card card selected" data-notif-id="n1" data-cat="mention" data-unread="true" style="padding:14px">
+                <div class="notif-head">
+                  <span class="notif-type-badge mention">Maya Lin · Mention</span>
+                  <span style="font-size:11px;color:var(--ink-secondary)">8m</span>
+                </div>
+                <div style="font-weight:600;margin-bottom:4px"><span class="unread-dot"></span>Roadmap Review — Q4 Architecture Brief</div>
+                <div style="font-size:12px;color:var(--ink-secondary)">“Should we cap Valkey presence fan-out at 64 viewers?”</div>
+              </div>
+
+              <div class="notif-card card" data-notif-id="n2" data-cat="request" data-unread="true" style="padding:14px">
+                <div class="notif-head">
+                  <span class="notif-type-badge request">Access Request</span>
+                  <span style="font-size:11px;color:var(--ink-secondary)">24m</span>
+                </div>
+                <div style="font-weight:600;margin-bottom:8px"><span class="unread-dot"></span>Sam Rivera wants Editor access</div>
+                <div style="display:flex;gap:8px" data-req-wrap>
+                  <button class="btn btn-accent btn-xs" type="button" data-req-action="approve">Approve</button>
+                  <button class="btn btn-xs" type="button" data-req-action="decline">Decline</button>
+                </div>
+              </div>
+
+              <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;color:var(--ink-muted);padding:6px 4px 2px">Page Activity</div>
+
+              <div class="notif-card card" data-notif-id="n3" data-cat="watch" data-unread="true" style="padding:14px">
+                <div class="notif-head">
+                  <span class="notif-type-badge watch">Watched Page</span>
+                  <span style="font-size:11px;color:var(--ink-secondary)">1h</span>
+                </div>
+                <div style="font-weight:600;margin-bottom:3px"><span class="unread-dot"></span>Alex Chen updated Valkey 8 Spec</div>
+                <div style="font-size:12px;color:var(--ink-secondary)">Lease TTL reduced to 15s</div>
+              </div>
+
+              <div class="notif-card card" data-notif-id="n4" data-cat="comment" data-unread="true" style="padding:14px">
+                <div class="notif-head">
+                  <span class="notif-type-badge">Whiteboard</span>
+                  <span style="font-size:11px;color:var(--ink-secondary)">3h</span>
+                </div>
+                <div style="font-weight:600"><span class="unread-dot"></span>Elena Vance commented on Sync Topology</div>
+              </div>
+
+              <div class="notif-card card is-read" data-notif-id="n5" data-cat="mention" data-unread="false" style="padding:14px">
+                <div class="notif-head">
+                  <span class="notif-type-badge">Resolved</span>
+                  <span style="font-size:11px;color:var(--ink-secondary)">Yesterday</span>
+                </div>
+                <div style="font-weight:500"><span class="unread-dot"></span>Release 1.4 Checklist completed</div>
+              </div>
+            </div>
+          </div>
+
+          <section class="inbox-preview-pane" aria-label="Notification detail">
+            <div class="preview-toolbar">
+              <div style="display:flex;align-items:center;gap:8px">
+                <button class="btn btn-xs inbox-back-btn" id="inbox-back-btn" type="button">← Back</button>
+                <span style="font-size:12.5px;color:var(--ink-secondary)">Metis Engineering · Q4 Architecture &amp; Scale Brief</span>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn btn-xs" id="preview-toggle-read" type="button" data-notif-id="n1">Mark as read</button>
+                <button class="btn btn-xs" id="inbox-resolve-btn" type="button">Resolve</button>
+                <a class="btn btn-accent btn-xs" href="./page.html">Open page ↗</a>
+              </div>
+            </div>
+
+            <div data-preview-id="n1" style="max-width:680px">
+              <div class="card" style="padding:20px;background:var(--surface-subtle);border:0;margin-bottom:16px">
+                <div class="section-kicker" style="margin-bottom:6px">Referenced Passage</div>
+                <h2 style="margin:0 0 8px;font-size:20px">Roadmap Review — Maya Lin mentioned you</h2>
+                <p style="margin:0;color:var(--ink-secondary)">“Bounded realtime presence keeps <code>MaxPresencePerTopic = 50</code> while coalescing bursts at 500 ms.”</p>
+              </div>
+
+              <div class="card" style="padding:18px">
+                <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+                  <span class="avatar-chip av-teal" style="margin:0;width:30px;height:30px">ML</span>
+                  <div>
+                    <strong>Maya Lin</strong>
+                    <div style="font-size:11.5px;color:var(--ink-secondary)">8 minutes ago · @Christopher</div>
+                  </div>
+                </div>
+                <p style="margin:0">Should we cap Valkey presence fan-out at 64 viewers per page or fall back to 15s polling on large shared workspaces?</p>
+              </div>
+              <form class="inbox-reply-form" style="display:flex;gap:8px;margin-top:12px">
+                <input class="input-compact" type="text" placeholder="Reply conversationally..." />
+                <button class="btn btn-accent" type="submit">Reply</button>
+              </form>
+            </div>
+
+            <div data-preview-id="n2" hidden style="max-width:680px">
+              <div class="card" style="padding:20px">
+                <h2 style="margin:0 0 8px">Sam Rivera requested Editor access</h2>
+                <p style="margin:0 0 14px;color:var(--ink-secondary)">Signed in via Passage OIDC (<code>sam.rivera@packden.us</code>).</p>
+                <div style="display:flex;gap:8px" data-req-wrap>
+                  <button class="btn btn-accent" type="button" data-req-action="approve">Approve Editor</button>
+                  <button class="btn" type="button" data-req-action="decline">Decline</button>
+                </div>
+              </div>
+            </div>
+
+            <div data-preview-id="n3" hidden style="max-width:680px">
+              <div class="card" style="padding:20px"><h2 style="margin:0 0 8px">Valkey 8 Presence Spec</h2><p style="margin:0">Alex Chen reduced block lease TTL from 30s to 15s.</p></div>
+            </div>
+            <div data-preview-id="n4" hidden style="max-width:680px">
+              <div class="card" style="padding:20px"><h2 style="margin:0 0 8px">Whiteboard: Sync Topology</h2><p style="margin:0">Elena Vance asked about nginx <code>X-Accel-Redirect</code>.</p></div>
+            </div>
+            <div data-preview-id="n5" hidden style="max-width:680px">
+              <div class="card" style="padding:20px"><h2 style="margin:0 0 8px">Release 1.4 Checklist</h2><p style="margin:0">Resolved yesterday.</p></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script defer src="../shared.js"></script>
+</body>
+</html>

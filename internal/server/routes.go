@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/realtime"
 	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/internal/view"
 )
@@ -240,7 +242,10 @@ func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, pat
 		if pg.DeletedAt != nil && (pattern == "POST /api/v1/pages/{pageID}/restore" ||
 			pattern == "POST /w/{ws}/trash/{pageID}/restore" ||
 			pattern == "PATCH /api/v1/pages/{pageID}" ||
-			pattern == "DELETE /api/v1/pages/{pageID}") {
+			pattern == "DELETE /api/v1/pages/{pageID}" ||
+			pattern == "GET /api/v1/pages/{pageID}/watch" ||
+			pattern == "PUT /api/v1/pages/{pageID}/watch" ||
+			pattern == "DELETE /api/v1/pages/{pageID}/watch") {
 			evalPg.DeletedAt = nil
 			evalPg.ArchivedAt = nil
 		}
@@ -310,6 +315,28 @@ func (s *Server) verifyRegisteredRoutes() error {
 }
 
 func (s *Server) registerRoutes() error {
+	if s.deps.Hub != nil && s.hub != nil {
+		var allowedOrigins []string
+		if s.deps.Config.BaseURL != "" {
+			allowedOrigins = []string{s.deps.Config.BaseURL}
+		}
+		s.hub.AttachServerDefaults(realtime.HubOptions{
+			Tickets:         realtime.NewTicketManager(s.secretKey, s.nowFn),
+			AllowedOrigins:  allowedOrigins,
+			AuthorizeTopic:  s.authorizeRealtimeTopic,
+			ValidateSession: s.validateRealtimeSession,
+			TopicVersion:    s.realtimeTopicVersion,
+			LookupUser: func(ctx context.Context, userID string) realtime.UserRef {
+				u, err := s.deps.Store.GetUserByID(ctx, userID)
+				if err != nil {
+					return realtime.UserRef{ID: userID}
+				}
+				return realtime.UserRef{ID: u.ID, Name: u.DisplayName, Color: u.AvatarColor}
+			},
+			Now:     s.nowFn,
+			Metrics: s.metrics,
+		})
+	}
 	registrations := []struct {
 		pattern string
 		cap     routeCapability
@@ -362,6 +389,9 @@ func (s *Server) registerRoutes() error {
 		{"PATCH /api/v1/pages/{pageID}/ops", CapPageEdit, s.handleAPIPageOps},
 		{"POST /api/v1/pages/{pageID}/leases", CapPageEdit, s.handleAPILeaseAcquire},
 		{"DELETE /api/v1/pages/{pageID}/leases/{blockID}", CapPageEdit, s.handleAPILeaseRelease},
+		{"GET /api/v1/pages/{pageID}/watch", CapPageView, s.handleAPIPageWatchGet},
+		{"PUT /api/v1/pages/{pageID}/watch", CapPageView, s.handleAPIPageWatchPut},
+		{"DELETE /api/v1/pages/{pageID}/watch", CapPageView, s.handleAPIPageWatchDelete},
 		{"GET /api/v1/collections", CapMember, s.handleAPICollectionList},
 		{"POST /api/v1/collections", CapMember, s.handleAPICollectionCreate},
 		{"GET /api/v1/collections/{collectionID}/fragment", CapPageView, s.handleAPICollectionFragment},

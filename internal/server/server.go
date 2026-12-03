@@ -90,6 +90,7 @@ type Server struct {
 	activeExports  int32
 	renderRevMu    sync.RWMutex
 	renderRev      map[string]uint64
+	visitTracker   *visitTracker
 }
 
 // New constructs a Server, registers all D0 routes through the deny-by-default capability guard,
@@ -196,6 +197,7 @@ func New(deps Deps) (*Server, error) {
 		oidcProv:      deps.OIDC,
 		exports:       make(map[string]storedExport),
 		renderRev:     make(map[string]uint64),
+		visitTracker:  newVisitTracker(deps.Store.RecordPageVisitsBatch, logger),
 	}
 
 	hub := deps.Hub
@@ -277,7 +279,7 @@ func (s *Server) pageRenderRev(pageID string) uint64 {
 	return s.renderRev[pageID]
 }
 
-// SweepRealtime expires stale block leases, presence entries, revoked WebSocket sessions, and expired exports.
+// SweepRealtime expires stale block leases, presence entries, revoked WebSocket sessions, expired exports, and pending page visits.
 func (s *Server) SweepRealtime(ctx context.Context) {
 	if s.pageSvc != nil && s.pageSvc.Leases() != nil {
 		s.pageSvc.Leases().SweepExpired(ctx)
@@ -287,6 +289,52 @@ func (s *Server) SweepRealtime(ctx context.Context) {
 		s.hub.ValidateActiveSessions(ctx)
 	}
 	s.CleanupExpiredExports(s.nowFn().UTC())
+	if err := s.FlushPageVisits(ctx); err != nil && !errors.Is(err, context.Canceled) && s.logger != nil {
+		s.logger.Warn("sweep page visits flush failed", "error", err)
+	}
+}
+
+// StartVisitTracker launches periodic background flushing for coalesced page visits.
+func (s *Server) StartVisitTracker(ctx context.Context) {
+	if s == nil || s.visitTracker == nil {
+		return
+	}
+	s.visitTracker.Start(ctx)
+}
+
+// FlushPageVisits flushes all currently buffered page visits to the store.
+func (s *Server) FlushPageVisits(ctx context.Context) error {
+	if s == nil || s.visitTracker == nil {
+		return nil
+	}
+	return s.visitTracker.Flush(ctx)
+}
+
+// Close stops background server helpers and flushes pending page visits.
+func (s *Server) Close(ctx context.Context) error {
+	if s == nil || s.visitTracker == nil {
+		return nil
+	}
+	return s.visitTracker.Close(ctx)
+}
+
+func (s *Server) recordPageVisitAsync(userID, workspaceID, pageID string, visitedAt time.Time) {
+	if s == nil || s.visitTracker == nil {
+		return
+	}
+	s.visitTracker.Record(store.PageVisit{
+		UserID:      userID,
+		WorkspaceID: workspaceID,
+		PageID:      pageID,
+		VisitedAt:   visitedAt,
+	})
+}
+
+func (s *Server) flushUserPageVisits(ctx context.Context, userID string) error {
+	if s == nil || s.visitTracker == nil {
+		return nil
+	}
+	return s.visitTracker.FlushUser(ctx, userID)
 }
 
 // Hub returns the realtime Hub attached to this Server.

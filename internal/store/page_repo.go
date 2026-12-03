@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -14,9 +15,11 @@ import (
 )
 
 const (
-	MaxPageDepth      = 9 // 10 nesting levels: depth 0..9
-	base62Alphabet    = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-	slugAliasDuration = 365 * 24 * time.Hour
+	MaxPageDepth                  = 9 // 10 nesting levels: depth 0..9
+	DefaultSidebarInlineLimit     = 200
+	DefaultSidebarWindowPerParent = 100
+	base62Alphabet                = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	slugAliasDuration             = 365 * 24 * time.Hour
 )
 
 var (
@@ -393,6 +396,201 @@ func (s *Store) ListSidebarPages(ctx context.Context, workspaceID, viewerUserID 
 		pages = append(pages, p)
 	}
 	return pages, rows.Err()
+}
+
+// SidebarPageList holds a paginated slice of direct child (or root) sidebar pages
+// alongside a map of which returned pages themselves have live visible child pages.
+type SidebarPageList struct {
+	Pages       []Page
+	HasChildren map[string]bool
+	HasMore     bool
+	NextOffset  int
+}
+
+// SidebarWindow holds a bounded sidebar tree window containing top-level roots plus
+// the active page's ancestor chain and immediate siblings.
+type SidebarWindow struct {
+	Pages           []Page
+	HasChildren     map[string]bool
+	HasMoreRoots    bool
+	NextRootsOffset int
+}
+
+// ListSidebarChildPages lists a bounded page of live, non-archived child pages (or root pages
+// when parentPageID is nil/empty) visible to viewerUserID, plus whether each returned page has children.
+func (s *Store) ListSidebarChildPages(ctx context.Context, workspaceID, viewerUserID string, parentPageID *string, limit, offset int) (SidebarPageList, error) {
+	if limit <= 0 {
+		limit = DefaultSidebarWindowPerParent
+	}
+	if limit > DefaultSidebarInlineLimit {
+		limit = DefaultSidebarInlineLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	parentCond := `p.parent_page_id IS NULL`
+	args := []any{workspaceID, viewerUserID, workspaceID}
+	if parentPageID != nil && *parentPageID != "" {
+		parentCond = `p.parent_page_id = ?`
+		args = append(args, *parentPageID)
+	}
+	args = append(args, workspaceID, viewerUserID, limit+1, offset)
+
+	// #nosec G202 -- constant column list and static parent predicate; all values bound via ?
+	query := `SELECT ` + pageColumnsList("p") + `,
+		EXISTS (
+			SELECT 1 FROM page c
+			WHERE c.workspace_id = p.workspace_id
+			  AND c.parent_page_id = p.id
+			  AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.kind != 'row'
+			  AND (
+				c.owner_member_id IS NULL
+				OR c.owner_member_id IN (
+					SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?
+				)
+			  )
+		) AS has_children
+		FROM page p
+		WHERE p.workspace_id = ?
+		  AND ` + parentCond + `
+		  AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.kind != 'row'
+		  AND (
+			p.owner_member_id IS NULL
+			OR p.owner_member_id IN (
+				SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?
+			)
+		  )
+		ORDER BY p.order_key ASC, p.id ASC
+		LIMIT ? OFFSET ?;`
+
+	rows, err := s.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return SidebarPageList{}, err
+	}
+	defer rows.Close()
+
+	out := SidebarPageList{
+		HasChildren: make(map[string]bool),
+	}
+	for rows.Next() {
+		var hasChildInt int
+		p, err := scanPageWithExtras(rows, &hasChildInt)
+		if err != nil {
+			return SidebarPageList{}, err
+		}
+		out.Pages = append(out.Pages, p)
+		if hasChildInt != 0 {
+			out.HasChildren[p.ID] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return SidebarPageList{}, err
+	}
+	if len(out.Pages) > limit {
+		out.HasMore = true
+		out.NextOffset = offset + limit
+		out.Pages = out.Pages[:limit]
+	}
+	return out, nil
+}
+
+// ListSidebarWindow loads root sidebar pages plus the active page's ancestor chain and
+// immediate siblings so large workspaces render bounded sidebar trees cleanly.
+func (s *Store) ListSidebarWindow(ctx context.Context, workspaceID, viewerUserID, activePageID string, perParentLimit int) (SidebarWindow, error) {
+	if perParentLimit <= 0 {
+		perParentLimit = DefaultSidebarWindowPerParent
+	}
+	roots, err := s.ListSidebarChildPages(ctx, workspaceID, viewerUserID, nil, perParentLimit, 0)
+	if err != nil {
+		return SidebarWindow{}, err
+	}
+
+	win := SidebarWindow{
+		HasChildren:     make(map[string]bool, len(roots.HasChildren)),
+		HasMoreRoots:    roots.HasMore,
+		NextRootsOffset: roots.NextOffset,
+	}
+	for k, v := range roots.HasChildren {
+		if v {
+			win.HasChildren[k] = true
+		}
+	}
+
+	seen := make(map[string]bool, len(roots.Pages))
+	addPage := func(p Page) {
+		if seen[p.ID] {
+			return
+		}
+		seen[p.ID] = true
+		win.Pages = append(win.Pages, p)
+	}
+	for _, p := range roots.Pages {
+		addPage(p)
+	}
+
+	if activePageID != "" {
+		chain, cerr := s.GetPageAncestry(ctx, workspaceID, activePageID)
+		if cerr != nil && !errors.Is(cerr, ErrNotFound) {
+			return SidebarWindow{}, cerr
+		}
+		var viewerMemberID string
+		checkedMem := false
+		for _, anc := range chain {
+			if anc.DeletedAt != nil || anc.ArchivedAt != nil || anc.Kind == "row" {
+				continue
+			}
+			if anc.OwnerMemberID != nil && *anc.OwnerMemberID != "" {
+				if !checkedMem {
+					checkedMem = true
+					if mem, merr := s.GetWorkspaceMembership(ctx, workspaceID, viewerUserID); merr == nil {
+						viewerMemberID = mem.ID
+					}
+				}
+				if *anc.OwnerMemberID != viewerMemberID {
+					continue
+				}
+			}
+			addPage(anc)
+			children, lerr := s.ListSidebarChildPages(ctx, workspaceID, viewerUserID, &anc.ID, perParentLimit, 0)
+			if lerr != nil {
+				return SidebarWindow{}, lerr
+			}
+			if len(children.Pages) > 0 {
+				win.HasChildren[anc.ID] = true
+			}
+			for _, cp := range children.Pages {
+				addPage(cp)
+			}
+			for k, v := range children.HasChildren {
+				if v {
+					win.HasChildren[k] = true
+				}
+			}
+		}
+	}
+
+	sort.Slice(win.Pages, func(i, j int) bool {
+		a, b := win.Pages[i], win.Pages[j]
+		if a.Depth != b.Depth {
+			return a.Depth < b.Depth
+		}
+		ap, bp := "", ""
+		if a.ParentPageID != nil {
+			ap = *a.ParentPageID
+		}
+		if b.ParentPageID != nil {
+			bp = *b.ParentPageID
+		}
+		if ap != bp {
+			return ap < bp
+		}
+		if a.OrderKey != b.OrderKey {
+			return a.OrderKey < b.OrderKey
+		}
+		return a.ID < b.ID
+	})
+	return win, nil
 }
 
 // GetPageAncestry returns the ancestor chain from root down to pageID (inclusive) for breadcrumbs.

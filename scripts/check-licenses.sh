@@ -38,12 +38,16 @@ APPROVED_DIRECT = {
     "github.com/coreos/go-oidc/v3": "Apache-2.0",
     "golang.org/x/oauth2": "BSD-3-Clause",
     "github.com/modelcontextprotocol/go-sdk": "Apache-2.0",
+    "github.com/jackc/pgx/v5": "MIT",
+    "github.com/valkey-io/valkey-go": "Apache-2.0",
 }
 
 # Known transitive dependencies with verified permissive licenses.
 KNOWN_PERMISSIVE = {
     **APPROVED_DIRECT,
     "github.com/dustin/go-humanize": "MIT",
+    "github.com/jackc/pgpassfile": "MIT",
+    "github.com/jackc/pgservicefile": "MIT",
     "github.com/mattn/go-isatty": "MIT",
     "github.com/ncruces/go-strftime": "MIT",
     "github.com/remyoudompheng/bigfft": "BSD-3-Clause",

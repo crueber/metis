@@ -84,11 +84,12 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	sidebarPages, err := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
-	if err != nil {
+	if err := s.ensureSidebarWindow(ctx, &wctx, ""); err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load pages.", true)
 		return
 	}
+	sidebarPages := wctx.sidebarPages
+	_ = s.flushUserPageVisits(ctx, wctx.principal.UserID)
 	recentSummaries, err := s.deps.Store.ListRecentPages(ctx, wctx.principal.UserID, wctx.ws.ID, 4)
 	if err != nil {
 		recentSummaries = nil
@@ -457,7 +458,11 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	// Sidebar pages were already loaded in ResolveWorkspaceBundle (zero extra SQL query!).
+	if err := s.ensureSidebarWindow(ctx, &wctx, pageID); err != nil {
+		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load pages.", true)
+		return
+	}
+	// Sidebar pages were loaded in ResolveWorkspaceBundle (or bounded via ensureSidebarWindow).
 	sidebarPages := wctx.sidebarPages
 
 	pageByID := make(map[string]store.Page, len(sidebarPages))
@@ -542,7 +547,14 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		if fid == page.ID {
 			isFav = true
 		}
-		if fp, ok := pageByID[fid]; ok && s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, fp) {
+		fp, ok := pageByID[fid]
+		if !ok && wctx.sidebarTruncated {
+			if loaded, lerr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, fid); lerr == nil && loaded.DeletedAt == nil && loaded.ArchivedAt == nil {
+				fp = loaded
+				ok = true
+			}
+		}
+		if ok && s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, fp) {
 			favPairs = append(favPairs, favPair{
 				summary: store.PageSummary{
 					ID:          fp.ID,
@@ -568,8 +580,8 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		favSummaries = append(favSummaries, fp.summary)
 	}
 
-	// Record recent page visit.
-	_ = s.deps.Store.RecordPageVisit(ctx, wctx.principal.UserID, wctx.ws.ID, page.ID, now)
+	// Record recent page visit off the critical GET path.
+	s.recordPageVisitAsync(wctx.principal.UserID, wctx.ws.ID, page.ID, now)
 
 	crumbs := buildPageBreadcrumbs(wctx.ws, "", page, pageByID)
 	detail := view.PageDetail{
@@ -826,11 +838,28 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
 		return
 	}
-	pages, err := s.deps.Store.ListSidebarPages(r.Context(), ws.ID, p.UserID)
-	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list pages.", true, nil)
-		return
+
+	_, hasParentFilter := q["parent_id"]
+	limitStr := strings.TrimSpace(q.Get("limit"))
+	offsetStr := strings.TrimSpace(q.Get("offset"))
+	hasPagination := hasParentFilter || limitStr != "" || offsetStr != ""
+
+	limit := store.DefaultSidebarWindowPerParent
+	if limitStr != "" {
+		if parsed, perr := strconv.Atoi(limitStr); perr == nil && parsed > 0 {
+			limit = parsed
+		}
 	}
+	if limit > store.DefaultSidebarInlineLimit {
+		limit = store.DefaultSidebarInlineLimit
+	}
+	offset := 0
+	if offsetStr != "" {
+		if parsed, perr := strconv.Atoi(offsetStr); perr == nil && parsed > 0 {
+			offset = parsed
+		}
+	}
+
 	kindFilter := strings.ToLower(strings.TrimSpace(q.Get("kind")))
 	type pageOut struct {
 		ID           string    `json:"id"`
@@ -842,7 +871,55 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 		Depth        int       `json:"depth"`
 		Version      int       `json:"version"`
 		UpdatedAt    time.Time `json:"updated_at"`
+		HasChildren  bool      `json:"has_children,omitempty"`
 	}
+
+	var pages []store.Page
+	var hasChildren map[string]bool
+	hasMore := false
+	nextOffset := 0
+
+	if hasParentFilter {
+		rawParent := strings.TrimSpace(q.Get("parent_id"))
+		var parentPtr *string
+		if rawParent != "" && rawParent != "root" {
+			parentPg, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, rawParent)
+			if errors.Is(perr, store.ErrNotFound) || parentPg.DeletedAt != nil || !s.canViewPageACL(r.Context(), nil, nil, ws, mem, parentPg) {
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+				return
+			}
+			if perr != nil {
+				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve parent page.", true, nil)
+				return
+			}
+			parentPtr = &rawParent
+		}
+		res, lerr := s.deps.Store.ListSidebarChildPages(r.Context(), ws.ID, p.UserID, parentPtr, limit, offset)
+		if lerr != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list pages.", true, nil)
+			return
+		}
+		pages = res.Pages
+		hasChildren = res.HasChildren
+		hasMore = res.HasMore
+		nextOffset = res.NextOffset
+	} else {
+		var lerr error
+		pages, lerr = s.deps.Store.ListSidebarPages(r.Context(), ws.ID, p.UserID)
+		if lerr != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list pages.", true, nil)
+			return
+		}
+		if hasPagination {
+			hasChildren = make(map[string]bool)
+			for _, pg := range pages {
+				if pg.ParentPageID != nil && *pg.ParentPageID != "" && s.canViewPageACL(r.Context(), nil, nil, ws, mem, pg) {
+					hasChildren[*pg.ParentPageID] = true
+				}
+			}
+		}
+	}
+
 	out := make([]pageOut, 0, len(pages))
 	for _, pg := range pages {
 		if pg.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
@@ -861,12 +938,30 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 			Depth:        pg.Depth,
 			Version:      pg.Version,
 			UpdatedAt:    pg.UpdatedAt,
+			HasChildren:  hasChildren[pg.ID],
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	if hasPagination && !hasParentFilter {
+		if offset >= len(out) {
+			out = out[:0]
+		} else {
+			out = out[offset:]
+		}
+		if len(out) > limit {
+			hasMore = true
+			nextOffset = offset + limit
+			out = out[:limit]
+		}
+	}
+	resp := map[string]any{
 		"workspace": map[string]any{"id": ws.ID, "slug": ws.Slug, "name": ws.Name},
 		"pages":     out,
-	})
+	}
+	if hasPagination {
+		resp["has_more"] = hasMore
+		resp["next_offset"] = nextOffset
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
@@ -1747,9 +1842,10 @@ func (s *Server) computePageRenderETag(wctx workspaceContext, page store.Page, b
 	writePart(wctx.ws.ID)
 	writePart(wctx.ws.Slug)
 	writePart(wctx.ws.Name)
-	writeInt(int64(wctx.ws.TreeVersion))
+	writePart(wctx.ws.Plan)
+	writePart(wctx.ws.Kind)
 	writeInt(int64(wctx.ws.ACLEpoch))
-	writeInt(wctx.ws.UpdatedAt.UTC().UnixNano())
+	writePart(wctx.ws.Settings)
 
 	writePart(wctx.mem.ID)
 	writePart(wctx.mem.Role)
@@ -1774,16 +1870,18 @@ func (s *Server) computePageRenderETag(wctx workspaceContext, page store.Page, b
 		writePart(ws.Slug)
 		writePart(ws.Name)
 		writePart(ws.Kind)
-		writeInt(ws.UpdatedAt.UTC().UnixNano())
 	}
 
+	writeBool(wctx.sidebarHasMoreRoots)
+	writeInt(int64(wctx.sidebarNextRootsOffset))
 	writeInt(int64(len(wctx.sidebarPages)))
 	for _, sp := range wctx.sidebarPages {
 		writePart(sp.ID)
 		writePart(ptrString(sp.ParentPageID))
 		writePart(sp.Title)
-		writeInt(int64(sp.Version))
+		writePart(ptrString(sp.Icon))
 		writePart(sp.OrderKey)
+		writeBool(wctx.sidebarHasChildren[sp.ID])
 	}
 
 	writeInt(int64(bundle.TotalBlocks))

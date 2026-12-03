@@ -758,10 +758,11 @@ func (s *Store) EnsureShareVisitorUser(ctx context.Context) (User, error) {
 		DeactivatedAt: &now,
 	}
 	_, err := s.writer.ExecContext(ctx, `
-		INSERT OR IGNORE INTO app_user (
+		INSERT INTO app_user (
 			id, email, password_hash, display_name, avatar_color, timezone, preferences,
 			is_instance_admin, session_version, created_at, deactivated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?);`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
+		ON CONFLICT DO NOTHING;`,
 		u.ID, u.Email, u.PasswordHash, u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, nowStr, nowStr)
 	if err != nil {
 		return User{}, err

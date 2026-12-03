@@ -55,6 +55,7 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 		return 0
 	case "--skill", "-skill", "skill":
 		printSkill(stdout)
+		printMigrateDataSkill(stdout)
 		return 0
 	case "version":
 		if wantsHelp(rest) {
@@ -83,6 +84,8 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 		return runServe(rest, stdout, stderr, getenv)
 	case "migrate":
 		return runMigrate(rest, stdout, stderr, getenv)
+	case "migrate-data":
+		return runMigrateData(rest, stdout, stderr, getenv)
 	case "backup":
 		return runBackup(rest, stdout, stderr, getenv)
 	case "restore":
@@ -113,15 +116,20 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  mcp        Run local stdio MCP server (local + connected remote workspaces)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Server & Operations Commands:")
-	fmt.Fprintln(w, "  serve      Start the sharing server and admin listener")
-	fmt.Fprintln(w, "  migrate    Apply pending database migrations and verify FTS5")
-	fmt.Fprintln(w, "  backup     Create a VACUUM INTO database backup and blob manifest")
-	fmt.Fprintln(w, "  restore    Restore database and blobs from a backup")
-	fmt.Fprintln(w, "  user       Manage local users (user create)")
-	fmt.Fprintln(w, "  doctor     Print redacted config and optionally verify database health")
-	fmt.Fprintln(w, "  version    Print build version")
+	fmt.Fprintln(w, "  serve        Start the sharing server and admin listener")
+	fmt.Fprintln(w, "  migrate      Apply pending database migrations and verify FTS5")
+	fmt.Fprintln(w, "  migrate-data Migrate SQLite/local blobs to PostgreSQL/S3 with verification")
+	fmt.Fprintln(w, "  backup       Create a VACUUM INTO database backup and blob manifest")
+	fmt.Fprintln(w, "  restore      Restore database and blobs from a backup")
+	fmt.Fprintln(w, "  user         Manage local users (user create)")
+	fmt.Fprintln(w, "  doctor       Print redacted config and optionally verify database health")
+	fmt.Fprintln(w, "  version      Print build version")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run 'metis <command> --help' for command flags.")
+}
+
+func printMigrateDataSkill(w io.Writer) {
+	_, _ = io.WriteString(w, "\n### 8. Migrate Data to PostgreSQL & S3 (`metis migrate-data`)\n\n```sh\n# Dry-run SQLite -> PostgreSQL and local blobs -> S3 migration\nmetis migrate-data \\\n  --from-sqlite /var/lib/metis/metis.db \\\n  --to-postgres \"$METIS_DB_URL\" \\\n  --from-blobs /var/lib/metis/blobs \\\n  --to-s3-endpoint https://s3.internal:9000 \\\n  --to-s3-bucket metis-blobs \\\n  --to-s3-access-key \"$AWS_ACCESS_KEY_ID\" \\\n  --to-s3-secret-key \"$AWS_SECRET_ACCESS_KEY\" \\\n  --dry-run\n```\n")
 }
 
 func loadServerConfig(args []string, getenv func(string) string, defaultMode config.Mode) (config.Config, error) {

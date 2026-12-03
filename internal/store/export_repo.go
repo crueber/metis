@@ -109,6 +109,7 @@ type ExportFileRef struct {
 	MIME       string    `json:"mime"`
 	SizeBytes  int64     `json:"size_bytes"`
 	SHA256     string    `json:"sha256"`
+	StorageKey string    `json:"-"`
 	Width      *int      `json:"width,omitempty"`
 	Height     *int      `json:"height,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
@@ -391,6 +392,7 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 				MIME:       f.MIME,
 				SizeBytes:  f.SizeBytes,
 				SHA256:     f.SHA256,
+				StorageKey: f.StorageKey,
 				Width:      f.Width,
 				Height:     f.Height,
 				CreatedAt:  f.CreatedAt,
@@ -734,7 +736,7 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 			ef := ExportFileRef{
 				ID: f.ID, PageID: f.PageID, BlockID: f.BlockID, UploaderID: f.UploaderID,
 				Name: f.Name, MIME: f.MIME, SizeBytes: f.SizeBytes, SHA256: f.SHA256,
-				Width: f.Width, Height: f.Height, CreatedAt: f.CreatedAt,
+				StorageKey: f.StorageKey, Width: f.Width, Height: f.Height, CreatedAt: f.CreatedAt,
 			}
 			files = append(files, ef)
 			if !first {
@@ -763,4 +765,58 @@ func blockSelectColsWithAlias(alias string) string {
 		alias + ".depth, " + alias + ".order_key, " + alias + ".type, " + alias + ".props, " + alias + ".plain_text, " +
 		alias + ".version, " + alias + ".created_by, " + alias + ".updated_by, " + alias + ".created_at, " +
 		alias + ".updated_at, " + alias + ".deleted_at"
+}
+
+const defaultRevisionPruneBatchSize = 1000
+
+// PruneBlockRevisionsBatched deletes block_revision rows older than cutoff in bounded
+// transactions of at most batchSize rows while preserving the newest revision for every block.
+func (s *Store) PruneBlockRevisionsBatched(ctx context.Context, cutoff time.Time, batchSize int) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = defaultRevisionPruneBatchSize
+	}
+	cutoffStr := formatTime(cutoff)
+	var totalDeleted int64
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return totalDeleted, err
+		}
+		var batchDeleted int64
+		err := s.WithTx(ctx, func(tx *sql.Tx) error {
+			res, err := tx.ExecContext(ctx, `
+				DELETE FROM block_revision
+				WHERE id IN (
+					SELECT br.id
+					FROM block_revision br
+					WHERE br.created_at < ?
+					  AND EXISTS (
+						SELECT 1
+						FROM block_revision newer
+						WHERE newer.block_id = br.block_id
+						  AND (newer.block_version > br.block_version
+						       OR (newer.block_version = br.block_version AND newer.id > br.id))
+					  )
+					ORDER BY br.created_at ASC, br.id ASC
+					LIMIT ?
+				);`, cutoffStr, batchSize)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			batchDeleted = n
+			return nil
+		})
+		if err != nil {
+			return totalDeleted, err
+		}
+		totalDeleted += batchDeleted
+		if batchDeleted < int64(batchSize) {
+			break
+		}
+	}
+	return totalDeleted, nil
 }

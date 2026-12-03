@@ -17,16 +17,20 @@ import (
 )
 
 type workspaceContext struct {
-	ws            store.Workspace
-	workspaces    []store.Workspace
-	wsRoles       map[string]string
-	mem           store.Membership
-	prefs         store.UserPreferences
-	principal     auth.Principal
-	sidebarPages  []store.Page
-	aclSnap       *store.UserWorkspaceACLSnapshot
-	emailVerified bool
-	unreadCount   *int
+	ws                     store.Workspace
+	workspaces             []store.Workspace
+	wsRoles                map[string]string
+	mem                    store.Membership
+	prefs                  store.UserPreferences
+	principal              auth.Principal
+	sidebarPages           []store.Page
+	sidebarTruncated       bool
+	sidebarHasChildren     map[string]bool
+	sidebarHasMoreRoots    bool
+	sidebarNextRootsOffset int
+	aclSnap                *store.UserWorkspaceACLSnapshot
+	emailVerified          bool
+	unreadCount            *int
 }
 
 type preloadedWSBundleKey struct{}
@@ -86,16 +90,34 @@ func (s *Server) resolveWorkspace(w http.ResponseWriter, r *http.Request) (works
 	snap := bundle.ACLSnapshot
 
 	return workspaceContext{
-		ws:            bundle.Workspace,
-		workspaces:    bundle.Workspaces,
-		wsRoles:       bundle.WorkspaceRoles,
-		mem:           bundle.Membership,
-		prefs:         bundle.Prefs,
-		principal:     p,
-		sidebarPages:  bundle.SidebarPages,
-		aclSnap:       &snap,
-		emailVerified: bundle.EmailVerified,
+		ws:               bundle.Workspace,
+		workspaces:       bundle.Workspaces,
+		wsRoles:          bundle.WorkspaceRoles,
+		mem:              bundle.Membership,
+		prefs:            bundle.Prefs,
+		principal:        p,
+		sidebarPages:     bundle.SidebarPages,
+		sidebarTruncated: bundle.SidebarTruncated,
+		aclSnap:          &snap,
+		emailVerified:    bundle.EmailVerified,
 	}, true
+}
+
+// ensureSidebarWindow replaces the inline sidebar list with a bounded window of root pages
+// plus the active page's ancestor chain when the workspace exceeds DefaultSidebarInlineLimit.
+func (s *Server) ensureSidebarWindow(ctx context.Context, wctx *workspaceContext, activePageID string) error {
+	if wctx == nil || !wctx.sidebarTruncated {
+		return nil
+	}
+	win, err := s.deps.Store.ListSidebarWindow(ctx, wctx.ws.ID, wctx.principal.UserID, activePageID, store.DefaultSidebarWindowPerParent)
+	if err != nil {
+		return err
+	}
+	wctx.sidebarPages = win.Pages
+	wctx.sidebarHasChildren = win.HasChildren
+	wctx.sidebarHasMoreRoots = win.HasMoreRoots
+	wctx.sidebarNextRootsOffset = win.NextRootsOffset
+	return nil
 }
 
 func (s *Server) buildShellData(
@@ -269,7 +291,9 @@ func (s *Server) buildShellData(
 		NewPageParentPageID:      newPageParentPageID,
 		Breadcrumbs:              crumbs,
 		Favorites:                favNav,
-		Pages:                    buildWorkspacePageTree(visibleSidebar, favSet, activePageID),
+		Pages:                    buildWorkspacePageTree(visibleSidebar, favSet, activePageID, wctx.sidebarHasChildren),
+		HasMorePages:             wctx.sidebarHasMoreRoots,
+		NextPagesOffset:          wctx.sidebarNextRootsOffset,
 		SidebarCollapsed:         collapsed,
 		ShowPageControls:         showPageControls,
 		IsPageFavorited:          isPageFavorited,
@@ -301,7 +325,7 @@ func (s *Server) buildShellData(
 	}
 }
 
-func buildWorkspacePageTree(pages []store.Page, favSet map[string]bool, activePageID string) []view.NavPage {
+func buildWorkspacePageTree(pages []store.Page, favSet map[string]bool, activePageID string, hasChildren map[string]bool) []view.NavPage {
 	byParent := make(map[string][]store.Page)
 	pageExists := make(map[string]bool, len(pages))
 	for _, p := range pages {
@@ -329,6 +353,7 @@ func buildWorkspacePageTree(pages []store.Page, favSet map[string]bool, activePa
 		for _, child := range byParent[p.ID] {
 			np.Children = append(np.Children, buildBranch(child))
 		}
+		np.HasChildren = len(np.Children) > 0 || hasChildren[p.ID]
 		return np
 	}
 	out := make([]view.NavPage, 0, len(roots))
