@@ -2,6 +2,7 @@ package block
 
 import (
 	"html/template"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -230,6 +231,10 @@ func FuzzURL(f *testing.F) {
 	f.Add("https://user:pass@example.com")
 	f.Add("mailto:user@example.com")
 	f.Add("/w/acme/p/0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1c44")
+	f.Add("https://0#@")
+	f.Add("https://example.com?email=a@b.com")
+	f.Add("https://example.com#section@1")
+	f.Add("https://user@example.com#@")
 
 	f.Fuzz(func(t *testing.T, href string) {
 		err := ValidateLinkHref(href)
@@ -240,8 +245,17 @@ func FuzzURL(f *testing.F) {
 		if strings.HasPrefix(lower, "javascript:") || strings.HasPrefix(lower, "data:") || strings.HasPrefix(lower, "http:") {
 			t.Fatalf("accepted forbidden scheme: %q", href)
 		}
-		if strings.HasPrefix(lower, "https://") && strings.Contains(strings.SplitN(lower[8:], "/", 2)[0], "@") {
-			t.Fatalf("accepted credential-bearing URL: %q", href)
+		if strings.HasPrefix(lower, "https://") {
+			authority := lower[8:]
+			if idx := strings.IndexAny(authority, "/?#"); idx >= 0 {
+				authority = authority[:idx]
+			}
+			if strings.Contains(authority, "@") {
+				t.Fatalf("accepted credential-bearing URL: %q", href)
+			}
+		}
+		if u, perr := url.Parse(href); perr != nil || u.User != nil {
+			t.Fatalf("accepted unparseable or credential-bearing URL %q: user=%v err=%v", href, u != nil && u.User != nil, perr)
 		}
 		if len(href) > MaxLinkHrefLen {
 			t.Fatalf("accepted href > %d bytes", MaxLinkHrefLen)
