@@ -91,6 +91,22 @@ docker compose up -d --build
 curl -fsS http://127.0.0.1:8080/readyz
 ```
 
+#### Prebuilt container images
+
+Prebuilt Linux server images are built in CI and published directly to this repository host's container package registry (under the repository's **Packages** tab — GitHub Container Registry on GitHub, or the Forgejo host's container registry on a Forgejo host). Images are tagged with `latest`, the commit SHA, and release tags (`vX.Y.Z` / `X.Y.Z`).
+
+Using GitHub Container Registry (`ghcr.io`) as an example:
+
+```sh
+docker pull ghcr.io/crueber/metis:latest
+```
+
+When pulling from another repository host (such as a Forgejo instance), substitute that repository host's registry hostname (`<repo-host>/crueber/metis:latest`). With `compose.yaml` pointing at the published image (or your own registry override), you can also deploy without building locally:
+
+```sh
+docker compose pull && docker compose --profile tls up -d
+```
+
 ### 2. Single binary & Linux packages
 
 Build `dist/metis` (`CGO_ENABLED=0`) or install the `.deb`/`.rpm` package (which installs `/usr/local/bin/metis`, systemd unit [`deploy/systemd/metis.service`](deploy/systemd/metis.service), and `/etc/metis/metis.env`):
