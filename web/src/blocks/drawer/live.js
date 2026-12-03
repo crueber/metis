@@ -42,6 +42,8 @@ function buildLiveCommentCard(c, canComment, currentUserId, isAdmin) {
   );
 }
 
+let syncSeq = 0;
+
 export default {
   async loadHistory(drawer, pageId) {
     const panel = $('#drawer-panel-history', drawer);
@@ -87,12 +89,14 @@ export default {
 
   async syncCommentsDrawer(drawer, pageId) {
     if (!drawer || !pageId) return;
+    const seq = ++syncSeq;
     const prevEl = $('#topbar-comment-count') || $('#drawer-open-count');
     const prevCount = Number(prevEl?.textContent || 0);
     let res;
     try {
       res = await get(`/api/v1/pages/${enc(pageId)}/threads`);
     } catch { return; }
+    if (seq !== syncSeq) return;
 
     const threads = res?.threads || [];
     const nextCount = typeof res?.open_comment_count === 'number'

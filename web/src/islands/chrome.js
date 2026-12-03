@@ -320,24 +320,25 @@ function initShareModal() {
 }
 
 function initRealtimeChrome() {
-  if (!bootstrap.user_id && !bootstrap.workspace_id) return;
-  const topics = [bootstrap.workspace_id && `tree:${bootstrap.workspace_id}`, bootstrap.workspace_id && `presence:${bootstrap.workspace_id}`, bootstrap.user_id && `inbox:${bootstrap.user_id}`, bootstrap.page_id && `page:${bootstrap.page_id}`].filter(Boolean);
+  const wsId = bootstrap.workspace_id, uid = bootstrap.user_id;
+  if (!uid && !wsId) return;
+  const pageTopic = bootstrap.page_id ? `page:${bootstrap.page_id}` : '', treeTopic = wsId ? `tree:${wsId}` : '';
+  const topics = [treeTopic, wsId && `presence:${wsId}`, uid && `inbox:${uid}`, pageTopic].filter(Boolean);
   const stack = $('#topbar-presence-stack'), avPalette = ['av-l', 'av-e', 'av-h', 'av-m'];
-  let badgeTimer = null;
+  let badgeTimer = null, treeTimer = null;
 
-  const pageTopic = bootstrap.page_id ? `page:${bootstrap.page_id}` : '';
   subscribeRealtime(topics, (f) => {
     if (f.type === 'presence' && stack && Array.isArray(f.users) && (!pageTopic || f.topic === pageTopic)) {
       clearChildren(stack);
-      const peers = f.users.filter((u) => u?.id && u.id !== bootstrap.user_id);
+      const peers = f.users.filter((u) => u?.id && u.id !== uid);
       peers.slice(0, 4).forEach((u, i) => { const n = (u.name || 'Member').trim(); stack.append(el('span', { className: `avatar-dot ${avPalette.includes(u.color) ? u.color : avPalette[i % 4]}`, title: n, textContent: (n[0] || 'M').toUpperCase() })); });
       if (peers.length > 4) stack.append(el('span', { className: 'avatar-dot av-overflow', title: `${peers.length - 4} more`, textContent: `+${peers.length - 4}` }));
-    } else if (f.topic === `inbox:${bootstrap.user_id}`) {
+    } else if (f.topic === `inbox:${uid}`) {
       if (f.type === 'page_edited') showToast(`${f.updated_by || 'Someone'} edited ${f.changed?.[1] || 'a watched page'}`);
       clearTimeout(badgeTimer);
       badgeTimer = setTimeout(async () => {
         try {
-          const r = await get(`/api/v1/notifications?limit=1&filter=all&workspace_id=${enc(bootstrap.workspace_id || '')}`);
+          const r = await get(`/api/v1/notifications?limit=1&filter=all&workspace_id=${enc(wsId || '')}`);
           if (typeof r?.unread === 'number') {
             const n = Math.max(0, r.unread), b = $('#sidebar-inbox-badge'), t = $('#inbox-tab-unread-count');
             if (b) { b.textContent = n; b.classList.toggle('hidden', !n); }
@@ -345,6 +346,9 @@ function initRealtimeChrome() {
           }
         } catch {}
       }, 200);
+    } else if (treeTopic && ((f.type === 'inv' && f.topic === treeTopic) || f.type === 'resync')) {
+      clearTimeout(treeTimer);
+      treeTimer = setTimeout(() => fed().then((m) => m.default.syncSidebarTree({ bootstrap, get, el, pageHref })).catch(() => {}), 200);
     } else if (f.type === 'subscribed' && pageTopic && !document.hidden) {
       sendPresence(pageTopic);
     } else if (f.type === 'acl.changed') {
@@ -389,7 +393,7 @@ function initPageMenu() {
     }
     if (!pid) return;
     e.preventDefault();
-    fed().then((m) => m.default.openPageContextMenu(e, { pid, href }, { bootstrap: bootstrap, post, del, fail: fail, showToast, copyText, ask, mkPage: mkPage, goPage: goPage, goHome: goHome, pg: pg, pageHref: pageHref, enc, getCSRFToken })).catch(fail);
+    fed().then((m) => m.default.openPageContextMenu(e, { pid, href }, { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken })).catch(fail);
   });
   if (bootstrap.page_id && new URLSearchParams(location.search).get('export') === 'png') {
     history.replaceState(null, '', location.pathname + location.hash);
@@ -438,7 +442,7 @@ function initPageMenu() {
   if (sb) {
     on(sb, 'click', '[data-lazy-expand],[data-lazy-more-root]', (e, b) => {
       e.preventDefault(); e.stopPropagation();
-      fed().then((m) => m.default.handleSidebarLazy(b, { bootstrap: bootstrap, get, el, fail: fail, pageHref: pageHref })).catch(fail);
+      fed().then((m) => m.default.handleSidebarLazy(b, { bootstrap, get, el, fail, pageHref })).catch(fail);
     });
     on(sb, 'click', '[data-quick-new-root],[data-quick-new-parent]', (e, b) => {
       e.preventDefault(); e.stopPropagation();

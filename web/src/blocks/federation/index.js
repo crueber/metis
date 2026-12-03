@@ -1,6 +1,69 @@
 import { post as apiPost, remotePrefix } from '../../js/api.js';
 import { readBootstrap } from '../../js/dom.js';
 
+let treeSyncSeq = 0;
+
+function makePageIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.4');
+  svg.setAttribute('aria-hidden', 'true');
+  const p1 = document.createElementNS(ns, 'path');
+  p1.setAttribute('d', 'M4 2.5h6l2.5 2.5v8.5h-8.5z');
+  const p2 = document.createElementNS(ns, 'path');
+  p2.setAttribute('d', 'M9.5 2.5v3h3');
+  svg.append(p1, p2);
+  return svg;
+}
+
+function renderSidebarBranch(pg, { bootstrap, el, pageHref, childrenMap }) {
+  const kids = childrenMap?.get(pg.id) || [];
+  const title = pg.title || 'Untitled';
+  const wrap = el('div', { className: 'nav-row-wrap' });
+  if (pg.has_children && !kids.length) {
+    wrap.append(el('button', {
+      className: 'nav-expand',
+      type: 'button',
+      dataset: { lazyExpand: pg.id },
+      ariaExpanded: 'false',
+      ariaLabel: `Expand ${title}`,
+    }, '▸'));
+  }
+  const link = el('a', {
+    className: `nav-item${pg.id === bootstrap?.page_id ? ' active' : ''}`,
+    href: pageHref(bootstrap?.workspace_slug || '', pg.id),
+    dataset: { pageId: pg.id, dropParent: pg.id },
+    draggable: true,
+  }, el('span', { className: 'nav-item-left' },
+    el('span', { className: 'nav-icon', ariaHidden: 'true' }, pg.icon || makePageIcon()),
+    el('span', { className: 'nav-label' }, title)));
+  wrap.append(
+    link,
+    el('button', {
+      className: 'nav-quick-add',
+      type: 'button',
+      dataset: { quickNewParent: pg.id },
+      ariaLabel: `New subpage in ${title}`,
+      title: 'New subpage',
+    }, '+')
+  );
+  const frag = document.createDocumentFragment();
+  frag.append(wrap);
+  if (kids.length) {
+    const nested = el('div', { className: 'nav-nested' });
+    for (const kid of kids) nested.append(renderSidebarBranch(kid, { bootstrap, el, pageHref, childrenMap }));
+    frag.append(nested);
+  } else if (pg.has_children) {
+    frag.append(el('div', { className: 'nav-nested', dataset: { lazyChildren: pg.id }, hidden: true }));
+  }
+  return frag;
+}
+
 function syncWSFormState(hostSelect, hostField, kindField, kindSelect, isStandalone, remoteCount) {
   const hasHost = Boolean((hostSelect?.value || '').trim());
   const allowShared = !isStandalone || hasHost;
@@ -597,62 +660,72 @@ export default {
     };
   },
 
-  async handleSidebarLazy(btn, { bootstrap, get, el, fail, pageHref }) {
-    const rMatch = location.pathname.match(/^(\/r\/[^/]+)/);
-    const rPrefix = rMatch ? rMatch[1] : '';
+  async syncSidebarTree({ bootstrap, get, el, pageHref }) {
+    const tree = document.getElementById('tree-pages');
     const wsId = bootstrap?.workspace_id || '';
     const wsSlug = bootstrap?.workspace_slug || '';
-    const makePageIcon = () => {
-      const ns = 'http://www.w3.org/2000/svg';
-      const svg = document.createElementNS(ns, 'svg');
-      svg.setAttribute('width', '12');
-      svg.setAttribute('height', '12');
-      svg.setAttribute('viewBox', '0 0 16 16');
-      svg.setAttribute('fill', 'none');
-      svg.setAttribute('stroke', 'currentColor');
-      svg.setAttribute('stroke-width', '1.4');
-      svg.setAttribute('aria-hidden', 'true');
-      const p1 = document.createElementNS(ns, 'path');
-      p1.setAttribute('d', 'M4 2.5h6l2.5 2.5v8.5h-8.5z');
-      const p2 = document.createElementNS(ns, 'path');
-      p2.setAttribute('d', 'M9.5 2.5v3h3');
-      svg.append(p1, p2);
-      return svg;
-    };
-    const renderNode = (pg) => {
-      const wrap = el('div', { className: 'nav-row-wrap' });
-      if (pg.has_children) {
-        wrap.append(el('button', {
-          className: 'nav-expand',
-          type: 'button',
-          dataset: { lazyExpand: pg.id },
-          ariaExpanded: 'false',
-          ariaLabel: `Expand ${pg.title || 'Untitled'}`,
-        }, '▸'));
+    if (!tree || !wsId || !wsSlug || document.querySelector('.nav-item.is-dragging')) return;
+    const seq = ++treeSyncSeq;
+    const windowed = !!tree.querySelector('[data-lazy-more-root], [data-lazy-expand]');
+    const url = windowed
+      ? `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=root&limit=100&offset=0`
+      : `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}`;
+    let res;
+    try {
+      res = await get(url);
+    } catch {
+      return;
+    }
+    if (seq !== treeSyncSeq || !res) return;
+    const pages = res.pages || [];
+    const byId = new Map();
+    const childrenMap = new Map();
+    for (const pg of pages) byId.set(pg.id, pg);
+    const roots = [];
+    for (const pg of pages) {
+      if (!windowed && pg.parent_page_id && byId.has(pg.parent_page_id)) {
+        let list = childrenMap.get(pg.parent_page_id);
+        if (!list) { list = []; childrenMap.set(pg.parent_page_id, list); }
+        list.push(pg);
+      } else {
+        roots.push(pg);
       }
-      const link = el('a', {
-        className: `nav-item${pg.id === bootstrap?.page_id ? ' active' : ''}`,
-        href: rPrefix + pageHref(wsSlug, pg.id),
-        dataset: { pageId: pg.id, dropParent: pg.id },
-        draggable: true,
-      }, el('span', { className: 'nav-item-left' }, el('span', { className: 'nav-icon', ariaHidden: 'true' }, pg.icon || makePageIcon()), el('span', { className: 'nav-label' }, pg.title || 'Untitled')));
-      wrap.append(
-        link,
-        el('button', {
-          className: 'nav-quick-add',
+    }
+    const frag = document.createDocumentFragment();
+    if (!roots.length) {
+      frag.append(el('div', { className: 'nav-empty' }, 'No pages yet'));
+    } else {
+      for (const pg of roots) frag.append(renderSidebarBranch(pg, { bootstrap, el, pageHref, childrenMap }));
+      if (windowed && res.has_more && res.next_offset > 0) {
+        frag.append(el('button', {
+          className: 'nav-load-more',
           type: 'button',
-          dataset: { quickNewParent: pg.id },
-          ariaLabel: `New subpage in ${pg.title || 'Untitled'}`,
-          title: 'New subpage',
-        }, '+')
-      );
-      const frag = document.createDocumentFragment();
-      frag.append(wrap);
-      if (pg.has_children) {
-        frag.append(el('div', { className: 'nav-nested', dataset: { lazyChildren: pg.id }, hidden: true }));
+          dataset: { lazyMoreRoot: String(res.next_offset) },
+        }, 'Load more pages…'));
       }
-      return frag;
-    };
+    }
+    tree.replaceChildren(frag);
+
+    const favs = document.getElementById('nav-favorites');
+    if (favs) {
+      for (const item of [...favs.querySelectorAll('a.nav-item[data-page-id]')]) {
+        const pid = item.dataset.pageId;
+        const pg = byId.get(pid);
+        if (pg) {
+          const lbl = item.querySelector('.nav-label');
+          if (lbl) lbl.textContent = pg.title || 'Untitled';
+          const ic = item.querySelector('.nav-icon');
+          if (ic) ic.replaceChildren(pg.icon || makePageIcon());
+        } else if (!windowed) {
+          item.remove();
+        }
+      }
+    }
+  },
+
+  async handleSidebarLazy(btn, { bootstrap, get, el, fail, pageHref }) {
+    const wsId = bootstrap?.workspace_id || '';
+    const renderNode = (pg) => renderSidebarBranch(pg, { bootstrap, el, pageHref });
 
     if ('lazyExpand' in btn.dataset) {
       const pid = btn.dataset.lazyExpand;

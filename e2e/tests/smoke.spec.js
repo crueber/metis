@@ -91,12 +91,24 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
 
   test('S03: Page creation, inline H1 rename, and legacy /p/slug redirect', async ({ browser }) => {
     const { context, page, monitor } = await openAuthedPage(browser);
+    const page2 = await context.newPage();
     try {
+      const wsSubscribed = new Promise((resolve) => {
+        page2.on('websocket', (ws) => {
+          ws.on('framereceived', (ev) => {
+            if (String(ev.payload || '').includes('"subscribed"')) resolve();
+          });
+        });
+      });
+      await page2.goto(`${server.baseURL}/w/${wsSlug}/home`, { waitUntil: 'networkidle' });
+      await wsSubscribed;
+
       await Promise.all([
         page.waitForURL(new RegExp(`/w/${wsSlug}/p/`)),
         page.click('#btn-new-page'),
       ]);
       sharedPageId = page.url().match(/\/p\/([^/?#]+)/)[1];
+      await expect(page2.locator(`#tree-pages a.nav-item[data-page-id="${sharedPageId}"]`)).toBeVisible();
       const h1 = page.locator('#page-title-h1[contenteditable]');
       await expect(h1).toBeVisible();
       await h1.click();
@@ -106,6 +118,7 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
         h1.press('Enter'),
       ]);
       await expect(page.locator('#breadcrumbs .crumb-current')).toHaveText('Smoke Architecture Spec');
+      await expect(page2.locator(`#tree-pages a.nav-item[data-page-id="${sharedPageId}"] .nav-label`)).toHaveText('Smoke Architecture Spec');
       await page.reload({ waitUntil: 'networkidle' });
       await expect(page.locator('#page-title-h1')).toHaveText('Smoke Architecture Spec');
       await page.click('#page-menu-btn');
@@ -119,6 +132,7 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await expect(menu).not.toBeVisible();
       await monitor.assertClean('S03');
     } finally {
+      await page2.close();
       await context.close();
     }
   });
@@ -242,7 +256,21 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
 
   test('S09: Comments drawer without measure reflow & comment creation', async ({ browser }) => {
     const { context, page, monitor } = await openAuthedPage(browser, `/w/${wsSlug}/p/${sharedPageId}`);
+    const page2 = await context.newPage();
     try {
+      const wsSubscribed = new Promise((resolve) => {
+        page2.on('websocket', (ws) => {
+          ws.on('framereceived', (ev) => {
+            if (String(ev.payload || '').includes('"subscribed"')) resolve();
+          });
+        });
+      });
+      await page2.goto(`${server.baseURL}/w/${wsSlug}/p/${sharedPageId}`, { waitUntil: 'networkidle' });
+      await wsSubscribed;
+      await page2.click('#toggle-drawer');
+      await expect(page2.locator('#right-drawer')).toBeVisible();
+      await expect(page2.locator('#topbar-comment-count')).toHaveText('0');
+
       const beforeWidth = await page.locator('.page-canvas').evaluate((el) => el.getBoundingClientRect().width);
       await page.click('#toggle-drawer');
       await expect(page.locator('#right-drawer')).toBeVisible();
@@ -271,10 +299,25 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
         page.click('#comment-reply-submit'),
       ]);
       await expect(page.locator('#comment-thread-list')).toContainText('Drawer smoke comment');
+      await expect(page2.locator('#comment-thread-list')).toContainText('Drawer smoke comment');
+      await expect(page2.locator('#topbar-comment-count')).toHaveText('1');
+      await expect(page2.locator('#drawer-open-count')).toHaveText('1');
+
+      await page.fill('#comment-reply-input', 'Drawer live reply');
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/comments') && r.request().method() === 'POST'),
+        page.click('#comment-reply-submit'),
+      ]);
+      await expect(page.locator('#comment-thread-list')).toContainText('Drawer live reply');
+      await expect(page2.locator('#comment-thread-list')).toContainText('Drawer live reply');
+      await expect(page2.locator('#topbar-comment-count')).toHaveText('2');
+      await expect(page2.locator('#drawer-open-count')).toHaveText('2');
+
       const resetH = await page.locator('#comment-reply-input').evaluate((el) => el.getBoundingClientRect().height);
       expect(Math.abs(resetH - layout.inpH)).toBeLessThanOrEqual(1);
       await monitor.assertClean('S09');
     } finally {
+      await page2.close();
       await context.close();
     }
   });

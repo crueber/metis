@@ -31,7 +31,7 @@ function dispatchFrame(frame) {
 function matchesEntry(topics, f) {
   return topics.includes('*') || (f.topic && topics.includes(f.topic)) || (f.page_id && topics.includes(`page:${f.page_id}`))
     || (f.workspace_id && (topics.includes(`tree:${f.workspace_id}`) || topics.includes(`presence:${f.workspace_id}`)))
-    || ['hello', 'subscribed', 'acl.changed', 'error'].includes(f.type);
+    || ['hello', 'subscribed', 'acl.changed', 'resync', 'error'].includes(f.type);
 }
 
 const sendSub = () => { if (activeTopics.size) sendMsg({ type: 'sub', topics: [...activeTopics], since: maxSince, ...(epoch ? { epoch } : {}) }); };

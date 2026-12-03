@@ -9,7 +9,7 @@ function initCommentsDrawer() {
   const drawer = $('#right-drawer'), toggleBtn = $('#toggle-drawer'), fail = (e) => showToast(errMsg(e, 'Request failed'));
   if (!drawer) return;
   let targetThreadId = '', pendingBlockId = '', liveMod = null;
-  const loadLive = () => (liveMod ??= import('/static/blocks/drawer/live.js').then((m) => m.default));
+  const loadLive = () => (liveMod ??= import('/static/blocks/drawer/live.js').then((m) => m.default).catch((e) => { liveMod = null; throw e; }));
 
   const setDrawerOpen = (open) => {
     drawer.classList.toggle('hidden', !open);
@@ -239,7 +239,7 @@ function initCommentsDrawer() {
   const initPageId = getPageId();
   if (initPageId) {
     subscribeRealtime([`page:${initPageId}`], (f) => {
-      if (f.type === 'inv' && f.changed?.includes('comments')) loadLive().then((m) => m.syncCommentsDrawer(drawer, initPageId)).catch(() => {});
+      if ((f.type === 'inv' && f.parts?.includes('comments')) || f.type === 'resync') loadLive().then((m) => m.syncCommentsDrawer(drawer, initPageId)).catch(() => {});
     });
   }
   syncSendDisabled();
