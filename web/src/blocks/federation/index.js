@@ -10,14 +10,20 @@ function syncWSFormState(hostSelect, hostField, kindField, kindSelect, isStandal
   }
 }
 
+function makeOption(value, label) {
+  const opt = document.createElement('option');
+  opt.value = value;
+  opt.textContent = label;
+  return opt;
+}
+
 function populateHostSelect(hostSelect, remotes, isStandalone) {
   if (!hostSelect) return;
-  hostSelect.innerHTML = `<option value="">${isStandalone ? 'This Metis instance (local)' : 'This Metis instance'}</option>`;
+  hostSelect.replaceChildren(
+    makeOption('', isStandalone ? 'This Metis instance (local)' : 'This Metis instance')
+  );
   for (const rm of remotes) {
-    const opt = document.createElement('option');
-    opt.value = rm.id;
-    opt.textContent = `${rm.name} (${rm.server_url})`;
-    hostSelect.appendChild(opt);
+    hostSelect.appendChild(makeOption(rm.id, `${rm.name} (${rm.server_url})`));
   }
 }
 
@@ -92,7 +98,7 @@ export default {
         populateHostSelect(hostSelect, remotes, isStandalone);
         sync(remotes.length);
         if (remoteList) {
-          remoteList.innerHTML = '';
+          remoteList.replaceChildren();
           for (const rm of remotes) {
             const sep = document.createElement('div');
             sep.className = 'ws-menu-sep';
@@ -179,7 +185,7 @@ export default {
         populateHostSelect(hostSelect, remotes, isStandalone);
         sync(remotes.length);
         if (!panel) return;
-        panel.innerHTML = '';
+        panel.replaceChildren();
         if (!remotes.length) {
           const empty = document.createElement('p');
           empty.className = 'settings-section-desc';
@@ -261,16 +267,13 @@ export default {
     if (!wsId || !sel || !form) return;
     try {
       const res = await get('/api/v1/users/directory');
-      sel.innerHTML = '';
+      sel.replaceChildren();
       for (const u of res?.users || []) {
-        const opt = document.createElement('option');
-        opt.value = u.id;
-        opt.textContent = `${u.display_name} (${u.email}) — ${u.oidc_tier}`;
-        sel.appendChild(opt);
+        sel.appendChild(makeOption(u.id, `${u.display_name} (${u.email}) — ${u.oidc_tier}`));
       }
-      if (!sel.options.length) sel.innerHTML = '<option value="">No OIDC users yet</option>';
+      if (!sel.options.length) sel.replaceChildren(makeOption('', 'No OIDC users yet'));
     } catch {
-      sel.innerHTML = '<option value="">Unavailable for current tier</option>';
+      sel.replaceChildren(makeOption('', 'Unavailable for current tier'));
     }
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -390,7 +393,7 @@ export default {
     const isHosted = !bootstrap?.is_standalone;
     const isPinned = ctxPinnedSet.has(pid);
 
-    ctxMenuEl.innerHTML = '';
+    ctxMenuEl.replaceChildren();
     const addItem = (label, onClick, cls = '') => {
       const b = document.createElement('button');
       b.type = 'button';
