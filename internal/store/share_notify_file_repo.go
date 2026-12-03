@@ -460,7 +460,7 @@ func (s *Store) ReactivatePublishedShareLink(ctx context.Context, workspaceID, p
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		sl, err := scanShareLink(tx.QueryRowContext(ctx, selectShareLinkCols+`
 			WHERE workspace_id = ? AND page_id = ? AND kind = 'publish' AND revoked_at IS NOT NULL
-			ORDER BY created_at DESC LIMIT 1;`, workspaceID, pageID))
+			ORDER BY created_at DESC, id DESC LIMIT 1;`, workspaceID, pageID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}

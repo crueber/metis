@@ -458,10 +458,14 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 		if *body.Published {
 			isPublished = true
 			if activePub == nil {
-				if reused, rerr := s.deps.Store.ReactivatePublishedShareLink(r.Context(), ws.ID, pg.ID, allowIdx, now); rerr == nil {
+				reused, rerr := s.deps.Store.ReactivatePublishedShareLink(r.Context(), ws.ID, pg.ID, allowIdx, now)
+				if rerr == nil && isOpaquePublishSlug(reused.Slug) {
 					pubSlug = reused.Slug
 					allowIdx = reused.AllowIndex
 				} else {
+					if rerr == nil {
+						_ = s.deps.Store.RevokeShareLink(r.Context(), ws.ID, reused.ID, now)
+					}
 					genSlug, genErr := generateOpaquePublishSlug()
 					if genErr != nil {
 						writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate publish link.", true, nil)
@@ -1551,4 +1555,17 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 	}); err != nil {
 		s.logger.Error("share link render error", "request_id", RequestIDFromContext(r.Context()), "error", err)
 	}
+}
+
+func isOpaquePublishSlug(slug string) bool {
+	if len(slug) != 12 {
+		return false
+	}
+	for i := 0; i < len(slug); i++ {
+		c := slug[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }

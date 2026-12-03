@@ -746,3 +746,90 @@ func TestPublicWhiteboardPreviewOriginalAndDuplicatedPage(t *testing.T) {
 		t.Fatalf("expected 403 for unrelated page token accessing previewID, got %d", recDenied.Code)
 	}
 }
+
+func TestRepublishUpgradesLegacySlugToOpaqueID(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	owner, cookies, csrf := loginTestUser(t, env, "repub-legacy@example.com", "Repub Owner", "StrongPass!1234")
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "shared", "Shared", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Kind: "doc", Title: "Lipsum", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a legacy title-based publish link ("lipsum").
+	if _, err := env.store.CreateShareLink(ctx, store.CreateShareLinkInput{
+		WorkspaceID: ws.ID,
+		PageID:      &pg.ID,
+		Kind:        "publish",
+		Slug:        "lipsum",
+		Role:        "view",
+		CreatedBy:   owner.ID,
+		Now:         env.now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	base := "https://metis.example.com"
+	hex12 := regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+	// Unpublish then republish -> upgrades legacy "lipsum" to fresh 12-hex opaque ID.
+	recUnpub := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+pg.ID+"/share", cookies, csrf, nil, []byte(`{"published":false}`))
+	if recUnpub.Code != http.StatusOK {
+		t.Fatalf("unpublish failed: %d %s", recUnpub.Code, recUnpub.Body.String())
+	}
+	recRepub1 := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+pg.ID+"/share", cookies, csrf, nil, []byte(`{"published":true}`))
+	if recRepub1.Code != http.StatusOK {
+		t.Fatalf("republish 1 failed: %d %s", recRepub1.Code, recRepub1.Body.String())
+	}
+	var pub1 struct {
+		Publish struct {
+			Published bool   `json:"published"`
+			Slug      string `json:"slug"`
+			URL       string `json:"url"`
+		} `json:"publish"`
+	}
+	if err := json.Unmarshal(recRepub1.Body.Bytes(), &pub1); err != nil {
+		t.Fatal(err)
+	}
+	if !pub1.Publish.Published || !hex12.MatchString(pub1.Publish.Slug) || pub1.Publish.Slug == "lipsum" {
+		t.Fatalf("expected upgraded 12-hex publish slug, got %+v", pub1.Publish)
+	}
+	wantURL := base + "/pub/shared/" + pub1.Publish.Slug
+	if pub1.Publish.URL != wantURL {
+		t.Fatalf("expected canonical URL %q, got %q", wantURL, pub1.Publish.URL)
+	}
+
+	// Legacy paths must return 404 while new canonical URL returns 200.
+	if recOld := env.serve(httptest.NewRequest(http.MethodGet, base+"/pub/shared/lipsum", nil)); recOld.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on legacy /pub/shared/lipsum, got %d", recOld.Code)
+	}
+	if recOldShort := env.serve(httptest.NewRequest(http.MethodGet, base+"/pub/lipsum", nil)); recOldShort.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on legacy /pub/lipsum, got %d", recOldShort.Code)
+	}
+	if recNew := env.serve(httptest.NewRequest(http.MethodGet, wantURL, nil)); recNew.Code != http.StatusOK {
+		t.Fatalf("expected 200 on upgraded %s, got %d", wantURL, recNew.Code)
+	}
+
+	// Unpublishing and republishing a second time reuses the upgraded 12-hex opaque ID.
+	if recUnpub2 := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+pg.ID+"/share", cookies, csrf, nil, []byte(`{"published":false}`)); recUnpub2.Code != http.StatusOK {
+		t.Fatalf("unpublish 2 failed: %d", recUnpub2.Code)
+	}
+	recRepub2 := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+pg.ID+"/share", cookies, csrf, nil, []byte(`{"published":true}`))
+	if recRepub2.Code != http.StatusOK {
+		t.Fatalf("republish 2 failed: %d %s", recRepub2.Code, recRepub2.Body.String())
+	}
+	var pub2 struct {
+		Publish struct {
+			Slug string `json:"slug"`
+			URL  string `json:"url"`
+		} `json:"publish"`
+	}
+	_ = json.Unmarshal(recRepub2.Body.Bytes(), &pub2)
+	if pub2.Publish.Slug != pub1.Publish.Slug || pub2.Publish.URL != wantURL {
+		t.Fatalf("expected second republish to reuse %q (%q), got %+v", pub1.Publish.Slug, wantURL, pub2.Publish)
+	}
+}
