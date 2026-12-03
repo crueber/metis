@@ -112,13 +112,11 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 		SELECT 'backlink',
 			json_object(
 				'source_page_id', pl.source_page_id, 'source_title', p.title, 'source_slug', p.slug,
-				'teamspace_id', p.teamspace_id, 'teamspace_name', COALESCE(ts.name, ''),
 				'block_id', COALESCE(pl.block_id, ''), 'snippet', COALESCE(b.plain_text, ''),
 				'created_at', pl.created_at
 			)
 		FROM page_link pl
 		JOIN page p ON p.workspace_id = pl.workspace_id AND p.id = pl.source_page_id
-		LEFT JOIN teamspace ts ON ts.workspace_id = p.workspace_id AND ts.id = p.teamspace_id
 		LEFT JOIN block b ON b.id = pl.block_id AND b.deleted_at IS NULL
 		WHERE pl.workspace_id = ? AND pl.target_page_id = ? AND p.deleted_at IS NULL
 		UNION ALL
@@ -153,7 +151,7 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 			)
 		FROM membership m
 		JOIN app_user u ON u.id = m.user_id
-		WHERE ? = 1 AND m.workspace_id = ? AND m.teamspace_id IS NULL AND u.deactivated_at IS NULL
+		WHERE ? = 1 AND m.workspace_id = ? AND u.deactivated_at IS NULL
 		UNION ALL
 		SELECT 'lease',
 			json_object(
@@ -349,24 +347,20 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 			}
 		case "backlink":
 			var rec struct {
-				SourcePageID  string  `json:"source_page_id"`
-				SourceTitle   string  `json:"source_title"`
-				SourceSlug    string  `json:"source_slug"`
-				TeamspaceID   *string `json:"teamspace_id"`
-				TeamspaceName string  `json:"teamspace_name"`
-				BlockID       string  `json:"block_id"`
-				Snippet       string  `json:"snippet"`
-				CreatedAt     string  `json:"created_at"`
+				SourcePageID string `json:"source_page_id"`
+				SourceTitle  string `json:"source_title"`
+				SourceSlug   string `json:"source_slug"`
+				BlockID      string `json:"block_id"`
+				Snippet      string `json:"snippet"`
+				CreatedAt    string `json:"created_at"`
 			}
 			if err := json.Unmarshal([]byte(payload), &rec); err == nil {
 				bl := Backlink{
-					SourcePageID:  rec.SourcePageID,
-					SourceTitle:   rec.SourceTitle,
-					SourceSlug:    rec.SourceSlug,
-					TeamspaceID:   rec.TeamspaceID,
-					TeamspaceName: rec.TeamspaceName,
-					BlockID:       rec.BlockID,
-					Snippet:       rec.Snippet,
+					SourcePageID: rec.SourcePageID,
+					SourceTitle:  rec.SourceTitle,
+					SourceSlug:   rec.SourceSlug,
+					BlockID:      rec.BlockID,
+					Snippet:      rec.Snippet,
 				}
 				if t, perr := parseTime(rec.CreatedAt); perr == nil {
 					bl.UpdatedAt = t

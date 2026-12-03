@@ -31,7 +31,7 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | H10 | GET | `/w/{workspace_slug}/d/{collectionSlug}?view={viewSlug}` | V | `301` to `/w/{workspace_slug}/p/{page_id}?view={viewSlug}`; collections have no separate canonical URL | `301` |
 | H11 | GET | `/w/{workspace_slug}/search` | M | full search page, Quick Find `⌘K` fallback | HTML |
 | H12 | GET | `/p/{slug}` | P | legacy short link; resolves workspace then | `301` canonical `/w/{workspace_slug}/p/{page_id}` |
-| H13 | GET | `/pub/{slug}` | L/P | published read-only page, strips chrome | HTML |
+| H13 | GET | `/pub/{workspace_slug}/{slug}` (legacy `/pub/{slug}`) | L/P | published read-only page, strips chrome | HTML |
 | H14 | GET | `/healthz` | P | liveness only | `200 text/plain` |
 | H15 | GET | `/readyz` | P | DB + FTS + migrations ready | `200`/`503` JSON |
 | H16 | GET | `/signup` | P | account signup form | HTML |
@@ -384,8 +384,8 @@ Pagination is cursor-based: `?limit=50&cursor=<opaque>`, default 50, max 200, se
 
 ### 6.3 Caching and versioning
 
-- Page HTML: `ETag: "p<version>"`, `Cache-Control: private, no-cache`; `If-None-Match` returns `304`. The editor island still opens the WebSocket to learn about changes.
-- Public pages: `Cache-Control: public, max-age=60, s-maxage=300`; publishing or unpublishing sends a purge to the proxy (the app sets `X-Metis-Purge-Tag: pub:<slug>`).
+- Page HTML: `ETag: "p<version>-<render_hash>"` (covering page state, `workspace.tree_version`, `acl_epoch`, sidebar, switcher workspaces, user preferences, favorites, unread count, leases, and share links), `Vary: Cookie`, `Cache-Control: private, no-cache`; `If-None-Match` returns `304`. The editor island still opens the WebSocket to learn about changes.
+- Public pages: `Cache-Control: no-store`; publishing or unpublishing sends a purge hint to the proxy (`X-Metis-Purge-Tag: pub:<workspace_slug>:<slug>`). Canonical published URLs use `/pub/{workspace_slug}/{id}` with CSPRNG 12-hex-char opaque IDs for new publishes and unambiguous `/pub/{slug}` compatibility for legacy links.
 - JSON: `Cache-Control: no-store`. File bytes: `ETag: sha256`, immutable per content.
 - API version is the path (`/api/v1`). Additive fields are non-breaking; removals require a new version with a 90-day overlap and a `Sunset` header (**Proposal**). Clients must ignore unknown fields.
 

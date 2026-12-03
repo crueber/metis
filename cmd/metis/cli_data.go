@@ -287,9 +287,8 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		fs := flag.NewFlagSet("pages ls", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		var opts cliOptions
-		var teamspace, kind string
+		var kind string
 		bindCommonFlags(fs, &opts)
-		fs.StringVar(&teamspace, "teamspace", "", "filter by teamspace slug, ID, or 'private'")
 		fs.StringVar(&kind, "kind", "", "filter by kind (doc, collection)")
 		fs.Usage = func() {
 			printCommandUsage(fs.Output(), fs, "metis pages ls [flags]",
@@ -307,7 +306,7 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 			return 1
 		}
 		defer be.Close()
-		res, err := be.ListPages(ctx, opts.Workspace, teamspace, kind)
+		res, err := be.ListPages(ctx, opts.Workspace, kind)
 		if err != nil {
 			fmt.Fprintf(stderr, "pages ls error: %v\n", err)
 			return 1
@@ -369,7 +368,6 @@ func runPages(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv f
 		bindCommonFlags(fs, &opts)
 		fs.StringVar(&in.Title, "title", "", "page title")
 		fs.StringVar(&in.ParentID, "parent", "", "parent page ID or slug")
-		fs.StringVar(&in.Teamspace, "teamspace", "", "teamspace slug, ID, or 'private'")
 		fs.StringVar(&in.Template, "template", "", "template: blank, meeting, brief, daily")
 		fs.StringVar(&in.Icon, "icon", "", "optional emoji icon")
 		fs.StringVar(&in.BodyMD, "body", "", "initial Markdown body")
@@ -565,7 +563,6 @@ func runSearch(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	var in cliSearchInput
 	bindCommonFlags(fs, &opts)
 	fs.StringVar(&in.Scope, "scope", "all", "search scope: all or title")
-	fs.StringVar(&in.Teamspace, "in", "", "filter by teamspace slug")
 	fs.StringVar(&in.Type, "type", "", "filter by type: page, database, row")
 	fs.IntVar(&in.Limit, "limit", 20, "maximum results (1..20)")
 	fs.Usage = func() {
@@ -580,7 +577,7 @@ func runSearch(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	}
 	in.Query = strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if in.Query == "" {
-		fmt.Fprintln(stderr, "usage: metis search <query> [--scope all|title] [--in <teamspace>] [--type page|database|row] [--limit N] [--json]")
+		fmt.Fprintln(stderr, "usage: metis search <query> [--scope all|title] [--type page|database|row] [--limit N] [--json]")
 		return 2
 	}
 	ctx := context.Background()

@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,11 +84,6 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	teamspaces, err := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
-	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load teamspaces.", true)
-		return
-	}
 	sidebarPages, err := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load pages.", true)
@@ -101,21 +98,13 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 		favSummaries = nil
 	}
 
-	tsNames := make(map[string]string, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsNames[ts.ID] = ts.Name
-	}
-
 	now := s.nowFn()
 	recentItems := make([]view.RecentPageItem, 0, len(recentSummaries))
 	for _, rp := range recentSummaries {
 		if fullPg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, rp.ID); perr != nil || fullPg.DeletedAt != nil || !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, fullPg) {
 			continue
 		}
-		container := "Private"
-		if rp.TeamspaceID != nil && tsNames[*rp.TeamspaceID] != "" {
-			container = tsNames[*rp.TeamspaceID]
-		}
+		container := wctx.ws.Name
 		meta := "Opened " + formatRelativeTime(now, rp.UpdatedAt)
 		if rp.LastOpenedAt != nil {
 			meta = "Opened " + formatRelativeTime(now, *rp.LastOpenedAt)
@@ -140,28 +129,6 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 			Icon:  ptrString(fp.Icon),
 			Href:  fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, fp.ID),
 		})
-	}
-	if u, uerr := s.deps.Store.GetUserByID(ctx, wctx.principal.UserID); uerr == nil && strings.TrimSpace(u.Preferences) != "" {
-		var uPrefs struct {
-			FavoriteTeamspaces []string `json:"favorite_teamspaces"`
-		}
-		if json.Unmarshal([]byte(u.Preferences), &uPrefs) == nil && len(uPrefs.FavoriteTeamspaces) > 0 {
-			favTS := make(map[string]bool, len(uPrefs.FavoriteTeamspaces))
-			for _, id := range uPrefs.FavoriteTeamspaces {
-				favTS[id] = true
-			}
-			for _, ts := range teamspaces {
-				if favTS[ts.ID] {
-					favRows = append(favRows, view.FavoriteRowItem{
-						ID:    ts.ID,
-						Title: ts.Name,
-						Kind:  "teamspace",
-						Color: ts.Color,
-						Href:  fmt.Sprintf("/w/%s/settings/teamspaces/%s", wctx.ws.Slug, ts.ID),
-					})
-				}
-			}
-		}
 	}
 
 	crumbs := []view.Breadcrumb{
@@ -321,7 +288,7 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 		pinCandidates = nil
 	}
 
-	shell := s.buildShellData(ctx, w, r, wctx, "home", "Home", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "home", "Home", "", crumbs, nil, sidebarPages, favSummaries)
 	shell.RecentPages = recentItems
 	data := view.HomeData{
 		Shell:           shell,
@@ -522,7 +489,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	pageDec := s.pageEffectiveDecision(ctx, w, r, wctx.ws, wctx.mem, page)
 	if !pageDec.Caps.Has(acl.CapView) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
-		shell := s.buildShellData(ctx, w, r, wctx, "access_denied", "Access Denied", page.ID, nil, &view.PageDetail{ID: page.ID, AccessDenied: true}, wctx.teamspaces, sidebarPages, nil)
+		shell := s.buildShellData(ctx, w, r, wctx, "access_denied", "Access Denied", page.ID, nil, &view.PageDetail{ID: page.ID, AccessDenied: true}, sidebarPages, nil)
 		notice := ""
 		alreadyReq := r.URL.Query().Get("requested") == "1"
 		if alreadyReq {
@@ -540,15 +507,6 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	etag := s.computePageETag(page)
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "private, no-cache")
-	if inm := r.Header.Get("If-None-Match"); inm != "" && matchETag(inm, etag) {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-
-	teamspaces := wctx.teamspaces
 	canSharePage := pageDec.Caps.Has(acl.CapShare)
 	now := s.nowFn().UTC()
 
@@ -565,6 +523,15 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	unreadCnt := renderBundle.UnreadCount
 	wctx.unreadCount = &unreadCnt
 
+	etag := s.computePageRenderETag(wctx, page, renderBundle, r.URL.RawQuery)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Add("Vary", "Cookie")
+	if inm := r.Header.Get("If-None-Match"); inm != "" && matchETag(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
 	type favPair struct {
 		summary store.PageSummary
 		favAt   time.Time
@@ -580,7 +547,6 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 				summary: store.PageSummary{
 					ID:          fp.ID,
 					WorkspaceID: fp.WorkspaceID,
-					TeamspaceID: fp.TeamspaceID,
 					Title:       fp.Title,
 					Slug:        fp.Slug,
 					Icon:        fp.Icon,
@@ -605,27 +571,13 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	// Record recent page visit.
 	_ = s.deps.Store.RecordPageVisit(ctx, wctx.principal.UserID, wctx.ws.ID, page.ID, now)
 
-	tsName := ""
-	if page.TeamspaceID != nil {
-		for _, ts := range teamspaces {
-			if ts.ID == *page.TeamspaceID {
-				tsName = ts.Name
-				break
-			}
-		}
-	} else if page.OwnerMemberID != nil {
-		tsName = "My Docs"
-	}
-
-	crumbs := buildPageBreadcrumbs(wctx.ws, tsName, page, pageByID)
+	crumbs := buildPageBreadcrumbs(wctx.ws, "", page, pageByID)
 	detail := view.PageDetail{
 		ID:              page.ID,
 		Title:           fallbackTitle(page.Title),
 		Slug:            page.Slug,
 		Icon:            ptrString(page.Icon),
 		Kind:            page.Kind,
-		TeamspaceID:     ptrString(page.TeamspaceID),
-		TeamspaceName:   tsName,
 		Version:         page.Version,
 		SyncState:       "synced",
 		UpdatedLabel:    "Updated " + formatRelativeTime(now, page.UpdatedAt),
@@ -696,11 +648,11 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("saved") == "1" {
 			notice = "Saved row properties."
 		}
-		s.renderRowDetailPage(w, r, wctx, page, detail, crumbs, teamspaces, sidebarPages, favSummaries, blockTree, bootBlocks, blockVersions, viewLeases, hasMoreBlocks, totalLiveBlocks, notice, "")
+		s.renderRowDetailPage(w, r, wctx, page, detail, crumbs, sidebarPages, favSummaries, blockTree, bootBlocks, blockVersions, viewLeases, hasMoreBlocks, totalLiveBlocks, notice, "")
 		return
 	}
 
-	drawer := s.buildPageDrawerFromBundle(ctx, wctx, page, "comments", teamspaces, pageByID, renderBundle, detail.CanComment)
+	drawer := s.buildPageDrawerFromBundle(ctx, wctx, page, "comments", pageByID, renderBundle, detail.CanComment)
 
 	var pageDB *view.DatabaseViewData
 	if page.Kind == "collection" {
@@ -713,13 +665,13 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	shareModal := s.buildShareModalFromPreloaded(r, wctx, page, detail.CanShare, teamspaces, renderBundle.PageACLs, renderBundle.ShareLinks)
-	shell := s.buildShellData(ctx, w, r, wctx, "page", detail.Title, page.ID, crumbs, &detail, teamspaces, sidebarPages, favSummaries)
+	shareModal := s.buildShareModalFromPreloaded(r, wctx, page, detail.CanShare, renderBundle.PageACLs, renderBundle.ShareLinks)
+	shell := s.buildShellData(ctx, w, r, wctx, "page", detail.Title, page.ID, crumbs, &detail, sidebarPages, favSummaries)
 	shell.IncludeEditorScript = true
 	shell.IncludeDBViewScript = includeDBView
 	shell.IncludeCommentsScript = true
 	shell.PageCommentCount = drawer.OpenCount
-	shell.RecentPages = s.buildRecentPagesFromBundle(ctx, wctx, teamspaces, pageByID, renderBundle.RecentStates)
+	shell.RecentPages = s.buildRecentPagesFromBundle(ctx, wctx, pageByID, renderBundle.RecentStates)
 	shell.Bootstrap.CanEdit = editableCanvas
 	shell.Bootstrap.BlockVersions = blockVersions
 	shell.Bootstrap.Blocks = bootBlocks
@@ -874,36 +826,18 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
 		return
 	}
-	teamspaces, err := s.deps.Store.ListTeamspaces(r.Context(), ws.ID, false)
-	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list teamspaces.", true, nil)
-		return
-	}
 	pages, err := s.deps.Store.ListSidebarPages(r.Context(), ws.ID, p.UserID)
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list pages.", true, nil)
 		return
 	}
 	kindFilter := strings.ToLower(strings.TrimSpace(q.Get("kind")))
-	tsFilter := strings.TrimSpace(q.Get("teamspace"))
-	tsSlugByID := make(map[string]string, len(teamspaces))
-	type tsOut struct {
-		ID   string `json:"id"`
-		Slug string `json:"slug"`
-		Name string `json:"name"`
-	}
-	tsItems := make([]tsOut, 0, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsSlugByID[ts.ID] = ts.Slug
-		tsItems = append(tsItems, tsOut{ID: ts.ID, Slug: ts.Slug, Name: ts.Name})
-	}
 	type pageOut struct {
 		ID           string    `json:"id"`
 		Title        string    `json:"title"`
 		Slug         string    `json:"slug"`
 		Kind         string    `json:"kind"`
 		Icon         string    `json:"icon,omitempty"`
-		TeamspaceID  *string   `json:"teamspace_id,omitempty"`
 		ParentPageID *string   `json:"parent_page_id,omitempty"`
 		Depth        int       `json:"depth"`
 		Version      int       `json:"version"`
@@ -917,22 +851,12 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 		if kindFilter != "" && pg.Kind != kindFilter {
 			continue
 		}
-		if tsFilter != "" {
-			if strings.EqualFold(tsFilter, "private") {
-				if pg.TeamspaceID != nil {
-					continue
-				}
-			} else if pg.TeamspaceID == nil || (*pg.TeamspaceID != tsFilter && !strings.EqualFold(tsSlugByID[*pg.TeamspaceID], tsFilter)) {
-				continue
-			}
-		}
 		out = append(out, pageOut{
 			ID:           pg.ID,
 			Title:        fallbackTitle(pg.Title),
 			Slug:         pg.Slug,
 			Kind:         pg.Kind,
 			Icon:         ptrString(pg.Icon),
-			TeamspaceID:  pg.TeamspaceID,
 			ParentPageID: pg.ParentPageID,
 			Depth:        pg.Depth,
 			Version:      pg.Version,
@@ -940,9 +864,8 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"workspace":  map[string]any{"id": ws.ID, "slug": ws.Slug, "name": ws.Name},
-		"teamspaces": tsItems,
-		"pages":      out,
+		"workspace": map[string]any{"id": ws.ID, "slug": ws.Slug, "name": ws.Name},
+		"pages":     out,
 	})
 }
 
@@ -960,7 +883,6 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFromContext(r.Context())
 	var body struct {
 		WorkspaceID  string  `json:"workspace_id"`
-		TeamspaceID  *string `json:"teamspace_id"`
 		ParentPageID *string `json:"parent_page_id"`
 		Kind         string  `json:"kind"`
 		Title        string  `json:"title"`
@@ -986,9 +908,6 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		body.Kind = strings.TrimSpace(r.FormValue("kind"))
 		body.Title = strings.TrimSpace(r.FormValue("title"))
 		body.Template = strings.TrimSpace(r.FormValue("template"))
-		if ts := strings.TrimSpace(r.FormValue("teamspace_id")); ts != "" {
-			body.TeamspaceID = &ts
-		}
 		if pp := strings.TrimSpace(r.FormValue("parent_page_id")); pp != "" {
 			body.ParentPageID = &pp
 		}
@@ -1024,22 +943,7 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Not a workspace member.", false)
 		return
 	}
-	if body.ParentPageID != nil && *body.ParentPageID != "" && body.TeamspaceID != nil && *body.TeamspaceID != "" {
-		parentPg, perr := s.deps.Store.GetPageByID(r.Context(), targetWS.ID, *body.ParentPageID)
-		if errors.Is(perr, store.ErrNotFound) || (perr == nil && parentPg.DeletedAt != nil) {
-			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Parent page not found.", false, nil)
-			return
-		}
-		if perr != nil {
-			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load parent page.", true)
-			return
-		}
-		if parentPg.TeamspaceID == nil || *parentPg.TeamspaceID != *body.TeamspaceID {
-			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "teamspace_id conflicts with parent_page_id container.", false, []FieldError{{Field: "teamspace_id", Code: "conflict"}})
-			return
-		}
-	}
-	if !s.canCreatePageInContainer(r.Context(), w, r, targetWS, mem, body.TeamspaceID, body.ParentPageID) {
+	if !s.canCreatePageInContainer(r.Context(), w, r, targetWS, mem, body.ParentPageID) {
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to create pages here.", false)
 		return
 	}
@@ -1054,7 +958,6 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		coll, page, cerr := s.dbViewSvc.CreateCollection(r.Context(), store.CreateCollectionInput{
 			WorkspaceID:  targetWS.ID,
-			TeamspaceID:  body.TeamspaceID,
 			ParentPageID: body.ParentPageID,
 			Name:         body.Title,
 			RowIDPrefix:  body.RowIDPrefix,
@@ -1089,7 +992,6 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 
 	createdPage, err := s.deps.Store.CreatePage(r.Context(), store.CreatePageInput{
 		WorkspaceID:  targetWS.ID,
-		TeamspaceID:  body.TeamspaceID,
 		ParentPageID: body.ParentPageID,
 		Kind:         body.Kind,
 		Title:        body.Title,
@@ -1102,7 +1004,7 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, store.ErrMaxDepth):
 			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "parent_page_id", Code: "max_depth"}})
 		case errors.Is(err, store.ErrInvalidMove):
-			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "teamspace_id", Code: "conflict"}})
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "parent_page_id", Code: "conflict"}})
 		case errors.Is(err, store.ErrNotFound):
 			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Parent page or container not found.", false, nil)
 		default:
@@ -1225,8 +1127,7 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		Icon                  *string `json:"icon"`
 		ParentPageID          *string `json:"parent_page_id"`
 		HasParent             bool
-		TeamspaceID           *string `json:"teamspace_id"`
-		HasTeamspace          bool
+		WorkspaceID           *string `json:"workspace_id"`
 		AfterPageID           *string `json:"after_page_id"`
 		ConfirmRestrictedMove bool    `json:"confirm_restricted_move"`
 	}
@@ -1238,7 +1139,6 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		var rawMap map[string]json.RawMessage
 		if json.Unmarshal(raw, &rawMap) == nil {
 			_, body.HasParent = rawMap["parent_page_id"]
-			_, body.HasTeamspace = rawMap["teamspace_id"]
 		}
 	}
 
@@ -1286,24 +1186,79 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if body.HasParent || body.HasTeamspace || body.AfterPageID != nil {
+	targetWSID := ""
+	if body.WorkspaceID != nil {
+		targetWSID = strings.TrimSpace(*body.WorkspaceID)
+	}
+	if targetWSID != "" && targetWSID != ws.ID {
+		if body.ParentPageID != nil && strings.TrimSpace(*body.ParentPageID) != "" {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "parent_page_id cannot be specified when moving a page to another workspace.", false, []FieldError{{Field: "parent_page_id", Code: "conflict"}})
+			return
+		}
+		if !s.canSharePageACL(r.Context(), w, r, ws, mem, page) {
+			s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "missing_share_cap"})
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Moving a page to another workspace requires share permission.", false, nil)
+			return
+		}
+		targetWS, werr := s.deps.Store.GetWorkspaceByID(r.Context(), targetWSID)
+		if errors.Is(werr, store.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target workspace not found.", false, nil)
+			return
+		}
+		if werr != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load target workspace.", true, nil)
+			return
+		}
+		targetMem, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), targetWS.ID, p.UserID)
+		if errors.Is(merr, store.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target workspace not found.", false, nil)
+			return
+		}
+		if merr != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to verify target workspace access.", true, nil)
+			return
+		}
+		if !s.canCreatePageInContainer(r.Context(), w, r, targetWS, targetMem, nil) {
+			s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "target_workspace_denied", "target_workspace_id": targetWS.ID})
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to move pages into the target workspace.", false, nil)
+			return
+		}
+		if !s.checkLeaveRestrictedAncestor(r.Context(), w, r, ws, mem, page, p.UserID, nil, body.ConfirmRestrictedMove) {
+			return
+		}
+
+		fromWSID := ws.ID
+		page, err = s.deps.Store.MovePageToWorkspace(r.Context(), fromWSID, targetWS.ID, page.ID, p.UserID, now)
+		if err != nil {
+			switch {
+			case errors.Is(err, store.ErrInvalidMove):
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", err.Error(), false, []FieldError{{Field: "workspace_id", Code: "invalid_move"}})
+			case errors.Is(err, store.ErrNotFound):
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page or target workspace not found.", false, nil)
+			default:
+				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to move page to target workspace.", true, nil)
+			}
+			return
+		}
+		s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "allow", fromWSID, map[string]any{
+			"from_workspace_id": fromWSID,
+			"to_workspace_id":   targetWS.ID,
+		})
+		s.publishPageACLChanged(r.Context(), fromWSID, page.ID)
+		s.publishTreeInv(r.Context(), fromWSID)
+		ws = targetWS
+		s.publishPageACLChanged(r.Context(), ws.ID, page.ID)
+	} else if body.HasParent || body.AfterPageID != nil {
 		targetParent := page.ParentPageID
 		if body.HasParent {
 			targetParent = body.ParentPageID
 		}
-		targetTS := page.TeamspaceID
-		if body.HasTeamspace {
-			targetTS = body.TeamspaceID
-		} else if body.HasParent {
-			targetTS = nil
-		}
 
 		parentChanging := body.HasParent && ptrString(targetParent) != ptrString(page.ParentPageID)
-		tsChanging := body.HasTeamspace && ptrString(targetTS) != ptrString(page.TeamspaceID)
-		if parentChanging || tsChanging {
+		if parentChanging {
 			if !s.canSharePageACL(r.Context(), w, r, ws, mem, page) {
 				s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "missing_share_cap"})
-				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Changing a page's parent or teamspace requires share permission.", false, nil)
+				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Changing a page's parent requires share permission.", false, nil)
 				return
 			}
 			if targetParent != nil && *targetParent != "" {
@@ -1316,65 +1271,26 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 					writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load target parent page.", true, nil)
 					return
 				}
-				if body.HasTeamspace && targetTS != nil && *targetTS != "" && (parentPg.TeamspaceID == nil || *parentPg.TeamspaceID != *targetTS) {
-					writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "teamspace_id conflicts with target parent_page_id container.", false, []FieldError{{Field: "teamspace_id", Code: "conflict"}})
-					return
-				}
-				if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, parentPg.TeamspaceID, targetParent) {
+				if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, targetParent) {
 					s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "target_parent_denied", "target_parent_id": *targetParent})
 					writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to move this page under the target parent.", false, nil)
 					return
 				}
-				targetTS = parentPg.TeamspaceID
-			} else {
-				if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, targetTS, nil) {
-					s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "target_container_denied"})
-					writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to move this page into the target container.", false, nil)
-					return
-				}
+			} else if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, nil) {
+				s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "target_container_denied"})
+				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to move this page to workspace root.", false, nil)
+				return
 			}
 			// F11: Moving a page out of a restricted ancestor requires workspace admin or explicit confirmation;
 			// store.MovePage atomically propagates the ancestor's restriction and page_acl grants.
-			if !page.Restricted && page.ParentPageID != nil && *page.ParentPageID != "" {
-				oldAnc, aerr := s.deps.Store.ListPageAncestors(r.Context(), ws.ID, *page.ParentPageID)
-				if aerr != nil {
-					writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to inspect ancestor permissions.", true, nil)
-					return
-				}
-				var restrictedAncID string
-				for _, anc := range oldAnc {
-					if anc.Restricted {
-						restrictedAncID = anc.ID
-						break
-					}
-				}
-				if restrictedAncID != "" {
-					staysUnder := false
-					if targetParent != nil && *targetParent != "" {
-						if *targetParent == restrictedAncID {
-							staysUnder = true
-						} else if newAnc, nerr := s.deps.Store.ListPageAncestors(r.Context(), ws.ID, *targetParent); nerr == nil {
-							for _, anc := range newAnc {
-								if anc.ID == restrictedAncID {
-									staysUnder = true
-									break
-								}
-							}
-						}
-					}
-					if !staysUnder && !isWorkspaceAdmin(mem.Role) && !body.ConfirmRestrictedMove {
-						s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "leaving_restricted_ancestor", "restricted_ancestor_id": restrictedAncID})
-						writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Moving a page out of a restricted ancestor requires workspace admin permission or explicit confirmation.", false, nil)
-						return
-					}
-				}
+			if !s.checkLeaveRestrictedAncestor(r.Context(), w, r, ws, mem, page, p.UserID, targetParent, body.ConfirmRestrictedMove) {
+				return
 			}
 		}
 
 		fromParent := ptrString(page.ParentPageID)
-		fromTS := ptrString(page.TeamspaceID)
 		wasRestricted := page.Restricted
-		page, err = s.deps.Store.MovePage(r.Context(), ws.ID, page.ID, targetParent, targetTS, body.AfterPageID, p.UserID, now)
+		page, err = s.deps.Store.MovePage(r.Context(), ws.ID, page.ID, targetParent, body.AfterPageID, p.UserID, now)
 		if err != nil {
 			switch {
 			case errors.Is(err, store.ErrMaxDepth):
@@ -1391,12 +1307,10 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		if !wasRestricted && page.Restricted {
 			s.publishPageACLChanged(r.Context(), ws.ID, page.ID)
 		}
-		if parentChanging || tsChanging {
+		if parentChanging {
 			s.recordAudit(r.Context(), r, p.UserID, "user", "page_move", "page", page.ID, "allow", ws.ID, map[string]any{
-				"from_parent_id":    fromParent,
-				"to_parent_id":      ptrString(page.ParentPageID),
-				"from_teamspace_id": fromTS,
-				"to_teamspace_id":   ptrString(page.TeamspaceID),
+				"from_parent_id": fromParent,
+				"to_parent_id":   ptrString(page.ParentPageID),
 			})
 			s.publishPageACLChanged(r.Context(), ws.ID, page.ID)
 		}
@@ -1409,6 +1323,8 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 	s.publishTreeInv(r.Context(), ws.ID)
 
 	writeJSON(w, http.StatusOK, map[string]any{
+		"workspace_id":   ws.ID,
+		"workspace_slug": ws.Slug,
 		"page": map[string]any{
 			"id":      page.ID,
 			"version": page.Version,
@@ -1416,6 +1332,55 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			"slug":    page.Slug,
 		},
 	})
+}
+
+func (s *Server) checkLeaveRestrictedAncestor(
+	ctx context.Context,
+	w http.ResponseWriter,
+	r *http.Request,
+	ws store.Workspace,
+	mem store.Membership,
+	page store.Page,
+	userID string,
+	targetParent *string,
+	confirmRestrictedMove bool,
+) bool {
+	if page.Restricted || page.ParentPageID == nil || *page.ParentPageID == "" {
+		return true
+	}
+	oldAnc, aerr := s.deps.Store.ListPageAncestors(ctx, ws.ID, *page.ParentPageID)
+	if aerr != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to inspect ancestor permissions.", true, nil)
+		return false
+	}
+	restrictedAncID := ""
+	for _, anc := range oldAnc {
+		if anc.Restricted {
+			restrictedAncID = anc.ID
+			break
+		}
+	}
+	if restrictedAncID == "" {
+		return true
+	}
+	if targetParent != nil && *targetParent != "" {
+		if *targetParent == restrictedAncID {
+			return true
+		}
+		if newAnc, nerr := s.deps.Store.ListPageAncestors(ctx, ws.ID, *targetParent); nerr == nil {
+			for _, anc := range newAnc {
+				if anc.ID == restrictedAncID {
+					return true
+				}
+			}
+		}
+	}
+	if !isWorkspaceAdmin(mem.Role) && !confirmRestrictedMove {
+		s.recordAudit(ctx, r, userID, "user", "page_move", "page", page.ID, "deny", ws.ID, map[string]any{"reason": "leaving_restricted_ancestor", "restricted_ancestor_id": restrictedAncID})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Moving a page out of a restricted ancestor requires workspace admin permission or explicit confirmation.", false, nil)
+		return false
+	}
+	return true
 }
 
 func (s *Server) handleAPIPageDelete(w http.ResponseWriter, r *http.Request) {
@@ -1679,21 +1644,6 @@ func (s *Server) handleAPIPreferencesPatch(w http.ResponseWriter, r *http.Reques
 			patch["width"] = str
 		case "sidebar_collapsed", "collapsed_sections":
 			patch["collapsed_sections"] = v
-		case "favorite_teamspaces":
-			rawList, ok := v.([]any)
-			if !ok {
-				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid favorite_teamspaces.", false, []FieldError{{Field: "favorite_teamspaces", Code: "invalid"}})
-				return
-			}
-			clean := make([]string, 0, len(rawList))
-			seen := make(map[string]bool, len(rawList))
-			for _, it := range rawList {
-				if idStr, ok := it.(string); ok && strings.TrimSpace(idStr) != "" && !seen[strings.TrimSpace(idStr)] {
-					seen[strings.TrimSpace(idStr)] = true
-					clean = append(clean, strings.TrimSpace(idStr))
-				}
-			}
-			patch["favorite_teamspaces"] = clean
 		}
 	}
 
@@ -1761,12 +1711,109 @@ func (s *Server) handleAPIPageStatePatch(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func (s *Server) computePageETag(page store.Page) string {
-	rev := s.pageRenderRev(page.ID)
-	if rev == 0 && page.ACLEpoch <= 1 {
-		return fmt.Sprintf(`"p%d"`, page.Version)
+func (s *Server) computePageRenderETag(wctx workspaceContext, page store.Page, bundle store.PageRenderBundle, rawQuery string) string {
+	h := sha256.New()
+	writePart := func(v string) {
+		_, _ = fmt.Fprintf(h, "%d:%s|", len(v), v)
 	}
-	return fmt.Sprintf(`"p%d-a%d-r%d"`, page.Version, page.ACLEpoch, rev)
+	writeInt := func(v int64) {
+		_, _ = fmt.Fprintf(h, "%d|", v)
+	}
+	writeUint := func(v uint64) {
+		_, _ = fmt.Fprintf(h, "%d|", v)
+	}
+	writeBool := func(b bool) {
+		if b {
+			_, _ = h.Write([]byte("1|"))
+		} else {
+			_, _ = h.Write([]byte("0|"))
+		}
+	}
+
+	writePart(s.build)
+	writePart(rawQuery)
+
+	writePart(page.ID)
+	writeInt(int64(page.Version))
+	writeInt(int64(page.ACLEpoch))
+	writeInt(page.UpdatedAt.UTC().UnixNano())
+	writeBool(page.EditProtected)
+	writeBool(page.ProtectManagers)
+	writeBool(page.ArchivedAt != nil)
+	writeBool(page.Restricted)
+	writePart(ptrString(page.GeneralRole))
+	writeUint(s.pageRenderRev(page.ID))
+
+	writePart(wctx.ws.ID)
+	writePart(wctx.ws.Slug)
+	writePart(wctx.ws.Name)
+	writeInt(int64(wctx.ws.TreeVersion))
+	writeInt(int64(wctx.ws.ACLEpoch))
+	writeInt(wctx.ws.UpdatedAt.UTC().UnixNano())
+
+	writePart(wctx.mem.ID)
+	writePart(wctx.mem.Role)
+
+	writePart(wctx.principal.UserID)
+	writePart(wctx.principal.DisplayName)
+	writePart(wctx.prefs.Theme)
+	writePart(wctx.prefs.Density)
+	writePart(wctx.prefs.Width)
+	prefKeys := make([]string, 0, len(wctx.prefs.CollapsedSections))
+	for k := range wctx.prefs.CollapsedSections {
+		prefKeys = append(prefKeys, k)
+	}
+	sort.Strings(prefKeys)
+	for _, k := range prefKeys {
+		writePart(k)
+		writeBool(wctx.prefs.CollapsedSections[k])
+	}
+
+	for _, ws := range wctx.workspaces {
+		writePart(ws.ID)
+		writePart(ws.Slug)
+		writePart(ws.Name)
+		writePart(ws.Kind)
+		writeInt(ws.UpdatedAt.UTC().UnixNano())
+	}
+
+	writeInt(int64(len(wctx.sidebarPages)))
+	for _, sp := range wctx.sidebarPages {
+		writePart(sp.ID)
+		writePart(ptrString(sp.ParentPageID))
+		writePart(sp.Title)
+		writeInt(int64(sp.Version))
+		writePart(sp.OrderKey)
+	}
+
+	writeInt(int64(bundle.TotalBlocks))
+	writeInt(int64(bundle.UnreadCount))
+
+	favIDs := make([]string, 0, len(bundle.FavoriteIDs))
+	for fid := range bundle.FavoriteIDs {
+		favIDs = append(favIDs, fid)
+	}
+	sort.Strings(favIDs)
+	for _, fid := range favIDs {
+		writePart(fid)
+	}
+
+	for _, l := range bundle.Leases {
+		writePart(l.ID)
+		writePart(l.BlockID)
+		writePart(l.HolderID)
+	}
+
+	for _, sl := range bundle.ShareLinks {
+		writePart(sl.ID)
+		writePart(sl.Kind)
+		writePart(sl.Slug)
+		writeBool(sl.AllowIndex)
+		writeBool(sl.RevokedAt != nil)
+	}
+
+	sum := h.Sum(nil)
+	return fmt.Sprintf(`"p%d-%x"`, page.Version, sum[:8])
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

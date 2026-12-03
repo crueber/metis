@@ -33,13 +33,9 @@ func TestSearchFiltersACLAndHighlighting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng, err := st.CreateTeamspace(ctx, ws.ID, "engineering", "Engineering", "#2D6A4F", "", "editor")
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	pubPage, err := st.CreatePage(ctx, store.CreatePageInput{
-		WorkspaceID: ws.ID, TeamspaceID: &eng.ID, Title: "Q4 Architecture Spec", CreatedBy: alice.ID,
+		WorkspaceID: ws.ID, Title: "Q4 Architecture Spec", CreatedBy: alice.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -105,13 +101,12 @@ func TestSearchFiltersACLAndHighlighting(t *testing.T) {
 		t.Fatalf("expected 0 hits on nil canView, got %+v err=%v", nilRes, err)
 	}
 
-	// Combined chips: in:engineering + by:alice + sinceDays:30 + titleOnly:false.
+	// Combined chips: by:alice + sinceDays:30 + titleOnly:false.
 	chipRes, err := svc.Search(ctx, Query{
-		WorkspaceID:   ws.ID,
-		Q:             "orderkey",
-		TeamspaceSlug: "engineering",
-		AuthorID:      alice.ID,
-		SinceDays:     30,
+		WorkspaceID: ws.ID,
+		Q:           "orderkey",
+		AuthorID:    alice.ID,
+		SinceDays:   30,
 	}, canViewAlice)
 	if err != nil || len(chipRes.Hits) != 1 || chipRes.Hits[0].PageID != pubPage.ID {
 		t.Fatalf("combined chip search failed: %+v err=%v", chipRes, err)

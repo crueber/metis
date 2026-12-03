@@ -183,7 +183,7 @@ func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, pat
 		resolvedWS = bundle.Workspace
 		resolvedMem = bundle.Membership
 		hasResolvedWS = true
-		if cap == CapWorkspaceAdmin && !isWorkspaceAdmin(resolvedMem.Role) && strings.TrimSpace(r.PathValue("teamspaceID")) == "" {
+		if cap == CapWorkspaceAdmin && !isWorkspaceAdmin(resolvedMem.Role) {
 			s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(cap)})
 			if wantsJSON(r) {
 				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace admin access required.", false, nil)
@@ -347,10 +347,6 @@ func (s *Server) registerRoutes() error {
 		{"POST /w/{ws}/settings/members", CapWorkspaceAdmin, s.handleSettingsMembersPost},
 		{"GET /w/{ws}/settings/workspace", CapWorkspaceAdmin, s.handleSettingsWorkspaceGet},
 		{"POST /w/{ws}/settings/workspace", CapWorkspaceAdmin, s.handleSettingsWorkspacePost},
-		{"GET /w/{ws}/settings/teamspaces", CapMember, s.handleSettingsTeamspacesGet},
-		{"POST /w/{ws}/settings/teamspaces", CapWorkspaceAdmin, s.handleSettingsTeamspacesPost},
-		{"GET /w/{ws}/settings/teamspaces/{teamspaceID}", CapMember, s.handleSettingsTeamspaceDetailGet},
-		{"POST /w/{ws}/settings/teamspaces/{teamspaceID}", CapWorkspaceAdmin, s.handleSettingsTeamspaceDetailPost},
 
 		{"GET /api/v1/pages", CapMember, s.handleAPIPagesList},
 		{"POST /api/v1/pages", CapMember, s.handleAPIPageCreate},
@@ -403,6 +399,7 @@ func (s *Server) registerRoutes() error {
 		{"POST /api/v1/workspaces/{workspaceID}/export", CapWorkspaceAdmin, s.handleAPIWorkspaceExportCreate},
 		{"POST /api/v1/workspaces/{workspaceID}/import", CapWorkspaceAdmin, s.handleAPIWorkspaceImport},
 		{"GET /api/v1/exports/{exportID}", CapWorkspaceAdmin, s.handleAPIWorkspaceExportDownload},
+		{"GET /pub/{ws}/{slug}", CapPublic, s.handlePublicPageGet},
 		{"GET /pub/{slug}", CapPublic, s.handlePublicPageGet},
 		{"GET /s/{token}", CapShareLink, s.handleShareLinkGet},
 		{"POST /s/{token}", CapShareLink, s.handleShareLinkPost},

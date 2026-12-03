@@ -32,12 +32,11 @@ func TestD6RealtimeWSInvalidationACLRevocationAndCookieOnlyReject(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err := env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
 		ids.New(), ws.ID, member.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	ownerMem, _ := env.store.GetWorkspaceMembership(ctx, ws.ID, owner.ID)
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID:   ws.ID,
@@ -52,7 +51,6 @@ func TestD6RealtimeWSInvalidationACLRevocationAndCookieOnlyReject(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = tss
 
 	ts := httptest.NewServer(env.server.Handler())
 	defer ts.Close()
@@ -177,15 +175,13 @@ func TestD6WorkspaceZIPExportAndSecretExclusion(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
 		ids.New(), ws.ID, member.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Exported Spec",
 		CreatedBy:   owner.ID,
 	})
@@ -354,15 +350,13 @@ func TestD6WorkspaceZIPImportRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
 		ids.New(), dstWS.ID, member.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	srcTss, _ := env.store.ListTeamspaces(ctx, srcWS.ID, false)
 	parentPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: srcWS.ID,
-		TeamspaceID: &srcTss[0].ID,
 		Title:       "Roadmap Root",
 		CreatedBy:   owner.ID,
 	})

@@ -680,3 +680,77 @@ func TestDesktopWorkspaceExportSaveDialog(t *testing.T) {
 		t.Fatalf("cancelled save export status=%d body=%s", rec2.Code, rec2.Body.String())
 	}
 }
+
+func TestDesktopStandaloneAllowsPrivateFederationByDefault(t *testing.T) {
+	ctx := context.Background()
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/workspaces" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"workspaces":[{"id":"ws-rem","slug":"team","name":"Team","kind":"shared"}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer remoteSrv.Close()
+
+	postRemote := func(h http.Handler, serverURL string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{
+			"name":         "Loopback Host",
+			"server_url":   serverURL,
+			"access_token": "mts_at_desktop_test_token",
+			"expires_in":   3600,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/remotes", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("default allows loopback remote", func(t *testing.T) {
+		t.Setenv("METIS_FEDERATION_ALLOW_PRIVATE_NETWORK", "")
+
+		standaloneApp, err := newDesktopStandaloneApp(ctx, t.TempDir(), "test-ver", "test-sha")
+		if err != nil {
+			t.Fatalf("newDesktopStandaloneApp: %v", err)
+		}
+		defer func() { _ = standaloneApp.Close(ctx) }()
+
+		rec := postRemote(standaloneApp.Handler(), remoteSrv.URL)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("POST /api/v1/remotes status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "disallowed private or loopback network") {
+			t.Fatalf("unexpected private-network rejection: %s", rec.Body.String())
+		}
+
+		probeReq := httptest.NewRequest(http.MethodGet, "/api/v1/remotes?probe=1", nil)
+		probeRec := httptest.NewRecorder()
+		standaloneApp.Handler().ServeHTTP(probeRec, probeReq)
+		if probeRec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/remotes?probe=1 status = %d (body=%s)", probeRec.Code, probeRec.Body.String())
+		}
+		if !strings.Contains(probeRec.Body.String(), `"ws-rem"`) {
+			t.Fatalf("expected probed loopback remote workspace in response, got %s", probeRec.Body.String())
+		}
+	})
+
+	t.Run("explicit env opt-out blocks loopback remote", func(t *testing.T) {
+		t.Setenv("METIS_FEDERATION_ALLOW_PRIVATE_NETWORK", "0")
+
+		standaloneApp, err := newDesktopStandaloneApp(ctx, t.TempDir(), "test-ver", "test-sha")
+		if err != nil {
+			t.Fatalf("newDesktopStandaloneApp: %v", err)
+		}
+		defer func() { _ = standaloneApp.Close(ctx) }()
+
+		rec := postRemote(standaloneApp.Handler(), remoteSrv.URL)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("POST /api/v1/remotes status = %d, want 422 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "disallowed private or loopback network") {
+			t.Fatalf("expected disallowed private or loopback network error, got %s", rec.Body.String())
+		}
+	})
+}

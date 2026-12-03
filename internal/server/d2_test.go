@@ -44,21 +44,19 @@ func TestD2EditorOpsIdempotencyLeasesSnapshotAndXSSRejection(t *testing.T) {
 	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "d2-owner@example.com", "Maya Editor", "strong-d2-owner-pass-123")
 	colleague, colleagueCookies, colleagueCSRF := loginTestUser(t, env, "d2-colleague@example.com", "Sam Editor", "strong-d2-colleague-pass-123")
 
-	ws, err := env.store.CreateWorkspace(ctx, "d2-acme", "D2 Acme", owner.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "d2-acme", "D2 Acme", owner.ID, "shared")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
 		ids.New(), ws.ID, colleague.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "D2 Spec",
 		CreatedBy:   owner.ID,
 	})
@@ -224,13 +222,13 @@ func TestD2EditorOpsIdempotencyLeasesSnapshotAndXSSRejection(t *testing.T) {
 		t.Fatalf("javascript: link href: got %d, want 422; body=%s", recBadLink.Code, recBadLink.Body.String())
 	}
 
-	// 4. H7 page render shows escaped text, active lease in #page-bootstrap, islands/editor.js, and ETag "p3"
+	// 4. H7 page render shows escaped text, active lease in #page-bootstrap, islands/editor.js, and ETag "p3-..."
 	recPage := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+pg.ID, ownerCookies, nil)
 	if recPage.Code != http.StatusOK {
 		t.Fatalf("H7 GET page: got %d body=%s", recPage.Code, recPage.Body.String())
 	}
-	if recPage.Header().Get("ETag") != `"p3"` {
-		t.Fatalf("expected ETag \"p3\", got %q", recPage.Header().Get("ETag"))
+	if etag := recPage.Header().Get("ETag"); !strings.HasPrefix(etag, `"p3-`) {
+		t.Fatalf("expected ETag prefix \"p3-, got %q", etag)
 	}
 	html := recPage.Body.String()
 	if strings.Contains(html, "<script>alert(1)</script>") || !strings.Contains(html, "&lt;script&gt;alert(1)&lt;/script&gt;") {
@@ -372,8 +370,8 @@ func TestD2StandaloneZeroPortOpsAndWindowPagination(t *testing.T) {
 		t.Fatalf("standalone GET page with 505 blocks: got %d", recPage.Code)
 	}
 	html := recPage.Body.String()
-	if !strings.Contains(html, "load-more-blocks") || recPage.Header().Get("ETag") != `"p7"` {
-		t.Fatalf("expected load-more-blocks button and ETag \"p7\", etag=%q", recPage.Header().Get("ETag"))
+	if !strings.Contains(html, "load-more-blocks") || !strings.HasPrefix(recPage.Header().Get("ETag"), `"p7-`) {
+		t.Fatalf("expected load-more-blocks button and ETag prefix \"p7-, etag=%q", recPage.Header().Get("ETag"))
 	}
 
 	// Fetch remaining 5 blocks via A5 200-block window

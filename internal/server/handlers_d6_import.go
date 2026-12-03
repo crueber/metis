@@ -210,15 +210,8 @@ func (s *Server) importWorkspaceExport(
 ) (workspaceImportSummary, error) {
 	var summary workspaceImportSummary
 
-	var defaultTeamspaceID *string
 	var defaultOwnerMemberID *string
-	if ws.Kind == "shared" {
-		if tss, err := s.deps.Store.ListTeamspaces(ctx, ws.ID, false); err == nil && len(tss) > 0 {
-			tsID := tss[0].ID
-			defaultTeamspaceID = &tsID
-		}
-	}
-	if defaultTeamspaceID == nil {
+	if ws.Kind != "shared" {
 		memID := mem.ID
 		defaultOwnerMemberID = &memID
 	}
@@ -253,7 +246,6 @@ func (s *Server) importWorkspaceExport(
 			}
 		}
 		if in.ParentPageID == nil {
-			in.TeamspaceID = defaultTeamspaceID
 			in.OwnerMemberID = defaultOwnerMemberID
 		}
 

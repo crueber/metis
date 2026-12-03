@@ -12,7 +12,7 @@ type matrixContext struct {
 
 var sixResourceContexts = []matrixContext{
 	{name: "workspace_baseline"},
-	{name: "teamspace"},
+	{name: "workspace_restricted"},
 	{name: "page_grant"},
 	{name: "collection"},
 	{name: "share_link"},
@@ -23,10 +23,6 @@ var v1MatrixRoles = []Role{
 	RoleOwner,
 	RoleAdmin,
 	RoleMember,
-	RoleTeamspaceAdmin,
-	RoleTeamspaceEditor,
-	RoleTeamspaceComment,
-	RoleTeamspaceViewer,
 	RolePageFull,
 	RolePageEdit,
 	RolePageComment,
@@ -42,9 +38,7 @@ func buildMatrixInput(role Role, ctxName string, guestFlag bool) (EvalInput, boo
 		return EvalInput{
 			IsWorkspaceMember:   true,
 			WorkspaceRole:       role,
-			IsOpenTeamspace:     ctxName == "workspace_baseline",
-			HasTeamspaceRole:    ctxName == "teamspace",
-			TeamspaceRole:       RoleTeamspaceViewer,
+			IsWorkspacePage:     ctxName == "workspace_baseline" || ctxName == "workspace_restricted",
 			HasPageGrant:        ctxName == "page_grant" || ctxName == "guest_or_restricted",
 			PageGrantRole:       RolePageView,
 			HasCollectionGrant:  ctxName == "collection",
@@ -58,10 +52,10 @@ func buildMatrixInput(role Role, ctxName string, guestFlag bool) (EvalInput, boo
 			return EvalInput{
 				IsWorkspaceMember: true,
 				WorkspaceRole:     RoleMember,
-				IsOpenTeamspace:   true,
+				IsWorkspacePage:   true,
 			}, false, "workspace"
-		case "teamspace":
-			// Non-open teamspace without teamspace grant denies member
+		case "workspace_restricted":
+			// Non-workspace private page belonging to someone else without grant denies member
 			return EvalInput{
 				IsWorkspaceMember: true,
 				WorkspaceRole:     RoleMember,
@@ -91,24 +85,10 @@ func buildMatrixInput(role Role, ctxName string, guestFlag bool) (EvalInput, boo
 			return EvalInput{
 				IsWorkspaceMember: true,
 				WorkspaceRole:     RoleMember,
-				IsOpenTeamspace:   true,
+				IsWorkspacePage:   true,
 				PageRestricted:    true,
 			}, false, "workspace"
 		}
-
-	case RoleTeamspaceAdmin, RoleTeamspaceEditor, RoleTeamspaceComment, RoleTeamspaceViewer:
-		in := EvalInput{
-			IsWorkspaceMember: true,
-			WorkspaceRole:     RoleMember,
-			HasTeamspaceRole:  true,
-			TeamspaceRole:     role,
-		}
-		if ctxName == "guest_or_restricted" {
-			in.PageRestricted = true
-			in.HasRestrictedGrant = true
-			in.RestrictedGrantRole = role
-		}
-		return in, false, "teamspace"
 
 	case RolePageFull, RolePageEdit, RolePageComment, RolePageView:
 		if ctxName == "collection" {
@@ -161,7 +141,7 @@ func expectedMatrixAllowed(role Role, ctxName string, action Capability, guestFl
 		switch ctxName {
 		case "workspace_baseline":
 			return action == CapView || action == CapComment
-		case "teamspace", "guest_or_restricted":
+		case "workspace_restricted", "guest_or_restricted":
 			return false
 		case "page_grant":
 			return action != CapAdminister
@@ -175,8 +155,8 @@ func expectedMatrixAllowed(role Role, ctxName string, action Capability, guestFl
 	return ExpandRole(role).Has(action)
 }
 
-func TestPermissionMatrix546V1AndGuestFlag(t *testing.T) {
-	// 13 v1 roles x 7 actions x 6 contexts = 546 cells
+func TestPermissionMatrixV1AndGuestFlag(t *testing.T) {
+	// 9 v1 roles x 7 actions x 6 contexts = 378 cells
 	cells := 0
 	for _, role := range v1MatrixRoles {
 		for _, ctx := range sixResourceContexts {
@@ -193,8 +173,8 @@ func TestPermissionMatrix546V1AndGuestFlag(t *testing.T) {
 			}
 		}
 	}
-	if cells != 546 {
-		t.Fatalf("expected 546 v1 matrix cells, executed %d", cells)
+	if cells != 378 {
+		t.Fatalf("expected 378 v1 matrix cells, executed %d", cells)
 	}
 
 	// Enabling guest_access adds 1 role x 7 actions x 6 contexts = 42 cells (588 total).
@@ -222,7 +202,6 @@ func TestPermissionMatrix546V1AndGuestFlag(t *testing.T) {
 func Test60ACLProperties(t *testing.T) {
 	rng := rand.New(rand.NewPCG(20261127, 42))
 	allPageRoles := []Role{RoleNone, RolePageView, RolePageComment, RolePageEdit, RolePageFull}
-	allTSRoles := []Role{RoleNone, RoleTeamspaceViewer, RoleTeamspaceComment, RoleTeamspaceEditor, RoleTeamspaceAdmin}
 	allLinkRoles := []Role{RoleShareLinkView, RoleShareLinkComment}
 
 	// 60 randomized property trials verifying all 4 core ACL invariants simultaneously.
@@ -261,20 +240,17 @@ func Test60ACLProperties(t *testing.T) {
 			}
 
 			// Property 3: Explicit 'none' at a more specific layer always wins over lower grants.
-			tsRole := allTSRoles[rng.IntN(len(allTSRoles))]
 			dNone := Authorize(EvalInput{
 				IsWorkspaceMember:   true,
 				WorkspaceRole:       RoleMember,
-				IsOpenTeamspace:     true,
-				HasTeamspaceRole:    true,
-				TeamspaceRole:       tsRole,
+				IsWorkspacePage:     true,
 				HasCollectionGrant:  true,
 				CollectionGrantRole: RolePageFull,
 				HasPageGrant:        true,
 				PageGrantRole:       RoleNone,
 			}, AllV1Actions[rng.IntN(len(AllV1Actions))])
 			if dNone.Allowed {
-				t.Fatalf("explicit page none must deny even with collection full and teamspace %s", tsRole)
+				t.Fatalf("explicit page none must deny even with collection full and workspace page")
 			}
 
 			// Property 4: page.restricted caps descendants by ancestor grant.

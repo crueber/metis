@@ -187,7 +187,6 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"settings_mcp",
 		"settings_members",
 		"settings_workspace",
-		"settings_teamspaces",
 	}
 
 	for _, screen := range appScreens {

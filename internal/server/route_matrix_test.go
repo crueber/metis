@@ -27,7 +27,6 @@ func materializeRoutePattern(pattern string) (string, string) {
 		"{pageID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1001",
 		"{collectionSlug}", "tasks",
 		"{slug}", "sample-slug",
-		"{teamspaceID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1002",
 		"{blockID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1003",
 		"{collectionID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1004",
 		"{viewID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1005",
@@ -140,13 +139,9 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		t.Fatalf("GET settings/appearance: got %d", rec.Code)
 	}
 
-	// 3b. GET /w/{ws}/settings/teamspaces/{teamspaceID}
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "eng", "Engineering", "accent", "", "editor")
-	if err != nil {
-		t.Fatalf("CreateTeamspace: %v", err)
-	}
-	if rec := doAuthedReq(env, http.MethodGet, base+"/w/"+ws.Slug+"/settings/teamspaces/"+ts.ID, ownerCookies, "", ""); rec.Code != http.StatusOK {
-		t.Fatalf("GET settings/teamspaces/{id}: got %d", rec.Code)
+	// 3b. Removed /w/{ws}/settings/teamspaces returns 404
+	if rec := doAuthedReq(env, http.MethodGet, base+"/w/"+ws.Slug+"/settings/teamspaces", ownerCookies, "", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("GET settings/teamspaces: expected 404, got %d", rec.Code)
 	}
 
 	// 3c. GET /api/v1/collections/{collectionID}/fragment & PATCH /api/v1/properties/{propertyID}
@@ -226,10 +221,22 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 	}
 
 	// Publish the page so /pub/{slug} rate-limit test hits a live published page.
-	if pubRec := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/pages/"+created.Page.ID+"/share", ownerCookies, ownerCSRF, map[string]any{
+	pubRec := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/pages/"+created.Page.ID+"/share", ownerCookies, ownerCSRF, map[string]any{
 		"published": true,
-	}); pubRec.Code != http.StatusOK {
+	})
+	if pubRec.Code != http.StatusOK {
 		t.Fatalf("publish page: got %d body=%s", pubRec.Code, pubRec.Body.String())
+	}
+	var pubResp struct {
+		Publish struct {
+			Slug string `json:"slug"`
+		} `json:"publish"`
+	}
+	if err := json.Unmarshal(pubRec.Body.Bytes(), &pubResp); err != nil {
+		t.Fatalf("decode publish response: %v body=%s", err, pubRec.Body.String())
+	}
+	if pubResp.Publish.Slug == "" {
+		t.Fatalf("expected non-empty publish.slug in response: %s", pubRec.Body.String())
 	}
 
 	viewID := ""
@@ -244,8 +251,7 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		"{viewID}":         viewID,
 		"{propertyID}":     nonTitleProp.ID,
 		"{notificationID}": nid,
-		"{teamspaceID}":    ts.ID,
-		"{slug}":           created.Page.Slug,
+		"{slug}":           pubResp.Publish.Slug,
 	}
 
 	// 4) Exhaustive 413 Payload Too Large check across EVERY registered POST/PATCH /api/v1/ route.
@@ -439,7 +445,7 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 			name:    "GET /pub/{slug} (PolicyPublicPage)",
 			maxReqs: 50,
 			makeReqFn: func(i int) *http.Request {
-				req := httptest.NewRequest(http.MethodGet, base+"/pub/"+created.Page.Slug, nil)
+				req := httptest.NewRequest(http.MethodGet, base+"/pub/"+pubResp.Publish.Slug, nil)
 				req.RemoteAddr = "203.0.113.14:54321"
 				return req
 			},

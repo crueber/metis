@@ -75,7 +75,8 @@ function nextElId(elements) {
 function makeEnvelope(elements, caption, previewFileId, sceneFileId) {
   const cap = String(caption || '').trim();
   const search = extractWhiteboardSearchText(elements, cap);
-  const label = cap || (search ? search.slice(0, 60) : 'Whiteboard');
+  const rawLabel = cap || (search ? search.slice(0, 60) : 'Whiteboard');
+  const label = rawLabel.replace(/\s+/g, ' ').trim() || 'Whiteboard';
   const md = previewFileId ? `![${label}](/f/${previewFileId})` : (cap || 'Whiteboard');
   const fileIds = [];
   if (previewFileId) fileIds.push(previewFileId);
@@ -218,11 +219,12 @@ export default {
 
     const sceneHash = () => hashScene(JSON.stringify(elements));
 
-    const schedulePreviewUpload = () => {
+    const schedulePreviewUpload = (delayMs) => {
       if (readOnly || destroyed || !elements.length || !ctx.files?.upload) return;
       const curH = sceneHash();
       if (curH === state.preview_hash && state._preview_file_id) return;
       clearTimeout(previewTimer);
+      const wait = typeof delayMs === 'number' ? delayMs : (state._preview_file_id ? 1100 : 250);
       previewTimer = setTimeout(async () => {
         if (destroyed || readOnly || !elements.length) return;
         const h = sceneHash();
@@ -244,7 +246,7 @@ export default {
         } catch {
           // Best-effort preview upload.
         }
-      }, 1100);
+      }, wait);
     };
 
     const commitScene = async (opts = {}) => {
@@ -1208,6 +1210,7 @@ export default {
         if (Array.isArray(parsed) && !destroyed) {
           elements = parsed;
           draw();
+          if (elements.length && !readOnly && !state._preview_file_id) schedulePreviewUpload(250);
         }
       } catch {
         // Fallback silently if offline.
@@ -1217,6 +1220,7 @@ export default {
     ctx.el.append(wrap);
     render();
     if (state.scene_file_id) loadOverflowScene(state.scene_file_id);
+    if (elements.length && !readOnly && !state._preview_file_id) schedulePreviewUpload(250);
 
     return {
       update(nextProps, meta) {
@@ -1237,6 +1241,7 @@ export default {
         if (roChanged || !viewportEl) {
           tool = readOnly ? 'pan' : (tool || 'pen');
           render();
+          if (elements.length && !readOnly && !state._preview_file_id) schedulePreviewUpload(250);
           return;
         }
         applyHeight(state.height, false);
@@ -1245,6 +1250,7 @@ export default {
           captionEl.value = state.caption;
         }
         draw();
+        if (elements.length && !readOnly && !state._preview_file_id) schedulePreviewUpload(250);
       },
       focus(edge) {
         const target = edge === 'end' ? (captionEl || handleEl || primaryFocusEl) : (primaryFocusEl || stageEl || captionEl);

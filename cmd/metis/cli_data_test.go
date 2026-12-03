@@ -103,7 +103,7 @@ func TestCLILocalModeEndToEnd(t *testing.T) {
 
 	// 3. pages create with rich Markdown via --body-stdin
 	mdBody := "## Overview\n\nLocal CLI works alongside desktop.\n\n- [ ] Verify search\n- [x] Verify WAL\n\n> Important note\n\n```go\nfmt.Println(\"hi\")\n```\n\n---\n\n| Key | Value |\n| --- | --- |\n| Mode | Local |\n"
-	createJSON := execCLI(mdBody, "pages", "create", "--data-dir", tmpDir, "--teamspace", "general", "--title", "Agent Runbook", "--body-stdin", "--json")
+	createJSON := execCLI(mdBody, "pages", "create", "--data-dir", tmpDir, "--title", "Agent Runbook", "--body-stdin", "--json")
 	var created struct {
 		Page cliPageSummary `json:"page"`
 	}
@@ -312,7 +312,7 @@ func TestCLIRemoteWebModeEndToEnd(t *testing.T) {
 	}
 
 	// 4. pages create with Markdown body
-	createJSON := execCLI("## Remote Spec\nCreated over HTTP API.\n\n- [ ] Ship web CLI\n", "pages", "create", "--teamspace", "general", "--title", "Remote Spec", "--body-stdin", "--json")
+	createJSON := execCLI("## Remote Spec\nCreated over HTTP API.\n\n- [ ] Ship web CLI\n", "pages", "create", "--title", "Remote Spec", "--body-stdin", "--json")
 	var created struct {
 		Page cliPageSummary `json:"page"`
 	}

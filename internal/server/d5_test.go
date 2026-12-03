@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/ids"
@@ -76,13 +77,12 @@ func TestD5SharingPublishInvitesAccessRequestsAndACL(t *testing.T) {
 	}
 	for _, uid := range []string{editor.ID, outsider.ID} {
 		if _, err := env.store.Writer().ExecContext(ctx,
-			`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+			`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
 			ids.New(), ws.ID, uid); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	ownerMem, _ := env.store.GetWorkspaceMembership(ctx, ws.ID, owner.ID)
 	editorMem, _ := env.store.GetWorkspaceMembership(ctx, ws.ID, editor.ID)
 
@@ -97,10 +97,9 @@ func TestD5SharingPublishInvitesAccessRequestsAndACL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Restricted parent & child in General teamspace (R9 subtree restriction).
+	// Restricted parent & child in workspace (R9 subtree restriction).
 	restrictedParent, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Board Strategy",
 		CreatedBy:   owner.ID,
 	})
@@ -116,7 +115,6 @@ func TestD5SharingPublishInvitesAccessRequestsAndACL(t *testing.T) {
 	}
 	restrictedChild, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID:  ws.ID,
-		TeamspaceID:  &tss[0].ID,
 		ParentPageID: &restrictedParent.ID,
 		Title:        "Confidential M&A Memo",
 		CreatedBy:    owner.ID,
@@ -442,11 +440,8 @@ func TestD5StandaloneZeroPortInboxAndFileUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
-
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Local Attachments",
 		CreatedBy:   ownerID,
 	})
@@ -479,5 +474,275 @@ func TestD5StandaloneZeroPortInboxAndFileUpload(t *testing.T) {
 	recServe := env.serve(httptest.NewRequest(http.MethodGet, "wails://wails.localhost"+upResp.File.URL, nil))
 	if recServe.Code != http.StatusOK || recServe.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("standalone /f/{id} failed: code=%d ct=%q", recServe.Code, recServe.Header().Get("Content-Type"))
+	}
+}
+
+func TestPublicPageWorkspaceSlugCanonicalAndFallback(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	owner, cookies, csrf := loginTestUser(t, env, "pub-ws-owner@example.com", "Pub WS Owner", "StrongPass!1234")
+	ws1, err := env.store.CreateWorkspaceWithKind(ctx, "shared", "Shared", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2, err := env.store.CreateWorkspaceWithKind(ctx, "docs", "Docs", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws1.ID, Kind: "doc", Title: "Lipsum", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2, err := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws2.ID, Kind: "doc", Title: "Lipsum", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := "https://metis.example.com"
+	publish := func(pageID string) struct {
+		Publish struct {
+			Published bool   `json:"published"`
+			Slug      string `json:"slug"`
+			URL       string `json:"url"`
+		} `json:"publish"`
+	} {
+		rec := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+pageID+"/share", cookies, csrf, nil, []byte(`{"published":true}`))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("publish %s: got %d %s", pageID, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Publish struct {
+				Published bool   `json:"published"`
+				Slug      string `json:"slug"`
+				URL       string `json:"url"`
+			} `json:"publish"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	opaqueRe := regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+	pub1 := publish(p1.ID)
+	if !opaqueRe.MatchString(pub1.Publish.Slug) || strings.Contains(strings.ToLower(pub1.Publish.Slug), "lipsum") {
+		t.Fatalf("expected opaque 12-hex publish slug without title leak, got %q", pub1.Publish.Slug)
+	}
+	wantURL1 := base + "/pub/shared/" + pub1.Publish.Slug
+	if pub1.Publish.URL != wantURL1 {
+		t.Fatalf("expected canonical publish URL %q, got %q", wantURL1, pub1.Publish.URL)
+	}
+
+	// Share modal HTML also renders canonical /pub/{ws}/{slug}.
+	recModal := doAuthedForm(env, http.MethodGet, base+"/w/shared/p/"+p1.ID, cookies, nil)
+	if recModal.Code != http.StatusOK || !strings.Contains(recModal.Body.String(), wantURL1) {
+		t.Fatalf("expected share modal to contain canonical URL %q (status=%d)", wantURL1, recModal.Code)
+	}
+
+	// Canonical /pub/shared/{slug} succeeds with 200, zero cookies, no-store.
+	recCanon1 := env.serve(httptest.NewRequest(http.MethodGet, wantURL1, nil))
+	if recCanon1.Code != http.StatusOK || len(recCanon1.Result().Cookies()) != 0 || !strings.Contains(recCanon1.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("GET %s unexpected: code=%d cookies=%d cc=%q", wantURL1, recCanon1.Code, len(recCanon1.Result().Cookies()), recCanon1.Header().Get("Cache-Control"))
+	}
+	// Wrong workspace slug returns 404.
+	if recWrong := env.serve(httptest.NewRequest(http.MethodGet, base+"/pub/wrong-ws/"+pub1.Publish.Slug, nil)); recWrong.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for wrong workspace slug, got %d", recWrong.Code)
+	}
+	// Unambiguous legacy /pub/{slug} still works.
+	if recLegacy := env.serve(httptest.NewRequest(http.MethodGet, base+"/pub/"+pub1.Publish.Slug, nil)); recLegacy.Code != http.StatusOK {
+		t.Fatalf("expected 200 for unambiguous legacy /pub/{slug}, got %d", recLegacy.Code)
+	}
+
+	// Publish page with identical title in second workspace -> receives distinct opaque slug, and both canonical URLs resolve independently!
+	pub2 := publish(p2.ID)
+	if !opaqueRe.MatchString(pub2.Publish.Slug) || strings.Contains(strings.ToLower(pub2.Publish.Slug), "lipsum") {
+		t.Fatalf("expected opaque 12-hex publish slug without title leak, got %q", pub2.Publish.Slug)
+	}
+	if pub2.Publish.Slug == pub1.Publish.Slug {
+		t.Fatalf("expected distinct opaque publish slugs across pages/workspaces, both got %q", pub1.Publish.Slug)
+	}
+	wantURL2 := base + "/pub/docs/" + pub2.Publish.Slug
+	if pub2.Publish.URL != wantURL2 {
+		t.Fatalf("expected second workspace publish URL %q, got %+v", wantURL2, pub2.Publish)
+	}
+	recCanon2 := env.serve(httptest.NewRequest(http.MethodGet, wantURL2, nil))
+	if recCanon2.Code != http.StatusOK || len(recCanon2.Result().Cookies()) != 0 || !strings.Contains(recCanon2.Header().Get("Cache-Control"), "no-store") {
+		t.Fatalf("GET %s unexpected: code=%d cookies=%d cc=%q", wantURL2, recCanon2.Code, len(recCanon2.Result().Cookies()), recCanon2.Header().Get("Cache-Control"))
+	}
+	if recCanon1Again := env.serve(httptest.NewRequest(http.MethodGet, wantURL1, nil)); recCanon1Again.Code != http.StatusOK {
+		t.Fatalf("expected 200 for %s, got %d", wantURL1, recCanon1Again.Code)
+	}
+	if recLegacy2 := env.serve(httptest.NewRequest(http.MethodGet, base+"/pub/"+pub2.Publish.Slug, nil)); recLegacy2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for unambiguous legacy /pub/{slug}, got %d", recLegacy2.Code)
+	}
+
+	// Legacy ambiguous /pub/{slug} collision guard: seed two workspaces with an identical legacy publish slug "legacy-dup".
+	p3, err := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws1.ID, Kind: "doc", Title: "Legacy Dup 1", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p4, err := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws2.ID, Kind: "doc", Title: "Legacy Dup 2", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seed := range []struct {
+		wsID   string
+		pageID string
+	}{
+		{wsID: ws1.ID, pageID: p3.ID},
+		{wsID: ws2.ID, pageID: p4.ID},
+	} {
+		pid := seed.pageID
+		if _, err := env.store.CreateShareLink(ctx, store.CreateShareLinkInput{
+			WorkspaceID: seed.wsID,
+			PageID:      &pid,
+			Kind:        "publish",
+			Slug:        "legacy-dup",
+			Role:        "view",
+			CreatedBy:   owner.ID,
+			Now:         env.now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if recDup1 := env.serve(httptest.NewRequest(http.MethodGet, base+"/pub/shared/legacy-dup", nil)); recDup1.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /pub/shared/legacy-dup, got %d", recDup1.Code)
+	}
+	if recDup2 := env.serve(httptest.NewRequest(http.MethodGet, base+"/pub/docs/legacy-dup", nil)); recDup2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /pub/docs/legacy-dup, got %d", recDup2.Code)
+	}
+	if recAmbig := env.serve(httptest.NewRequest(http.MethodGet, base+"/pub/legacy-dup", nil)); recAmbig.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for ambiguous legacy /pub/legacy-dup, got %d", recAmbig.Code)
+	}
+}
+
+func TestPublicWhiteboardPreviewOriginalAndDuplicatedPage(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	owner, cookies, csrf := loginTestUser(t, env, "wb-pub-owner@example.com", "WB Pub Owner", "StrongPass!1234")
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "shared", "Shared", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Kind: "doc", Title: "Whiteboard Pub", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelatedPg, err := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Kind: "doc", Title: "Unrelated Page", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	base := "https://metis.example.com"
+	recUp := doMultipartUpload(env, base+"/api/v1/files", cookies, csrf, "file", "whiteboard-preview.png", "image/png", makeValidPNGBytes(t), map[string]string{"page_id": pg.ID})
+	if recUp.Code != http.StatusCreated {
+		t.Fatalf("upload preview PNG failed: %d %s", recUp.Code, recUp.Body.String())
+	}
+	var upResp struct {
+		File struct {
+			ID string `json:"id"`
+		} `json:"file"`
+	}
+	if err := json.Unmarshal(recUp.Body.Bytes(), &upResp); err != nil {
+		t.Fatal(err)
+	}
+	previewID := upResp.File.ID
+
+	wbBlockID := ids.New()
+	opsBody, _ := json.Marshal(map[string]any{
+		"base_version": 1,
+		"atomic":       true,
+		"ops": []map[string]any{{
+			"op_id":           ids.New(),
+			"op":              "insert",
+			"client_block_id": wbBlockID,
+			"type":            "whiteboard",
+			"props": map[string]any{
+				"_schema_version":  1,
+				"_search_text":     "Diagram box notes",
+				"_markdown":        "![Diagram box notes](/f/" + previewID + ")",
+				"_preview_file_id": previewID,
+				"_file_ids":        []string{previewID},
+				"version":          1,
+			},
+		}},
+	})
+	recOps := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/ops", cookies, csrf, map[string]string{"Idempotency-Key": ids.New()}, opsBody)
+	if recOps.Code != http.StatusOK {
+		t.Fatalf("insert whiteboard block failed: %d %s", recOps.Code, recOps.Body.String())
+	}
+
+	verifyPubPreview := func(pageID string) string {
+		recPub := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+pageID+"/share", cookies, csrf, nil, []byte(`{"published":true}`))
+		if recPub.Code != http.StatusOK {
+			t.Fatalf("publish %s failed: %d %s", pageID, recPub.Code, recPub.Body.String())
+		}
+		var pubResp struct {
+			Publish struct {
+				URL string `json:"url"`
+			} `json:"publish"`
+		}
+		_ = json.Unmarshal(recPub.Body.Bytes(), &pubResp)
+
+		recHTML := env.serve(httptest.NewRequest(http.MethodGet, pubResp.Publish.URL, nil))
+		if recHTML.Code != http.StatusOK {
+			t.Fatalf("GET %s failed: %d", pubResp.Publish.URL, recHTML.Code)
+		}
+		html := recHTML.Body.String()
+		if strings.Contains(html, `class="doc-plugin-fallback"`) {
+			t.Fatalf("published whiteboard rendered fallback pre instead of preview img:\n%s", html)
+		}
+		re := regexp.MustCompile(`class="doc-plugin-preview"\s+src="(/f/` + regexp.QuoteMeta(previewID) + `\?st=[^"]+)"`)
+		m := re.FindStringSubmatch(html)
+		if len(m) != 2 {
+			t.Fatalf("missing doc-plugin-preview signed img src for %s in:\n%s", previewID, html)
+		}
+		signedSrc := strings.ReplaceAll(m[1], "&amp;", "&")
+		recImg := env.serve(httptest.NewRequest(http.MethodGet, base+signedSrc, nil))
+		if recImg.Code != http.StatusOK || recImg.Header().Get("Content-Type") != "image/png" {
+			t.Fatalf("GET %s failed: code=%d ct=%q body=%s", signedSrc, recImg.Code, recImg.Header().Get("Content-Type"), recImg.Body.String())
+		}
+		return signedSrc
+	}
+
+	// Original published page renders preview PNG <img>.
+	verifyPubPreview(pg.ID)
+
+	// Duplicated published page (whose block still references previewID) also serves signed PNG!
+	recDup := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/duplicate", cookies, csrf, nil, []byte(`{}`))
+	if recDup.Code != http.StatusCreated {
+		t.Fatalf("duplicate failed: %d %s", recDup.Code, recDup.Body.String())
+	}
+	var dupResp struct {
+		Page struct {
+			ID string `json:"id"`
+		} `json:"page"`
+	}
+	_ = json.Unmarshal(recDup.Body.Bytes(), &dupResp)
+	verifyPubPreview(dupResp.Page.ID)
+
+	// Unrelated page share link token CANNOT access previewID (must return 403).
+	recOtherPub := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+unrelatedPg.ID+"/share", cookies, csrf, nil, []byte(`{"published":true}`))
+	if recOtherPub.Code != http.StatusOK {
+		t.Fatalf("publish unrelated page failed: %d", recOtherPub.Code)
+	}
+	links, err := env.store.ListPageShareLinks(ctx, ws.ID, unrelatedPg.ID)
+	if err != nil || len(links) == 0 {
+		t.Fatalf("expected share link for unrelated page: %+v err=%v", links, err)
+	}
+	tok, err := env.server.signShareMediaToken(shareMediaTokenClaims{
+		WorkspaceID: ws.ID,
+		PageID:      unrelatedPg.ID,
+		ShareLinkID: links[0].ID,
+		FileID:      previewID,
+		ExpiresAt:   env.now.Add(15 * time.Minute),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recDenied := env.serve(httptest.NewRequest(http.MethodGet, base+"/f/"+previewID+"?st="+url.QueryEscape(tok), nil))
+	if recDenied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unrelated page token accessing previewID, got %d", recDenied.Code)
 	}
 }

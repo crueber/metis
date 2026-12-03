@@ -22,22 +22,18 @@ func TestWave7BackendPolishAndAuditLifecycle(t *testing.T) {
 
 	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "w7-owner@acme.test", "W7 Owner", "CorrectHorseBattery1!")
 	member, memberCookies, memberCSRF := loginTestUser(t, env, "w7-member@acme.test", "W7 Member", "CorrectHorseBattery1!")
-	ws, err := env.store.CreateWorkspace(ctx, "w7-ws", "W7 Workspace", owner.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "w7-ws", "W7 Workspace", owner.ID, "shared")
 	if err != nil {
-		t.Fatalf("CreateWorkspace: %v", err)
+		t.Fatalf("CreateWorkspaceWithKind: %v", err)
 	}
 	memID := ids.New()
 	nowStr := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	if _, err := env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', ?, ?);`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', ?, ?);`,
 		memID, ws.ID, member.ID, nowStr, nowStr); err != nil {
 		t.Fatalf("insert membership: %v", err)
 	}
 	memRec := store.Membership{ID: memID}
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "eng", "Engineering", "accent", "", "editor")
-	if err != nil {
-		t.Fatalf("CreateTeamspace: %v", err)
-	}
 
 	// BE-40: CreatePage rejects invalid kind.
 	if _, err := env.store.CreatePage(ctx, store.CreatePageInput{
@@ -49,10 +45,9 @@ func TestWave7BackendPolishAndAuditLifecycle(t *testing.T) {
 		t.Fatalf("expected error for invalid page kind")
 	}
 
-	// Create teamspace page and publish it.
+	// Create shared workspace page and publish it.
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &ts.ID,
 		Title:       "Alpha Beta Guide",
 		CreatedBy:   owner.ID,
 	})
@@ -119,14 +114,14 @@ func TestWave7BackendPolishAndAuditLifecycle(t *testing.T) {
 	if noneRec.Code != http.StatusOK {
 		t.Fatalf("PATCH grant role=none: got %d body=%s", noneRec.Code, noneRec.Body.String())
 	}
-	// Verify explicit deny blocks member even on an open teamspace page.
+	// Verify explicit deny blocks member even on a shared workspace page.
 	deniedRec := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/threads", memberCookies, memberCSRF, map[string]any{
 		"body": []map[string]any{{"t": "text", "v": "Should be denied"}},
 	})
 	if deniedRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 while explicit deny role=none is set, got %d body=%s", deniedRec.Code, deniedRec.Body.String())
 	}
-	// Clearing the grant restores teamspace access.
+	// Clearing the grant restores workspace access.
 	clearRec := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/pages/"+pg.ID+"/share/grants/"+grant.ID, ownerCookies, ownerCSRF, map[string]any{
 		"role": "",
 	})

@@ -13,7 +13,7 @@ import (
 )
 
 // BenchmarkHTTPWorkspaceSearch100kACL verifies SC-2 / FR-076 over HTTP /api/v1/search
-// with real per-page ACL evaluation across 100,000 blocks (mix of accessible teamspace
+// with real per-page ACL evaluation across 100,000 blocks (mix of accessible shared
 // pages and private/restricted pages denied to the querying member).
 func BenchmarkHTTPWorkspaceSearch100kACL(b *testing.B) {
 	env := newTestEnv(b, false, false)
@@ -23,18 +23,14 @@ func BenchmarkHTTPWorkspaceSearch100kACL(b *testing.B) {
 	alice, _, _ := loginTestUser(b, env, "bench-alice@acme.test", "Alice Bench", "CorrectHorseBattery1!")
 	bob, bobCookies, _ := loginTestUser(b, env, "bench-bob@acme.test", "Bob Bench", "CorrectHorseBattery1!")
 
-	ws, err := env.store.CreateWorkspace(ctx, "bench-acl-ws", "Bench ACL", alice.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "bench-acl-ws", "Bench ACL", alice.ID, "shared")
 	if err != nil {
-		b.Fatalf("CreateWorkspace: %v", err)
+		b.Fatalf("CreateWorkspaceWithKind: %v", err)
 	}
 	if _, err := env.store.Writer().ExecContext(ctx,
 		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', datetime('now'), datetime('now'));`,
 		ids.New(), ws.ID, bob.ID); err != nil {
 		b.Fatalf("insert bob membership: %v", err)
-	}
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "eng", "Engineering", "sage", "", "viewer")
-	if err != nil {
-		b.Fatalf("CreateTeamspace: %v", err)
 	}
 	aliceMem, err := env.store.GetWorkspaceMembership(ctx, ws.ID, alice.ID)
 	if err != nil {
@@ -48,7 +44,7 @@ func BenchmarkHTTPWorkspaceSearch100kACL(b *testing.B) {
 	if err != nil {
 		b.Fatalf("BeginTx: %v", err)
 	}
-	pStmt, err := tx.PrepareContext(ctx, `INSERT INTO page (id, workspace_id, teamspace_id, owner_member_id, kind, title, slug, depth, restricted, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'doc', ?, ?, 0, ?, ?, 1, 1, ?, ?, ?, ?);`)
+	pStmt, err := tx.PrepareContext(ctx, `INSERT INTO page (id, workspace_id, owner_member_id, kind, title, slug, depth, restricted, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, 'doc', ?, ?, 0, ?, ?, 1, 1, ?, ?, ?, ?);`)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -71,19 +67,16 @@ func BenchmarkHTTPWorkspaceSearch100kACL(b *testing.B) {
 		if pIdx%40 == 0 {
 			title = fmt.Sprintf("Doc %04d %s", pIdx, words[(pIdx/40)%len(words)])
 		}
-		var tsID, ownerID any
+		var ownerID any
 		restricted := 0
-		if pIdx%2 == 0 {
-			// Half of pages are open teamspace pages visible to Bob
-			tsID = ts.ID
-		} else {
+		if pIdx%2 != 0 {
 			// Half are Alice's private/restricted pages (denied to Bob via real ACL!)
 			ownerID = aliceMem.ID
 			if pIdx%4 == 3 {
 				restricted = 1
 			}
 		}
-		if _, err := pStmt.ExecContext(ctx, pid, ws.ID, tsID, ownerID, title, fmt.Sprintf("doc-%04d", pIdx), restricted, fmt.Sprintf("%06d", pIdx), alice.ID, alice.ID, nowStr, nowStr); err != nil {
+		if _, err := pStmt.ExecContext(ctx, pid, ws.ID, ownerID, title, fmt.Sprintf("doc-%04d", pIdx), restricted, fmt.Sprintf("%06d", pIdx), alice.ID, alice.ID, nowStr, nowStr); err != nil {
 			b.Fatal(err)
 		}
 		if _, err := pfStmt.ExecContext(ctx, title, "quarterly engineering roadmap", pid, ws.ID); err != nil {

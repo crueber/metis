@@ -64,21 +64,16 @@ func TestSecurityF1DuplicateRestrictedPage(t *testing.T) {
 	carol, carolCookies, _ := loginTestUser(t, env, "f1-carol@acme.test", "Carol F1", "CorrectHorseBattery1!")
 	dave, daveCookies, daveCSRF := loginTestUser(t, env, "f1-dave@acme.test", "Dave F1", "CorrectHorseBattery1!")
 
-	ws, err := env.store.CreateWorkspace(ctx, "f1-ws", "F1 Workspace", alice.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "f1-ws", "F1 Workspace", alice.ID, "shared")
 	if err != nil {
-		t.Fatalf("CreateWorkspace: %v", err)
+		t.Fatalf("CreateWorkspaceWithKind: %v", err)
 	}
 	addWorkspaceMember(t, env, ws.ID, bob.ID, "member")
 	addWorkspaceMember(t, env, ws.ID, carol.ID, "member")
 	addWorkspaceMember(t, env, ws.ID, dave.ID, "member")
 
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "engineering", "Engineering", "terracotta", "🚀", "editor")
-	if err != nil {
-		t.Fatalf("CreateTeamspace: %v", err)
-	}
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &ts.ID,
 		Title:       "Restricted Secrets",
 		CreatedBy:   alice.ID,
 	})
@@ -141,7 +136,6 @@ func TestSecurityF1DuplicateRestrictedPage(t *testing.T) {
 	// F1c: Child under restricted parent — Bob still denied 403, Alice's copy preserves restriction.
 	childPg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID:  ws.ID,
-		TeamspaceID:  &ts.ID,
 		ParentPageID: &pg.ID,
 		Title:        "Restricted Child",
 		CreatedBy:    alice.ID,
@@ -162,19 +156,14 @@ func TestSecurityF2RestoreUnderTrashedRestrictedParent(t *testing.T) {
 	alice, aliceCookies, aliceCSRF := loginTestUser(t, env, "f2-alice@acme.test", "Alice F2", "CorrectHorseBattery1!")
 	carol, carolCookies, _ := loginTestUser(t, env, "f2-carol@acme.test", "Carol F2", "CorrectHorseBattery1!")
 
-	ws, err := env.store.CreateWorkspace(ctx, "f2-ws", "F2 Workspace", alice.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "f2-ws", "F2 Workspace", alice.ID, "shared")
 	if err != nil {
-		t.Fatalf("CreateWorkspace: %v", err)
+		t.Fatalf("CreateWorkspaceWithKind: %v", err)
 	}
 	addWorkspaceMember(t, env, ws.ID, carol.ID, "member")
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "ops", "Ops", "sage", "⚙", "editor")
-	if err != nil {
-		t.Fatalf("CreateTeamspace: %v", err)
-	}
 
 	parent, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &ts.ID,
 		Title:       "Restricted Parent",
 		CreatedBy:   alice.ID,
 	})
@@ -189,7 +178,6 @@ func TestSecurityF2RestoreUnderTrashedRestrictedParent(t *testing.T) {
 	}
 	child, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID:  ws.ID,
-		TeamspaceID:  &ts.ID,
 		ParentPageID: &parent.ID,
 		Title:        "Child Secret",
 		CreatedBy:    alice.ID,

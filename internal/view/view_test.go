@@ -30,11 +30,12 @@ func sampleShell(screen string, showPageControls bool) ShellData {
 			Plan:     "Team",
 			Initials: "AM",
 			Role:     "owner",
+			CanWrite: true,
 			IsActive: true,
 		},
 		Workspaces: []WorkspaceSummary{
-			{ID: "ws_1", Slug: "acme", Name: "Acme Metis", Plan: "Team", Initials: "AM", Role: "owner", IsActive: true},
-			{ID: "ws_2", Slug: "personal", Name: "Personal", Plan: "Solo", Initials: "P", Role: "owner", IsActive: false},
+			{ID: "ws_1", Slug: "acme", Name: "Acme Metis", Plan: "Team", Initials: "AM", Role: "owner", CanWrite: true, IsActive: true},
+			{ID: "ws_2", Slug: "personal", Name: "Personal", Plan: "Solo", Initials: "P", Role: "owner", CanWrite: true, IsActive: false},
 		},
 		User: UserSummary{
 			ID:            "usr_1",
@@ -51,7 +52,6 @@ func sampleShell(screen string, showPageControls bool) ShellData {
 		ActivePageID:     "pg_1",
 		Breadcrumbs: []Breadcrumb{
 			{Label: "Acme Metis", Href: "/w/acme/home"},
-			{Label: "Engineering", Href: "/w/acme/t/engineering"},
 			{Label: "Architecture Spec", IsCurrent: true},
 		},
 		Favorites: []NavPage{
@@ -67,28 +67,6 @@ func sampleShell(screen string, showPageControls bool) ShellData {
 					{ID: "pg_2", Title: "WAL Notes", Slug: "wal-notes"},
 				},
 			},
-			{ID: "pg_priv", Title: "Scratchpad", Slug: "scratchpad"},
-		},
-		Teamspaces: []NavTeamspace{
-			{
-				ID:    "ts_1",
-				Name:  "Engineering",
-				Slug:  "engineering",
-				Color: "accent",
-				Pages: []NavPage{
-					{
-						ID:       "pg_1",
-						Title:    "Architecture Spec",
-						Slug:     "architecture-spec",
-						IsActive: true,
-						Children: []NavPage{
-							{ID: "pg_2", Title: "WAL Notes", Slug: "wal-notes"},
-						},
-					},
-				},
-			},
-		},
-		PrivatePages: []NavPage{
 			{ID: "pg_priv", Title: "Scratchpad", Slug: "scratchpad"},
 		},
 		ShowPageControls: showPageControls,
@@ -207,19 +185,18 @@ func TestNewRendererD1Screens(t *testing.T) {
 			data: PageData{
 				Shell: sampleShell("page", true),
 				Page: PageDetail{
-					ID:            "pg_1",
-					Title:         "Architecture Spec",
-					Slug:          "architecture-spec",
-					TeamspaceName: "Engineering",
-					Version:       14,
-					SyncState:     "synced",
-					UpdatedLabel:  "Updated 12m ago",
-					CanEdit:       true,
-					CanShare:      true,
+					ID:           "pg_1",
+					Title:        "Architecture Spec",
+					Slug:         "architecture-spec",
+					Version:      14,
+					SyncState:    "synced",
+					UpdatedLabel: "Updated 12m ago",
+					CanEdit:      true,
+					CanShare:     true,
 				},
 			},
-			wantText:  []string{`data-editable-title="true"`, "Architecture Spec", `data-page-version="14"`, `data-sync-state="synced"`, ">Saved<", `id="open-share"`, `id="toggle-drawer"`, `id="right-drawer"`, "Read-only mode: editing requires JavaScript."},
-			avoidText: []string{`contenteditable="plaintext-only"`},
+			wantText:  []string{`data-editable-title="true"`, "Architecture Spec", `data-page-version="14"`, `data-sync-state="synced"`, ">Saved<", `id="open-share"`, `id="toggle-drawer"`, `id="right-drawer"`, "Read-only mode: editing requires JavaScript.", `<optgroup label="Workspaces">`, `value="ws:ws_1"`, `value="ws:ws_2"`, `Acme Metis (Top level)`},
+			avoidText: []string{`contenteditable="plaintext-only"`, "Teamspace", "My Docs (Private)"},
 		},
 		{
 			name: "settings_account",
@@ -354,25 +331,6 @@ func TestNewRendererD1Screens(t *testing.T) {
 				IsSoleOwner:        true,
 			},
 			wantText: []string{"Workspace name", "Danger zone", "Delete workspace"},
-		},
-		{
-			name: "settings_teamspaces",
-			data: SettingsData{
-				Shell:              sampleShell("settings_teamspaces", false),
-				ActiveSection:      "teamspaces",
-				CanManageWorkspace: true,
-				Teamspaces: []TeamspaceItem{
-					{ID: "ts_1", Name: "Engineering", Slug: "engineering", Color: "accent", DefaultAccess: "edit", MemberCount: 4, PageCount: 12},
-				},
-				SelectedTeamspace: &TeamspaceDetail{
-					ID:            "ts_1",
-					Name:          "Engineering",
-					Slug:          "engineering",
-					Color:         "accent",
-					DefaultAccess: "edit",
-				},
-			},
-			wantText: []string{"Engineering", "Default workspace access", "Archive teamspace"},
 		},
 	}
 
@@ -680,18 +638,14 @@ func TestRendererErrorsAndEdgeStates(t *testing.T) {
 		Greeting:  "Hi",
 		DateLabel: "Today",
 		Favorites: []FavoriteRowItem{
-			{Title: "Design", Href: "/w/acme/home", Kind: "teamspace", Color: "sage"},
-			{Title: "Ops", Href: "/w/acme/home", Kind: "teamspace", Color: "slate"},
-			{Title: "Docs", Href: "/w/acme/home", Kind: "teamspace", Color: "amber"},
-			{Title: "Product", Href: "/w/acme/home", Kind: "teamspace", Color: "plum"},
+			{Title: "Design", Href: "/w/acme/home", Kind: "page"},
+			{Title: "Ops", Href: "/w/acme/home", Kind: "page"},
 		},
 	}); err != nil {
-		t.Fatalf("Render home colors failed: %v", err)
+		t.Fatalf("Render home favorites failed: %v", err)
 	}
-	for _, cls := range []string{"dot-sage", "dot-slate", "dot-amber", "dot-plum"} {
-		if !strings.Contains(homeColorsRec.Body.String(), cls) {
-			t.Errorf("expected team dot class %s", cls)
-		}
+	if !strings.Contains(homeColorsRec.Body.String(), "Design") {
+		t.Errorf("expected favorite row in home render")
 	}
 
 	// Verify template FuncMap directly.
@@ -908,7 +862,6 @@ func TestD5ScreensAndPublicIsolation(t *testing.T) {
 			WorkspaceName: "Acme",
 			CanonicalURL:  "/w/acme/p/pg_1",
 			CanShare:      true,
-			Inherited:     []ShareInheritedRow{{TeamspaceID: "ts_1", TeamspaceName: "Engineering", Initials: "EN", Role: "Can edit", SettingsHref: "/w/acme/settings/teamspaces/ts_1"}},
 			Grants:        []ShareGrantRow{{GrantID: "g1", UserID: "u1", DisplayName: "Maya", Email: "maya@acme.test", Initials: "M", Role: "full", IsSelf: true}},
 			Links:         []ShareLinkItem{{ID: "sl_1", Kind: "page", Role: "view", URL: "/s/abc"}},
 		},

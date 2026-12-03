@@ -308,6 +308,18 @@ A standalone `data/` directory is directly compatible with server mode. `github.
 **Consequences:** Agents reuse one shared ACL-enforced `internal/mcpserver` surface across local and hosted deployments without bypassing workspace/page/OIDC controls.
 **Refs:** 05 §6–§7, 07 §4, ADR-011, ADR-031.
 
+### ADR-033 — Removal of Teamspaces and Cross-Workspace Page Moves
+
+**Status:** Accepted (amends ADR-005, ADR-022, and ADR-031)
+**Context:** With unified workspace **Pages** trees, shared vs. private workspaces, per-page ACLs, and edit protection (ADR-031), maintaining a parallel intermediate `teamspace` hierarchy created confusing UI surfaces (such as the Move Page destination picker listing `"Teamspace: General"`), duplicate membership/role scopes, and unnecessary join/query complexity across store, ACL, search, CLI, and templates.
+**Options:** Hide teamspace UI while leaving backend tables/columns intact; drop the `teamspace` domain concept end-to-end via forward-only migration and replace container moves with direct writable **Workspaces**.
+**Decision:**
+1. **Schema migration (`0006_drop_teamspaces`):** Leave immutable migrations `0001`–`0005` untouched and apply forward-only Migration `0006` to drop teamspace-scoped `membership` rows, rebuild `membership`, `page`, and `workspace_invite` without `teamspace_id`/`teamspace_role` while preserving all existing pages and `0005` columns (`edit_protected`, `protect_managers`), and drop the `teamspace` table.
+2. **Unified Workspace + Page ACLs (`internal/acl`, `internal/server`):** Remove `ScopeTeamspace` and `RoleTeamspace*` from `internal/acl`, replacing teamspace inheritance with `IsWorkspacePage` (`owner_member_id IS NULL`) while enforcing fail-closed private-page isolation (`owner_member_id != caller` requires an explicit `page_acl` or `general_role` grant even inside `shared` workspaces). Remove `/w/{ws}/settings/teamspaces*` routes, templates, and CLI `--teamspace`/`--in` flags.
+3. **Cross-Workspace Page Moves (`MovePageToWorkspace`, `PATCH /api/v1/pages/{pageID}`):** Update the Move Page modal (`#move-page-modal`) to list writable **Workspaces** alongside **Nest under page**. Moving a page across workspaces checks source share permission + F11 restricted-ancestor rules, target workspace membership (`404` if non-member, `403` if read-only `guest`), and atomically migrates the subtree (pages, blocks, collections/rows, comments, files, share links, and FTS5 entries) while clearing cross-workspace ACLs and links.
+**Consequences:** One canonical workspace + page model from SQLite schema to UI/CLI/MCP, simpler ACL reasoning with 100% unit test coverage in `internal/acl`, and direct cross-workspace page portability.
+**Refs:** 06 §3, 08 §3, ADR-005, ADR-022, ADR-031.
+
 ## 2. Supersessions and conflict resolutions
 
 | # | Conflict | Resolution | Reference |
@@ -326,6 +338,7 @@ A standalone `data/` directory is directly compatible with server mode. `github.
 | 12 | Page URL `/p/{slug}` (02) vs `/w/{ws}/p/{pageID}` (07) | Opaque ID canonical; slug 301s; share links never sessions | ADR-023 |
 | 13 | Audit 12 months (NFR-019) vs 400 days (08) | 400 days | ADR-021 |
 | 14 | Collection types include relation/rollup/formula (06 DDL) vs 8 v1 types (FR-039) | v1 ships 8; others reserved, not exposed | ADR-014 |
+| 15 | Teamspace hierarchy + roles (`02`, `06`, `07`, `08`, ADR-005/022) vs unified Workspaces + Pages | Teamspaces removed end-to-end in Migration `0006_drop_teamspaces`; Move Page targets writable Workspaces or parent pages | ADR-033 |
 
 Where a later document is silent, the earlier normative document wins. Where both are normative and disagree, this table is the tiebreak and the losing text is superseded for v1.
 

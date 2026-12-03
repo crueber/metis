@@ -39,13 +39,8 @@ func TestS2Wave1LeaseAndVersionInvariants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, err := env.store.ListTeamspaces(ctx, ws.ID, false)
-	if err != nil || len(tss) == 0 {
-		t.Fatalf("ListTeamspaces: %v", err)
-	}
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Lease Test Page",
 		CreatedBy:   owner.ID,
 	})
@@ -155,30 +150,26 @@ func TestS2Wave1LeaseAndVersionInvariants(t *testing.T) {
 
 // TestS2Wave1TrashRestoreFTSAndCollectionMove verifies BE-07/08 & RUN-05/06:
 // - deleting a parent soft-deletes children; restoring the parent restores children and rebuilds block_fts
-// - moving a collection cascades teamspace/owner changes to its row pages and enforces target ACLs
+// - moving a collection under a shared workspace parent cascades owner changes to its row pages and enforces target ACLs
 func TestS2Wave1TrashRestoreFTSAndCollectionMove(t *testing.T) {
 	env := newTestEnv(t, false, false)
 	ctx := context.Background()
 
 	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "s2w1-trash@example.com", "Trash Owner", "StrongPass!1234")
-	editor, editorCookies, _ := loginTestUser(t, env, "s2w1-editor@example.com", "TS Editor", "StrongPass!1234")
+	editor, editorCookies, _ := loginTestUser(t, env, "s2w1-editor@example.com", "WS Editor", "StrongPass!1234")
 
-	ws, err := env.store.CreateWorkspace(ctx, "s2w1-trash", "S2W1 Trash WS", owner.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "s2w1-trash", "S2W1 Trash WS", owner.ID, "shared")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addMemberToWS(t, env, ws.ID, editor.ID, "member")
-	teamspace, err := env.store.CreateTeamspace(ctx, ws.ID, "engineering", "Engineering", "accent", "", "viewer")
+	ownerMem, err := env.store.GetWorkspaceMembership(ctx, ws.ID, owner.ID)
 	if err != nil {
-		t.Fatalf("create teamspace: %v", err)
-	}
-	if _, err := env.store.UpsertTeamspaceMembership(ctx, ws.ID, teamspace.ID, editor.ID, "editor", &owner.ID, env.now); err != nil {
-		t.Fatalf("add teamspace editor: %v", err)
+		t.Fatal(err)
 	}
 
 	parent, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &teamspace.ID,
 		Title:       "Parent Spec",
 		CreatedBy:   owner.ID,
 	})
@@ -187,7 +178,6 @@ func TestS2Wave1TrashRestoreFTSAndCollectionMove(t *testing.T) {
 	}
 	child, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID:  ws.ID,
-		TeamspaceID:  &teamspace.ID,
 		ParentPageID: &parent.ID,
 		Title:        "Child Spec",
 		CreatedBy:    owner.ID,
@@ -235,25 +225,21 @@ func TestS2Wave1TrashRestoreFTSAndCollectionMove(t *testing.T) {
 		t.Fatalf("restored child block should be searchable again: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Create a private collection with a row, then move the collection into Engineering teamspace.
-	rec = doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/collections", ownerCookies, ownerCSRF, nil, mustJSON(t, map[string]any{
-		"workspace_id": ws.ID,
-		"name":         "Private Tracker",
-	}))
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("create private collection: %d %s", rec.Code, rec.Body.String())
+	// Create a private collection with a row (owned privately by owner), then move it under shared parent.
+	privColl, collHostPg, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
+		WorkspaceID: ws.ID,
+		Name:        "Private Tracker",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatalf("create private collection: %v", err)
 	}
-	var collResp struct {
-		Collection struct {
-			ID     string `json:"id"`
-			PageID string `json:"page_id"`
-		} `json:"collection"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &collResp); err != nil {
+	// Ensure private ownership (in shared workspace owner_member_id isolates page to ownerMem)
+	if _, err := env.store.Writer().ExecContext(ctx, `UPDATE page SET owner_member_id = ? WHERE workspace_id = ? AND id = ?;`, ownerMem.ID, ws.ID, collHostPg.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	rec = doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/collections/"+collResp.Collection.ID+"/rows", ownerCookies, ownerCSRF, nil, mustJSON(t, map[string]any{
+	rec = doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/collections/"+privColl.ID+"/rows", ownerCookies, ownerCSRF, nil, mustJSON(t, map[string]any{
 		"title": "Secret Row",
 	}))
 	if rec.Code != http.StatusCreated {
@@ -268,28 +254,28 @@ func TestS2Wave1TrashRestoreFTSAndCollectionMove(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Before move, teamspace editor cannot view the private row.
+	// Before move, editor cannot view the private row.
 	rec = doAuthedForm(env, http.MethodGet, "https://metis.example.com/api/v1/pages/"+rowResp.Row.PageID+"/snapshot", editorCookies, nil)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("editor should get 403 on private row before move, got %d", rec.Code)
 	}
 
-	// Owner moves collection into Engineering teamspace.
-	rec = doAuthedJSONWithHeaders(env, http.MethodPatch, "https://metis.example.com/api/v1/pages/"+collResp.Collection.PageID, ownerCookies, ownerCSRF, nil, mustJSON(t, map[string]any{
-		"teamspace_id": teamspace.ID,
+	// Owner moves collection under shared parent page.
+	rec = doAuthedJSONWithHeaders(env, http.MethodPatch, "https://metis.example.com/api/v1/pages/"+collHostPg.ID, ownerCookies, ownerCSRF, nil, mustJSON(t, map[string]any{
+		"parent_page_id": parent.ID,
 	}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("move collection: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// After move, row inherits teamspace_id and clears owner_member_id -> teamspace editor can access it.
+	// After move, row clears owner_member_id and editor can access it.
 	movedRow, err := env.store.GetPageByID(ctx, ws.ID, rowResp.Row.PageID)
-	if err != nil || movedRow.TeamspaceID == nil || *movedRow.TeamspaceID != teamspace.ID || movedRow.OwnerMemberID != nil {
+	if err != nil || movedRow.OwnerMemberID != nil {
 		t.Fatalf("row did not inherit moved collection container: %+v err=%v", movedRow, err)
 	}
 	rec = doAuthedForm(env, http.MethodGet, "https://metis.example.com/api/v1/pages/"+rowResp.Row.PageID+"/snapshot", editorCookies, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("editor should access row after collection moved into teamspace, got %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("editor should access row after collection moved under shared parent, got %d %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -30,13 +30,8 @@ func TestAuditRecheckBRuntimeValidationAndACL(t *testing.T) {
 		ids.New(), ws.ID, bob.ID); err != nil {
 		t.Fatalf("insert bob membership: %v", err)
 	}
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "eng-b", "Engineering B", "sage", "", "editor")
-	if err != nil {
-		t.Fatalf("CreateTeamspace: %v", err)
-	}
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &ts.ID,
 		Title:       "Valid Page",
 		CreatedBy:   alice.ID,
 	})
@@ -56,7 +51,6 @@ func TestAuditRecheckBRuntimeValidationAndACL(t *testing.T) {
 	// RUN-15: Empty property name returns 422
 	coll, _, err := env.store.CreateCollection(ctx, store.CreateCollectionInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &ts.ID,
 		Name:        "Tracker",
 		RowIDPrefix: "TRK",
 		CreatedBy:   alice.ID,
@@ -76,7 +70,6 @@ func TestAuditRecheckBRuntimeValidationAndACL(t *testing.T) {
 	longTitle := strings.Repeat("x", 256)
 	recLongCreate := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pages", aliceCookies, aliceCSRF, map[string]any{
 		"workspace_id": ws.ID,
-		"teamspace_id": ts.ID,
 		"title":        longTitle,
 	})
 	if recLongCreate.Code != http.StatusUnprocessableEntity {
@@ -90,7 +83,6 @@ func TestAuditRecheckBRuntimeValidationAndACL(t *testing.T) {
 	}
 	recLongColl := doAuthedJSON(env, http.MethodPost, base+"/api/v1/collections", aliceCookies, aliceCSRF, map[string]any{
 		"workspace_id": ws.ID,
-		"teamspace_id": ts.ID,
 		"title":        longTitle,
 	})
 	if recLongColl.Code != http.StatusUnprocessableEntity {
@@ -122,16 +114,10 @@ func TestAuditRecheckBRuntimeValidationAndACL(t *testing.T) {
 		t.Fatalf("GET share response leaked PascalCase fields: %s", recShareGet.Body.String())
 	}
 
-	// Teamspace favorites preference persists and renders on workspace home
-	recPref := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/me/preferences", bobCookies, bobCSRF, map[string]any{
-		"favorite_teamspaces": []string{ts.ID},
-	})
-	if recPref.Code != http.StatusOK {
-		t.Fatalf("PATCH favorite_teamspaces got %d: %s", recPref.Code, recPref.Body.String())
-	}
-	recHome := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/home", bobCookies, nil)
-	if recHome.Code != http.StatusOK || !strings.Contains(recHome.Body.String(), "Engineering B") {
-		t.Fatalf("home did not render favorited teamspace (status=%d)", recHome.Code)
+	// Removed teamspaces endpoint returns 404 on both GET and POST
+	recNoTS := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/settings/teamspaces", bobCookies, nil)
+	if recNoTS.Code != http.StatusNotFound {
+		t.Fatalf("expected GET /settings/teamspaces 404, got %d", recNoTS.Code)
 	}
 
 	// RUN-14: Trashed page PATCH & DELETE return 410 Gone for authorized owner, 403 for unauthorized member

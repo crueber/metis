@@ -16,6 +16,7 @@ type WorkspaceSummary struct {
 	Kind     string `json:"kind"`
 	Initials string `json:"initials"`
 	Role     string `json:"role"`
+	CanWrite bool   `json:"can_write"`
 	IsActive bool   `json:"is_active"`
 }
 
@@ -42,36 +43,20 @@ type Breadcrumb struct {
 
 // NavPage represents a page entry in the sidebar navigation tree.
 type NavPage struct {
-	ID            string    `json:"id"`
-	Title         string    `json:"title"`
-	Slug          string    `json:"slug"`
-	Icon          string    `json:"icon"`
-	TeamspaceID   string    `json:"teamspace_id,omitempty"`
-	TeamspaceSlug string    `json:"teamspace_slug,omitempty"`
-	ParentPageID  string    `json:"parent_page_id,omitempty"`
-	IsFavorited   bool      `json:"is_favorited"`
-	IsActive      bool      `json:"is_active"`
-	Children      []NavPage `json:"children,omitempty"`
-}
-
-// NavTeamspace represents a collapsible teamspace group in the sidebar.
-type NavTeamspace struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Slug        string    `json:"slug"`
-	Color       string    `json:"color"`
-	Icon        string    `json:"icon"`
-	IsCollapsed bool      `json:"is_collapsed"`
-	IsActive    bool      `json:"is_active"`
-	IsFavorited bool      `json:"is_favorited,omitempty"`
-	Pages       []NavPage `json:"pages,omitempty"`
+	ID           string    `json:"id"`
+	Title        string    `json:"title"`
+	Slug         string    `json:"slug"`
+	Icon         string    `json:"icon"`
+	ParentPageID string    `json:"parent_page_id,omitempty"`
+	IsFavorited  bool      `json:"is_favorited"`
+	IsActive     bool      `json:"is_active"`
+	Children     []NavPage `json:"children,omitempty"`
 }
 
 // SidebarCollapseState tracks collapsed state for sidebar top-level sections.
 type SidebarCollapseState struct {
-	Favorites  bool `json:"favorites"`
-	Teamspaces bool `json:"teamspaces"`
-	Private    bool `json:"private"`
+	Favorites bool `json:"favorites"`
+	Private   bool `json:"private"`
 }
 
 // BootstrapData is serialized safely into <script type="application/json" id="page-bootstrap">.
@@ -81,7 +66,6 @@ type BootstrapData struct {
 	UserID             string                 `json:"user_id"`
 	Screen             string                 `json:"screen"`
 	PageID             string                 `json:"page_id,omitempty"`
-	ActiveTeamspaceID  string                 `json:"active_teamspace_id,omitempty"`
 	ActiveParentPageID string                 `json:"active_parent_page_id,omitempty"`
 	PageVersion        int                    `json:"page_version,omitempty"`
 	Theme              string                 `json:"theme"`
@@ -120,13 +104,10 @@ type ShellData struct {
 	User                     UserSummary
 	InboxUnreadCount         int
 	ActivePageID             string
-	NewPageTeamspaceID       string
 	NewPageParentPageID      string
 	Breadcrumbs              []Breadcrumb
 	Favorites                []NavPage
 	Pages                    []NavPage
-	Teamspaces               []NavTeamspace
-	PrivatePages             []NavPage
 	SidebarCollapsed         SidebarCollapseState
 	ShowPageControls         bool
 	IsPageFavorited          bool
@@ -140,9 +121,6 @@ type ShellData struct {
 	PageEditProtected        bool
 	PageProtectManagers      bool
 	IsOffline                bool
-	QuickFindTeamspace       string
-	QuickFindTeamspaceSlug   string
-	QuickFindTeamspaceActive bool
 	QuickFindUser            string
 	RecentPages              []RecentPageItem
 	Bootstrap                BootstrapData
@@ -186,7 +164,7 @@ type HomeChecklistItem struct {
 type FavoriteRowItem struct {
 	ID    string
 	Title string
-	Kind  string // "page" | "teamspace"
+	Kind  string // "page"
 	Color string
 	Icon  string
 	Href  string
@@ -217,8 +195,6 @@ type PageDetail struct {
 	Slug            string
 	Icon            string
 	Kind            string // "doc" | "collection" | "row"
-	TeamspaceID     string
-	TeamspaceName   string
 	Version         int
 	SyncState       string // "synced" | "offline"
 	UpdatedLabel    string
@@ -472,7 +448,6 @@ type SearchData struct {
 	Shell     ShellData
 	Query     string
 	TitleOnly bool
-	Teamspace string
 	Author    string
 	Type      string
 	Since     string
@@ -533,15 +508,6 @@ type ShareGrantRow struct {
 	IsSelf      bool   `json:"is_self"`
 }
 
-// ShareInheritedRow represents a read-only teamspace inherited access row in the Share dialog.
-type ShareInheritedRow struct {
-	TeamspaceID   string `json:"teamspace_id"`
-	TeamspaceName string `json:"teamspace_name"`
-	Initials      string `json:"initials"`
-	Role          string `json:"role"`
-	SettingsHref  string `json:"settings_href"`
-}
-
 // ShareLinkItem represents a secret share link (/s/{token}) or publish entry.
 type ShareLinkItem struct {
 	ID        string `json:"id"`
@@ -568,7 +534,6 @@ type ShareModalData struct {
 	Published     bool
 	AllowIndex    bool
 	PublicURL     string
-	Inherited     []ShareInheritedRow
 	Grants        []ShareGrantRow
 	Links         []ShareLinkItem
 }
@@ -695,38 +660,6 @@ type InviteItem struct {
 	Status       string
 }
 
-// TeamspaceItem describes a teamspace row in Teamspace settings.
-type TeamspaceItem struct {
-	ID            string
-	Name          string
-	Slug          string
-	Color         string
-	DefaultAccess string
-	MemberCount   int
-	PageCount     int
-	IsArchived    bool
-}
-
-// TeamspaceMemberItem describes a teamspace member row.
-type TeamspaceMemberItem struct {
-	MembershipID string
-	UserID       string
-	DisplayName  string
-	Email        string
-	Role         string
-}
-
-// TeamspaceDetail describes a single teamspace being edited under /settings/teamspaces/{id}.
-type TeamspaceDetail struct {
-	ID            string
-	Name          string
-	Slug          string
-	Color         string
-	DefaultAccess string
-	IsArchived    bool
-	Members       []TeamspaceMemberItem
-}
-
 // MCPInfo carries availability and connection details for Settings -> MCP.
 type MCPInfo struct {
 	IsLocal               bool   // true for standalone desktop / local workspaces
@@ -746,12 +679,11 @@ type MCPInfo struct {
 	ToolCount             int    // 17
 }
 
-// SettingsData is the ViewModel for settings_account, settings_servers, settings_mcp, settings_members, settings_workspace, and settings_teamspaces.
+// SettingsData is the ViewModel for settings_account, settings_servers, settings_mcp, settings_members, and settings_workspace.
 type SettingsData struct {
 	Shell                   ShellData
-	ActiveSection           string // "account" | "appearance" | "servers" | "mcp" | "members" | "workspace" | "teamspaces"
+	ActiveSection           string // "account" | "appearance" | "servers" | "mcp" | "members" | "workspace"
 	CanManageWorkspace      bool
-	CanManageTeamspace      bool
 	Forbidden               bool
 	Notice                  string
 	Error                   string
@@ -775,7 +707,5 @@ type SettingsData struct {
 	IsOwner                 bool
 	IsSoleOwner             bool
 	OwnerTransferCandidates []MemberItem
-	Teamspaces              []TeamspaceItem
-	SelectedTeamspace       *TeamspaceDetail
 	MCP                     *MCPInfo
 }

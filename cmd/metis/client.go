@@ -52,19 +52,12 @@ type cliWorkspace struct {
 	Plan string `json:"plan,omitempty"`
 }
 
-type cliTeamspace struct {
-	ID   string `json:"id"`
-	Slug string `json:"slug"`
-	Name string `json:"name"`
-}
-
 type cliPageSummary struct {
 	ID           string    `json:"id"`
 	Title        string    `json:"title"`
 	Slug         string    `json:"slug"`
 	Kind         string    `json:"kind,omitempty"`
 	Icon         string    `json:"icon,omitempty"`
-	TeamspaceID  *string   `json:"teamspace_id,omitempty"`
 	ParentPageID *string   `json:"parent_page_id,omitempty"`
 	Depth        int       `json:"depth,omitempty"`
 	Version      int       `json:"version,omitempty"`
@@ -72,9 +65,8 @@ type cliPageSummary struct {
 }
 
 type cliPageList struct {
-	Workspace  cliWorkspace     `json:"workspace"`
-	Teamspaces []cliTeamspace   `json:"teamspaces"`
-	Pages      []cliPageSummary `json:"pages"`
+	Workspace cliWorkspace     `json:"workspace"`
+	Pages     []cliPageSummary `json:"pages"`
 }
 
 type cliPageDetail struct {
@@ -85,12 +77,11 @@ type cliPageDetail struct {
 }
 
 type cliCreatePageInput struct {
-	Title     string
-	ParentID  string
-	Teamspace string
-	Template  string
-	Icon      string
-	BodyMD    string
+	Title    string
+	ParentID string
+	Template string
+	Icon     string
+	BodyMD   string
 }
 
 type cliUpdatePageInput struct {
@@ -106,11 +97,10 @@ type cliAppendResult struct {
 }
 
 type cliSearchInput struct {
-	Query     string
-	Scope     string
-	Teamspace string
-	Type      string
-	Limit     int
+	Query string
+	Scope string
+	Type  string
+	Limit int
 }
 
 type cliSearchHit struct {
@@ -175,7 +165,7 @@ type cliBackend interface {
 	Target() string
 	Actor() string
 	ListWorkspaces(ctx context.Context) ([]cliWorkspace, error)
-	ListPages(ctx context.Context, wsRef, teamspace, kind string) (cliPageList, error)
+	ListPages(ctx context.Context, wsRef, kind string) (cliPageList, error)
 	GetPage(ctx context.Context, wsRef, pageRef string) (cliPageDetail, error)
 	CreatePage(ctx context.Context, wsRef string, in cliCreatePageInput) (cliPageSummary, error)
 	AppendPage(ctx context.Context, wsRef, pageRef, bodyMD string) (cliAppendResult, error)
@@ -492,12 +482,8 @@ func (b *localBackend) ListWorkspaces(ctx context.Context) ([]cliWorkspace, erro
 	return out, nil
 }
 
-func (b *localBackend) ListPages(ctx context.Context, wsRef, teamspace, kind string) (cliPageList, error) {
+func (b *localBackend) ListPages(ctx context.Context, wsRef, kind string) (cliPageList, error) {
 	ws, err := b.resolveWorkspace(ctx, wsRef)
-	if err != nil {
-		return cliPageList{}, err
-	}
-	teamspaces, err := b.st.ListTeamspaces(ctx, ws.ID, false)
 	if err != nil {
 		return cliPageList{}, err
 	}
@@ -505,14 +491,7 @@ func (b *localBackend) ListPages(ctx context.Context, wsRef, teamspace, kind str
 	if err != nil {
 		return cliPageList{}, err
 	}
-	tsSlugByID := make(map[string]string, len(teamspaces))
-	tsOut := make([]cliTeamspace, 0, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsSlugByID[ts.ID] = ts.Slug
-		tsOut = append(tsOut, cliTeamspace{ID: ts.ID, Slug: ts.Slug, Name: ts.Name})
-	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
-	teamspace = strings.TrimSpace(teamspace)
 	outPages := make([]cliPageSummary, 0, len(pages))
 	for _, pg := range pages {
 		if pg.DeletedAt != nil {
@@ -521,21 +500,11 @@ func (b *localBackend) ListPages(ctx context.Context, wsRef, teamspace, kind str
 		if kind != "" && pg.Kind != kind {
 			continue
 		}
-		if teamspace != "" {
-			if strings.EqualFold(teamspace, "private") {
-				if pg.TeamspaceID != nil {
-					continue
-				}
-			} else if pg.TeamspaceID == nil || (*pg.TeamspaceID != teamspace && !strings.EqualFold(tsSlugByID[*pg.TeamspaceID], teamspace)) {
-				continue
-			}
-		}
 		outPages = append(outPages, pageSummaryFromStore(pg))
 	}
 	return cliPageList{
-		Workspace:  cliWorkspace{ID: ws.ID, Slug: ws.Slug, Name: ws.Name, Plan: ws.Plan},
-		Teamspaces: tsOut,
-		Pages:      outPages,
+		Workspace: cliWorkspace{ID: ws.ID, Slug: ws.Slug, Name: ws.Name, Plan: ws.Plan},
+		Pages:     outPages,
 	}, nil
 }
 
@@ -565,23 +534,6 @@ func (b *localBackend) CreatePage(ctx context.Context, wsRef string, in cliCreat
 	if err != nil {
 		return cliPageSummary{}, err
 	}
-	var tsID *string
-	if tsRef := strings.TrimSpace(in.Teamspace); tsRef != "" && !strings.EqualFold(tsRef, "private") {
-		teamspaces, err := b.st.ListTeamspaces(ctx, ws.ID, false)
-		if err != nil {
-			return cliPageSummary{}, err
-		}
-		for _, ts := range teamspaces {
-			if ts.ID == tsRef || strings.EqualFold(ts.Slug, tsRef) || strings.EqualFold(ts.Name, tsRef) {
-				id := ts.ID
-				tsID = &id
-				break
-			}
-		}
-		if tsID == nil {
-			return cliPageSummary{}, fmt.Errorf("teamspace %q not found", tsRef)
-		}
-	}
 	var parentID *string
 	if pRef := strings.TrimSpace(in.ParentID); pRef != "" {
 		pp, err := b.resolvePage(ctx, ws.ID, pRef)
@@ -609,7 +561,6 @@ func (b *localBackend) CreatePage(ctx context.Context, wsRef string, in cliCreat
 
 	created, err := b.st.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID:  ws.ID,
-		TeamspaceID:  tsID,
 		ParentPageID: parentID,
 		Kind:         "doc",
 		Title:        title,
@@ -711,7 +662,7 @@ func (b *localBackend) UpdatePage(ctx context.Context, wsRef, pageRef string, in
 		}
 	}
 	if in.ParentID != nil {
-		var newParent, newTS *string
+		var newParent *string
 		if strings.TrimSpace(*in.ParentID) != "" {
 			pp, err := b.resolvePage(ctx, ws.ID, *in.ParentID)
 			if err != nil {
@@ -719,9 +670,8 @@ func (b *localBackend) UpdatePage(ctx context.Context, wsRef, pageRef string, in
 			}
 			id := pp.ID
 			newParent = &id
-			newTS = pp.TeamspaceID
 		}
-		pg, err = b.st.MovePage(ctx, ws.ID, pg.ID, newParent, newTS, nil, b.user.ID, now)
+		pg, err = b.st.MovePage(ctx, ws.ID, pg.ID, newParent, nil, b.user.ID, now)
 		if err != nil {
 			return cliPageSummary{}, err
 		}
@@ -747,12 +697,11 @@ func (b *localBackend) Search(ctx context.Context, wsRef string, in cliSearchInp
 		return cliSearchResult{}, err
 	}
 	res, err := b.searchSvc.Search(ctx, search.Query{
-		WorkspaceID:   ws.ID,
-		Q:             in.Query,
-		TitleOnly:     strings.EqualFold(in.Scope, "title"),
-		TeamspaceSlug: in.Teamspace,
-		Kind:          in.Type,
-		Limit:         in.Limit,
+		WorkspaceID: ws.ID,
+		Q:           in.Query,
+		TitleOnly:   strings.EqualFold(in.Scope, "title"),
+		Kind:        in.Type,
+		Limit:       in.Limit,
 	}, func(string) bool { return true })
 	if err != nil {
 		return cliSearchResult{}, err
@@ -764,7 +713,7 @@ func (b *localBackend) Search(ctx context.Context, wsRef string, in cliSearchInp
 			BlockID:   h.BlockID,
 			Title:     h.Title,
 			Kind:      h.Kind,
-			Path:      h.TeamspaceName,
+			Path:      ws.Name,
 			Snippet:   stripMarkTags(h.Snippet),
 			MatchKind: h.MatchKind,
 		})
@@ -1167,7 +1116,7 @@ func (r *remoteBackend) resolvePageID(ctx context.Context, wsRef, pageRef string
 	if ids.IsValid(pageRef) {
 		return pageRef, nil
 	}
-	list, err := r.ListPages(ctx, wsRef, "", "")
+	list, err := r.ListPages(ctx, wsRef, "")
 	if err != nil {
 		return "", err
 	}
@@ -1206,13 +1155,10 @@ func (r *remoteBackend) ListWorkspaces(ctx context.Context) ([]cliWorkspace, err
 	return resp.Workspaces, nil
 }
 
-func (r *remoteBackend) ListPages(ctx context.Context, wsRef, teamspace, kind string) (cliPageList, error) {
+func (r *remoteBackend) ListPages(ctx context.Context, wsRef, kind string) (cliPageList, error) {
 	q := url.Values{}
 	if ws := r.effectiveWS(wsRef); ws != "" {
 		q.Set("workspace_id", ws)
-	}
-	if strings.TrimSpace(teamspace) != "" {
-		q.Set("teamspace", strings.TrimSpace(teamspace))
 	}
 	if strings.TrimSpace(kind) != "" {
 		q.Set("kind", strings.TrimSpace(kind))
@@ -1269,25 +1215,6 @@ func (r *remoteBackend) CreatePage(ctx context.Context, wsRef string, in cliCrea
 			return cliPageSummary{}, err
 		}
 		body["parent_page_id"] = pid
-	}
-	if tsRef := strings.TrimSpace(in.Teamspace); tsRef != "" && !strings.EqualFold(tsRef, "private") {
-		if ids.IsValid(tsRef) {
-			body["teamspace_id"] = tsRef
-		} else {
-			list, err := r.ListPages(ctx, wsID, "", "")
-			if err != nil {
-				return cliPageSummary{}, err
-			}
-			for _, ts := range list.Teamspaces {
-				if strings.EqualFold(ts.Slug, tsRef) || strings.EqualFold(ts.Name, tsRef) {
-					body["teamspace_id"] = ts.ID
-					break
-				}
-			}
-			if _, ok := body["teamspace_id"]; !ok {
-				return cliPageSummary{}, fmt.Errorf("teamspace %q not found", tsRef)
-			}
-		}
 	}
 	var resp struct {
 		Page cliPageSummary `json:"page"`
@@ -1389,9 +1316,6 @@ func (r *remoteBackend) Search(ctx context.Context, wsRef string, in cliSearchIn
 	}
 	if strings.EqualFold(in.Scope, "title") {
 		q.Set("scope", "title")
-	}
-	if strings.TrimSpace(in.Teamspace) != "" {
-		q.Set("in", strings.TrimSpace(in.Teamspace))
 	}
 	if strings.TrimSpace(in.Type) != "" {
 		q.Set("type", strings.TrimSpace(in.Type))
@@ -1593,7 +1517,6 @@ func pageSummaryFromStore(pg store.Page) cliPageSummary {
 		Slug:         pg.Slug,
 		Kind:         pg.Kind,
 		Icon:         icon,
-		TeamspaceID:  pg.TeamspaceID,
 		ParentPageID: pg.ParentPageID,
 		Depth:        pg.Depth,
 		Version:      pg.Version,

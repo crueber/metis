@@ -58,13 +58,8 @@ func TestS1SnapshotWireContractJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, err := env.store.ListTeamspaces(ctx, ws.ID, false)
-	if err != nil || len(tss) == 0 {
-		t.Fatalf("ListTeamspaces: %v", err)
-	}
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Wire Contract Page",
 		CreatedBy:   owner.ID,
 	})
@@ -150,24 +145,19 @@ func TestS1PresenceFramesLiveAndDisconnect(t *testing.T) {
 	alice, aliceCookies, aliceCSRF := loginTestUser(t, env, "pres-alice@example.com", "Alice", "StrongPass!1234")
 	bob, bobCookies, bobCSRF := loginTestUser(t, env, "pres-bob@example.com", "Bob", "StrongPass!1234")
 
-	ws, err := env.store.CreateWorkspace(ctx, "pres-ws", "Presence WS", alice.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "pres-ws", "Presence WS", alice.ID, "shared")
 	if err != nil {
 		t.Fatal(err)
 	}
 	tsStr := env.now.UTC().Format(time.RFC3339)
 	if _, err := env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', ?, ?);`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', ?, ?);`,
 		ids.New(), ws.ID, bob.ID, tsStr, tsStr,
 	); err != nil {
 		t.Fatal(err)
 	}
-	tss, err := env.store.ListTeamspaces(ctx, ws.ID, false)
-	if err != nil || len(tss) == 0 {
-		t.Fatalf("ListTeamspaces: %v", err)
-	}
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Presence Page",
 		CreatedBy:   alice.ID,
 	})

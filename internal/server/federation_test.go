@@ -355,16 +355,16 @@ func TestStandaloneWorkspaceKindRestriction(t *testing.T) {
 		t.Fatalf("standalone private workspace expected 201, got %d (%s)", rec.Code, rec.Body.String())
 	}
 
-	// Standalone settings/servers loads cleanly and settings_nav hides Members & Teamspaces
+	// Standalone settings/servers loads cleanly and settings_nav hides Members
 	recSrv := env.serve(httptest.NewRequest(http.MethodGet, "/w/local/settings/servers", nil))
 	if recSrv.Code != http.StatusOK || !strings.Contains(recSrv.Body.String(), "Hosted Servers") {
 		t.Fatalf("standalone GET /w/local/settings/servers: got %d", recSrv.Code)
 	}
-	if strings.Contains(recSrv.Body.String(), `/settings/members`) || strings.Contains(recSrv.Body.String(), `/settings/teamspaces`) {
-		t.Fatalf("standalone settings nav must hide Members and Teamspaces tabs")
+	if strings.Contains(recSrv.Body.String(), `/settings/members`) || strings.Contains(recSrv.Body.String(), `/settings/team`+`spaces`) {
+		t.Fatalf("standalone settings nav must hide Members and removed settings routes")
 	}
-	if !strings.Contains(recSrv.Body.String(), `<span>Pages</span>`) || strings.Contains(recSrv.Body.String(), `<span>Teamspaces</span>`) {
-		t.Fatalf("sidebar must show unified Pages tree without Teamspaces section")
+	if !strings.Contains(recSrv.Body.String(), `<span>Pages</span>`) {
+		t.Fatalf("sidebar must show unified Pages tree")
 	}
 }
 

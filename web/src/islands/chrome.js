@@ -53,6 +53,7 @@ const toggleWidth = bindPref('width', 'fixed', 'fluid', (f) => {
 
 function boot() {
   htmlEl.classList.add('js');
+  window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
   // Theme, density, and editor width toggles
   const initialPref = bootstrap.theme || htmlEl.dataset.theme || 'system';
   bootstrap.theme = initialPref;
@@ -86,7 +87,7 @@ function boot() {
   });
 
   // New page / template / database split button
-  const ctxExtra = () => ({ ...(bootstrap.active_teamspace_id ? { teamspace_id: bootstrap.active_teamspace_id } : {}), ...(bootstrap.active_parent_page_id ? { parent_page_id: bootstrap.active_parent_page_id } : {}) });
+  const ctxExtra = () => (bootstrap.active_parent_page_id ? { parent_page_id: bootstrap.active_parent_page_id } : {});
   $('#new-page-form')?.addEventListener('submit', (e) => { e.preventDefault(); mkPage(ctxExtra(), $('#btn-new-page')); });
   const newTrig = $('#btn-new-menu'), newMenu = $('#new-page-menu');
   if (newTrig && newMenu) {
@@ -457,12 +458,26 @@ function initPageMenu() {
     history.replaceState(null, '', location.pathname + location.hash);
     setTimeout(() => import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail), 450);
   }
-  const movePage = (pid, payload) => patch(pg(pid), payload).then(() => { moveModal?.close?.(); location.reload(); }).catch(fail);
+  const rMatch = location.pathname.match(/^(\/r\/[^/]+)/), rPrefix = rMatch ? rMatch[1] : '';
+  const movePage = (pid, payload) => patch(pg(pid), payload).then((res) => {
+    moveModal?.close?.();
+    if (res?.workspace_id && res.workspace_id !== bootstrap.workspace_id && res.workspace_slug) {
+      location.assign(rPrefix + pageHref(res.workspace_slug, pid));
+      return;
+    }
+    location.reload();
+  }).catch(fail);
   if (moveModal) on(moveModal, 'click', '#close-move-page,#cancel-move-page', () => moveModal.close());
   moveForm?.addEventListener('submit', (e) => {
     e.preventDefault();
     const pid = bootstrap.page_id, raw = $('#move-page-dest', moveForm)?.value || '';
-    if (pid) movePage(pid, raw.startsWith('p:') ? { parent_page_id: raw.slice(2) } : { teamspace_id: raw.startsWith('ts:') ? (raw.slice(3) || null) : null, parent_page_id: null });
+    if (!pid) return;
+    if (raw.startsWith('p:')) {
+      movePage(pid, { parent_page_id: raw.slice(2) });
+      return;
+    }
+    const targetWS = raw.startsWith('ws:') ? raw.slice(3) : '';
+    movePage(pid, targetWS && targetWS !== bootstrap.workspace_id ? { workspace_id: targetWS, parent_page_id: null } : { parent_page_id: null });
   });
   const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker');
   if (iconBtn && iconPop) {
@@ -475,20 +490,12 @@ function initPageMenu() {
   }
   const sb = $('#sidebar');
   if (sb) {
-    on(sb, 'click', '[data-fav-teamspace]', (e, b) => {
+    on(sb, 'click', '[data-quick-new-root],[data-quick-new-parent]', (e, b) => {
       e.preventDefault(); e.stopPropagation();
-      const prev = isOn(b), next = !prev;
-      const setSt = (v) => { aria(b, 'pressed', v); b.classList.toggle('is-fav', v); b.textContent = v ? '★' : '☆'; };
-      setSt(next);
-      const ids = $$('[data-fav-teamspace]', sb).filter((x) => isOn(x)).map((x) => x.dataset.favTeamspace);
-      patchPref({ favorite_teamspaces: ids }).then(() => showToast(next ? 'Teamspace favorited' : 'Removed from favorites')).catch((err) => { setSt(prev); fail(err); });
-    });
-    on(sb, 'click', '[data-quick-new-ts],[data-quick-new-parent]', (e, b) => {
-      e.preventDefault(); e.stopPropagation();
-      mkPage('quickNewParent' in b.dataset ? { parent_page_id: b.dataset.quickNewParent } : (b.dataset.quickNewTs ? { teamspace_id: b.dataset.quickNewTs } : {}));
+      mkPage('quickNewParent' in b.dataset ? { parent_page_id: b.dataset.quickNewParent } : {});
     });
     let dragPid = '';
-    const dropSel = '[data-drop-parent],[data-drop-ts]';
+    const dropSel = '[data-drop-parent],[data-drop-root]';
     sb.addEventListener('dragstart', (e) => { const a = hit(e, 'a[data-page-id]'); if (a) { dragPid = a.dataset.pageId; e.dataTransfer?.setData('text/plain', dragPid); } });
     sb.addEventListener('dragend', () => { dragPid = ''; $$('.nav-drop-over', sb).forEach((x) => x.classList.remove('nav-drop-over')); });
     sb.addEventListener('dragover', (e) => { const t = dragPid && hit(e, dropSel); if (t && t.dataset.dropParent !== dragPid) { e.preventDefault(); t.classList.add('nav-drop-over'); } });
@@ -499,7 +506,7 @@ function initPageMenu() {
       e.preventDefault();
       t.classList.remove('nav-drop-over');
       const pid = dragPid; dragPid = '';
-      movePage(pid, 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { teamspace_id: t.dataset.dropTs || null, parent_page_id: null });
+      movePage(pid, 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { parent_page_id: null });
     });
   }
 }

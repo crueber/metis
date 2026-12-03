@@ -258,8 +258,8 @@ func (s *Store) SetPageEditProtection(ctx context.Context, workspaceID, pageID s
 
 // GetWorkspaceMembershipByID fetches a single workspace membership row by ID.
 func (s *Store) GetWorkspaceMembershipByID(ctx context.Context, workspaceID, membershipID string) (Membership, error) {
-	m, err := scanMembership(s.reader.QueryRowContext(ctx, `SELECT id, workspace_id, teamspace_id, user_id, role, invited_by, created_at, updated_at
-		FROM membership WHERE workspace_id = ? AND id = ? AND teamspace_id IS NULL;`, workspaceID, membershipID))
+	m, err := scanMembership(s.reader.QueryRowContext(ctx, `SELECT id, workspace_id, user_id, role, invited_by, created_at, updated_at
+		FROM membership WHERE workspace_id = ? AND id = ?;`, workspaceID, membershipID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Membership{}, ErrNotFound
 	}
@@ -280,8 +280,8 @@ func (s *Store) UpsertWorkspaceMembership(ctx context.Context, workspaceID, user
 	nowStr := formatTime(now.UTC())
 	var out Membership
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		cur, err := scanMembership(tx.QueryRowContext(ctx, `SELECT id, workspace_id, teamspace_id, user_id, role, invited_by, created_at, updated_at
-			FROM membership WHERE workspace_id = ? AND user_id = ? AND teamspace_id IS NULL;`, workspaceID, userID))
+		cur, err := scanMembership(tx.QueryRowContext(ctx, `SELECT id, workspace_id, user_id, role, invited_by, created_at, updated_at
+			FROM membership WHERE workspace_id = ? AND user_id = ?;`, workspaceID, userID))
 		if errors.Is(err, sql.ErrNoRows) {
 			var invPtr *string
 			if strings.TrimSpace(invitedBy) != "" {
@@ -297,8 +297,8 @@ func (s *Store) UpsertWorkspaceMembership(ctx context.Context, workspaceID, user
 				CreatedAt:   now.UTC(),
 				UpdatedAt:   now.UTC(),
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, invited_by, created_at, updated_at)
-				VALUES (?, ?, NULL, ?, ?, ?, ?, ?);`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO membership (id, workspace_id, user_id, role, invited_by, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?);`,
 				out.ID, out.WorkspaceID, out.UserID, out.Role, invPtr, nowStr, nowStr); err != nil {
 				return err
 			}

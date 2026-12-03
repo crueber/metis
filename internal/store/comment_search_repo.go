@@ -51,21 +51,18 @@ type ThreadPageResult struct {
 }
 
 type Backlink struct {
-	SourcePageID  string
-	SourceTitle   string
-	SourceSlug    string
-	TeamspaceID   *string
-	TeamspaceName string
-	BlockID       string
-	Snippet       string
-	UpdatedAt     time.Time
+	SourcePageID string
+	SourceTitle  string
+	SourceSlug   string
+	BlockID      string
+	Snippet      string
+	UpdatedAt    time.Time
 }
 
 type SearchQuery struct {
 	WorkspaceID   string
 	Query         string
 	TitleOnly     bool
-	TeamspaceSlug string
 	AuthorID      string
 	Kind          string // "", "page", "collection" / "database", "row"
 	Since         *time.Time
@@ -74,20 +71,17 @@ type SearchQuery struct {
 }
 
 type SearchHit struct {
-	PageID        string
-	ParentPageID  *string
-	BlockID       string
-	Title         string
-	Slug          string
-	Kind          string
-	TeamspaceID   *string
-	TeamspaceSlug string
-	TeamspaceName string
-	CreatedBy     string
-	Snippet       string
-	MatchKind     string // "title" or "block"
-	Rank          float64
-	UpdatedAt     time.Time
+	PageID       string
+	ParentPageID *string
+	BlockID      string
+	Title        string
+	Slug         string
+	Kind         string
+	CreatedBy    string
+	Snippet      string
+	MatchKind    string // "title" or "block"
+	Rank         float64
+	UpdatedAt    time.Time
 }
 
 type SearchResult struct {
@@ -442,10 +436,9 @@ func (s *Store) CountOpenThreadsByPage(ctx context.Context, workspaceID, pageID 
 
 func (s *Store) ListBacklinks(ctx context.Context, workspaceID, targetPageID string) ([]Backlink, error) {
 	query := `
-		SELECT p.id, p.title, p.slug, p.teamspace_id, COALESCE(t.name, 'Private'), COALESCE(pl.block_id, ''), COALESCE(b.plain_text, ''), p.updated_at
+		SELECT p.id, p.title, p.slug, COALESCE(pl.block_id, ''), COALESCE(b.plain_text, ''), p.updated_at
 		FROM page_link pl
 		JOIN page p ON p.id = pl.source_page_id AND p.workspace_id = pl.workspace_id
-		LEFT JOIN teamspace t ON t.id = p.teamspace_id AND t.workspace_id = p.workspace_id
 		LEFT JOIN block b ON b.id = pl.block_id AND b.page_id = p.id AND b.deleted_at IS NULL
 		WHERE pl.workspace_id = ? AND pl.target_page_id = ?
 			AND p.deleted_at IS NULL AND p.archived_at IS NULL
@@ -460,14 +453,9 @@ func (s *Store) ListBacklinks(ctx context.Context, workspaceID, targetPageID str
 	var backlinks []Backlink
 	for rows.Next() {
 		var bl Backlink
-		var tsID sql.NullString
 		var updatedStr string
-		if err := rows.Scan(&bl.SourcePageID, &bl.SourceTitle, &bl.SourceSlug, &tsID, &bl.TeamspaceName, &bl.BlockID, &bl.Snippet, &updatedStr); err != nil {
+		if err := rows.Scan(&bl.SourcePageID, &bl.SourceTitle, &bl.SourceSlug, &bl.BlockID, &bl.Snippet, &updatedStr); err != nil {
 			return nil, err
-		}
-		if tsID.Valid {
-			v := tsID.String
-			bl.TeamspaceID = &v
 		}
 		if len(bl.Snippet) > 140 {
 			bl.Snippet = bl.Snippet[:140] + "…"
@@ -576,7 +564,7 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 	if ftsLimit < 200 {
 		ftsLimit = 200
 	}
-	if q.TeamspaceSlug != "" || q.AuthorID != "" || q.Kind != "" || sinceStr != "" {
+	if q.AuthorID != "" || q.Kind != "" || sinceStr != "" {
 		ftsLimit = 2000
 	}
 
@@ -590,13 +578,11 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 			ORDER BY rnk ASC
 			LIMIT ?
 		)
-		SELECT p.id, p.parent_page_id, p.title, p.slug, p.kind, p.teamspace_id, COALESCE(t.slug, ''), COALESCE(t.name, 'Private'),
+		SELECT p.id, p.parent_page_id, p.title, p.slug, p.kind,
 			p.created_by, fts.snip, fts.rnk, p.updated_at
 		FROM fts
 		CROSS JOIN page p ON p.id = fts.page_id AND p.workspace_id = fts.workspace_id
-		LEFT JOIN teamspace t ON t.id = p.teamspace_id AND t.workspace_id = p.workspace_id
 		WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
-			AND (? = '' OR COALESCE(t.slug, '') = ?)
 			AND (? = '' OR p.created_by = ?)
 			AND (? = '' OR p.kind = ?)
 			AND (? = '' OR p.updated_at >= ?)
@@ -605,7 +591,6 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 
 	rows, err := s.reader.QueryContext(ctx, query,
 		ftsExpr, q.WorkspaceID, ftsLimit,
-		q.TeamspaceSlug, q.TeamspaceSlug,
 		q.AuthorID, q.AuthorID,
 		q.Kind, q.Kind,
 		sinceStr, sinceStr,
@@ -618,18 +603,14 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 	var hits []SearchHit
 	for rows.Next() {
 		var h SearchHit
-		var parentID, tsID sql.NullString
+		var parentID sql.NullString
 		var updatedStr string
-		if err := rows.Scan(&h.PageID, &parentID, &h.Title, &h.Slug, &h.Kind, &tsID, &h.TeamspaceSlug, &h.TeamspaceName, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
+		if err := rows.Scan(&h.PageID, &parentID, &h.Title, &h.Slug, &h.Kind, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
 			return nil, err
 		}
 		if parentID.Valid {
 			v := parentID.String
 			h.ParentPageID = &v
-		}
-		if tsID.Valid {
-			v := tsID.String
-			h.TeamspaceID = &v
 		}
 		h.MatchKind = "title"
 		if t, err := parseTime(updatedStr); err == nil {
@@ -645,7 +626,7 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 	if ftsLimit < 250 {
 		ftsLimit = 250
 	}
-	if q.TeamspaceSlug != "" || q.AuthorID != "" || q.Kind != "" || sinceStr != "" {
+	if q.AuthorID != "" || q.Kind != "" || sinceStr != "" {
 		ftsLimit = 2000
 	}
 
@@ -659,14 +640,12 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 			ORDER BY rnk ASC
 			LIMIT ?
 		)
-		SELECT p.id, p.parent_page_id, fts.block_id, p.title, p.slug, p.kind, p.teamspace_id, COALESCE(t.slug, ''), COALESCE(t.name, 'Private'),
+		SELECT p.id, p.parent_page_id, fts.block_id, p.title, p.slug, p.kind,
 			b.created_by, fts.snip, fts.rnk, p.updated_at
 		FROM fts
 		CROSS JOIN block b ON b.id = fts.block_id AND b.page_id = fts.page_id
 		CROSS JOIN page p ON p.id = fts.page_id AND p.workspace_id = fts.workspace_id
-		LEFT JOIN teamspace t ON t.id = p.teamspace_id AND t.workspace_id = p.workspace_id
 		WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL
-			AND (? = '' OR COALESCE(t.slug, '') = ?)
 			AND (? = '' OR b.created_by = ? OR p.created_by = ?)
 			AND (? = '' OR p.kind = ?)
 			AND (? = '' OR p.updated_at >= ?)
@@ -675,7 +654,6 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 
 	rows, err := s.reader.QueryContext(ctx, query,
 		ftsExpr, q.WorkspaceID, ftsLimit,
-		q.TeamspaceSlug, q.TeamspaceSlug,
 		q.AuthorID, q.AuthorID, q.AuthorID,
 		q.Kind, q.Kind,
 		sinceStr, sinceStr,
@@ -688,18 +666,14 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 	var hits []SearchHit
 	for rows.Next() {
 		var h SearchHit
-		var parentID, tsID sql.NullString
+		var parentID sql.NullString
 		var updatedStr string
-		if err := rows.Scan(&h.PageID, &parentID, &h.BlockID, &h.Title, &h.Slug, &h.Kind, &tsID, &h.TeamspaceSlug, &h.TeamspaceName, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
+		if err := rows.Scan(&h.PageID, &parentID, &h.BlockID, &h.Title, &h.Slug, &h.Kind, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
 			return nil, err
 		}
 		if parentID.Valid {
 			v := parentID.String
 			h.ParentPageID = &v
-		}
-		if tsID.Valid {
-			v := tsID.String
-			h.TeamspaceID = &v
 		}
 		h.MatchKind = "block"
 		if t, err := parseTime(updatedStr); err == nil {

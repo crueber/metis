@@ -2,13 +2,16 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"git.packden.us/crueber/metis/internal/ids"
 )
 
-func TestD1WorkspaceTeamspaceMembershipAndPrefs(t *testing.T) {
+func TestD1WorkspaceMembershipAndPrefs(t *testing.T) {
 	tmpDir := t.TempDir()
 	ctx := context.Background()
 	st, err := Open(ctx, tmpDir, filepath.Join(tmpDir, "metis.db"), Options{NoLock: true})
@@ -31,12 +34,6 @@ func TestD1WorkspaceTeamspaceMembershipAndPrefs(t *testing.T) {
 		t.Fatalf("CreateWorkspace failed: %v", err)
 	}
 
-	// Default General teamspace and welcome page should exist
-	tss, err := st.ListTeamspaces(ctx, ws.ID, false)
-	if err != nil || len(tss) != 1 || tss[0].Slug != "general" {
-		t.Fatalf("expected default General teamspace, got %+v (err=%v)", tss, err)
-	}
-
 	sidebar, err := st.ListSidebarPages(ctx, ws.ID, owner.ID)
 	if err != nil || len(sidebar) != 2 || sidebar[0].Slug != "welcome" || sidebar[1].Slug != "task-tracker" || sidebar[1].Kind != "collection" {
 		t.Fatalf("expected welcome doc and task-tracker collection in sidebar, got %+v (err=%v)", sidebar, err)
@@ -55,18 +52,14 @@ func TestD1WorkspaceTeamspaceMembershipAndPrefs(t *testing.T) {
 		t.Errorf("expected ErrConflict removing sole owner, got %v", err)
 	}
 
-	// Add teamspace & member role
-	engTS, err := st.CreateTeamspace(ctx, ws.ID, "", "Engineering", "#2D6A4F", "", "editor")
-	if err != nil {
-		t.Fatalf("CreateTeamspace failed: %v", err)
+	// Add workspace member role
+	wsMem, err := st.UpsertWorkspaceMembership(ctx, ws.ID, member.ID, "member", owner.ID, now)
+	if err != nil || wsMem.Role != "member" {
+		t.Fatalf("UpsertWorkspaceMembership failed: %+v err=%v", wsMem, err)
 	}
-	tsMem, err := st.UpsertTeamspaceMembership(ctx, ws.ID, engTS.ID, member.ID, "editor", &owner.ID, now)
-	if err != nil || tsMem.Role != "editor" {
-		t.Fatalf("UpsertTeamspaceMembership failed: %+v err=%v", tsMem, err)
-	}
-	tsMembers, err := st.ListTeamspaceMembers(ctx, ws.ID, engTS.ID)
-	if err != nil || len(tsMembers) != 1 || tsMembers[0].UserID != member.ID {
-		t.Fatalf("ListTeamspaceMembers mismatch: %+v err=%v", tsMembers, err)
+	wsMembers, err := st.ListWorkspaceMembers(ctx, ws.ID)
+	if err != nil || len(wsMembers) != 2 {
+		t.Fatalf("ListWorkspaceMembers mismatch: %+v err=%v", wsMembers, err)
 	}
 
 	// Preferences & Profile
@@ -103,11 +96,6 @@ func TestD1PageTreeDepthSlugAliasMoveDeleteRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, err := st.ListTeamspaces(ctx, ws.ID, false)
-	if err != nil || len(tss) == 0 {
-		t.Fatal(err)
-	}
-	tsID := tss[0].ID
 
 	// Build depth 0..9 (10 levels) and assert level 11 (depth 10) fails with ErrMaxDepth
 	var parentID *string
@@ -115,7 +103,6 @@ func TestD1PageTreeDepthSlugAliasMoveDeleteRestore(t *testing.T) {
 	for d := 0; d < 10; d++ {
 		p, err := st.CreatePage(ctx, CreatePageInput{
 			WorkspaceID:  ws.ID,
-			TeamspaceID:  &tsID,
 			ParentPageID: parentID,
 			Title:        "Architecture Spec",
 			CreatedBy:    owner.ID,
@@ -134,7 +121,6 @@ func TestD1PageTreeDepthSlugAliasMoveDeleteRestore(t *testing.T) {
 	// Depth 10 (11th level) must fail
 	if _, err := st.CreatePage(ctx, CreatePageInput{
 		WorkspaceID:  ws.ID,
-		TeamspaceID:  &tsID,
 		ParentPageID: parentID,
 		Title:        "Too Deep",
 		CreatedBy:    owner.ID,
@@ -170,7 +156,7 @@ func TestD1PageTreeDepthSlugAliasMoveDeleteRestore(t *testing.T) {
 
 	// Move cycle check: moving root under its child must fail
 	childID := chain[1].ID
-	if _, err := st.MovePage(ctx, ws.ID, chain[0].ID, &childID, nil, nil, owner.ID, now); !errors.Is(err, ErrInvalidMove) {
+	if _, err := st.MovePage(ctx, ws.ID, chain[0].ID, &childID, nil, owner.ID, now); !errors.Is(err, ErrInvalidMove) {
 		t.Errorf("expected ErrInvalidMove on cycle, got %v", err)
 	}
 
@@ -202,5 +188,337 @@ func TestD1PageTreeDepthSlugAliasMoveDeleteRestore(t *testing.T) {
 	restored, err := st.RestorePage(ctx, ws.ID, chain[9].ID, owner.ID, now.Add(time.Minute))
 	if err != nil || restored.DeletedAt != nil || restored.ParentPageID != nil || restored.Depth != 0 {
 		t.Errorf("expected restored page with deleted parent to move to root, got %+v err=%v", restored, err)
+	}
+}
+
+func TestMigration0006DropsTeamspacesPreservingPages(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "pre0006.db")
+	ctx := context.Background()
+
+	// Seed a database with only migrations 0001..0005 and teamspace-scoped data.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	mFiles, err := loadEmbeddedSQLiteMigrations()
+	if err != nil {
+		rawDB.Close()
+		t.Fatalf("load migrations: %v", err)
+	}
+	for _, m := range mFiles {
+		if m.version >= 6 {
+			continue
+		}
+		if _, err := rawDB.ExecContext(ctx, m.content); err != nil {
+			rawDB.Close()
+			t.Fatalf("apply migration %d: %v", m.version, err)
+		}
+		if _, err := rawDB.ExecContext(ctx, "INSERT INTO schema_migration (version, name, checksum) VALUES (?, ?, ?);", m.version, m.name, m.checksum); err != nil {
+			rawDB.Close()
+			t.Fatalf("record migration %d: %v", m.version, err)
+		}
+	}
+
+	nowStr := "2026-12-01T12:00:00.000Z"
+	for _, stmt := range []string{
+		`INSERT INTO app_user (id, email, display_name, oidc_tier) VALUES ('u_1', 'owner@acme.test', 'Owner', 'metis_admin');`,
+		`INSERT INTO workspace (id, slug, name, kind, owner_user_id) VALUES ('w_1', 'acme', 'Acme', 'shared', 'u_1');`,
+		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES ('m_ws', 'w_1', NULL, 'u_1', 'owner', '` + nowStr + `', '` + nowStr + `');`,
+		`INSERT INTO teamspace (id, workspace_id, slug, name) VALUES ('ts_1', 'w_1', 'general', 'General');`,
+		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES ('m_ts', 'w_1', 'ts_1', 'u_1', 'admin', '` + nowStr + `', '` + nowStr + `');`,
+		`INSERT INTO page (id, workspace_id, teamspace_id, kind, title, slug, depth, order_key, created_by, updated_by, edit_protected) VALUES ('p_1', 'w_1', 'ts_1', 'doc', 'Legacy TS Doc', 'legacy-ts-doc', 0, 'V', 'u_1', 'u_1', 1);`,
+		`INSERT INTO workspace_invite (id, workspace_id, email, workspace_role, teamspace_id, teamspace_role, token_hash, invited_by, expires_at) VALUES ('inv_1', 'w_1', 'guest@acme.test', 'member', 'ts_1', 'editor', 'tokhash_1', 'u_1', '2027-01-01T00:00:00.000Z');`,
+	} {
+		if _, err := rawDB.ExecContext(ctx, stmt); err != nil {
+			rawDB.Close()
+			t.Fatalf("seed legacy data %q: %v", stmt, err)
+		}
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-open with store.Open to execute migration 0006 automatically.
+	st, err := Open(ctx, tmpDir, dbPath, Options{NoLock: true})
+	if err != nil {
+		t.Fatalf("store.Open after 0005 failed: %v", err)
+	}
+	defer st.Close()
+
+	if err := st.VerifyMigrationChecksums(ctx); err != nil {
+		t.Fatalf("VerifyMigrationChecksums: %v", err)
+	}
+	if rep, err := st.DoctorVerify(ctx); err != nil || !rep.IntegrityOK || !rep.ChecksumsOK || !rep.SchemaOK || !rep.FTS5OK || !rep.AuditChainOK {
+		t.Fatalf("DoctorVerify: rep=%+v err=%v", rep, err)
+	}
+
+	var tsTable int
+	if err := st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'teamspace';`).Scan(&tsTable); err != nil || tsTable != 0 {
+		t.Fatalf("expected teamspace table dropped, got count=%d err=%v", tsTable, err)
+	}
+
+	var fkViolations int
+	fkRows, err := st.Writer().QueryContext(ctx, `PRAGMA foreign_key_check;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for fkRows.Next() {
+		fkViolations++
+	}
+	_ = fkRows.Close()
+	if fkViolations != 0 {
+		t.Fatalf("expected 0 foreign key violations, got %d", fkViolations)
+	}
+
+	pg, err := st.GetPageByID(ctx, "w_1", "p_1")
+	if err != nil || pg.Title != "Legacy TS Doc" || !pg.EditProtected {
+		t.Fatalf("expected legacy page preserved with edit_protected=true, got %+v err=%v", pg, err)
+	}
+
+	var memCnt int
+	if err := st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM membership WHERE workspace_id = 'w_1';`).Scan(&memCnt); err != nil || memCnt != 1 {
+		t.Fatalf("expected only workspace membership remaining, got count=%d err=%v", memCnt, err)
+	}
+}
+
+func TestMovePageToWorkspaceAtomic(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx := context.Background()
+	st, err := Open(ctx, tmpDir, filepath.Join(tmpDir, "metis.db"), Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	owner, err := st.CreateUser(ctx, "mover@acme.test", "hash", "Mover", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsA, err := st.CreateWorkspace(ctx, "ws-a", "Workspace A", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsB, err := st.CreateWorkspace(ctx, "ws-b", "Workspace B", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Pre-create a colliding slug in wsB to verify collision deduplication.
+	if _, err := st.CreatePage(ctx, CreatePageInput{
+		WorkspaceID: wsB.ID,
+		Title:       "Moved Spec",
+		CreatedBy:   owner.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := st.CreatePage(ctx, CreatePageInput{
+		WorkspaceID: wsA.ID,
+		Title:       "Moved Spec",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := st.CreatePage(ctx, CreatePageInput{
+		WorkspaceID:  wsA.ID,
+		ParentPageID: &root.ID,
+		Title:        "Child Spec",
+		CreatedBy:    owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	coll, hostCollPage, err := st.CreateCollection(ctx, CreateCollectionInput{
+		WorkspaceID:  wsA.ID,
+		ParentPageID: &root.ID,
+		Name:         "Roadmap",
+		RowIDPrefix:  "RD",
+		CreatedBy:    owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowCreated, err := st.CreateCollectionRow(ctx, wsA.ID, coll.ID, "Launch Feature", owner.ID, nil, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Unix(1700000100, 0).UTC()
+	blkID := ids.New()
+	err = st.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := st.InsertBlockTx(ctx, tx, Block{
+			ID:          blkID,
+			WorkspaceID: wsA.ID,
+			PageID:      root.ID,
+			Depth:       0,
+			OrderKey:    "V",
+			Type:        "paragraph",
+			Props:       `{"text":[{"t":"text","v":"Quantumflux roadmap details"}]}`,
+			PlainText:   "Quantumflux roadmap details",
+			Version:     1,
+			CreatedBy:   owner.ID,
+			UpdatedBy:   owner.ID,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}); err != nil {
+			return err
+		}
+		if err := st.UpsertBlockFTSTx(ctx, tx, wsA.ID, root.ID, blkID, root.Title, "Quantumflux roadmap details"); err != nil {
+			return err
+		}
+		return st.RebuildPageFTSBodyTx(ctx, tx, wsA.ID, root.ID)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := st.CreateThread(ctx, wsA.ID, root.ID, &blkID, `{}`, `[{"t":"text","v":"Thread note"}]`, "Thread note", owner.ID, nil, now); err != nil {
+		t.Fatal(err)
+	}
+
+	moved, err := st.MovePageToWorkspace(ctx, wsA.ID, wsB.ID, root.ID, owner.ID, now)
+	if err != nil {
+		t.Fatalf("MovePageToWorkspace failed: %v", err)
+	}
+	if moved.WorkspaceID != wsB.ID || moved.ParentPageID != nil || moved.Depth != 0 || moved.Slug == "moved-spec" {
+		t.Fatalf("unexpected moved page state: %+v", moved)
+	}
+
+	// Verify child, embedded collection host & row all migrated cleanly to wsB.
+	if _, err := st.GetPageByID(ctx, wsB.ID, child.ID); err != nil {
+		t.Fatalf("expected child in wsB: %v", err)
+	}
+	if _, err := st.GetPageByID(ctx, wsB.ID, hostCollPage.ID); err != nil {
+		t.Fatalf("expected collection host in wsB: %v", err)
+	}
+	if _, err := st.GetPageByID(ctx, wsB.ID, rowCreated.Page.ID); err != nil {
+		t.Fatalf("expected collection row in wsB: %v", err)
+	}
+	if _, err := st.GetPageByID(ctx, wsA.ID, root.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected root absent from wsA, got err=%v", err)
+	}
+
+	// FTS search moved from wsA -> wsB cleanly.
+	hitsA, err := st.SearchWorkspaceFTS(ctx, SearchQuery{WorkspaceID: wsA.ID, Query: "Quantumflux"})
+	if err != nil || len(hitsA.Hits) != 0 {
+		t.Fatalf("expected 0 hits in wsA, got %+v err=%v", hitsA, err)
+	}
+	hitsB, err := st.SearchWorkspaceFTS(ctx, SearchQuery{WorkspaceID: wsB.ID, Query: "Quantumflux"})
+	if err != nil || len(hitsB.Hits) != 1 || hitsB.Hits[0].PageID != root.ID {
+		t.Fatalf("expected 1 hit in wsB, got %+v err=%v", hitsB, err)
+	}
+
+	// Verify zero FK violations across entire DB.
+	fkRows, err := st.Writer().QueryContext(ctx, `PRAGMA foreign_key_check;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fkRows.Next() {
+		_ = fkRows.Close()
+		t.Fatal("expected zero foreign key violations after cross-workspace move")
+	}
+	_ = fkRows.Close()
+}
+
+func TestMigration0007ShareLinkWorkspaceSlug(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "pre0007.db")
+	ctx := context.Background()
+
+	// Seed a database with migrations 0001..0006 and an existing publish link.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	mFiles, err := loadEmbeddedSQLiteMigrations()
+	if err != nil {
+		rawDB.Close()
+		t.Fatalf("load migrations: %v", err)
+	}
+	for _, m := range mFiles {
+		if m.version >= 7 {
+			continue
+		}
+		if _, err := rawDB.ExecContext(ctx, m.content); err != nil {
+			rawDB.Close()
+			t.Fatalf("apply migration %d: %v", m.version, err)
+		}
+		if _, err := rawDB.ExecContext(ctx, "INSERT INTO schema_migration (version, name, checksum) VALUES (?, ?, ?);", m.version, m.name, m.checksum); err != nil {
+			rawDB.Close()
+			t.Fatalf("record migration %d: %v", m.version, err)
+		}
+	}
+
+	nowStr := "2026-12-01T12:00:00.000Z"
+	for _, stmt := range []string{
+		`INSERT INTO app_user (id, email, display_name, oidc_tier) VALUES ('u_1', 'owner@acme.test', 'Owner', 'metis_admin');`,
+		`INSERT INTO workspace (id, slug, name, kind, owner_user_id) VALUES ('w_1', 'shared', 'Shared', 'shared', 'u_1');`,
+		`INSERT INTO workspace (id, slug, name, kind, owner_user_id) VALUES ('w_2', 'eng', 'Engineering', 'shared', 'u_1');`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES ('m_1', 'w_1', 'u_1', 'owner', '` + nowStr + `', '` + nowStr + `');`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES ('m_2', 'w_2', 'u_1', 'owner', '` + nowStr + `', '` + nowStr + `');`,
+		`INSERT INTO page (id, workspace_id, kind, title, slug, depth, order_key, created_by, updated_by) VALUES ('p_1', 'w_1', 'doc', 'Lipsum One', 'lipsum', 0, 'V', 'u_1', 'u_1');`,
+		`INSERT INTO page (id, workspace_id, kind, title, slug, depth, order_key, created_by, updated_by) VALUES ('p_2', 'w_2', 'doc', 'Lipsum Two', 'lipsum', 0, 'V', 'u_1', 'u_1');`,
+		`INSERT INTO share_link (id, workspace_id, page_id, kind, slug, role, created_by) VALUES ('sl_1', 'w_1', 'p_1', 'publish', 'lipsum', 'view', 'u_1');`,
+	} {
+		if _, err := rawDB.ExecContext(ctx, stmt); err != nil {
+			rawDB.Close()
+			t.Fatalf("seed pre-0007 data %q: %v", stmt, err)
+		}
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(ctx, tmpDir, dbPath, Options{NoLock: true})
+	if err != nil {
+		t.Fatalf("store.Open after 0006 failed: %v", err)
+	}
+	defer st.Close()
+
+	if rep, err := st.DoctorVerify(ctx); err != nil || !rep.IntegrityOK || !rep.ChecksumsOK || !rep.SchemaOK || !rep.FTS5OK || !rep.AuditChainOK {
+		t.Fatalf("DoctorVerify after 0007: rep=%+v err=%v", rep, err)
+	}
+
+	// Single live match works for both canonical workspace+slug and legacy slug lookup.
+	now := time.Now().UTC()
+	if sl1, pg1, err := st.GetPublishedPageByWorkspaceAndSlug(ctx, "shared", "lipsum", now); err != nil || sl1.ID != "sl_1" || pg1.ID != "p_1" {
+		t.Fatalf("GetPublishedPageByWorkspaceAndSlug(shared, lipsum): sl=%+v pg=%+v err=%v", sl1, pg1, err)
+	}
+	if slLeg, pgLeg, err := st.GetPublishedPageBySlug(ctx, "lipsum", now); err != nil || slLeg.ID != "sl_1" || pgLeg.ID != "p_1" {
+		t.Fatalf("GetPublishedPageBySlug unambiguous: sl=%+v pg=%+v err=%v", slLeg, pgLeg, err)
+	}
+
+	// Publishing the same slug in a second workspace succeeds with workspace-scoped uniqueness!
+	p2ID := "p_2"
+	sl2, err := st.CreateShareLink(ctx, CreateShareLinkInput{
+		WorkspaceID: "w_2",
+		PageID:      &p2ID,
+		Kind:        "publish",
+		Slug:        "lipsum",
+		Role:        "view",
+		CreatedBy:   "u_1",
+		Now:         now,
+	})
+	if err != nil || sl2.Slug != "lipsum" {
+		t.Fatalf("CreateShareLink second workspace same slug: sl=%+v err=%v", sl2, err)
+	}
+	if slGot, pgGot, err := st.GetPublishedPageByWorkspaceAndSlug(ctx, "eng", "lipsum", now); err != nil || slGot.ID != sl2.ID || pgGot.ID != "p_2" {
+		t.Fatalf("GetPublishedPageByWorkspaceAndSlug(eng, lipsum): sl=%+v pg=%+v err=%v", slGot, pgGot, err)
+	}
+	// Legacy unscoped lookup refuses ambiguous slugs when two workspaces publish the same slug.
+	if _, _, err := st.GetPublishedPageBySlug(ctx, "lipsum", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for ambiguous legacy slug, got %v", err)
+	}
+
+	// Moving p_2 into w_1 disambiguates colliding share_link.slug inside w_1 cleanly.
+	if _, err := st.MovePageToWorkspace(ctx, "w_2", "w_1", "p_2", "u_1", now); err != nil {
+		t.Fatalf("MovePageToWorkspace with colliding share_link slug: %v", err)
+	}
+	movedLink, err := st.GetShareLinkByID(ctx, "w_1", sl2.ID)
+	if err != nil || movedLink.Slug == "lipsum" {
+		t.Fatalf("expected moved share_link slug disambiguated, got %+v err=%v", movedLink, err)
 	}
 }

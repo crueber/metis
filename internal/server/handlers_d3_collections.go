@@ -436,7 +436,6 @@ func (s *Server) renderRowDetailPage(
 	page store.Page,
 	detail view.PageDetail,
 	crumbs []view.Breadcrumb,
-	teamspaces []store.Teamspace,
 	sidebarPages []store.Page,
 	favSummaries []store.PageSummary,
 	blockTree []view.BlockView,
@@ -508,21 +507,21 @@ func (s *Server) renderRowDetailPage(
 		collCrumb := view.Breadcrumb{Label: collName, Href: collHref}
 		crumbs = append(crumbs[:len(crumbs)-1], collCrumb, crumbs[len(crumbs)-1])
 	}
-	shareModal := s.buildShareModalData(ctx, r, wctx, page, detail.CanShare, teamspaces)
+	shareModal := s.buildShareModalData(ctx, r, wctx, page, detail.CanShare)
 
 	pageByID := make(map[string]store.Page, len(sidebarPages))
 	for _, sp := range sidebarPages {
 		pageByID[sp.ID] = sp
 	}
-	drawer := s.buildPageDrawerData(ctx, wctx, page, "comments", teamspaces, pageByID)
+	drawer := s.buildPageDrawerData(ctx, wctx, page, "comments", pageByID)
 
 	editableCanvas := detail.CanEdit && !detail.IsArchived
-	shell := s.buildShellData(ctx, w, r, wctx, "row_detail", detail.Title, page.ID, crumbs, &detail, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "row_detail", detail.Title, page.ID, crumbs, &detail, sidebarPages, favSummaries)
 	shell.IncludeEditorScript = true
 	shell.IncludeDBViewScript = true
 	shell.IncludeCommentsScript = true
 	shell.PageCommentCount = drawer.OpenCount
-	shell.RecentPages = s.buildRecentPagesForShell(ctx, wctx, teamspaces, pageByID)
+	shell.RecentPages = s.buildRecentPagesForShell(ctx, wctx, pageByID)
 	shell.Bootstrap.CanEdit = editableCanvas
 	shell.Bootstrap.BlockVersions = blockVersions
 	shell.Bootstrap.Blocks = bootBlocks
@@ -707,7 +706,6 @@ func (s *Server) handleAPICollectionCreate(w http.ResponseWriter, r *http.Reques
 	}
 	var body struct {
 		WorkspaceID  string  `json:"workspace_id"`
-		TeamspaceID  *string `json:"teamspace_id"`
 		ParentPageID *string `json:"parent_page_id"`
 		Name         string  `json:"name"`
 		Title        string  `json:"title"`
@@ -729,7 +727,7 @@ func (s *Server) handleAPICollectionCreate(w http.ResponseWriter, r *http.Reques
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
 		return
 	}
-	if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, body.TeamspaceID, body.ParentPageID) {
+	if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, body.ParentPageID) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to create collections here.", false, nil)
 		return
 	}
@@ -743,7 +741,6 @@ func (s *Server) handleAPICollectionCreate(w http.ResponseWriter, r *http.Reques
 	}
 	coll, page, err := s.dbViewSvc.CreateCollection(r.Context(), store.CreateCollectionInput{
 		WorkspaceID:  ws.ID,
-		TeamspaceID:  body.TeamspaceID,
 		ParentPageID: body.ParentPageID,
 		Name:         name,
 		RowIDPrefix:  body.RowIDPrefix,

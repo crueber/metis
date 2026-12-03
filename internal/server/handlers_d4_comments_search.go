@@ -167,11 +167,7 @@ func parseCommentBody(rawBody json.RawMessage, spans []block.Span, rawText strin
 	return nil, rawText
 }
 
-func (s *Server) buildRecentPagesForShell(ctx context.Context, wctx workspaceContext, teamspaces []store.Teamspace, pageByID map[string]store.Page) []view.RecentPageItem {
-	tsNames := make(map[string]string, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsNames[ts.ID] = ts.Name
-	}
+func (s *Server) buildRecentPagesForShell(ctx context.Context, wctx workspaceContext, pageByID map[string]store.Page) []view.RecentPageItem {
 	canView := s.makeCanViewFunc(ctx, wctx.ws, wctx.mem, pageByID)
 	recent, err := s.searchSvc.RecentPages(ctx, wctx.principal.UserID, wctx.ws.ID, 6, canView)
 	if err != nil {
@@ -180,10 +176,6 @@ func (s *Server) buildRecentPagesForShell(ctx context.Context, wctx workspaceCon
 	now := s.nowFn().UTC()
 	out := make([]view.RecentPageItem, 0, len(recent))
 	for _, rp := range recent {
-		container := "Private"
-		if rp.TeamspaceID != nil && tsNames[*rp.TeamspaceID] != "" {
-			container = tsNames[*rp.TeamspaceID]
-		}
 		meta := "Opened " + formatRelativeTime(now, rp.UpdatedAt)
 		if rp.LastOpenedAt != nil {
 			meta = "Opened " + formatRelativeTime(now, *rp.LastOpenedAt)
@@ -193,7 +185,7 @@ func (s *Server) buildRecentPagesForShell(ctx context.Context, wctx workspaceCon
 			Title:         fallbackTitle(rp.Title),
 			Slug:          rp.Slug,
 			Icon:          ptrString(rp.Icon),
-			ContainerName: container,
+			ContainerName: wctx.ws.Name,
 			MetaLabel:     meta,
 			Href:          fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, rp.ID),
 		})
@@ -201,7 +193,7 @@ func (s *Server) buildRecentPagesForShell(ctx context.Context, wctx workspaceCon
 	return out
 }
 
-func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext, pg store.Page, activeTab string, teamspaces []store.Teamspace, pageByID map[string]store.Page) view.DrawerData {
+func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext, pg store.Page, activeTab string, pageByID map[string]store.Page) view.DrawerData {
 	if activeTab != "backlinks" {
 		activeTab = "comments"
 	}
@@ -222,11 +214,6 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 	backlinks, blErr := s.commentSvc.ListBacklinks(ctx, wctx.ws.ID, pg.ID, canView)
 	if blErr != nil {
 		backlinks = nil
-	}
-
-	tsNames := make(map[string]string, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsNames[ts.ID] = ts.Name
 	}
 
 	isAdmin := isWorkspaceAdmin(wctx.mem.Role)
@@ -269,13 +256,6 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 
 	blItems := make([]view.BacklinkItem, 0, len(backlinks))
 	for _, bl := range backlinks {
-		pathLabel := bl.TeamspaceName
-		if pathLabel == "" && bl.TeamspaceID != nil && tsNames[*bl.TeamspaceID] != "" {
-			pathLabel = tsNames[*bl.TeamspaceID]
-		}
-		if pathLabel == "" {
-			pathLabel = "My Docs"
-		}
 		href := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, bl.SourcePageID)
 		if bl.BlockID != "" {
 			href += "#b-" + bl.BlockID
@@ -283,7 +263,7 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 		blItems = append(blItems, view.BacklinkItem{
 			SourcePageID: bl.SourcePageID,
 			SourceTitle:  fallbackTitle(bl.SourceTitle),
-			PathLabel:    pathLabel,
+			PathLabel:    wctx.ws.Name,
 			Href:         href,
 			SnippetParts: view.ParseMarkedSnippet(bl.Snippet),
 		})
@@ -303,17 +283,12 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 	}
 }
 
-func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceContext, pg store.Page, activeTab string, teamspaces []store.Teamspace, pageByID map[string]store.Page, bundle store.PageRenderBundle, canComment bool) view.DrawerData {
+func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceContext, pg store.Page, activeTab string, pageByID map[string]store.Page, bundle store.PageRenderBundle, canComment bool) view.DrawerData {
 	if activeTab != "backlinks" {
 		activeTab = "comments"
 	}
 	now := s.nowFn().UTC()
 	canView := s.makeCanViewFunc(ctx, wctx.ws, wctx.mem, pageByID)
-
-	tsNames := make(map[string]string, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsNames[ts.ID] = ts.Name
-	}
 
 	liveBlockIDs := make(map[string]bool, len(bundle.Blocks))
 	for _, b := range bundle.Blocks {
@@ -397,13 +372,6 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 		if !canView(bl.SourcePageID) {
 			continue
 		}
-		pathLabel := bl.TeamspaceName
-		if pathLabel == "" && bl.TeamspaceID != nil && tsNames[*bl.TeamspaceID] != "" {
-			pathLabel = tsNames[*bl.TeamspaceID]
-		}
-		if pathLabel == "" {
-			pathLabel = "My Docs"
-		}
 		href := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, bl.SourcePageID)
 		if bl.BlockID != "" {
 			href += "#b-" + bl.BlockID
@@ -411,7 +379,7 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 		blItems = append(blItems, view.BacklinkItem{
 			SourcePageID: bl.SourcePageID,
 			SourceTitle:  fallbackTitle(bl.SourceTitle),
-			PathLabel:    pathLabel,
+			PathLabel:    wctx.ws.Name,
 			Href:         href,
 			SnippetParts: view.ParseMarkedSnippet(bl.Snippet),
 		})
@@ -429,11 +397,7 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 	}
 }
 
-func (s *Server) buildRecentPagesFromBundle(ctx context.Context, wctx workspaceContext, teamspaces []store.Teamspace, pageByID map[string]store.Page, states []store.RecentPageState) []view.RecentPageItem {
-	tsNames := make(map[string]string, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsNames[ts.ID] = ts.Name
-	}
+func (s *Server) buildRecentPagesFromBundle(ctx context.Context, wctx workspaceContext, pageByID map[string]store.Page, states []store.RecentPageState) []view.RecentPageItem {
 	now := s.nowFn().UTC()
 	out := make([]view.RecentPageItem, 0, 6)
 	for _, st := range states {
@@ -444,16 +408,12 @@ func (s *Server) buildRecentPagesFromBundle(ctx context.Context, wctx workspaceC
 		if !ok || pg.DeletedAt != nil || !s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, pg) {
 			continue
 		}
-		container := "Private"
-		if pg.TeamspaceID != nil && tsNames[*pg.TeamspaceID] != "" {
-			container = tsNames[*pg.TeamspaceID]
-		}
 		out = append(out, view.RecentPageItem{
 			ID:            pg.ID,
 			Title:         fallbackTitle(pg.Title),
 			Slug:          pg.Slug,
 			Icon:          ptrString(pg.Icon),
-			ContainerName: container,
+			ContainerName: wctx.ws.Name,
 			MetaLabel:     "Opened " + formatRelativeTime(now, st.LastOpenedAt),
 			Href:          fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, pg.ID),
 		})
@@ -491,13 +451,12 @@ func (s *Server) handleWorkspacePageDrawerFragment(w http.ResponseWriter, r *htt
 		return
 	}
 
-	teamspaces, _ := s.deps.Store.ListTeamspaces(r.Context(), wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(r.Context(), wctx.ws.ID, wctx.principal.UserID)
 	pageByID := make(map[string]store.Page, len(sidebarPages))
 	for _, sp := range sidebarPages {
 		pageByID[sp.ID] = sp
 	}
-	drawer := s.buildPageDrawerData(r.Context(), wctx, pg, activeTab, teamspaces, pageByID)
+	drawer := s.buildPageDrawerData(r.Context(), wctx, pg, activeTab, pageByID)
 	if wantsJSON(r) {
 		writeJSON(w, http.StatusOK, drawer)
 		return
@@ -898,10 +857,10 @@ func parseSinceParam(raw string) (int, *time.Time) {
 	return 0, nil
 }
 
-func buildSearchHitPath(h store.SearchHit, pageByID map[string]store.Page) string {
-	root := h.TeamspaceName
+func buildSearchHitPath(wsName string, h store.SearchHit, pageByID map[string]store.Page) string {
+	root := wsName
 	if root == "" {
-		root = "My Docs"
+		root = "Workspace"
 	}
 	var ancestors []string
 	visited := map[string]bool{h.PageID: true}
@@ -960,7 +919,6 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	queryText := strings.TrimSpace(q.Get("q"))
 	titleOnly := q.Get("title_only") == "1" || q.Get("title_only") == "true" || strings.EqualFold(strings.TrimSpace(q.Get("scope")), "title")
-	teamspaceSlug := strings.TrimSpace(q.Get("in"))
 	authorRaw := strings.TrimSpace(q.Get("by"))
 	typeFilter := strings.ToLower(strings.TrimSpace(q.Get("type")))
 	sinceStr := strings.TrimSpace(q.Get("since"))
@@ -972,7 +930,6 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	wsMembers, _ := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
@@ -981,7 +938,7 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		pageByID[sp.ID] = sp
 	}
 	canView := s.makeCanViewFunc(ctx, wctx.ws, wctx.mem, pageByID)
-	recentItems := s.buildRecentPagesForShell(ctx, wctx, teamspaces, pageByID)
+	recentItems := s.buildRecentPagesForShell(ctx, wctx, pageByID)
 
 	authorID := resolveAuthorFilterID(authorRaw, wsMembers)
 	authorItems := make([]view.MemberItem, 0, len(wsMembers))
@@ -1000,16 +957,15 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 
 	if queryText != "" {
 		res, err := s.searchSvc.Search(ctx, search.Query{
-			WorkspaceID:   wctx.ws.ID,
-			Q:             queryText,
-			TitleOnly:     titleOnly,
-			TeamspaceSlug: teamspaceSlug,
-			AuthorID:      authorID,
-			Kind:          typeFilter,
-			SinceDays:     sinceDays,
-			Since:         sinceTime,
-			Limit:         search.DefaultLimit,
-			Offset:        offset,
+			WorkspaceID: wctx.ws.ID,
+			Q:           queryText,
+			TitleOnly:   titleOnly,
+			AuthorID:    authorID,
+			Kind:        typeFilter,
+			SinceDays:   sinceDays,
+			Since:       sinceTime,
+			Limit:       search.DefaultLimit,
+			Offset:      offset,
 		}, canView)
 		if err != nil {
 			searchErr = "Search failed. Please refine your query."
@@ -1026,7 +982,7 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 					PageID:       h.PageID,
 					BlockID:      h.BlockID,
 					Title:        fallbackTitle(h.Title),
-					PathLabel:    buildSearchHitPath(h, pageByID),
+					PathLabel:    buildSearchHitPath(wctx.ws.Name, h, pageByID),
 					Href:         href,
 					SnippetParts: view.ParseMarkedSnippet(h.Snippet),
 					UpdatedLabel: formatRelativeTime(s.nowFn().UTC(), h.UpdatedAt),
@@ -1040,9 +996,6 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		vals.Set("q", queryText)
 		if titleOnly {
 			vals.Set("title_only", "1")
-		}
-		if teamspaceSlug != "" {
-			vals.Set("in", teamspaceSlug)
 		}
 		if authorID != "" {
 			vals.Set("by", authorID)
@@ -1084,14 +1037,13 @@ func (s *Server) handleWorkspaceSearch(w http.ResponseWriter, r *http.Request) {
 		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
 		{Label: "Search", IsCurrent: true},
 	}
-	shell := s.buildShellData(ctx, w, r, wctx, "search", "Search", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "search", "Search", "", crumbs, nil, sidebarPages, favSummaries)
 	shell.RecentPages = recentItems
 
 	s.renderHTML(w, http.StatusOK, "search", view.SearchData{
 		Shell:     shell,
 		Query:     queryText,
 		TitleOnly: titleOnly,
-		Teamspace: teamspaceSlug,
 		Author:    authorID,
 		Type:      typeFilter,
 		Since:     sinceStr,
@@ -1175,16 +1127,15 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 	canView := s.makeCanViewFunc(r.Context(), ws, mem, pageByID)
 
 	res, err := s.searchSvc.Search(r.Context(), search.Query{
-		WorkspaceID:   ws.ID,
-		Q:             queryText,
-		TitleOnly:     titleOnly,
-		TeamspaceSlug: strings.TrimSpace(q.Get("in")),
-		AuthorID:      authorID,
-		Kind:          typeFilter,
-		SinceDays:     sinceDays,
-		Since:         sinceTime,
-		Limit:         limit,
-		Offset:        offset,
+		WorkspaceID: ws.ID,
+		Q:           queryText,
+		TitleOnly:   titleOnly,
+		AuthorID:    authorID,
+		Kind:        typeFilter,
+		SinceDays:   sinceDays,
+		Since:       sinceTime,
+		Limit:       limit,
+		Offset:      offset,
 	}, canView)
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Search query failed.", true, nil)
@@ -1219,7 +1170,7 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 			BlockID:   h.BlockID,
 			Title:     fallbackTitle(h.Title),
 			Kind:      h.Kind,
-			Path:      buildSearchHitPath(h, pageByID),
+			Path:      buildSearchHitPath(ws.Name, h, pageByID),
 			Snippet:   h.Snippet,
 			MatchKind: h.MatchKind,
 			Href:      href,

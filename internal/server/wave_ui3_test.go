@@ -22,21 +22,18 @@ func TestUIWave3SettingsAuthHomeAndCollections(t *testing.T) {
 	alice, aliceCookies, aliceCSRF := loginTestUser(t, env, "ui3-alice@acme.test", "Alice UI3", "CorrectHorseBattery1!")
 	bob, bobCookies, _ := loginTestUser(t, env, "ui3-bob@acme.test", "Bob UI3", "CorrectHorseBattery1!")
 
-	ws, err := env.store.CreateWorkspace(ctx, "ui3-ws", "UI3 Workspace", alice.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "ui3-ws", "UI3 Workspace", alice.ID, "shared")
 	if err != nil {
-		t.Fatalf("CreateWorkspace: %v", err)
+		t.Fatalf("CreateWorkspaceWithKind: %v", err)
 	}
 	if _, err := env.store.Writer().ExecContext(ctx,
 		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', datetime('now'), datetime('now'));`,
 		ids.New(), ws.ID, bob.ID); err != nil {
 		t.Fatalf("insert bob membership: %v", err)
 	}
+	aliceMem, _ := env.store.GetWorkspaceMembership(ctx, ws.ID, alice.ID)
 
-	// 1. U8: Teamspace Archive & Unarchive
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "eng", "Engineering", "sage", "", "editor")
-	if err != nil {
-		t.Fatalf("CreateTeamspace: %v", err)
-	}
+	// 1. Removed teamspaces route returns 404
 	postForm := func(path string, vals url.Values, cookies []*http.Cookie) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, base+path, strings.NewReader(vals.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -48,27 +45,14 @@ func TestUIWave3SettingsAuthHomeAndCollections(t *testing.T) {
 		env.server.Handler().ServeHTTP(rec, req)
 		return rec
 	}
-
-	recArch := postForm("/w/"+ws.Slug+"/settings/teamspaces/"+ts.ID, url.Values{"csrf_token": {aliceCSRF}, "action": {"archive"}}, aliceCookies)
-	if recArch.Code != http.StatusSeeOther {
-		t.Fatalf("archive teamspace got %d", recArch.Code)
-	}
-	reqTS := httptest.NewRequest(http.MethodGet, base+"/w/"+ws.Slug+"/settings/teamspaces/"+ts.ID, nil)
+	reqNoTS := httptest.NewRequest(http.MethodGet, base+"/w/"+ws.Slug+"/settings/teamspaces", nil)
 	for _, c := range aliceCookies {
-		reqTS.AddCookie(c)
+		reqNoTS.AddCookie(c)
 	}
-	recTS := httptest.NewRecorder()
-	env.server.Handler().ServeHTTP(recTS, reqTS)
-	if !strings.Contains(recTS.Body.String(), `value="unarchive"`) {
-		t.Fatalf("archived teamspace detail missing unarchive form")
-	}
-	recUnarch := postForm("/w/"+ws.Slug+"/settings/teamspaces/"+ts.ID, url.Values{"csrf_token": {aliceCSRF}, "action": {"unarchive"}}, aliceCookies)
-	if recUnarch.Code != http.StatusSeeOther {
-		t.Fatalf("unarchive teamspace got %d", recUnarch.Code)
-	}
-	tsAfter, err := env.store.GetTeamspaceByID(ctx, ws.ID, ts.ID)
-	if err != nil || tsAfter.ArchivedAt != nil {
-		t.Fatalf("expected teamspace to be unarchived, got %+v err=%v", tsAfter.ArchivedAt, err)
+	recNoTS := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recNoTS, reqNoTS)
+	if recNoTS.Code != http.StatusNotFound {
+		t.Fatalf("expected GET /settings/teamspaces 404, got %d", recNoTS.Code)
 	}
 
 	// 2. U8: Pending Invites display + Resend + Revoke
@@ -142,7 +126,6 @@ func TestUIWave3SettingsAuthHomeAndCollections(t *testing.T) {
 	// 4. U8: Home Pinned Pages + Interactive Checklist
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &ts.ID,
 		Title:       "Pinned Runbook",
 		CreatedBy:   alice.ID,
 	})
@@ -205,14 +188,19 @@ func TestUIWave3SettingsAuthHomeAndCollections(t *testing.T) {
 
 	// 5. U6: GET /api/v1/collections ACL-filtered + view visible_property_ids
 	collShared, _, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
-		WorkspaceID: ws.ID, TeamspaceID: &ts.ID, Name: "Shared Roadmap", Template: "blank", CreatedBy: alice.ID,
+		WorkspaceID: ws.ID, Name: "Shared Roadmap", Template: "blank", CreatedBy: alice.ID,
 	})
 	if err != nil {
 		t.Fatalf("CreateCollection shared: %v", err)
 	}
-	collPrivate, _, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
+	collPrivate, privCollPage, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
 		WorkspaceID: ws.ID, Name: "Alice Private DB", Template: "blank", CreatedBy: alice.ID,
 	})
+	if err == nil {
+		if _, uerr := env.store.Writer().ExecContext(ctx, `UPDATE page SET owner_member_id = ? WHERE workspace_id = ? AND id = ?;`, aliceMem.ID, ws.ID, privCollPage.ID); uerr != nil {
+			t.Fatal(uerr)
+		}
+	}
 	if err != nil {
 		t.Fatalf("CreateCollection private: %v", err)
 	}

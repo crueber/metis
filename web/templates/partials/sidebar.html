@@ -31,7 +31,6 @@
         <form method="POST" action="/api/v1/pages" class="inline-form" id="new-page-form">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
           <input type="hidden" name="workspace_id" value="{{.Workspace.ID}}">
-          {{if .NewPageTeamspaceID}}<input type="hidden" name="teamspace_id" value="{{.NewPageTeamspaceID}}">{{end}}
           {{if .NewPageParentPageID}}<input type="hidden" name="parent_page_id" value="{{.NewPageParentPageID}}">{{end}}
           <button class="btn btn-ghost btn-xs new-split-main" id="btn-new-page" type="submit" title="New blank page" aria-label="Create new page">
             <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
@@ -118,9 +117,9 @@
           <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
           <span>Pages</span>
         </button>
-        <button class="nav-quick-add" type="button" data-quick-new-ts="" aria-label="New page" title="New page">+</button>
+        <button class="nav-quick-add" type="button" data-quick-new-root="1" aria-label="New page" title="New page">+</button>
       </div>
-      <div class="nav-list" id="tree-pages" data-drop-ts="">
+      <div class="nav-list" id="tree-pages" data-drop-root="1">
         {{range .Pages}}
           {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}
         {{else}}

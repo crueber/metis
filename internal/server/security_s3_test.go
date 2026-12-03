@@ -124,25 +124,21 @@ func TestSecurityF11MoveOutOfRestrictedAncestor(t *testing.T) {
 	bob, bobCookies, bobCSRF := loginTestUser(t, env, "bob-f11@acme.test", "Bob F11", "CorrectHorseBattery2!")
 	outsider, outsiderCookies, _ := loginTestUser(t, env, "outsider-f11@acme.test", "Outsider F11", "CorrectHorseBattery3!")
 
-	ws, err := env.store.CreateWorkspace(ctx, "f11-ws", "F11 Workspace", alice.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "f11-ws", "F11 Workspace", alice.ID, "shared")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addWorkspaceMember(t, env, ws.ID, bob.ID, "member")
 	addWorkspaceMember(t, env, ws.ID, outsider.ID, "member")
 
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "open-ts", "Open TS", "terracotta", "folder", "editor")
-	if err != nil {
-		t.Fatal(err)
-	}
 	parent, err := env.store.CreatePage(ctx, store.CreatePageInput{
-		WorkspaceID: ws.ID, TeamspaceID: &ts.ID, Title: "Secret Parent", CreatedBy: alice.ID,
+		WorkspaceID: ws.ID, Title: "Secret Parent", CreatedBy: alice.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	child, err := env.store.CreatePage(ctx, store.CreatePageInput{
-		WorkspaceID: ws.ID, TeamspaceID: &ts.ID, ParentPageID: &parent.ID, Title: "Secret Child", CreatedBy: alice.ID,
+		WorkspaceID: ws.ID, ParentPageID: &parent.ID, Title: "Secret Child", CreatedBy: alice.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -155,19 +151,17 @@ func TestSecurityF11MoveOutOfRestrictedAncestor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Non-admin Bob moving child out of restricted parent to teamspace root WITHOUT confirmation -> 403
+	// Non-admin Bob moving child out of restricted parent to workspace root WITHOUT confirmation -> 403
 	recDeny := doJSONReq(t, env, http.MethodPatch, base+"/api/v1/pages/"+child.ID, bobCookies, bobCSRF, map[string]any{
 		"parent_page_id": nil,
-		"teamspace_id":   ts.ID,
 	})
 	if recDeny.Code != http.StatusForbidden {
 		t.Fatalf("F11: non-admin move out without confirmation got %d, want 403: %s", recDeny.Code, recDeny.Body.String())
 	}
 
-	// Admin Alice moves child out of restricted parent to open teamspace root -> 200 AND restriction + ACL MUST propagate!
+	// Admin Alice moves child out of restricted parent to workspace root -> 200 AND restriction + ACL MUST propagate!
 	recOK := doJSONReq(t, env, http.MethodPatch, base+"/api/v1/pages/"+child.ID, aliceCookies, aliceCSRF, map[string]any{
 		"parent_page_id": nil,
-		"teamspace_id":   ts.ID,
 	})
 	if recOK.Code != http.StatusOK {
 		t.Fatalf("admin move out got %d: %s", recOK.Code, recOK.Body.String())
@@ -179,7 +173,7 @@ func TestSecurityF11MoveOutOfRestrictedAncestor(t *testing.T) {
 	if !moved.Restricted {
 		t.Fatalf("F11: moved child must have restricted=true propagated from restricted ancestor")
 	}
-	// Outsider (open teamspace editor, not granted on Secret Parent) MUST still get 403 on moved child!
+	// Outsider (not granted on Secret Parent) MUST still get 403 on moved child!
 	recOut := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+child.ID+"/snapshot", outsiderCookies, "", nil, nil)
 	if recOut.Code != http.StatusForbidden {
 		t.Fatalf("F11: outsider snapshot on moved restricted child got %d, want 403", recOut.Code)
@@ -206,12 +200,8 @@ func TestSecurityF14WorkspacePinsAdminOnly(t *testing.T) {
 	}
 	addWorkspaceMember(t, env, ws.ID, bob.ID, "member")
 
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "general-f14", "General", "terracotta", "folder", "editor")
-	if err != nil {
-		t.Fatal(err)
-	}
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
-		WorkspaceID: ws.ID, TeamspaceID: &ts.ID, Title: "Pinned Candidate", CreatedBy: alice.ID,
+		WorkspaceID: ws.ID, Title: "Pinned Candidate", CreatedBy: alice.ID,
 	})
 	if err != nil {
 		t.Fatal(err)

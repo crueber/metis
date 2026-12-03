@@ -50,11 +50,10 @@ type RoleScope uint8
 
 const (
 	ScopeWorkspace RoleScope = iota
-	ScopeTeamspace
 	ScopePage
 )
 
-// Role identifies a named role across workspace, teamspace, page, or share-link scopes.
+// Role identifies a named role across workspace, page, or share-link scopes.
 type Role string
 
 const (
@@ -65,10 +64,6 @@ const (
 	RoleMember           Role = "member"
 	RoleUser             Role = RoleMember
 	RoleGuest            Role = "guest"
-	RoleTeamspaceAdmin   Role = "teamspace_admin"
-	RoleTeamspaceEditor  Role = "teamspace_editor"
-	RoleTeamspaceComment Role = "teamspace_commenter"
-	RoleTeamspaceViewer  Role = "teamspace_viewer"
 	RolePageFull         Role = "full"
 	RolePageEdit         Role = "edit"
 	RolePageComment      Role = "comment"
@@ -113,17 +108,9 @@ func ExpandRole(role Role) CapabilitySet {
 	case RoleOwner, RoleAdmin:
 		return AllCapabilities
 	case RoleMember:
-		// Workspace member baseline: view + comment on open teamspaces;
+		// Workspace member baseline: view + comment on workspace-level pages;
 		// own private pages are evaluated with page full grant semantics.
 		return CapabilitySet(CapView | CapComment)
-	case RoleTeamspaceAdmin:
-		return CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapDelete | CapAdminister)
-	case RoleTeamspaceEditor:
-		return CapabilitySet(CapView | CapComment | CapEditContent | CapCreate)
-	case RoleTeamspaceComment:
-		return CapabilitySet(CapView | CapComment)
-	case RoleTeamspaceViewer:
-		return CapabilitySet(CapView)
 	case RolePageFull:
 		return AllCapabilities
 	case RolePageEdit:
@@ -157,15 +144,11 @@ type EvalInput struct {
 	HasCollectionGrant  bool
 	CollectionGrantRole Role
 
-	// Layer 3: Teamspace membership
-	HasTeamspaceRole bool
-	TeamspaceRole    Role
-
-	// Layer 4: Workspace baseline helpers
+	// Layer 3: Workspace baseline helpers
 	IsOwnPrivatePage bool
-	IsOpenTeamspace  bool
+	IsWorkspacePage  bool
 
-	// Layer 5: Page general access (general_role)
+	// Layer 4: Page general access (general_role)
 	HasGeneralRole bool
 	GeneralRole    Role
 
@@ -311,16 +294,13 @@ func Authorize(in EvalInput, action Capability) Decision {
 	role, source, found := resolveLayer(in)
 	var caps CapabilitySet
 	if !found {
-		if in.SharedWorkspace && in.WorkspaceRole == RoleUser {
-			source = "shared_workspace"
-			caps = CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapDelete)
-		} else {
-			return deny("workspace", "no_grant")
-		}
-	} else if source == "workspace" && in.IsOwnPrivatePage {
+		return deny("workspace", "no_grant")
+	}
+	if source == "workspace" && in.IsOwnPrivatePage {
 		// Member owns their private page: full page capabilities without workspace administration.
 		caps = CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapShare | CapDelete)
 	} else if in.SharedWorkspace && source == "workspace" && in.WorkspaceRole == RoleUser {
+		source = "shared_workspace"
 		caps = CapabilitySet(CapView | CapComment | CapEditContent | CapCreate | CapDelete)
 	} else {
 		caps = ExpandRole(role)
@@ -351,10 +331,7 @@ func resolveLayer(in EvalInput) (Role, string, bool) {
 	if in.HasCollectionGrant {
 		return in.CollectionGrantRole, "collection", true
 	}
-	if in.HasTeamspaceRole {
-		return in.TeamspaceRole, "teamspace", true
-	}
-	if in.IsOwnPrivatePage || in.IsOpenTeamspace {
+	if in.IsOwnPrivatePage || in.IsWorkspacePage {
 		return in.WorkspaceRole, "workspace", true
 	}
 	if in.HasGeneralRole {
@@ -391,15 +368,13 @@ type GrantorInfo struct {
 	WorkspaceSuspended bool
 	IsWorkspaceMember  bool
 	WorkspaceRole      Role
-	TeamspaceRole      Role
 	EffectivePageCaps  CapabilitySet
 	GuestAccessEnabled bool
 }
 
 // CanGrant enforces R5 (no escalation on grant):
 //   - Nobody can grant RoleOwner via CanGrant (ownership transfer is separate).
-//   - Page edit CANNOT share; only page full, teamspace admin (in teamspace scope),
-//     or workspace owner/admin may grant.
+//   - Page edit CANNOT share; only page full or workspace owner/manager may grant.
 //   - Grantor cannot grant a role with capabilities exceeding their own effective capabilities.
 func CanGrant(g GrantorInfo, scope RoleScope, desired Role) (bool, string) {
 	if g.UserDisabled || g.WorkspaceSuspended || !g.IsWorkspaceMember {
@@ -421,15 +396,6 @@ func CanGrant(g GrantorInfo, scope RoleScope, desired Role) (bool, string) {
 		}
 		if !isWorkspaceGrantable(desired) {
 			return false, "invalid_workspace_role"
-		}
-		return true, "allowed"
-
-	case ScopeTeamspace:
-		if g.WorkspaceRole != RoleOwner && g.WorkspaceRole != RoleAdmin && g.TeamspaceRole != RoleTeamspaceAdmin {
-			return false, "teamspace_admin_required"
-		}
-		if !isTeamspaceGrantable(desired) {
-			return false, "invalid_teamspace_role"
 		}
 		return true, "allowed"
 
@@ -487,15 +453,6 @@ func CanToggleProtectManagers(actorRole Role) bool {
 func isWorkspaceGrantable(r Role) bool {
 	switch r {
 	case RoleAdmin, RoleMember, RoleGuest, RoleGuestView, RoleGuestComment:
-		return true
-	default:
-		return false
-	}
-}
-
-func isTeamspaceGrantable(r Role) bool {
-	switch r {
-	case RoleTeamspaceAdmin, RoleTeamspaceEditor, RoleTeamspaceComment, RoleTeamspaceViewer, RoleNone:
 		return true
 	default:
 		return false

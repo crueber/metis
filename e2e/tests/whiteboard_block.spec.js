@@ -1,35 +1,10 @@
 import { test, expect } from '@playwright/test';
-import { attachStrictMonitors, startMetisServer } from './helpers.mjs';
+import { attachStrictMonitors, loginViaOIDC, startMetisServer } from './helpers.mjs';
 
 const SELECT_ALL = process.platform === 'darwin' ? 'Meta+a' : 'Control+a';
 
 async function signup(page, server, email = 'wb-tester@example.com') {
-  await page.goto(`${server.baseURL}/signup`, { waitUntil: 'networkidle' });
-  await page.fill('#name', 'WB Tester');
-  await page.fill('#email', email);
-  await page.fill('#password', 'correct-horse-battery-staple-9');
-  await Promise.all([
-    page.waitForURL(/\/login\?verify=sent/),
-    page.click('button[type="submit"]'),
-  ]);
-  let verifyURL = null;
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    const m = server.getEmails().join('\n').match(/https?:\/\/127\.0\.0\.1:\d+\/verify-email\?token=[^\s"\\]+/);
-    if (m) { verifyURL = m[0]; break; }
-    await page.waitForTimeout(100);
-  }
-  expect(verifyURL).toBeTruthy();
-  await page.goto(verifyURL, { waitUntil: 'networkidle' });
-  await page.click('a[href="/login"]');
-  await page.waitForURL(/\/login/);
-  await page.fill('#email', email);
-  await page.fill('#password', 'correct-horse-battery-staple-9');
-  await Promise.all([
-    page.waitForURL(/\/w\/[^/]+\/home/),
-    page.click('button[type="submit"]'),
-  ]);
-  return page.url().match(/\/w\/([^/]+)\/home/)[1];
+  return loginViaOIDC(page, server, { email, name: 'WB Tester', groups: ['metis_admin'] });
 }
 
 async function createPage(page, wsSlug, title) {
@@ -221,22 +196,23 @@ test.describe('Built-in Whiteboard Block Plugin (ADR-030)', () => {
         expect(hits.some((h) => h.page_id === pageId), `Expected FTS5 hit for ${token}`).toBe(true);
       }
 
-      // 11. Zero-JS /pub/{slug} renders signed PNG preview <img> automatically.
-      const pubSlug = await page.evaluate(async (pid) => {
+      // 11. Zero-JS canonical /pub/{ws}/{slug} (and legacy /pub/{slug}) render signed PNG preview <img> automatically.
+      const pubInfo = await page.evaluate(async (pid) => {
         const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
         const r = await fetch(`/api/v1/pages/${pid}/share`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
           body: JSON.stringify({ published: true, allow_index: false }),
         });
-        return (await r.json()).publish?.slug || '';
+        return (await r.json()).publish || {};
       }, pageId);
-      expect(pubSlug).toBeTruthy();
+      expect(pubInfo.slug).toBeTruthy();
+      expect(pubInfo.url).toContain('/pub/');
 
       const noJsCtx = await browser.newContext({ javaScriptEnabled: false });
       try {
         const pubPage = await noJsCtx.newPage();
-        await pubPage.goto(`${server.baseURL}/pub/${pubSlug}`, { waitUntil: 'domcontentloaded' });
+        await pubPage.goto(pubInfo.url, { waitUntil: 'domcontentloaded' });
         const img = pubPage.locator('img.doc-plugin-preview').first();
         await expect(img).toBeVisible();
         const imgSrc = await img.getAttribute('src');

@@ -65,8 +65,6 @@ type WorkspaceInvite struct {
 	WorkspaceID   string     `json:"workspace_id"`
 	Email         string     `json:"email"`
 	WorkspaceRole string     `json:"workspace_role"`
-	TeamspaceID   *string    `json:"teamspace_id,omitempty"`
-	TeamspaceRole *string    `json:"teamspace_role,omitempty"`
 	PageID        *string    `json:"page_id,omitempty"`
 	PageRole      *string    `json:"page_role,omitempty"`
 	TokenHash     string     `json:"-"`
@@ -81,8 +79,6 @@ type CreateWorkspaceInviteInput struct {
 	WorkspaceID   string
 	Email         string
 	WorkspaceRole string
-	TeamspaceID   *string
-	TeamspaceRole *string
 	PageID        *string
 	PageRole      *string
 	TokenHash     string
@@ -291,16 +287,17 @@ func (s *Store) CreateShareLink(ctx context.Context, in CreateShareLinkInput) (S
 	var out ShareLink
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		nowStr := formatTime(in.Now)
+		baseSlug := slug
 		for i := 2; i < 1000; i++ {
 			var exists int
-			err := tx.QueryRowContext(ctx, `SELECT 1 FROM share_link WHERE slug = ?;`, slug).Scan(&exists)
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM share_link WHERE workspace_id = ? AND slug = ?;`, in.WorkspaceID, slug).Scan(&exists)
 			if errors.Is(err, sql.ErrNoRows) {
 				break
 			}
 			if err != nil {
 				return err
 			}
-			slug = fmt.Sprintf("%s-%d", truncateSlugBase(slug, 50), i)
+			slug = fmt.Sprintf("%s-%d", truncateSlugBase(baseSlug, 50), i)
 		}
 
 		allowIdx := 0
@@ -369,19 +366,60 @@ func (s *Store) GetShareLinkByID(ctx context.Context, workspaceID, shareLinkID s
 	return sl, err
 }
 
-func (s *Store) GetPublishedPageBySlug(ctx context.Context, slug string, now time.Time) (ShareLink, Page, error) {
+func (s *Store) GetPublishedPageByWorkspaceAndSlug(ctx context.Context, workspaceSlug, slug string, now time.Time) (ShareLink, Page, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	sl, err := scanShareLink(s.reader.QueryRowContext(ctx, selectShareLinkCols+`
-		WHERE kind = 'publish' AND slug = ? AND revoked_at IS NULL
-			AND (expires_at IS NULL OR expires_at > ?);`, slug, formatTime(now)))
+	sl, err := scanShareLink(s.reader.QueryRowContext(ctx, selectShareLinkColsJoined+`
+		JOIN workspace w ON w.id = sl.workspace_id
+		WHERE w.slug = ? AND w.deleted_at IS NULL
+			AND sl.kind = 'publish' AND sl.slug = ? AND sl.revoked_at IS NULL
+			AND (sl.expires_at IS NULL OR sl.expires_at > ?);`, workspaceSlug, slug, formatTime(now)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ShareLink{}, Page{}, ErrNotFound
 	}
 	if err != nil {
 		return ShareLink{}, Page{}, err
 	}
+	if sl.PageID == nil {
+		return ShareLink{}, Page{}, ErrNotFound
+	}
+	p, err := s.GetPageByID(ctx, sl.WorkspaceID, *sl.PageID)
+	if err != nil || p.DeletedAt != nil {
+		return ShareLink{}, Page{}, ErrNotFound
+	}
+	return sl, p, nil
+}
+
+func (s *Store) GetPublishedPageBySlug(ctx context.Context, slug string, now time.Time) (ShareLink, Page, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	rows, err := s.reader.QueryContext(ctx, selectShareLinkColsJoined+`
+		JOIN workspace w ON w.id = sl.workspace_id
+		WHERE w.deleted_at IS NULL AND sl.kind = 'publish' AND sl.slug = ? AND sl.revoked_at IS NULL
+			AND (sl.expires_at IS NULL OR sl.expires_at > ?)
+		LIMIT 2;`, slug, formatTime(now))
+	if err != nil {
+		return ShareLink{}, Page{}, err
+	}
+	defer rows.Close()
+
+	var matches []ShareLink
+	for rows.Next() {
+		sl, serr := scanShareLink(rows)
+		if serr != nil {
+			return ShareLink{}, Page{}, serr
+		}
+		matches = append(matches, sl)
+	}
+	if err := rows.Err(); err != nil {
+		return ShareLink{}, Page{}, err
+	}
+	if len(matches) != 1 {
+		return ShareLink{}, Page{}, ErrNotFound
+	}
+	sl := matches[0]
 	if sl.PageID == nil {
 		return ShareLink{}, Page{}, ErrNotFound
 	}
@@ -558,8 +596,6 @@ func (s *Store) CreateWorkspaceInvite(ctx context.Context, in CreateWorkspaceInv
 		WorkspaceID:   in.WorkspaceID,
 		Email:         strings.TrimSpace(in.Email),
 		WorkspaceRole: in.WorkspaceRole,
-		TeamspaceID:   in.TeamspaceID,
-		TeamspaceRole: in.TeamspaceRole,
 		PageID:        in.PageID,
 		PageRole:      in.PageRole,
 		TokenHash:     in.TokenHash,
@@ -568,10 +604,10 @@ func (s *Store) CreateWorkspaceInvite(ctx context.Context, in CreateWorkspaceInv
 		CreatedAt:     in.Now.UTC(),
 	}
 	_, err := s.writer.ExecContext(ctx, `INSERT INTO workspace_invite (
-			id, workspace_id, email, workspace_role, teamspace_id, teamspace_role,
+			id, workspace_id, email, workspace_role,
 			page_id, page_role, token_hash, invited_by, expires_at, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-		inv.ID, inv.WorkspaceID, inv.Email, inv.WorkspaceRole, nullStringPtr(inv.TeamspaceID), nullStringPtr(inv.TeamspaceRole),
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+		inv.ID, inv.WorkspaceID, inv.Email, inv.WorkspaceRole,
 		nullStringPtr(inv.PageID), nullStringPtr(inv.PageRole), inv.TokenHash, inv.InvitedBy, formatTime(inv.ExpiresAt), formatTime(inv.CreatedAt))
 	if err != nil {
 		return WorkspaceInvite{}, err
@@ -611,34 +647,15 @@ func (s *Store) AcceptWorkspaceInviteTx(ctx context.Context, tokenHash, userID s
 
 		// Ensure workspace membership
 		var existingMemID string
-		err = tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND user_id = ? AND teamspace_id IS NULL;`, inv.WorkspaceID, userID).Scan(&existingMemID)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?;`, inv.WorkspaceID, userID).Scan(&existingMemID)
 		if errors.Is(err, sql.ErrNoRows) {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, invited_by, created_at, updated_at)
-				VALUES (?, ?, NULL, ?, ?, ?, ?, ?);`,
+			if _, err := tx.ExecContext(ctx, `INSERT INTO membership (id, workspace_id, user_id, role, invited_by, created_at, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?);`,
 				ids.New(), inv.WorkspaceID, userID, inv.WorkspaceRole, inv.InvitedBy, nowStr, nowStr); err != nil {
 				return err
 			}
 		} else if err != nil {
 			return err
-		}
-
-		// Optional teamspace membership
-		if inv.TeamspaceID != nil && *inv.TeamspaceID != "" {
-			tsRole := "viewer"
-			if inv.TeamspaceRole != nil && *inv.TeamspaceRole != "" {
-				tsRole = *inv.TeamspaceRole
-			}
-			var existingTSMemID string
-			err := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND teamspace_id = ? AND user_id = ?;`, inv.WorkspaceID, *inv.TeamspaceID, userID).Scan(&existingTSMemID)
-			if errors.Is(err, sql.ErrNoRows) {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, invited_by, created_at, updated_at)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?);`,
-					ids.New(), inv.WorkspaceID, *inv.TeamspaceID, userID, tsRole, inv.InvitedBy, nowStr, nowStr); err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			}
 		}
 
 		// Optional page_acl grant
@@ -780,18 +797,13 @@ func (s *Store) CreateAccessRequest(ctx context.Context, workspaceID, pageID, re
 			return err
 		}
 
-		// Notify workspace owners/admins, teamspace admins for the page's teamspace, and page full-access holders.
+		// Notify workspace owners/admins and page full-access holders.
 		rRows, err := tx.QueryContext(ctx, `
 			SELECT DISTINCT uid FROM (
-				SELECT user_id AS uid FROM membership WHERE workspace_id = ? AND teamspace_id IS NULL AND role IN ('owner','admin')
-				UNION
-				SELECT m.user_id AS uid
-				FROM membership m
-				JOIN page p ON p.workspace_id = m.workspace_id AND p.id = ?
-				WHERE m.workspace_id = ? AND p.teamspace_id IS NOT NULL AND m.teamspace_id = p.teamspace_id AND m.role = 'admin'
+				SELECT user_id AS uid FROM membership WHERE workspace_id = ? AND role IN ('owner','admin')
 				UNION
 				SELECT user_id AS uid FROM page_acl WHERE workspace_id = ? AND page_id = ? AND role = 'full'
-			) WHERE uid != ?;`, workspaceID, pageID, workspaceID, workspaceID, pageID, requesterID)
+			) WHERE uid != ?;`, workspaceID, workspaceID, pageID, requesterID)
 		if err != nil {
 			return err
 		}
@@ -1164,7 +1176,8 @@ func (s *Store) CountBlobReferences(ctx context.Context, sha256 string) (int, er
 // --- Scanners ---
 
 const selectShareLinkCols = `SELECT id, workspace_id, page_id, kind, slug, token_hash, role, password_hash, allow_index, max_uses, use_count, expires_at, revoked_at, created_by, created_at, last_used_at FROM share_link`
-const selectInviteCols = `SELECT id, workspace_id, email, workspace_role, teamspace_id, teamspace_role, page_id, page_role, token_hash, invited_by, expires_at, accepted_at, revoked_at, created_at FROM workspace_invite`
+const selectShareLinkColsJoined = `SELECT sl.id, sl.workspace_id, sl.page_id, sl.kind, sl.slug, sl.token_hash, sl.role, sl.password_hash, sl.allow_index, sl.max_uses, sl.use_count, sl.expires_at, sl.revoked_at, sl.created_by, sl.created_at, sl.last_used_at FROM share_link sl`
+const selectInviteCols = `SELECT id, workspace_id, email, workspace_role, page_id, page_role, token_hash, invited_by, expires_at, accepted_at, revoked_at, created_at FROM workspace_invite`
 const selectNotificationCols = `SELECT id, workspace_id, user_id, type, actor_id, page_id, thread_id, comment_id, access_request_id, is_mention, payload, read_at, created_at, expires_at FROM notification`
 const selectFileCols = `SELECT id, workspace_id, page_id, block_id, uploader_id, name, mime, size_bytes, sha256, storage_key, width, height, status, created_at, deleted_at FROM file`
 
@@ -1237,18 +1250,10 @@ func scanShareLink(row rowScanner) (ShareLink, error) {
 
 func scanWorkspaceInvite(row rowScanner) (WorkspaceInvite, error) {
 	var inv WorkspaceInvite
-	var tsID, tsRole, pageID, pageRole, accStr, revStr sql.NullString
+	var pageID, pageRole, accStr, revStr sql.NullString
 	var expStr, createdStr string
-	if err := row.Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.WorkspaceRole, &tsID, &tsRole, &pageID, &pageRole, &inv.TokenHash, &inv.InvitedBy, &expStr, &accStr, &revStr, &createdStr); err != nil {
+	if err := row.Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.WorkspaceRole, &pageID, &pageRole, &inv.TokenHash, &inv.InvitedBy, &expStr, &accStr, &revStr, &createdStr); err != nil {
 		return WorkspaceInvite{}, err
-	}
-	if tsID.Valid {
-		v := tsID.String
-		inv.TeamspaceID = &v
-	}
-	if tsRole.Valid {
-		v := tsRole.String
-		inv.TeamspaceRole = &v
 	}
 	if pageID.Valid {
 		v := pageID.String

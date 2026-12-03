@@ -605,7 +605,7 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
           acceptBtn.click(),
         ]);
 
-        // Bob opens the shared "Welcome to Personal" page in General teamspace and @mentions Alice
+        // Bob opens the shared "Welcome to Personal" page and @mentions Alice
         await bobPage.locator('#sidebar .nav-item[data-page-id]').filter({ hasText: 'Welcome to Personal' }).first().click();
         await bobPage.waitForURL(new RegExp(`/w/${wsSlug}/p/`));
         await bobPage.click('#slash-trigger');
@@ -691,9 +691,10 @@ test.describe('Metis E2E Usability & WCAG 2.2 AA Suite', () => {
       await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/members`));
       await expectNoA11yViolations(page, 'Settings Members');
 
-      await page.click(`a[href="/w/${wsSlug}/settings/teamspaces"]`);
-      await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/teamspaces`));
-      await expectNoA11yViolations(page, 'Settings Teamspaces');
+      await expect(page.locator(`a[href="/w/${wsSlug}/settings/teamspaces"]`)).toHaveCount(0);
+      await page.click(`a[href="/w/${wsSlug}/settings/mcp"]`);
+      await page.waitForURL(new RegExp(`/w/${wsSlug}/settings/mcp`));
+      await expectNoA11yViolations(page, 'Settings MCP');
 
       // Responsive <= 1024px (900x720)
       await page.setViewportSize({ width: 900, height: 720 });

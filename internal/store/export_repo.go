@@ -35,7 +35,6 @@ type ExportMember struct {
 
 type ExportPage struct {
 	ID            string     `json:"id"`
-	TeamspaceID   *string    `json:"teamspace_id,omitempty"`
 	ParentPageID  *string    `json:"parent_page_id,omitempty"`
 	CollectionID  *string    `json:"collection_id,omitempty"`
 	OwnerMemberID *string    `json:"owner_member_id,omitempty"`
@@ -120,7 +119,6 @@ type ExportFileRef struct {
 type WorkspaceExport struct {
 	ExportedAt  time.Time        `json:"exported_at"`
 	Workspace   ExportWorkspace  `json:"workspace"`
-	Teamspaces  []Teamspace      `json:"teamspaces"`
 	Members     []ExportMember   `json:"members"`
 	Pages       []ExportPage     `json:"pages"`
 	Blocks      []ExportBlock    `json:"blocks"`
@@ -153,12 +151,6 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 		},
 	}
 
-	// Teamspaces
-	out.Teamspaces, err = s.ListTeamspaces(ctx, workspaceID, true)
-	if err != nil {
-		return WorkspaceExport{}, err
-	}
-
 	// Members (excluding password hashes & auth credentials)
 	wmList, err := s.ListWorkspaceMembers(ctx, workspaceID)
 	if err != nil {
@@ -189,7 +181,6 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 		}
 		out.Pages = append(out.Pages, ExportPage{
 			ID:            p.ID,
-			TeamspaceID:   p.TeamspaceID,
 			ParentPageID:  p.ParentPageID,
 			CollectionID:  p.CollectionID,
 			OwnerMemberID: p.OwnerMemberID,
@@ -461,17 +452,6 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 		return nil, nil, err
 	}
 
-	teamspaces, err := s.ListTeamspaces(ctx, workspaceID, true)
-	if err != nil {
-		return nil, nil, err
-	}
-	if err := writeRaw(`,"teamspaces":`); err != nil {
-		return nil, nil, err
-	}
-	if err := writeVal(teamspaces); err != nil {
-		return nil, nil, err
-	}
-
 	wmList, err := s.ListWorkspaceMembers(ctx, workspaceID)
 	if err != nil {
 		return nil, nil, err
@@ -511,7 +491,7 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 			return nil, nil, err
 		}
 		ep := ExportPage{
-			ID: p.ID, TeamspaceID: p.TeamspaceID, ParentPageID: p.ParentPageID, CollectionID: p.CollectionID,
+			ID: p.ID, ParentPageID: p.ParentPageID, CollectionID: p.CollectionID,
 			OwnerMemberID: p.OwnerMemberID, Kind: p.Kind, Title: p.Title, Icon: p.Icon, Slug: p.Slug,
 			Depth: p.Depth, RowNumber: p.RowNumber, OrderKey: p.OrderKey, Version: p.Version,
 			CreatedBy: p.CreatedBy, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, ArchivedAt: p.ArchivedAt,

@@ -27,12 +27,11 @@ func TestWorkedExamplesAndRules(t *testing.T) {
 		t.Fatalf("expected share_link_creator_inactive deny, got %+v", d)
 	}
 
-	// 2. Teamspace editor + page entry comment -> comment only (R2, R4)
+	// 2. Workspace page + page entry comment -> comment only (R2, R4)
 	d := Authorize(EvalInput{
 		IsWorkspaceMember: true,
 		WorkspaceRole:     RoleMember,
-		HasTeamspaceRole:  true,
-		TeamspaceRole:     RoleTeamspaceEditor,
+		IsWorkspacePage:   true,
 		HasPageGrant:      true,
 		PageGrantRole:     RolePageComment,
 	}, CapEditContent)
@@ -40,11 +39,11 @@ func TestWorkedExamplesAndRules(t *testing.T) {
 		t.Fatalf("expected page comment override to block edit_content, got %+v", d)
 	}
 
-	// 3. Page entry none under open teamspace -> denied (R4)
+	// 3. Page entry none on workspace page -> denied (R4)
 	d = Authorize(EvalInput{
 		IsWorkspaceMember: true,
 		WorkspaceRole:     RoleMember,
-		IsOpenTeamspace:   true,
+		IsWorkspacePage:   true,
 		HasPageGrant:      true,
 		PageGrantRole:     RoleNone,
 	}, CapView)
@@ -132,28 +131,24 @@ func TestWorkedExamplesAndRules(t *testing.T) {
 	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, IsOwnPrivatePage: true, CommentOnly: true}, CapEditContent); d.Allowed || d.Reason != "missing_capability" {
 		t.Fatalf("expected CommentOnly to strip edit_content, got %+v", d)
 	}
-	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, IsOpenTeamspace: true, PageRestricted: true, HasRestrictedGrant: true, RestrictedGrantRole: RolePageView}, CapComment); d.Allowed {
+	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, IsWorkspacePage: true, PageRestricted: true, HasRestrictedGrant: true, RestrictedGrantRole: RolePageView}, CapComment); d.Allowed {
 		t.Fatalf("expected restricted ancestor view grant to strip comment, got %+v", d)
 	}
-	// SEC-01 / BE-06: Page Edit and Teamspace Editor must NOT include CapDelete.
-	if ExpandRole(RolePageEdit).Has(CapDelete) || ExpandRole(RoleTeamspaceEditor).Has(CapDelete) {
-		t.Fatalf("RolePageEdit and RoleTeamspaceEditor must not include CapDelete")
+	// SEC-01 / BE-06: Page Edit must NOT include CapDelete; Page Full must include CapDelete.
+	if ExpandRole(RolePageEdit).Has(CapDelete) {
+		t.Fatalf("RolePageEdit must not include CapDelete")
 	}
-	if !ExpandRole(RolePageFull).Has(CapDelete) || !ExpandRole(RoleTeamspaceAdmin).Has(CapDelete) {
-		t.Fatalf("RolePageFull and RoleTeamspaceAdmin must include CapDelete")
+	if !ExpandRole(RolePageFull).Has(CapDelete) {
+		t.Fatalf("RolePageFull must include CapDelete")
 	}
 	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, HasPageGrant: true, PageGrantRole: RolePageEdit}, CapDelete); d.Allowed {
 		t.Fatalf("page edit grantee must be denied CapDelete")
-	}
-	if d := Authorize(EvalInput{IsWorkspaceMember: true, WorkspaceRole: RoleMember, HasTeamspaceRole: true, TeamspaceRole: RoleTeamspaceEditor}, CapDelete); d.Allowed {
-		t.Fatalf("teamspace editor must be denied CapDelete")
 	}
 }
 
 func TestCanGrantAndOwnershipTransfer(t *testing.T) {
 	owner := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleOwner, EffectivePageCaps: AllCapabilities, GuestAccessEnabled: true}
 	admin := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleAdmin, EffectivePageCaps: AllCapabilities}
-	tsAdmin := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleMember, TeamspaceRole: RoleTeamspaceAdmin, EffectivePageCaps: ExpandRole(RolePageEdit)}
 	pageFull := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleMember, EffectivePageCaps: ExpandRole(RolePageFull)}
 	pageEdit := GrantorInfo{IsWorkspaceMember: true, WorkspaceRole: RoleMember, EffectivePageCaps: ExpandRole(RolePageEdit)}
 
@@ -187,23 +182,12 @@ func TestCanGrantAndOwnershipTransfer(t *testing.T) {
 		t.Fatal("workspace admin should grant workspace member")
 	}
 
-	// Teamspace scope
-	if ok, _ := CanGrant(pageEdit, ScopeTeamspace, RoleTeamspaceEditor); ok {
-		t.Fatal("non-teamspace-admin must not grant teamspace role")
-	}
-	if ok, _ := CanGrant(tsAdmin, ScopeTeamspace, RoleMember); ok {
-		t.Fatal("workspace role invalid in teamspace scope")
-	}
-	if ok, _ := CanGrant(tsAdmin, ScopeTeamspace, RoleTeamspaceEditor); !ok {
-		t.Fatal("teamspace admin should grant teamspace editor")
-	}
-
 	// Page scope
 	if ok, _ := CanGrant(pageEdit, ScopePage, RolePageView); ok {
 		t.Fatal("page edit MUST NOT be able to share")
 	}
-	if ok, _ := CanGrant(pageFull, ScopePage, RoleTeamspaceAdmin); ok {
-		t.Fatal("teamspace role invalid in page scope")
+	if ok, _ := CanGrant(pageFull, ScopePage, RoleAdmin); ok {
+		t.Fatal("workspace role invalid in page scope")
 	}
 	if ok, _ := CanGrant(pageFull, ScopePage, RolePageEdit); !ok {
 		t.Fatal("page full should grant page edit")
@@ -382,11 +366,19 @@ func TestSharedWorkspaceOIDCTiersAndPageProtection(t *testing.T) {
 		t.Fatalf("expected restricted guest without grant denied, got %+v", d)
 	}
 
-	// Shared workspace User baseline (with and without open teamspace, with and without EditProtected)
+	// Shared workspace User baseline on workspace page vs denied private page, plus EditProtected.
 	if d := Authorize(EvalInput{
 		IsWorkspaceMember: true,
 		WorkspaceRole:     RoleUser,
 		SharedWorkspace:   true,
+	}, CapView); d.Allowed || d.Reason != "no_grant" {
+		t.Fatalf("expected another member's private page in shared workspace to be denied with no_grant, got %+v", d)
+	}
+	if d := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
 	}, CapEditContent); !d.Allowed || d.Source != "shared_workspace" || d.Caps.Has(CapAdminister) {
 		t.Fatalf("expected shared_workspace User edit without administer, got %+v", d)
 	}
@@ -394,14 +386,15 @@ func TestSharedWorkspaceOIDCTiersAndPageProtection(t *testing.T) {
 		IsWorkspaceMember: true,
 		WorkspaceRole:     RoleUser,
 		SharedWorkspace:   true,
-		IsOpenTeamspace:   true,
-	}, CapCreate); !d.Allowed || d.Source != "workspace" {
-		t.Fatalf("expected open teamspace shared User edit, got %+v", d)
+		IsWorkspacePage:   true,
+	}, CapCreate); !d.Allowed || d.Source != "shared_workspace" {
+		t.Fatalf("expected workspace-page shared User edit, got %+v", d)
 	}
 	dProtectedUser := Authorize(EvalInput{
 		IsWorkspaceMember: true,
 		WorkspaceRole:     RoleUser,
 		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
 		EditProtected:     true,
 	}, CapEditContent)
 	if dProtectedUser.Allowed || !dProtectedUser.Caps.Has(CapComment) || dProtectedUser.Caps.Has(CapDelete) {

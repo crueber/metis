@@ -9,7 +9,7 @@ For the full specification, see [docs/plan/05-architecture.md](plan/05-architect
 Both targets compile from the exact same `internal/*` and `web/*` packages:
 
 1. **Standalone Desktop (`cmd/metis-desktop`, Wails v3)**:
-   - Mounts `internal/server.Handler` directly into Wails `AssetOptions.Handler` (`wails://`) with **zero listening TCP ports**, zero external backend, and zero SMTP dependency.
+   - Mounts `internal/server.Handler` directly into Wails `AssetOptions.Handler` (`wails://`) with **zero listening TCP ports**, zero external backend, and zero SMTP dependency (while defaulting `FederationAllowPrivateNetwork=true` so optional remote federation can reach LAN/split-DNS servers).
    - Bridges `internal/realtime.Hub` onto Wails' native in-process event bus.
    - Auto-bootstraps a local Owner principal and workspace in the OS user data directory.
 
@@ -22,8 +22,8 @@ Both targets compile from the exact same `internal/*` and `web/*` packages:
 
 - **Edge / Proxy**: Terminates TLS 1.2+, enforces HSTS and 26 MiB body cap, strips/sets forwarded headers (`METIS_TRUST_PROXY=1`), blocks `/metrics`, `/debug`, and `data/`, and disables buffering for `/api/v1/ws`.
 - **Server / Auth**: Session cookies (`__Host-metis_session`), HMAC-bound double-submit CSRF (`__Host-metis_csrf` + `X-CSRF-Token`), Origin validation, and in-memory token-bucket rate limiters protect every mutation.
-- **Authorization**: Every route declares an explicit capability in `internal/server/routes.go`; middleware enforces session/workspace membership & admin baselines while handlers enforce resource-level checks through the 5-layer most-specific-wins ACL engine (page -> collection -> teamspace -> workspace -> general access), failing closed with `404`/`403`.
-- **Share & Public Isolation**: `/s/{token}` and `/pub/{slug}` stay outside session upgrade flows, render through allowlisted read-only view models, and authorize embedded media via scoped share tokens/cookies.
+- **Authorization**: Every route declares an explicit capability in `internal/server/routes.go`; middleware enforces session/workspace membership & admin baselines while handlers enforce resource-level checks through the workspace + page ACL engine (page -> collection -> workspace -> general access, ADR-033), failing closed with `404`/`403`.
+- **Share & Public Isolation**: `/s/{token}`, canonical `/pub/{workspace_slug}/{id}` (CSPRNG 12-hex opaque IDs on new publishes), and legacy unambiguous `/pub/{slug}` stay outside session upgrade flows, render through allowlisted read-only view models, and authorize embedded media via scoped share tokens/cookies.
 
 ## Storage
 

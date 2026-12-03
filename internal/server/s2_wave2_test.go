@@ -32,10 +32,8 @@ func TestS2Wave2OpIDDedupeConvertAndCellValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Dedupe & Convert Page",
 		CreatedBy:   owner.ID,
 	})
@@ -198,10 +196,8 @@ func TestS2Wave2ShareLinkHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Hardened Share Doc",
 		CreatedBy:   owner.ID,
 	})
@@ -315,15 +311,13 @@ func TestS2Wave2WebSocketRevocationAndReplay(t *testing.T) {
 
 	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "s2w2-ws-owner@example.com", "WS Owner", "StrongPass!1234")
 	member, memberCookies, memberCSRF := loginTestUser(t, env, "s2w2-ws-mem@example.com", "WS Member", "StrongPass!1234")
-	ws, err := env.store.CreateWorkspace(ctx, "s2w2-ws", "S2W2 WS", owner.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "s2w2-ws", "S2W2 WS", owner.ID, "shared")
 	if err != nil {
 		t.Fatal(err)
 	}
 	memRow := addMemberToWS(t, env, ws.ID, member.ID, "member")
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Realtime Doc",
 		CreatedBy:   owner.ID,
 	})
@@ -427,7 +421,7 @@ func TestS2Wave2WebSocketRevocationAndReplay(t *testing.T) {
 // TestS2Wave2NotificationCorrectness verifies BE-10/11/12/31:
 // - thread reply creates a real type='reply' notification row and pushes inbox invalidation
 // - block-text mention pushes inbox:<uid> invalidation
-// - access request notifies teamspace admin, pushes inbox invalidation, and lets teamspace admin approve
+// - access request notifies page full holder, pushes inbox invalidation, and lets page full holder approve
 // - mark-all-read with filter="mentions" marks only mentions read, leaving other unread notifications intact
 func TestS2Wave2NotificationCorrectness(t *testing.T) {
 	env := newTestEnv(t, false, false)
@@ -435,7 +429,7 @@ func TestS2Wave2NotificationCorrectness(t *testing.T) {
 	base := "https://metis.example.com"
 
 	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "s2w2-notif-owner@example.com", "Notif Owner", "StrongPass!1234")
-	tsAdmin, tsAdminCookies, tsAdminCSRF := loginTestUser(t, env, "s2w2-notif-tsadmin@example.com", "TS Admin", "StrongPass!1234")
+	tsAdmin, tsAdminCookies, tsAdminCSRF := loginTestUser(t, env, "s2w2-notif-tsadmin@example.com", "Full Holder", "StrongPass!1234")
 	requester, reqCookies, reqCSRF := loginTestUser(t, env, "s2w2-notif-req@example.com", "Requester", "StrongPass!1234")
 
 	ws, err := env.store.CreateWorkspace(ctx, "s2w2-notif", "S2W2 Notif WS", owner.ID)
@@ -445,20 +439,15 @@ func TestS2Wave2NotificationCorrectness(t *testing.T) {
 	addMemberToWS(t, env, ws.ID, tsAdmin.ID, "member")
 	addMemberToWS(t, env, ws.ID, requester.ID, "member")
 
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "eng-notif", "Engineering", "accent", "", "viewer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.store.UpsertTeamspaceMembership(ctx, ws.ID, ts.ID, tsAdmin.ID, "admin", &owner.ID, env.now); err != nil {
-		t.Fatal(err)
-	}
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &ts.ID,
-		Title:       "Teamspace Spec",
+		Title:       "Workspace Spec",
 		CreatedBy:   owner.ID,
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.UpsertPageACL(ctx, ws.ID, pg.ID, tsAdmin.ID, "full", owner.ID, env.now); err != nil {
 		t.Fatal(err)
 	}
 
@@ -552,7 +541,7 @@ func TestS2Wave2NotificationCorrectness(t *testing.T) {
 		t.Fatalf("expected 1 remaining unread (reply) after marking mentions read, got %d body=%s", readResp.Unread, recReadMentions.Body.String())
 	}
 
-	// 4. Access request on restricted teamspace page notifies teamspace admin, pushes inbox:<tsAdmin>, and lets teamspace admin approve!
+	// 4. Access request on restricted page notifies full holder, pushes inbox:<fullHolder>, and lets full holder approve!
 	restrTrue := true
 	if _, err := env.store.UpdatePageShareSettings(ctx, ws.ID, pg.ID, nil, false, &restrTrue, nil, env.now); err != nil {
 		t.Fatal(err)
@@ -570,14 +559,14 @@ func TestS2Wave2NotificationCorrectness(t *testing.T) {
 
 	tsAdminNotifs, err := env.store.ListNotifications(ctx, ws.ID, tsAdmin.ID, "all", nil, "", 20)
 	if err != nil || len(tsAdminNotifs.Items) == 0 {
-		t.Fatalf("expected teamspace admin to receive access_request notification, got %+v err=%v", tsAdminNotifs.Items, err)
+		t.Fatalf("expected full holder to receive access_request notification, got %+v err=%v", tsAdminNotifs.Items, err)
 	}
 	if len(tsAdminInbox) == 0 {
-		t.Fatalf("expected inbox invalidation pushed to teamspace admin on access request")
+		t.Fatalf("expected inbox invalidation pushed to full holder on access request")
 	}
 
 	recDecide := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/access-requests/"+arResp.AccessRequest.ID+"/decide", tsAdminCookies, tsAdminCSRF, nil, []byte(`{"decision":"approve"}`))
 	if recDecide.Code != http.StatusOK {
-		t.Fatalf("teamspace admin decide access request expected 200, got %d %s", recDecide.Code, recDecide.Body.String())
+		t.Fatalf("full holder decide access request expected 200, got %d %s", recDecide.Code, recDecide.Body.String())
 	}
 }

@@ -49,6 +49,15 @@ func newDesktopStandaloneApp(ctx context.Context, dataDir, buildVersion, buildCo
 	cfg.DataDir = dataDir
 	cfg.DBURL = filepath.Join(dataDir, "metis.db")
 	cfg.Mailer = "noop"
+	cfg.FederationAllowPrivateNetwork = true
+	if raw := strings.TrimSpace(os.Getenv("METIS_FEDERATION_ALLOW_PRIVATE_NETWORK")); raw != "" {
+		switch strings.ToLower(raw) {
+		case "0", "false", "no", "off":
+			cfg.FederationAllowPrivateNetwork = false
+		case "1", "true", "yes", "on":
+			cfg.FederationAllowPrivateNetwork = true
+		}
+	}
 	return app.NewStandaloneApp(ctx, cfg, app.Options{
 		Build:  buildVersion,
 		Commit: buildCommit,

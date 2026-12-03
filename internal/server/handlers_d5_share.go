@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,14 @@ import (
 	"git.packden.us/crueber/metis/internal/view"
 )
 
+func generateOpaquePublishSlug() (string, error) {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
 func isValidPageACLRole(role string) bool {
 	switch role {
 	case "full", "edit", "comment", "view", "none":
@@ -40,7 +50,7 @@ func mapShareLinkRoleToACL(role string) acl.Role {
 	return acl.RoleShareLinkView
 }
 
-func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx workspaceContext, pg store.Page, canShare bool, teamspaces []store.Teamspace) view.ShareModalData {
+func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx workspaceContext, pg store.Page, canShare bool) view.ShareModalData {
 	grantsRaw, err := s.deps.Store.ListPageACL(ctx, wctx.ws.ID, pg.ID)
 	if err != nil {
 		grantsRaw = nil
@@ -49,10 +59,10 @@ func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx 
 	if err != nil {
 		linksRaw = nil
 	}
-	return s.buildShareModalFromPreloaded(r, wctx, pg, canShare, teamspaces, grantsRaw, linksRaw)
+	return s.buildShareModalFromPreloaded(r, wctx, pg, canShare, grantsRaw, linksRaw)
 }
 
-func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceContext, pg store.Page, canShare bool, teamspaces []store.Teamspace, grantsRaw []store.PageACL, linksRaw []store.ShareLink) view.ShareModalData {
+func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceContext, pg store.Page, canShare bool, grantsRaw []store.PageACL, linksRaw []store.ShareLink) view.ShareModalData {
 	var grants []view.ShareGrantRow
 	if canShare {
 		grants = make([]view.ShareGrantRow, 0, len(grantsRaw))
@@ -74,22 +84,6 @@ func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceCon
 		}
 	}
 
-	var inherited []view.ShareInheritedRow
-	if pg.TeamspaceID != nil && *pg.TeamspaceID != "" {
-		for _, ts := range teamspaces {
-			if ts.ID == *pg.TeamspaceID {
-				inherited = append(inherited, view.ShareInheritedRow{
-					TeamspaceID:   ts.ID,
-					TeamspaceName: ts.Name,
-					Initials:      initialsOf(ts.Name),
-					Role:          ts.DefaultRole,
-					SettingsHref:  fmt.Sprintf("/w/%s/settings/teamspaces/%s", wctx.ws.Slug, ts.ID),
-				})
-				break
-			}
-		}
-	}
-
 	var published, allowIndex bool
 	var publicURL string
 	var shareLinks []view.ShareLinkItem
@@ -101,7 +95,7 @@ func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceCon
 		if l.Kind == "publish" {
 			published = true
 			allowIndex = l.AllowIndex
-			publicURL = base + "/pub/" + l.Slug
+			publicURL = fmt.Sprintf("%s/pub/%s/%s", base, wctx.ws.Slug, l.Slug)
 			continue
 		}
 		if !canShare {
@@ -145,7 +139,6 @@ func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceCon
 		Published:     published,
 		AllowIndex:    allowIndex,
 		PublicURL:     publicURL,
-		Inherited:     inherited,
 		Grants:        grants,
 		Links:         shareLinks,
 	}
@@ -200,9 +193,8 @@ func (s *Server) handleAPIPageShareGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	teamspaces, _ := s.deps.Store.ListTeamspaces(r.Context(), ws.ID, false)
 	wctx := workspaceContext{ws: ws, mem: mem, principal: p}
-	modal := s.buildShareModalData(r.Context(), r, wctx, pg, dec.Caps.Has(acl.CapShare), teamspaces)
+	modal := s.buildShareModalData(r.Context(), r, wctx, pg, dec.Caps.Has(acl.CapShare))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"page_id":      pg.ID,
 		"can_share":    modal.CanShare,
@@ -211,7 +203,6 @@ func (s *Server) handleAPIPageShareGet(w http.ResponseWriter, r *http.Request) {
 		"published":    modal.Published,
 		"allow_index":  modal.AllowIndex,
 		"public_url":   modal.PublicURL,
-		"inherited":    modal.Inherited,
 		"grants":       modal.Grants,
 		"links":        modal.Links,
 	})
@@ -367,7 +358,7 @@ func (s *Server) handleAPIShareLinkDelete(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if link.Kind == "publish" && link.Slug != "" {
-		w.Header().Set("X-Metis-Purge-Tag", "pub:"+link.Slug)
+		w.Header().Set("X-Metis-Purge-Tag", "pub:"+ws.Slug+":"+link.Slug)
 	}
 	s.recordAudit(r.Context(), r, p.UserID, "user", "share_link_revoke", "page", pg.ID, "allow", ws.ID, map[string]any{"link_id": link.ID})
 	s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
@@ -432,7 +423,7 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 
 	now := s.nowFn().UTC()
 	restrictedPtr := body.Restricted
-	if restrictedPtr == nil && hasGeneralRole && pg.TeamspaceID != nil && *pg.TeamspaceID != "" {
+	if restrictedPtr == nil && hasGeneralRole && (pg.OwnerMemberID == nil || *pg.OwnerMemberID == "") {
 		if clearGeneralRole {
 			t := true
 			restrictedPtr = &t
@@ -471,7 +462,12 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 					pubSlug = reused.Slug
 					allowIdx = reused.AllowIndex
 				} else {
-					pubSlug = updatedPg.Slug
+					genSlug, genErr := generateOpaquePublishSlug()
+					if genErr != nil {
+						writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate publish link.", true, nil)
+						return
+					}
+					pubSlug = genSlug
 					createdPub, cerr := s.deps.Store.CreateShareLink(r.Context(), store.CreateShareLinkInput{
 						WorkspaceID: ws.ID,
 						PageID:      &pg.ID,
@@ -495,7 +491,7 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 					allowIdx = activePub.AllowIndex
 				}
 			}
-			pubURL = s.effectiveBaseURL(r) + "/pub/" + pubSlug
+			pubURL = fmt.Sprintf("%s/pub/%s/%s", s.effectiveBaseURL(r), ws.Slug, pubSlug)
 		} else {
 			isPublished = false
 			for _, l := range existingLinks {
@@ -511,14 +507,14 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 		if body.AllowIndex == nil {
 			allowIdx = activePub.AllowIndex
 		}
-		pubURL = s.effectiveBaseURL(r) + "/pub/" + pubSlug
+		pubURL = fmt.Sprintf("%s/pub/%s/%s", s.effectiveBaseURL(r), ws.Slug, pubSlug)
 	}
 
 	purgeSlug := pubSlug
 	if purgeSlug == "" {
 		purgeSlug = updatedPg.Slug
 	}
-	w.Header().Set("X-Metis-Purge-Tag", "pub:"+purgeSlug)
+	w.Header().Set("X-Metis-Purge-Tag", "pub:"+ws.Slug+":"+purgeSlug)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "page_share_update", "page", pg.ID, "allow", ws.ID, map[string]any{"published": isPublished, "restricted": updatedPg.Restricted})
 	s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
 
@@ -617,7 +613,7 @@ func (s *Server) handleAPIPageInvite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Creating a workspace membership invite grants workspace-wide access (open teamspaces, directory).
+	// Creating a workspace membership invite grants workspace-wide access.
 	// Require workspace administer capability; page-full non-admin members can only grant existing members or share links.
 	if !isWorkspaceAdmin(mem.Role) {
 		s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_invite_create", "page", pg.ID, "deny", ws.ID, map[string]any{"reason": "requires_workspace_admin", "role": role})
@@ -858,10 +854,8 @@ func (s *Server) handleAPIWorkspaceInviteCreate(w http.ResponseWriter, r *http.R
 		return
 	}
 	var body struct {
-		Email         string  `json:"email"`
-		Role          string  `json:"role"`
-		TeamspaceID   *string `json:"teamspace_id"`
-		TeamspaceRole *string `json:"teamspace_role"`
+		Email string `json:"email"`
+		Role  string `json:"role"`
 	}
 	if err := json.Unmarshal(raw, &body); err != nil {
 		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
@@ -872,7 +866,7 @@ func (s *Server) handleAPIWorkspaceInviteCreate(w http.ResponseWriter, r *http.R
 		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Valid email is required.", false, []FieldError{{Field: "email", Code: "invalid"}})
 		return
 	}
-	inv, invURL, err := s.createWorkspaceInviteAndNotify(r.Context(), r, ws, mem.Role, p.UserID, p.DisplayName, email, body.Role, body.TeamspaceID, body.TeamspaceRole)
+	inv, invURL, err := s.createWorkspaceInviteAndNotify(r.Context(), r, ws, mem.Role, p.UserID, p.DisplayName, email, body.Role)
 	if err != nil {
 		if errors.Is(err, errInviteRoleForbidden) {
 			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Invalid workspace invite role.", false, nil)
@@ -889,7 +883,7 @@ func (s *Server) handleAPIWorkspaceInviteCreate(w http.ResponseWriter, r *http.R
 
 var errInviteRoleForbidden = errors.New("invite role forbidden")
 
-func (s *Server) createWorkspaceInviteAndNotify(ctx context.Context, r *http.Request, ws store.Workspace, callerRole, actorID, actorName, email, role string, teamspaceID, teamspaceRole *string) (store.WorkspaceInvite, string, error) {
+func (s *Server) createWorkspaceInviteAndNotify(ctx context.Context, r *http.Request, ws store.Workspace, callerRole, actorID, actorName, email, role string) (store.WorkspaceInvite, string, error) {
 	role = strings.TrimSpace(role)
 	if role == "" {
 		role = "member"
@@ -910,8 +904,6 @@ func (s *Server) createWorkspaceInviteAndNotify(ctx context.Context, r *http.Req
 		WorkspaceID:   ws.ID,
 		Email:         email,
 		WorkspaceRole: role,
-		TeamspaceID:   teamspaceID,
-		TeamspaceRole: teamspaceRole,
 		TokenHash:     tokHash,
 		InvitedBy:     actorID,
 		ExpiresAt:     now.Add(7 * 24 * time.Hour),
@@ -1234,12 +1226,14 @@ func (s *Server) evalShareLinkDecision(ctx context.Context, sl store.ShareLink, 
 	return acl.Authorize(in, acl.CapView)
 }
 
-// H13: GET /pub/{slug} (separate chrome-free public renderer; zero session cookies)
+// H13: GET /pub/{ws}/{slug} (canonical) and GET /pub/{slug} (legacy fallback)
+// Separate chrome-free public renderer; zero session cookies.
 func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
 	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyPublicPage, s.clientIP(r)); !allowed {
 		s.writeRateLimited(w, r, retryAfter, "error", nil)
 		return
 	}
+	wsSlug := strings.TrimSpace(r.PathValue("ws"))
 	slug := strings.TrimSpace(r.PathValue("slug"))
 	if slug == "" {
 		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
@@ -1247,7 +1241,16 @@ func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := s.nowFn().UTC()
-	sl, pg, err := s.deps.Store.GetPublishedPageBySlug(r.Context(), slug, now)
+	var (
+		sl  store.ShareLink
+		pg  store.Page
+		err error
+	)
+	if wsSlug != "" {
+		sl, pg, err = s.deps.Store.GetPublishedPageByWorkspaceAndSlug(r.Context(), wsSlug, slug, now)
+	} else {
+		sl, pg, err = s.deps.Store.GetPublishedPageBySlug(r.Context(), slug, now)
+	}
 	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
 		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
 		return

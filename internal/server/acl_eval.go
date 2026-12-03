@@ -9,21 +9,6 @@ import (
 	"git.packden.us/crueber/metis/internal/store"
 )
 
-func mapTeamspaceRoleToACL(role string) acl.Role {
-	switch role {
-	case "admin":
-		return acl.RoleTeamspaceAdmin
-	case "editor":
-		return acl.RoleTeamspaceEditor
-	case "commenter":
-		return acl.RoleTeamspaceComment
-	case "viewer":
-		return acl.RoleTeamspaceViewer
-	default:
-		return acl.RoleNone
-	}
-}
-
 func roleFromCaps(caps acl.CapabilitySet) acl.Role {
 	switch {
 	case caps.Has(acl.CapAdminister) || caps.Has(acl.CapShare):
@@ -193,59 +178,12 @@ func (s *Server) buildPageEvalInput(ctx context.Context, ws store.Workspace, mem
 		}
 	}
 
-	// Layer 3: Teamspace membership or teamspace open default
-	tsID := ""
-	if pg.TeamspaceID != nil && *pg.TeamspaceID != "" {
-		tsID = *pg.TeamspaceID
-	} else if hostPage != nil && hostPage.TeamspaceID != nil && *hostPage.TeamspaceID != "" {
-		tsID = *hostPage.TeamspaceID
-	}
-	if tsID != "" {
-		if snap != nil {
-			if role, ok := snap.TeamspaceRoles[tsID]; ok {
-				in.HasTeamspaceRole = true
-				in.TeamspaceRole = mapTeamspaceRoleToACL(role)
-			} else if ts, ok := snap.TeamspacesByID[tsID]; ok {
-				if ts.DefaultRole != "" {
-					in.HasTeamspaceRole = true
-					in.TeamspaceRole = mapTeamspaceRoleToACL(ts.DefaultRole)
-				} else {
-					in.IsOpenTeamspace = true
-				}
-			}
-		} else {
-			if tsMembers, err := s.deps.Store.ListTeamspaceMembers(ctx, ws.ID, tsID); err == nil {
-				for _, tm := range tsMembers {
-					if tm.UserID == mem.UserID {
-						in.HasTeamspaceRole = true
-						in.TeamspaceRole = mapTeamspaceRoleToACL(tm.Role)
-						break
-					}
-				}
-			}
-			if !in.HasTeamspaceRole {
-				if teamspaces, err := s.deps.Store.ListTeamspaces(ctx, ws.ID, true); err == nil {
-					for _, ts := range teamspaces {
-						if ts.ID == tsID {
-							if ts.DefaultRole != "" {
-								in.HasTeamspaceRole = true
-								in.TeamspaceRole = mapTeamspaceRoleToACL(ts.DefaultRole)
-							} else {
-								in.IsOpenTeamspace = true
-							}
-							break
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// Layer 4: Own private page (inherit host page owner for private collection rows)
-	if (pg.OwnerMemberID != nil && *pg.OwnerMemberID != "" && *pg.OwnerMemberID == mem.ID) ||
-		(hostPage != nil && hostPage.OwnerMemberID != nil && *hostPage.OwnerMemberID != "" && *hostPage.OwnerMemberID == mem.ID) {
-		in.IsOwnPrivatePage = true
-	}
+	// Layer 3: Workspace baseline & private page ownership (inherit host page owner for collection rows)
+	isOwnPrivate := (pg.OwnerMemberID != nil && *pg.OwnerMemberID != "" && *pg.OwnerMemberID == mem.ID) ||
+		(hostPage != nil && hostPage.OwnerMemberID != nil && *hostPage.OwnerMemberID != "" && *hostPage.OwnerMemberID == mem.ID)
+	in.IsOwnPrivatePage = isOwnPrivate
+	in.IsWorkspacePage = (pg.OwnerMemberID == nil || *pg.OwnerMemberID == "") &&
+		(hostPage == nil || hostPage.OwnerMemberID == nil || *hostPage.OwnerMemberID == "")
 
 	// Layer 5: General role on page (inherit host general role for rows if unset on row)
 	if pg.GeneralRole != nil && *pg.GeneralRole != "" {
@@ -386,7 +324,7 @@ func (s *Server) canSharePageACL(ctx context.Context, w http.ResponseWriter, r *
 	return s.evaluatePageACL(ctx, w, r, ws, mem, pg, acl.CapShare).Allowed
 }
 
-func (s *Server) canCreatePageInContainer(ctx context.Context, w http.ResponseWriter, r *http.Request, ws store.Workspace, mem store.Membership, teamspaceID, parentPageID *string) bool {
+func (s *Server) canCreatePageInContainer(ctx context.Context, w http.ResponseWriter, r *http.Request, ws store.Workspace, mem store.Membership, parentPageID *string) bool {
 	if isWorkspaceAdmin(mem.Role) {
 		return true
 	}
@@ -400,23 +338,6 @@ func (s *Server) canCreatePageInContainer(ctx context.Context, w http.ResponseWr
 		}
 		return s.evaluatePageACL(ctx, w, r, ws, mem, parent, acl.CapCreate).Allowed
 	}
-	if teamspaceID != nil && *teamspaceID != "" {
-		if tsMembers, err := s.deps.Store.ListTeamspaceMembers(ctx, ws.ID, *teamspaceID); err == nil {
-			for _, tm := range tsMembers {
-				if tm.UserID == mem.UserID {
-					return acl.ExpandRole(mapTeamspaceRoleToACL(tm.Role)).Has(acl.CapCreate)
-				}
-			}
-		}
-		if teamspaces, err := s.deps.Store.ListTeamspaces(ctx, ws.ID, false); err == nil {
-			for _, ts := range teamspaces {
-				if ts.ID == *teamspaceID {
-					return acl.ExpandRole(mapTeamspaceRoleToACL(ts.DefaultRole)).Has(acl.CapCreate)
-				}
-			}
-		}
-		return false
-	}
-	// Personal private page
+	// Root page inside workspace
 	return mem.Role == "member"
 }

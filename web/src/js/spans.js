@@ -271,7 +271,8 @@ async function parseHTMLToBlocks(html, workspaceId = '', helpers = {}) {
         if (Array.isArray(p.items)) p.items = p.items.map((x) => ({ ...x, text: cleanSpans(x?.text || [], sameWs), depth: Math.max(0, Math.min(4, Number(x?.depth) | 0)) }));
         if (it.t === 'table') { const rows = normalizeTableRows(p.rows).map((r) => r.map((c) => cleanSpans(c, sameWs))); if (!rows.length) continue; p.rows = rows; p.row_versions = rows.map(() => 1); }
         if (!sameWs) {
-          delete p._preview_file_id; delete p._file_ids;
+          delete p._preview_file_id; delete p._file_ids; delete p.preview_hash;
+          if (typeof p._markdown === 'string' && /\]\(\/f\/[^)]+\)/.test(p._markdown)) p._markdown = p._search_text || it.t;
           if (it.t === 'image' || it.t === 'file' || it.t === 'database') {
             const lbl = p.caption || p.alt || p.name || '';
             if (lbl) slots.push({ type: 'paragraph', depth, props: { text: [{ t: 'text', v: lbl }] } });

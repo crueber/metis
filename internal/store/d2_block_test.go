@@ -24,15 +24,9 @@ func TestD2BlockRepoCRUDSubtreeFTSRevisionsIdempotencyLeases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, err := st.ListTeamspaces(ctx, ws.ID, false)
-	if err != nil || len(tss) == 0 {
-		t.Fatal(err)
-	}
-	tsID := tss[0].ID
 
 	page1, err := st.CreatePage(ctx, CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tsID,
 		Title:       "Editor Spec",
 		CreatedBy:   owner.ID,
 	})
@@ -41,7 +35,6 @@ func TestD2BlockRepoCRUDSubtreeFTSRevisionsIdempotencyLeases(t *testing.T) {
 	}
 	page2, err := st.CreatePage(ctx, CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tsID,
 		Title:       "Target Page",
 		CreatedBy:   owner.ID,
 	})

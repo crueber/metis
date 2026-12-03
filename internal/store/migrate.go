@@ -113,8 +113,21 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 
+	conn, err := s.writer.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to acquire migration connection: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON;")
+		_ = conn.Close()
+	}()
+
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF;"); err != nil {
+		return fmt.Errorf("failed to disable foreign keys for migration: %w", err)
+	}
+
 	for _, m := range pending {
-		tx, err := s.writer.BeginTx(ctx, nil)
+		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("failed to begin tx for migration %s: %w", m.name, err)
 		}
@@ -129,13 +142,38 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("failed to record migration %s: %w", m.name, err)
 		}
 
+		fkRows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check;")
+		if err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("failed foreign_key_check after migration %s: %w", m.name, err)
+		}
+		var fkErr string
+		if fkRows.Next() {
+			var tbl, parent string
+			var rowid, fkid int64
+			if scanErr := fkRows.Scan(&tbl, &rowid, &parent, &fkid); scanErr == nil {
+				fkErr = fmt.Sprintf("table=%s rowid=%d parent=%s fkid=%d", tbl, rowid, parent, fkid)
+			} else {
+				fkErr = scanErr.Error()
+			}
+		}
+		_ = fkRows.Close()
+		if fkErr != "" {
+			_ = tx.Rollback()
+			return fmt.Errorf("migration %s left foreign key violations (%s)", m.name, fkErr)
+		}
+
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("failed to commit migration %s: %w", m.name, err)
 		}
 	}
 
-	_, _ = s.writer.ExecContext(ctx, "PRAGMA optimize;")
-	_, _ = s.writer.ExecContext(ctx, "ANALYZE;")
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
+		return fmt.Errorf("failed to re-enable foreign keys after migration: %w", err)
+	}
+
+	_, _ = conn.ExecContext(ctx, "PRAGMA optimize;")
+	_, _ = conn.ExecContext(ctx, "ANALYZE;")
 	return nil
 }
 

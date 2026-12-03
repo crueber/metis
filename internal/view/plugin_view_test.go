@@ -137,3 +137,105 @@ func TestPluginBlockTemplateAndSlashMenu(t *testing.T) {
 		}
 	}
 }
+
+func TestSetDeferEditableAndMarkPluginBlocksNested(t *testing.T) {
+	r, err := NewRenderer("test-defer")
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+
+	parentID := ids.New()
+	childID := ids.New()
+	inputs := []BlockInput{
+		{
+			ID:       parentID,
+			Type:     "paragraph",
+			OrderKey: "a0",
+			Version:  1,
+			Props:    json.RawMessage(`{"text":[{"t":"text","v":"Parent paragraph"}]}`),
+		},
+		{
+			ID:       childID,
+			ParentID: parentID,
+			Depth:    1,
+			Type:     "acme.note-card",
+			OrderKey: "a1",
+			Version:  1,
+			Props:    json.RawMessage(`{"_markdown":"Child card"}`),
+		},
+	}
+
+	tree, _, _, err := BuildBlockTree(inputs, true, nil)
+	if err != nil {
+		t.Fatalf("BuildBlockTree: %v", err)
+	}
+	MarkPluginBlocks(tree, map[string]block.PluginManifest{
+		"acme.note-card": {
+			APIVersion: 1,
+			Type:       "acme.note-card",
+			Name:       "Nested Note Card",
+			Group:      "advanced",
+			Entry:      "index.js",
+		},
+	}, true)
+	if len(tree) != 1 || len(tree[0].Children) != 1 {
+		t.Fatalf("expected nested child block, got %+v", tree)
+	}
+	if !tree[0].Children[0].IsPlugin || !tree[0].Children[0].CanEdit {
+		t.Fatalf("expected nested child plugin marked editable before defer: %+v", tree[0].Children[0])
+	}
+
+	SetDeferEditable(tree)
+	if !tree[0].DeferEditable || !tree[0].Children[0].DeferEditable {
+		t.Fatalf("expected DeferEditable=true on parent and child")
+	}
+
+	rec := httptest.NewRecorder()
+	err = r.Render(rec, http.StatusOK, "page", PageData{
+		Page: PageDetail{
+			ID:           ids.New(),
+			Title:        "Deferred Editable Page",
+			Version:      1,
+			UpdatedLabel: "Just now",
+			CanEdit:      true,
+		},
+		BlockTree: tree,
+	})
+	if err != nil {
+		t.Fatalf("Render deferred page: %v", err)
+	}
+	html := rec.Body.String()
+	if strings.Contains(html, `contenteditable="`) {
+		t.Errorf("deferred editable page should omit SSR contenteditable, got:\n%s", html)
+	}
+	if !strings.Contains(html, `data-can-edit="false"`) {
+		t.Errorf("expected data-can-edit=\"false\" on deferred plugin block")
+	}
+
+	if _, err := r.RenderBlock(BlockInput{
+		ID:       ids.New(),
+		Type:     "paragraph",
+		OrderKey: "a0",
+		Version:  1,
+		Props:    json.RawMessage(`{invalid`),
+	}, true, nil); err == nil {
+		t.Fatalf("expected RenderBlock error on invalid props")
+	}
+
+	if _, err := r.RenderBlock(BlockInput{
+		ID:       ids.New(),
+		Type:     "acme.note-card",
+		OrderKey: "a0",
+		Version:  1,
+		Props:    json.RawMessage(`{"_markdown":"blocked"}`),
+	}, false, nil); err == nil {
+		t.Fatalf("expected RenderBlock error for plugin template guard")
+	}
+
+	fragRec := httptest.NewRecorder()
+	if err := r.RenderFragment(fragRec, http.StatusOK, "nonexistent_fragment", struct{}{}); err == nil {
+		t.Fatalf("expected RenderFragment error for missing fragment")
+	} else if fragRec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on failed fragment, got %d", fragRec.Code)
+	}
+}

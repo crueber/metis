@@ -67,7 +67,6 @@ type Workspace struct {
 type Membership struct {
 	ID          string
 	WorkspaceID string
-	TeamspaceID *string
 	UserID      string
 	Role        string
 	InvitedBy   *string
@@ -216,7 +215,7 @@ func (s *Store) EnsureStandaloneOwner(ctx context.Context, email, passwordHash, 
 		wsRow := tx.QueryRowContext(ctx, `SELECT w.id, w.slug, w.name, w.plan, w.acl_epoch, w.tree_version, w.settings, w.created_at, w.updated_at, w.deleted_at, w.kind, w.owner_user_id
 			FROM workspace w
 			JOIN membership m ON m.workspace_id = w.id
-			WHERE m.user_id = ? AND m.teamspace_id IS NULL AND w.deleted_at IS NULL
+			WHERE m.user_id = ? AND w.deleted_at IS NULL
 			ORDER BY w.created_at ASC LIMIT 1;`, user.ID)
 		existingWS, err := scanWorkspace(wsRow)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -646,15 +645,11 @@ func scanWorkspace(row rowScanner) (Workspace, error) {
 
 func scanMembership(row rowScanner) (Membership, error) {
 	var m Membership
-	var tsID, invBy sql.NullString
+	var invBy sql.NullString
 	var createdStr, updatedStr string
 
-	if err := row.Scan(&m.ID, &m.WorkspaceID, &tsID, &m.UserID, &m.Role, &invBy, &createdStr, &updatedStr); err != nil {
+	if err := row.Scan(&m.ID, &m.WorkspaceID, &m.UserID, &m.Role, &invBy, &createdStr, &updatedStr); err != nil {
 		return Membership{}, err
-	}
-	if tsID.Valid {
-		v := tsID.String
-		m.TeamspaceID = &v
 	}
 	if invBy.Valid {
 		v := invBy.String

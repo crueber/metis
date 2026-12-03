@@ -51,7 +51,7 @@ test.describe('S1 Audit Verification Suite', () => {
 
       const wsSlug = await signupAndLogin(page1, server, 's1-alice@example.com', 'Alice Audit');
 
-      // Open the default Welcome page in the General teamspace
+      // Open the default Welcome page
       const welcomeLink = page1.locator('.sidebar .nav-item', { hasText: 'Welcome to Personal' }).first();
       await expect(welcomeLink).toBeVisible();
       await Promise.all([
@@ -95,13 +95,13 @@ test.describe('S1 Audit Verification Suite', () => {
       expect(focusedOutline?.style).not.toBe('none');
       expect(focusedOutline?.width).toBe('2px');
 
-      // 3. FE-03: Quick Find In: chip defaults active on teamspace page with slug value
+      // 3. FE-03: Quick Find omits teamspace In: chip, Move page modal lists Workspaces
+      await expect(page1.locator('#move-page-dest optgroup[label="Workspaces"]')).toHaveCount(1);
+      await expect(page1.locator('#move-page-modal')).not.toContainText(/teamspace/i);
       await page1.keyboard.press('Control+k');
       const modal = page1.locator('#quickfind-modal');
       await expect(modal).toBeVisible();
-      const inChip = modal.locator('.filter-chip[data-chip="in"]');
-      await expect(inChip).toHaveAttribute('aria-pressed', 'true');
-      await expect(inChip).toHaveAttribute('data-chip-value', 'general');
+      await expect(modal.locator('.filter-chip[data-chip="in"]')).toHaveCount(0);
       await page1.fill('#qf-input', 'Welcome');
       await expect(modal.locator('#qf-results .qf-result').first()).toBeVisible();
       await page1.keyboard.press('Escape');

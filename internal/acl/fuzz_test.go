@@ -8,12 +8,11 @@ func FuzzACL(f *testing.F) {
 	f.Add(uint8(2), uint8(3), uint8(4), uint8(0), uint8(1), true, false)
 
 	pageRoles := []Role{RoleNone, RolePageView, RolePageComment, RolePageEdit, RolePageFull}
-	tsRoles := []Role{RoleNone, RoleTeamspaceViewer, RoleTeamspaceComment, RoleTeamspaceEditor, RoleTeamspaceAdmin}
 	wsRoles := []Role{RoleMember, RoleAdmin, RoleOwner}
 
-	f.Fuzz(func(t *testing.T, wsIdx, tsIdx, colIdx, pageIdx, restrIdx uint8, restricted, commentOnly bool) {
+	f.Fuzz(func(t *testing.T, wsIdx, wsPageIdx, colIdx, pageIdx, restrIdx uint8, restricted, commentOnly bool) {
 		wsRole := wsRoles[int(wsIdx)%len(wsRoles)]
-		tsRole := tsRoles[int(tsIdx)%len(tsRoles)]
+		isWorkspacePage := wsPageIdx%2 == 0
 		colRole := pageRoles[int(colIdx)%len(pageRoles)]
 		pageRole := pageRoles[int(pageIdx)%len(pageRoles)]
 		restrRole := pageRoles[int(restrIdx)%len(pageRoles)]
@@ -39,8 +38,7 @@ func FuzzACL(f *testing.F) {
 		in := EvalInput{
 			IsWorkspaceMember:   true,
 			WorkspaceRole:       wsRole,
-			HasTeamspaceRole:    true,
-			TeamspaceRole:       tsRole,
+			IsWorkspacePage:     isWorkspacePage,
 			HasCollectionGrant:  true,
 			CollectionGrantRole: colRole,
 			HasPageGrant:        true,

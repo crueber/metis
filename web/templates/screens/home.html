@@ -147,11 +147,7 @@
           {{range .Favorites}}
           <a class="fav-link-row" href="{{.Href}}">
             <span class="fav-link-left">
-              {{if eq .Kind "teamspace"}}
-              <span class="team-dot {{teamDotClass .Color}}" aria-hidden="true"></span>
-              {{else}}
               <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/></svg>
-              {{end}}
               <span class="nav-label">{{.Title}}</span>
             </span>
             <span class="fav-link-arrow" aria-hidden="true">→</span>

@@ -109,7 +109,6 @@ type AssignedTask struct {
 
 type CreateCollectionInput struct {
 	WorkspaceID  string
-	TeamspaceID  *string
 	ParentPageID *string
 	Name         string
 	RowIDPrefix  string
@@ -165,7 +164,6 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 
 	nowStr := formatTime(now)
 	depth := 0
-	teamspaceID := in.TeamspaceID
 	if in.ParentPageID != nil && *in.ParentPageID != "" {
 		parent, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, in.WorkspaceID, *in.ParentPageID))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -177,9 +175,6 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 		depth = parent.Depth + 1
 		if depth > MaxPageDepth {
 			return Collection{}, Page{}, ErrMaxDepth
-		}
-		if teamspaceID == nil {
-			teamspaceID = parent.TeamspaceID
 		}
 	}
 
@@ -194,27 +189,26 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 	}
 
 	var ownerMemberID *string
-	if teamspaceID == nil {
-		if in.ParentPageID != nil && *in.ParentPageID != "" {
-			var parentOwner sql.NullString
-			_ = tx.QueryRowContext(ctx, `SELECT owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, in.WorkspaceID, *in.ParentPageID).Scan(&parentOwner)
-			if parentOwner.Valid && parentOwner.String != "" {
-				v := parentOwner.String
-				ownerMemberID = &v
-			}
+	if in.ParentPageID != nil && *in.ParentPageID != "" {
+		var parentOwner sql.NullString
+		_ = tx.QueryRowContext(ctx, `SELECT owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, in.WorkspaceID, *in.ParentPageID).Scan(&parentOwner)
+		if parentOwner.Valid && parentOwner.String != "" {
+			v := parentOwner.String
+			ownerMemberID = &v
 		}
-		if ownerMemberID == nil {
-			var memID string
-			if merr := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND teamspace_id IS NULL AND user_id = ?;`, in.WorkspaceID, in.CreatedBy).Scan(&memID); merr == nil && memID != "" {
-				ownerMemberID = &memID
-			}
+	}
+	var wsKind string
+	_ = tx.QueryRowContext(ctx, `SELECT kind FROM workspace WHERE id = ?;`, in.WorkspaceID).Scan(&wsKind)
+	if ownerMemberID == nil && wsKind != "shared" {
+		var memID string
+		if merr := tx.QueryRowContext(ctx, `SELECT id FROM membership WHERE workspace_id = ? AND user_id = ?;`, in.WorkspaceID, in.CreatedBy).Scan(&memID); merr == nil && memID != "" {
+			ownerMemberID = &memID
 		}
 	}
 
 	hostPage := Page{
 		ID:            ids.New(),
 		WorkspaceID:   in.WorkspaceID,
-		TeamspaceID:   teamspaceID,
 		ParentPageID:  in.ParentPageID,
 		OwnerMemberID: ownerMemberID,
 		Kind:          "collection",
@@ -231,10 +225,10 @@ func createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Time, in Creat
 	}
 
 	if _, err := tx.ExecContext(ctx, `INSERT INTO page (
-			id, workspace_id, teamspace_id, parent_page_id, owner_member_id, kind, title, slug, depth,
+			id, workspace_id, parent_page_id, owner_member_id, kind, title, slug, depth,
 			restricted, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, 'collection', ?, ?, ?, 0, ?, 1, 1, ?, ?, ?, ?);`,
-		hostPage.ID, hostPage.WorkspaceID, nullStringPtr(hostPage.TeamspaceID), nullStringPtr(hostPage.ParentPageID), nullStringPtr(hostPage.OwnerMemberID),
+		) VALUES (?, ?, ?, ?, 'collection', ?, ?, ?, 0, ?, 1, 1, ?, ?, ?, ?);`,
+		hostPage.ID, hostPage.WorkspaceID, nullStringPtr(hostPage.ParentPageID), nullStringPtr(hostPage.OwnerMemberID),
 		hostPage.Title, hostPage.Slug, hostPage.Depth, hostPage.OrderKey,
 		hostPage.CreatedBy, hostPage.UpdatedBy, nowStr, nowStr); err != nil {
 		return Collection{}, Page{}, err
@@ -741,7 +735,7 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 		nowStr := formatTime(now)
 		var rowSeq int
 		var prefix, hostPageID string
-		var teamspaceID, ownerMemberID sql.NullString
+		var ownerMemberID sql.NullString
 
 		err := tx.QueryRowContext(ctx, `
 			UPDATE collection
@@ -756,12 +750,8 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 			return err
 		}
 
-		_ = tx.QueryRowContext(ctx, `SELECT teamspace_id, owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, hostPageID).Scan(&teamspaceID, &ownerMemberID)
-		var tsPtr, ownerPtr *string
-		if teamspaceID.Valid {
-			v := teamspaceID.String
-			tsPtr = &v
-		}
+		_ = tx.QueryRowContext(ctx, `SELECT owner_member_id FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, hostPageID).Scan(&ownerMemberID)
+		var ownerPtr *string
 		if ownerMemberID.Valid {
 			v := ownerMemberID.String
 			ownerPtr = &v
@@ -782,7 +772,6 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 		rowPage := Page{
 			ID:            ids.New(),
 			WorkspaceID:   workspaceID,
-			TeamspaceID:   tsPtr,
 			CollectionID:  &collectionID,
 			OwnerMemberID: ownerPtr,
 			Kind:          "row",
@@ -799,10 +788,10 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 			UpdatedAt:     now.UTC(),
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
-				id, workspace_id, teamspace_id, collection_id, owner_member_id, kind, title, slug, depth,
+				id, workspace_id, collection_id, owner_member_id, kind, title, slug, depth,
 				restricted, row_number, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, 'row', ?, ?, 0, 0, ?, ?, 1, 1, ?, ?, ?, ?);`,
-			rowPage.ID, rowPage.WorkspaceID, nullStringPtr(rowPage.TeamspaceID), collectionID, nullStringPtr(rowPage.OwnerMemberID),
+			) VALUES (?, ?, ?, ?, 'row', ?, ?, 0, 0, ?, ?, 1, 1, ?, ?, ?, ?);`,
+			rowPage.ID, rowPage.WorkspaceID, collectionID, nullStringPtr(rowPage.OwnerMemberID),
 			rowPage.Title, rowPage.Slug, rowSeq, rowPage.OrderKey,
 			rowPage.CreatedBy, rowPage.UpdatedBy, nowStr, nowStr); err != nil {
 			return err

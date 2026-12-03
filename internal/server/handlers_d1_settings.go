@@ -39,7 +39,6 @@ func (s *Server) handleSettingsServersGet(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx := r.Context()
-	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 
@@ -48,7 +47,7 @@ func (s *Server) handleSettingsServersGet(w http.ResponseWriter, r *http.Request
 		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
 		{Label: "Hosted Servers", IsCurrent: true},
 	}
-	shell := s.buildShellData(ctx, w, r, wctx, "settings_servers", "Hosted Servers", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "settings_servers", "Hosted Servers", "", crumbs, nil, sidebarPages, favSummaries)
 	s.renderHTML(w, http.StatusOK, "settings_servers", view.SettingsData{
 		Shell:              shell,
 		ActiveSection:      "servers",
@@ -63,7 +62,6 @@ func (s *Server) handleSettingsMCPGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 
@@ -121,7 +119,7 @@ func (s *Server) handleSettingsMCPGet(w http.ResponseWriter, r *http.Request) {
 		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
 		{Label: "MCP", IsCurrent: true},
 	}
-	shell := s.buildShellData(ctx, w, r, wctx, "settings_mcp", "MCP", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "settings_mcp", "MCP", "", crumbs, nil, sidebarPages, favSummaries)
 	s.renderHTML(w, http.StatusOK, "settings_mcp", view.SettingsData{
 		Shell:              shell,
 		ActiveSection:      "mcp",
@@ -159,7 +157,6 @@ func (s *Server) handleSettingsAppearanceGet(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) renderSettingsAccount(w http.ResponseWriter, r *http.Request, wctx workspaceContext, status int, section, notice, errMsg string) {
 	ctx := r.Context()
-	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 
@@ -192,7 +189,7 @@ func (s *Server) renderSettingsAccount(w http.ResponseWriter, r *http.Request, w
 		{Label: "Account", IsCurrent: true},
 	}
 
-	shell := s.buildShellData(ctx, w, r, wctx, "settings_account", "Account Settings", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "settings_account", "Account Settings", "", crumbs, nil, sidebarPages, favSummaries)
 	shell.User.Timezone = user.Timezone
 	shell.User.EmailVerified = user.EmailVerifiedAt != nil
 
@@ -360,7 +357,6 @@ func (s *Server) handleSettingsMembersGet(w http.ResponseWriter, r *http.Request
 
 func (s *Server) renderSettingsMembersForbidden(w http.ResponseWriter, r *http.Request, wctx workspaceContext) {
 	ctx := r.Context()
-	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	crumbs := []view.Breadcrumb{
@@ -368,7 +364,7 @@ func (s *Server) renderSettingsMembersForbidden(w http.ResponseWriter, r *http.R
 		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
 		{Label: "Members", IsCurrent: true},
 	}
-	shell := s.buildShellData(ctx, w, r, wctx, "settings_members", "Members", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "settings_members", "Members", "", crumbs, nil, sidebarPages, favSummaries)
 	s.renderHTML(w, http.StatusForbidden, "settings_members", view.SettingsData{
 		Shell:              shell,
 		ActiveSection:      "members",
@@ -379,7 +375,6 @@ func (s *Server) renderSettingsMembersForbidden(w http.ResponseWriter, r *http.R
 
 func (s *Server) renderSettingsMembers(w http.ResponseWriter, r *http.Request, wctx workspaceContext, status int, notice, errMsg string) {
 	ctx := r.Context()
-	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	rawMembers, err := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
@@ -428,7 +423,7 @@ func (s *Server) renderSettingsMembers(w http.ResponseWriter, r *http.Request, w
 		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
 		{Label: "Members", IsCurrent: true},
 	}
-	shell := s.buildShellData(ctx, w, r, wctx, "settings_members", "Members", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "settings_members", "Members", "", crumbs, nil, sidebarPages, favSummaries)
 	s.renderHTML(w, status, "settings_members", view.SettingsData{
 		Shell:              shell,
 		ActiveSection:      "members",
@@ -518,7 +513,7 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 			s.renderSettingsMembers(w, r, wctx, http.StatusUnprocessableEntity, "", "Please provide a valid email address.")
 			return
 		}
-		if _, _, err := s.createWorkspaceInviteAndNotify(ctx, r, wctx.ws, wctx.mem.Role, wctx.principal.UserID, wctx.principal.DisplayName, email, r.FormValue("role"), nil, nil); err != nil {
+		if _, _, err := s.createWorkspaceInviteAndNotify(ctx, r, wctx.ws, wctx.mem.Role, wctx.principal.UserID, wctx.principal.DisplayName, email, r.FormValue("role")); err != nil {
 			if errors.Is(err, errInviteRoleForbidden) {
 				s.renderSettingsMembers(w, r, wctx, http.StatusForbidden, "", "You do not have permission to assign that role.")
 				return
@@ -549,7 +544,7 @@ func (s *Server) handleSettingsMembersPost(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		_ = s.deps.Store.RevokeWorkspaceInvite(ctx, wctx.ws.ID, inv.ID, now)
-		if _, _, err := s.createWorkspaceInviteAndNotify(ctx, r, wctx.ws, wctx.mem.Role, wctx.principal.UserID, wctx.principal.DisplayName, inv.Email, inv.WorkspaceRole, inv.TeamspaceID, inv.TeamspaceRole); err != nil {
+		if _, _, err := s.createWorkspaceInviteAndNotify(ctx, r, wctx.ws, wctx.mem.Role, wctx.principal.UserID, wctx.principal.DisplayName, inv.Email, inv.WorkspaceRole); err != nil {
 			s.renderSettingsMembers(w, r, wctx, http.StatusInternalServerError, "", "Unable to resend invitation.")
 			return
 		}
@@ -575,7 +570,6 @@ func (s *Server) handleSettingsWorkspaceGet(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) renderSettingsWorkspaceForbidden(w http.ResponseWriter, r *http.Request, wctx workspaceContext) {
 	ctx := r.Context()
-	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	crumbs := []view.Breadcrumb{
@@ -583,7 +577,7 @@ func (s *Server) renderSettingsWorkspaceForbidden(w http.ResponseWriter, r *http
 		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
 		{Label: "Workspace", IsCurrent: true},
 	}
-	shell := s.buildShellData(ctx, w, r, wctx, "settings_workspace", "Workspace Settings", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "settings_workspace", "Workspace Settings", "", crumbs, nil, sidebarPages, favSummaries)
 	s.renderHTML(w, http.StatusForbidden, "settings_workspace", view.SettingsData{
 		Shell:              shell,
 		ActiveSection:      "workspace",
@@ -594,7 +588,6 @@ func (s *Server) renderSettingsWorkspaceForbidden(w http.ResponseWriter, r *http
 
 func (s *Server) renderSettingsWorkspace(w http.ResponseWriter, r *http.Request, wctx workspaceContext, status int, notice, errMsg string) {
 	ctx := r.Context()
-	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	rawMembers, _ := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
@@ -621,7 +614,7 @@ func (s *Server) renderSettingsWorkspace(w http.ResponseWriter, r *http.Request,
 		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
 		{Label: "Workspace", IsCurrent: true},
 	}
-	shell := s.buildShellData(ctx, w, r, wctx, "settings_workspace", "Workspace Settings", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "settings_workspace", "Workspace Settings", "", crumbs, nil, sidebarPages, favSummaries)
 	s.renderHTML(w, status, "settings_workspace", view.SettingsData{
 		Shell:                   shell,
 		ActiveSection:           "workspace",
@@ -730,275 +723,6 @@ func (s *Server) handleSettingsWorkspacePost(w http.ResponseWriter, r *http.Requ
 
 	default:
 		s.renderSettingsWorkspace(w, r, wctx, http.StatusBadRequest, "", "Unknown action.")
-	}
-}
-
-func (s *Server) handleSettingsTeamspacesGet(w http.ResponseWriter, r *http.Request) {
-	wctx, ok := s.resolveWorkspace(w, r)
-	if !ok {
-		return
-	}
-	s.renderSettingsTeamspaces(w, r, wctx, http.StatusOK, nil, settingsNoticeFromQuery(r), "")
-}
-
-func (s *Server) handleSettingsTeamspaceDetailGet(w http.ResponseWriter, r *http.Request) {
-	wctx, ok := s.resolveWorkspace(w, r)
-	if !ok {
-		return
-	}
-	tsID := strings.TrimSpace(r.PathValue("teamspaceID"))
-	ts, err := s.deps.Store.GetTeamspaceByID(r.Context(), wctx.ws.ID, tsID)
-	if errors.Is(err, store.ErrNotFound) {
-		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Teamspace not found.", false)
-		return
-	}
-	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load teamspace.", true)
-		return
-	}
-	s.renderSettingsTeamspaces(w, r, wctx, http.StatusOK, &ts, settingsNoticeFromQuery(r), "")
-}
-
-func (s *Server) isTeamspaceAdmin(ctx context.Context, workspaceID, teamspaceID, userID string) bool {
-	if teamspaceID == "" || userID == "" {
-		return false
-	}
-	members, err := s.deps.Store.ListTeamspaceMembers(ctx, workspaceID, teamspaceID)
-	if err != nil {
-		return false
-	}
-	for _, m := range members {
-		if m.UserID == userID && m.Role == "admin" {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *Server) renderSettingsTeamspaces(w http.ResponseWriter, r *http.Request, wctx workspaceContext, status int, selected *store.Teamspace, notice, errMsg string) {
-	ctx := r.Context()
-	allTS, err := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, true)
-	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load teamspaces.", true)
-		return
-	}
-	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
-	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
-	memberCounts, _ := s.deps.Store.CountTeamspaceMembers(ctx, wctx.ws.ID)
-
-	pageCounts := make(map[string]int)
-	for _, sp := range sidebarPages {
-		if sp.TeamspaceID != nil {
-			pageCounts[*sp.TeamspaceID]++
-		}
-	}
-
-	tsItems := make([]view.TeamspaceItem, 0, len(allTS))
-	for _, ts := range allTS {
-		tsItems = append(tsItems, view.TeamspaceItem{
-			ID:            ts.ID,
-			Name:          ts.Name,
-			Slug:          ts.Slug,
-			Color:         ts.Color,
-			DefaultAccess: dbRoleToTeamspaceAccess(ts.DefaultRole),
-			MemberCount:   memberCounts[ts.ID],
-			PageCount:     pageCounts[ts.ID],
-			IsArchived:    ts.ArchivedAt != nil,
-		})
-	}
-
-	canManageTS := isWorkspaceAdmin(wctx.mem.Role)
-	var detail *view.TeamspaceDetail
-	var wsMembers []view.MemberItem
-	if selected != nil {
-		if !canManageTS {
-			canManageTS = s.isTeamspaceAdmin(ctx, wctx.ws.ID, selected.ID, wctx.principal.UserID)
-		}
-		tsMembers, _ := s.deps.Store.ListTeamspaceMembers(ctx, wctx.ws.ID, selected.ID)
-		memberItems := make([]view.TeamspaceMemberItem, 0, len(tsMembers))
-		for _, m := range tsMembers {
-			memberItems = append(memberItems, view.TeamspaceMemberItem{
-				MembershipID: m.MembershipID,
-				UserID:       m.UserID,
-				DisplayName:  m.DisplayName,
-				Email:        m.Email,
-				Role:         m.Role,
-			})
-		}
-		detail = &view.TeamspaceDetail{
-			ID:            selected.ID,
-			Name:          selected.Name,
-			Slug:          selected.Slug,
-			Color:         selected.Color,
-			DefaultAccess: dbRoleToTeamspaceAccess(selected.DefaultRole),
-			IsArchived:    selected.ArchivedAt != nil,
-			Members:       memberItems,
-		}
-		if canManageTS {
-			if rawMems, merr := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID); merr == nil {
-				for _, m := range rawMems {
-					wsMembers = append(wsMembers, view.MemberItem{
-						MembershipID: m.MembershipID,
-						UserID:       m.UserID,
-						DisplayName:  m.DisplayName,
-						Email:        m.Email,
-						Role:         m.Role,
-					})
-				}
-			}
-		}
-	}
-
-	crumbs := []view.Breadcrumb{
-		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
-		{Label: "Settings", Href: fmt.Sprintf("/w/%s/settings/account", wctx.ws.Slug)},
-		{Label: "Teamspaces", IsCurrent: true},
-	}
-	shell := s.buildShellData(ctx, w, r, wctx, "settings_teamspaces", "Teamspaces", "", crumbs, nil, allTS, sidebarPages, favSummaries)
-	s.renderHTML(w, status, "settings_teamspaces", view.SettingsData{
-		Shell:              shell,
-		ActiveSection:      "teamspaces",
-		CanManageWorkspace: isWorkspaceAdmin(wctx.mem.Role),
-		CanManageTeamspace: canManageTS,
-		Members:            wsMembers,
-		Teamspaces:         tsItems,
-		SelectedTeamspace:  detail,
-		Notice:             notice,
-		Error:              errMsg,
-	})
-}
-
-func (s *Server) handleSettingsTeamspacesPost(w http.ResponseWriter, r *http.Request) {
-	wctx, ok := s.resolveWorkspace(w, r)
-	if !ok {
-		return
-	}
-	if !isWorkspaceAdmin(wctx.mem.Role) {
-		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapWorkspaceAdmin)})
-		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only workspace Owners and Admins can create teamspaces.", false)
-		return
-	}
-	if !s.parseLimitedForm(w, r) {
-		return
-	}
-	if !s.requireCSRF(w, r) {
-		return
-	}
-
-	name := strings.TrimSpace(r.FormValue("name"))
-	color := strings.TrimSpace(r.FormValue("color"))
-	defaultRole := teamspaceAccessToDBRole(r.FormValue("default_access"))
-	if name == "" {
-		s.renderSettingsTeamspaces(w, r, wctx, http.StatusUnprocessableEntity, nil, "", "Teamspace name is required.")
-		return
-	}
-
-	ts, err := s.deps.Store.CreateTeamspace(r.Context(), wctx.ws.ID, "", name, color, "", defaultRole)
-	if err != nil {
-		s.renderSettingsTeamspaces(w, r, wctx, http.StatusInternalServerError, nil, "", "Unable to create teamspace.")
-		return
-	}
-	s.recordAudit(r.Context(), r, wctx.principal.UserID, "user", "teamspace_create", "teamspace", ts.ID, "allow", wctx.ws.ID, nil)
-	http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces?notice=teamspace_created", wctx.ws.Slug), http.StatusSeeOther)
-}
-
-func (s *Server) handleSettingsTeamspaceDetailPost(w http.ResponseWriter, r *http.Request) {
-	wctx, ok := s.resolveWorkspace(w, r)
-	if !ok {
-		return
-	}
-	if !s.parseLimitedForm(w, r) {
-		return
-	}
-	if !s.requireCSRF(w, r) {
-		return
-	}
-
-	ctx := r.Context()
-	tsID := strings.TrimSpace(r.PathValue("teamspaceID"))
-	ts, err := s.deps.Store.GetTeamspaceByID(ctx, wctx.ws.ID, tsID)
-	if errors.Is(err, store.ErrNotFound) {
-		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Teamspace not found.", false)
-		return
-	}
-	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load teamspace.", true)
-		return
-	}
-
-	if !isWorkspaceAdmin(wctx.mem.Role) && !s.isTeamspaceAdmin(ctx, wctx.ws.ID, ts.ID, wctx.principal.UserID) {
-		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapWorkspaceAdmin)})
-		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only workspace Owners, Admins, or teamspace Admins can modify this teamspace.", false)
-		return
-	}
-
-	action := strings.TrimSpace(r.FormValue("action"))
-	now := s.nowFn().UTC()
-	switch action {
-	case "update":
-		name := strings.TrimSpace(r.FormValue("name"))
-		color := strings.TrimSpace(r.FormValue("color"))
-		defaultRole := teamspaceAccessToDBRole(r.FormValue("default_access"))
-		if _, err := s.deps.Store.UpdateTeamspace(ctx, wctx.ws.ID, ts.ID, name, color, "", defaultRole, now); err != nil {
-			s.renderSettingsTeamspaces(w, r, wctx, http.StatusInternalServerError, &ts, "", "Unable to update teamspace.")
-			return
-		}
-		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_update", "teamspace", ts.ID, "allow", wctx.ws.ID, nil)
-		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
-		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces/%s?notice=teamspace_updated", wctx.ws.Slug, ts.ID), http.StatusSeeOther)
-
-	case "archive":
-		if err := s.deps.Store.ArchiveTeamspace(ctx, wctx.ws.ID, ts.ID, true, now); err != nil {
-			s.renderSettingsTeamspaces(w, r, wctx, http.StatusInternalServerError, &ts, "", "Unable to archive teamspace.")
-			return
-		}
-		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_archive", "teamspace", ts.ID, "allow", wctx.ws.ID, nil)
-		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
-		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces?notice=teamspace_archived", wctx.ws.Slug), http.StatusSeeOther)
-
-	case "unarchive":
-		if err := s.deps.Store.ArchiveTeamspace(ctx, wctx.ws.ID, ts.ID, false, now); err != nil {
-			s.renderSettingsTeamspaces(w, r, wctx, http.StatusInternalServerError, &ts, "", "Unable to restore teamspace.")
-			return
-		}
-		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_unarchive", "teamspace", ts.ID, "allow", wctx.ws.ID, nil)
-		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
-		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces/%s?notice=teamspace_unarchived", wctx.ws.Slug, ts.ID), http.StatusSeeOther)
-
-	case "add_member", "update_member_role":
-		userID := strings.TrimSpace(r.FormValue("user_id"))
-		role := strings.TrimSpace(r.FormValue("role"))
-		switch role {
-		case "admin", "editor", "commenter", "viewer":
-		default:
-			s.renderSettingsTeamspaces(w, r, wctx, http.StatusUnprocessableEntity, &ts, "", "Invalid teamspace role.")
-			return
-		}
-		if _, err := s.deps.Store.GetWorkspaceMembership(ctx, wctx.ws.ID, userID); err != nil {
-			s.renderSettingsTeamspaces(w, r, wctx, http.StatusNotFound, &ts, "", "Workspace member not found.")
-			return
-		}
-		actorID := wctx.principal.UserID
-		if _, err := s.deps.Store.UpsertTeamspaceMembership(ctx, wctx.ws.ID, ts.ID, userID, role, &actorID, now); err != nil {
-			s.renderSettingsTeamspaces(w, r, wctx, http.StatusUnprocessableEntity, &ts, "", "Unable to update teamspace member.")
-			return
-		}
-		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_member_update", "teamspace", ts.ID, "allow", wctx.ws.ID, map[string]any{"user_id": userID, "role": role})
-		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
-		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces/%s?notice=teamspace_updated", wctx.ws.Slug, ts.ID), http.StatusSeeOther)
-
-	case "remove_member":
-		memID := strings.TrimSpace(r.FormValue("membership_id"))
-		if err := s.deps.Store.RemoveMembership(ctx, wctx.ws.ID, memID, now); err != nil {
-			s.renderSettingsTeamspaces(w, r, wctx, http.StatusNotFound, &ts, "", "Teamspace membership not found.")
-			return
-		}
-		s.recordAudit(ctx, r, wctx.principal.UserID, "user", "teamspace_member_remove", "teamspace", ts.ID, "allow", wctx.ws.ID, map[string]any{"membership_id": memID})
-		s.publishPageACLChanged(ctx, wctx.ws.ID, "")
-		http.Redirect(w, r, fmt.Sprintf("/w/%s/settings/teamspaces/%s?notice=teamspace_updated", wctx.ws.Slug, ts.ID), http.StatusSeeOther)
-
-	default:
-		s.renderSettingsTeamspaces(w, r, wctx, http.StatusBadRequest, &ts, "", "Unknown action.")
 	}
 }
 
@@ -1141,28 +865,6 @@ func (s *Server) isTargetMembershipOwner(ctx context.Context, wsID, membershipID
 	return false
 }
 
-func teamspaceAccessToDBRole(access string) string {
-	switch strings.ToLower(strings.TrimSpace(access)) {
-	case "edit", "editor":
-		return "editor"
-	case "comment", "commenter":
-		return "commenter"
-	default:
-		return "viewer"
-	}
-}
-
-func dbRoleToTeamspaceAccess(role string) string {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "editor":
-		return "edit"
-	case "commenter":
-		return "comment"
-	default:
-		return "view"
-	}
-}
-
 func settingsNoticeFromQuery(r *http.Request) string {
 	switch r.URL.Query().Get("notice") {
 	case "profile_saved":
@@ -1185,14 +887,6 @@ func settingsNoticeFromQuery(r *http.Request) string {
 		return "Workspace settings saved."
 	case "ownership_transferred":
 		return "Workspace ownership transferred."
-	case "teamspace_created":
-		return "Teamspace created."
-	case "teamspace_updated":
-		return "Teamspace updated."
-	case "teamspace_archived":
-		return "Teamspace archived."
-	case "teamspace_unarchived":
-		return "Teamspace restored."
 	default:
 		return ""
 	}

@@ -27,10 +27,8 @@ func TestS1ShareAndPublicPageMediaAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Shared Media Page",
 		CreatedBy:   owner.ID,
 	})
@@ -39,7 +37,6 @@ func TestS1ShareAndPublicPageMediaAccess(t *testing.T) {
 	}
 	otherPg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Unshared Private Page",
 		CreatedBy:   owner.ID,
 	})

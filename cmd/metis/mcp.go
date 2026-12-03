@@ -29,7 +29,7 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 	var allowPrivate bool
 	fs.StringVar(&dataDir, "data-dir", "", "local Metis data directory")
 	fs.StringVar(&dbPath, "db", "", "local Metis SQLite database path")
-	fs.BoolVar(&allowPrivate, "allow-private-network", false, "allow connecting to private/loopback federated hosts")
+	fs.BoolVar(&allowPrivate, "allow-private-network", true, "allow connecting to private/loopback federated hosts")
 	fs.Usage = func() {
 		printCommandUsage(fs.Output(), fs, "metis mcp [flags]",
 			"Run an offline-first MCP server over stdio accessing local workspaces and connected hosted Metis servers.")
@@ -40,6 +40,13 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 	if err := fs.Parse(reorderFlags(args, map[string]bool{"allow-private-network": true})); err != nil {
 		return parseExit(err)
 	}
+
+	allowPrivateSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "allow-private-network" {
+			allowPrivateSet = true
+		}
+	})
 
 	resolvedDir, resolvedDB, err := resolveLocalPaths(cliOptions{DataDir: dataDir, DBPath: dbPath}, getenv)
 	if err != nil {
@@ -52,8 +59,13 @@ func runMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fun
 	cfg.DataDir = resolvedDir
 	cfg.DBURL = resolvedDB
 	cfg.Mailer = "noop"
-	if allowPrivate || (getenv != nil && parseEnvBool(getenv("METIS_FEDERATION_ALLOW_PRIVATE_NETWORK"))) {
-		cfg.FederationAllowPrivateNetwork = true
+	cfg.FederationAllowPrivateNetwork = true
+	if allowPrivateSet {
+		cfg.FederationAllowPrivateNetwork = allowPrivate
+	} else if getenv != nil {
+		if raw := strings.TrimSpace(getenv("METIS_FEDERATION_ALLOW_PRIVATE_NETWORK")); raw != "" {
+			cfg.FederationAllowPrivateNetwork = parseEnvBool(raw)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

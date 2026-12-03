@@ -19,10 +19,10 @@ import (
 type workspaceContext struct {
 	ws            store.Workspace
 	workspaces    []store.Workspace
+	wsRoles       map[string]string
 	mem           store.Membership
 	prefs         store.UserPreferences
 	principal     auth.Principal
-	teamspaces    []store.Teamspace
 	sidebarPages  []store.Page
 	aclSnap       *store.UserWorkspaceACLSnapshot
 	emailVerified bool
@@ -88,10 +88,10 @@ func (s *Server) resolveWorkspace(w http.ResponseWriter, r *http.Request) (works
 	return workspaceContext{
 		ws:            bundle.Workspace,
 		workspaces:    bundle.Workspaces,
+		wsRoles:       bundle.WorkspaceRoles,
 		mem:           bundle.Membership,
 		prefs:         bundle.Prefs,
 		principal:     p,
-		teamspaces:    bundle.Teamspaces,
 		sidebarPages:  bundle.SidebarPages,
 		aclSnap:       &snap,
 		emailVerified: bundle.EmailVerified,
@@ -106,7 +106,6 @@ func (s *Server) buildShellData(
 	screen, title, activePageID string,
 	crumbs []view.Breadcrumb,
 	pageDetail *view.PageDetail,
-	teamspaces []store.Teamspace,
 	sidebarPages []store.Page,
 	favoriteSummaries []store.PageSummary,
 ) view.ShellData {
@@ -132,16 +131,15 @@ func (s *Server) buildShellData(
 	}
 
 	collapsed := view.SidebarCollapseState{
-		Favorites:  wctx.prefs.CollapsedSections["favorites"],
-		Teamspaces: wctx.prefs.CollapsedSections["teamspaces"],
-		Private:    wctx.prefs.CollapsedSections["private"],
+		Favorites: wctx.prefs.CollapsedSections["favorites"],
+		Private:   wctx.prefs.CollapsedSections["private"],
 	}
 
 	wsSummaries := make([]view.WorkspaceSummary, 0, len(wctx.workspaces))
 	var activeWSSummary view.WorkspaceSummary
 	for _, ws := range wctx.workspaces {
-		role := ""
-		if ws.ID == wctx.ws.ID {
+		role := wctx.wsRoles[ws.ID]
+		if ws.ID == wctx.ws.ID && role == "" {
 			role = wctx.mem.Role
 		}
 		summary := view.WorkspaceSummary{
@@ -152,6 +150,7 @@ func (s *Server) buildShellData(
 			Kind:     ws.Kind,
 			Initials: initialsOf(ws.Name),
 			Role:     role,
+			CanWrite: role == "owner" || role == "admin" || role == "member",
 			IsActive: ws.ID == wctx.ws.ID,
 		}
 		wsSummaries = append(wsSummaries, summary)
@@ -187,16 +186,6 @@ func (s *Server) buildShellData(
 	for _, sp := range sidebarPages {
 		if s.canViewPageACL(evalCtx, nil, nil, wctx.ws, wctx.mem, sp) {
 			visibleSidebar = append(visibleSidebar, sp)
-		}
-	}
-	navTeamspaces, privateNav := buildSidebarTrees(teamspaces, visibleSidebar, favSet, activePageID)
-	if len(wctx.prefs.FavoriteTeamspaces) > 0 {
-		favTS := make(map[string]bool, len(wctx.prefs.FavoriteTeamspaces))
-		for _, id := range wctx.prefs.FavoriteTeamspaces {
-			favTS[id] = true
-		}
-		for i := range navTeamspaces {
-			navTeamspaces[i].IsFavorited = favTS[navTeamspaces[i].ID]
 		}
 	}
 	unreadCount := 0
@@ -240,34 +229,13 @@ func (s *Server) buildShellData(
 		IsStandalone:  wctx.principal.IsStandalone,
 	}
 
-	qfTeamspace := ""
-	qfTeamspaceSlug := ""
-	qfTeamspaceActive := false
-	newPageTeamspaceID := ""
 	newPageParentPageID := ""
 	if activePageID != "" {
 		if sp, ok := pageByID[activePageID]; ok {
-			if sp.TeamspaceID != nil && *sp.TeamspaceID != "" {
-				newPageTeamspaceID = *sp.TeamspaceID
-				for _, ts := range teamspaces {
-					if ts.ID == *sp.TeamspaceID {
-						qfTeamspace = ts.Name
-						qfTeamspaceSlug = ts.Slug
-						qfTeamspaceActive = true
-						break
-					}
-				}
-			}
 			if sp.Kind != "row" && sp.Depth < store.MaxPageDepth {
 				newPageParentPageID = sp.ID
 			}
-		} else if pageDetail != nil && pageDetail.TeamspaceID != "" {
-			newPageTeamspaceID = pageDetail.TeamspaceID
 		}
-	}
-	if qfTeamspace == "" && len(teamspaces) > 0 {
-		qfTeamspace = teamspaces[0].Name
-		qfTeamspaceSlug = teamspaces[0].Slug
 	}
 
 	pinnedIDs := workspacePinnedPageIDs(wctx.ws.Settings)
@@ -298,16 +266,10 @@ func (s *Server) buildShellData(
 		User:                     userSummary,
 		InboxUnreadCount:         unreadCount,
 		ActivePageID:             activePageID,
-		NewPageTeamspaceID:       newPageTeamspaceID,
 		NewPageParentPageID:      newPageParentPageID,
-		QuickFindTeamspace:       qfTeamspace,
-		QuickFindTeamspaceSlug:   qfTeamspaceSlug,
-		QuickFindTeamspaceActive: qfTeamspaceActive,
 		Breadcrumbs:              crumbs,
 		Favorites:                favNav,
 		Pages:                    buildWorkspacePageTree(visibleSidebar, favSet, activePageID),
-		Teamspaces:               navTeamspaces,
-		PrivatePages:             privateNav,
 		SidebarCollapsed:         collapsed,
 		ShowPageControls:         showPageControls,
 		IsPageFavorited:          isPageFavorited,
@@ -325,7 +287,6 @@ func (s *Server) buildShellData(
 			UserID:             wctx.principal.UserID,
 			Screen:             screen,
 			PageID:             activePageID,
-			ActiveTeamspaceID:  newPageTeamspaceID,
 			ActiveParentPageID: newPageParentPageID,
 			PageVersion:        pageVersion,
 			Theme:              theme,
@@ -338,83 +299,6 @@ func (s *Server) buildShellData(
 			PinnedPageIDs:      pinnedIDs,
 		},
 	}
-}
-
-func buildSidebarTrees(teamspaces []store.Teamspace, pages []store.Page, favSet map[string]bool, activePageID string) ([]view.NavTeamspace, []view.NavPage) {
-	tsByID := make(map[string]store.Teamspace, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsByID[ts.ID] = ts
-	}
-
-	byParent := make(map[string][]store.Page)
-	var rootTeamspacePages = make(map[string][]store.Page)
-	var rootPrivatePages []store.Page
-
-	pageExists := make(map[string]bool, len(pages))
-	for _, p := range pages {
-		pageExists[p.ID] = true
-	}
-
-	for _, p := range pages {
-		if p.ParentPageID != nil && *p.ParentPageID != "" && pageExists[*p.ParentPageID] {
-			byParent[*p.ParentPageID] = append(byParent[*p.ParentPageID], p)
-			continue
-		}
-		if p.OwnerMemberID != nil && *p.OwnerMemberID != "" {
-			rootPrivatePages = append(rootPrivatePages, p)
-			continue
-		}
-		if p.TeamspaceID != nil && *p.TeamspaceID != "" {
-			rootTeamspacePages[*p.TeamspaceID] = append(rootTeamspacePages[*p.TeamspaceID], p)
-		}
-	}
-
-	var buildBranch func(p store.Page, tsSlug string) view.NavPage
-	buildBranch = func(p store.Page, tsSlug string) view.NavPage {
-		np := view.NavPage{
-			ID:            p.ID,
-			Title:         fallbackTitle(p.Title),
-			Slug:          p.Slug,
-			Icon:          ptrString(p.Icon),
-			TeamspaceID:   ptrString(p.TeamspaceID),
-			TeamspaceSlug: tsSlug,
-			ParentPageID:  ptrString(p.ParentPageID),
-			IsFavorited:   favSet[p.ID],
-			IsActive:      p.ID == activePageID,
-		}
-		for _, child := range byParent[p.ID] {
-			np.Children = append(np.Children, buildBranch(child, tsSlug))
-		}
-		return np
-	}
-
-	navTS := make([]view.NavTeamspace, 0, len(teamspaces))
-	for _, ts := range teamspaces {
-		if ts.ArchivedAt != nil {
-			continue
-		}
-		nts := view.NavTeamspace{
-			ID:    ts.ID,
-			Name:  ts.Name,
-			Slug:  ts.Slug,
-			Color: ts.Color,
-			Icon:  ptrString(ts.Icon),
-		}
-		for _, p := range rootTeamspacePages[ts.ID] {
-			branch := buildBranch(p, ts.Slug)
-			if branchContainsActive(branch) {
-				nts.IsActive = true
-			}
-			nts.Pages = append(nts.Pages, branch)
-		}
-		navTS = append(navTS, nts)
-	}
-
-	navPriv := make([]view.NavPage, 0, len(rootPrivatePages))
-	for _, p := range rootPrivatePages {
-		navPriv = append(navPriv, buildBranch(p, ""))
-	}
-	return navTS, navPriv
 }
 
 func buildWorkspacePageTree(pages []store.Page, favSet map[string]bool, activePageID string) []view.NavPage {
@@ -452,18 +336,6 @@ func buildWorkspacePageTree(pages []store.Page, favSet map[string]bool, activePa
 		out = append(out, buildBranch(r))
 	}
 	return out
-}
-
-func branchContainsActive(np view.NavPage) bool {
-	if np.IsActive {
-		return true
-	}
-	for _, c := range np.Children {
-		if branchContainsActive(c) {
-			return true
-		}
-	}
-	return false
 }
 
 func isWorkspaceAdmin(role string) bool {

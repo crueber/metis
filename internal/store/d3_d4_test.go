@@ -30,15 +30,9 @@ func TestD3CollectionsPropertiesViewsConcurrentRowsAndTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, err := st.ListTeamspaces(ctx, ws.ID, false)
-	if err != nil || len(tss) == 0 {
-		t.Fatal(err)
-	}
-	tsID := tss[0].ID
 
 	coll, hostPage, err := st.CreateCollection(ctx, CreateCollectionInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tsID,
 		Name:        "Task Tracker",
 		RowIDPrefix: "MET",
 		CreatedBy:   owner.ID,
@@ -158,14 +152,9 @@ func TestD4ThreadsCommentsBacklinksAndSearchFTS5(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engTS, err := st.CreateTeamspace(ctx, ws.ID, "engineering", "Engineering", "#2D6A4F", "", "editor")
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	pTarget, err := st.CreatePage(ctx, CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &engTS.ID,
 		Title:       "Database Architecture",
 		CreatedBy:   owner.ID,
 	})
@@ -174,7 +163,6 @@ func TestD4ThreadsCommentsBacklinksAndSearchFTS5(t *testing.T) {
 	}
 	pSource, err := st.CreatePage(ctx, CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &engTS.ID,
 		Title:       "Weekly Sync Notes",
 		CreatedBy:   owner.ID,
 	})
@@ -246,10 +234,9 @@ func TestD4ThreadsCommentsBacklinksAndSearchFTS5(t *testing.T) {
 
 	// Search FTS5 (title, body with <mark> snippet, filters, punctuation safety)
 	res, err := st.SearchWorkspaceFTS(ctx, SearchQuery{
-		WorkspaceID:   ws.ID,
-		Query:         "benchmark! (latency)",
-		TeamspaceSlug: "engineering",
-		AuthorID:      owner.ID,
+		WorkspaceID: ws.ID,
+		Query:       "benchmark! (latency)",
+		AuthorID:    owner.ID,
 	})
 	if err != nil || len(res.Hits) != 1 || res.Hits[0].PageID != pSource.ID || !strings.Contains(res.Hits[0].Snippet, "<mark>") {
 		t.Fatalf("SearchWorkspaceFTS body match failed: %+v err=%v", res, err)

@@ -57,15 +57,15 @@ metis auth logout
 
 ## Core Workflows
 
-### 1. Discover workspaces, teamspaces, and pages
+### 1. Discover workspaces and pages
 
 ` + "```sh" + `
 # List workspaces
 metis workspaces --json
 
-# List pages and teamspaces in the workspace
+# List pages in the workspace
 metis pages ls --json
-metis pages ls --workspace personal --teamspace general --json
+metis pages ls --workspace personal --json
 metis pages ls --kind collection --json
 ` + "```" + `
 
@@ -74,7 +74,7 @@ metis pages ls --kind collection --json
 ` + "```sh" + `
 metis search "deployment runbook" --json
 metis search "roadmap" --scope title --limit 10 --json
-metis search "migration" --in general --type page --json
+metis search "migration" --type page --json
 ` + "```" + `
 
 ### 3. Read a page (metadata, Markdown view, and raw blocks)
@@ -85,7 +85,7 @@ metis pages get <page-id-or-slug> --json
 ` + "```" + `
 
 In ` + "`--json`" + ` mode, ` + "`pages get`" + ` returns:
-- ` + "`page`" + `: ` + "`{id, title, slug, kind, version, teamspace_id, parent_page_id, ...}`" + `
+- ` + "`page`" + `: ` + "`{id, title, slug, kind, version, parent_page_id, ...}`" + `
 - ` + "`markdown`" + `: clean Markdown rendering of the page's blocks
 - ` + "`blocks`" + `: full ordered block list with ` + "`id`" + `, ` + "`type`" + `, ` + "`props`" + `, ` + "`plain_text`" + `, and ` + "`version`" + `
 
@@ -95,7 +95,6 @@ In ` + "`--json`" + ` mode, ` + "`pages get`" + ` returns:
 # Create a page with inline Markdown
 metis pages create \
   --title "Incident Postmortem" \
-  --teamspace general \
   --body $'## Summary\nEverything recovered in 4m.\n\n## Follow-ups\n- [ ] Add alert for WAL size\n' \
   --json
 

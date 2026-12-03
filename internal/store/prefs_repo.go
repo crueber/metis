@@ -13,7 +13,6 @@ import (
 type PageSummary struct {
 	ID           string
 	WorkspaceID  string
-	TeamspaceID  *string
 	Kind         string
 	Title        string
 	Icon         *string
@@ -25,12 +24,11 @@ type PageSummary struct {
 }
 
 type UserPreferences struct {
-	Theme              string          `json:"theme"`
-	Density            string          `json:"density"`
-	Width              string          `json:"width"`
-	CollapsedSections  map[string]bool `json:"collapsed_sections,omitempty"`
-	FavoriteTeamspaces []string        `json:"favorite_teamspaces,omitempty"`
-	Extra              map[string]any  `json:"-"`
+	Theme             string          `json:"theme"`
+	Density           string          `json:"density"`
+	Width             string          `json:"width"`
+	CollapsedSections map[string]bool `json:"collapsed_sections,omitempty"`
+	Extra             map[string]any  `json:"-"`
 }
 
 func (s *Store) RecordPageVisit(ctx context.Context, userID, workspaceID, pageID string, now time.Time) error {
@@ -79,7 +77,7 @@ func (s *Store) ListRecentPages(ctx context.Context, userID, workspaceID string,
 		limit = 8
 	}
 	query := `
-		SELECT p.id, p.workspace_id, p.teamspace_id, p.kind, p.title, p.icon, p.slug, p.version, p.updated_at, ups.last_opened_at, ups.favorited_at
+		SELECT p.id, p.workspace_id, p.kind, p.title, p.icon, p.slug, p.version, p.updated_at, ups.last_opened_at, ups.favorited_at
 		FROM user_page_state ups
 		JOIN page p ON p.id = ups.page_id AND p.workspace_id = ups.workspace_id
 		WHERE ups.user_id = ? AND ups.workspace_id = ? AND ups.last_opened_at IS NOT NULL
@@ -94,7 +92,7 @@ func (s *Store) ListFavoritePages(ctx context.Context, userID, workspaceID strin
 		limit = 50
 	}
 	query := `
-		SELECT p.id, p.workspace_id, p.teamspace_id, p.kind, p.title, p.icon, p.slug, p.version, p.updated_at, ups.last_opened_at, ups.favorited_at
+		SELECT p.id, p.workspace_id, p.kind, p.title, p.icon, p.slug, p.version, p.updated_at, ups.last_opened_at, ups.favorited_at
 		FROM user_page_state ups
 		JOIN page p ON p.id = ups.page_id AND p.workspace_id = ups.workspace_id
 		WHERE ups.user_id = ? AND ups.workspace_id = ? AND ups.favorited_at IS NOT NULL
@@ -114,14 +112,10 @@ func (s *Store) queryPageSummaries(ctx context.Context, query, userID, workspace
 	var items []PageSummary
 	for rows.Next() {
 		var ps PageSummary
-		var tsID, icon, lastOpened, favorited sql.NullString
+		var icon, lastOpened, favorited sql.NullString
 		var updatedStr string
-		if err := rows.Scan(&ps.ID, &ps.WorkspaceID, &tsID, &ps.Kind, &ps.Title, &icon, &ps.Slug, &ps.Version, &updatedStr, &lastOpened, &favorited); err != nil {
+		if err := rows.Scan(&ps.ID, &ps.WorkspaceID, &ps.Kind, &ps.Title, &icon, &ps.Slug, &ps.Version, &updatedStr, &lastOpened, &favorited); err != nil {
 			return nil, err
-		}
-		if tsID.Valid {
-			v := tsID.String
-			ps.TeamspaceID = &v
 		}
 		if icon.Valid {
 			v := icon.String

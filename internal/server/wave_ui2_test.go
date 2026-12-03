@@ -99,7 +99,7 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		`id="page-icon-btn"`,
 		`id="page-icon-picker"`,
 		`data-quick-new-parent`,
-		`data-quick-new-ts`,
+		`data-quick-new-root`,
 		`draggable="true"`,
 	} {
 		if !strings.Contains(html, want) {

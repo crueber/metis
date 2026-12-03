@@ -12,10 +12,9 @@ import (
 )
 
 // FE-02 & FE-03:
-//   - Quick Find In: chip must emit teamspace slug (not display name), default active on teamspace pages,
-//     and filter /api/v1/search accurately to that teamspace.
+//   - Quick Find renders standard Title only / Last 30 Days chips without teamspace branding.
 //   - SSR page HTML must omit contenteditable attributes so no-JS browsers render strictly read-only.
-func TestS1QuickFindTeamspaceSlugAndNoJSReadOnly(t *testing.T) {
+func TestS1QuickFindNoJSReadOnlyAndSearch(t *testing.T) {
 	env := newTestEnv(t, false, false)
 	ctx := context.Background()
 	base := "https://metis.example.com"
@@ -25,28 +24,10 @@ func TestS1QuickFindTeamspaceSlugAndNoJSReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	engTS, err := env.store.CreateTeamspace(ctx, ws.ID, "engineering-ops", "Engineering Ops", "accent", "", "editor")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mktTS, err := env.store.CreateTeamspace(ctx, ws.ID, "marketing-team", "Marketing Team", "accent", "", "editor")
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	engPg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &engTS.ID,
 		Title:       "Helios Runbook",
-		CreatedBy:   owner.ID,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = env.store.CreatePage(ctx, store.CreatePageInput{
-		WorkspaceID: ws.ID,
-		TeamspaceID: &mktTS.ID,
-		Title:       "Helios Launch Plan",
 		CreatedBy:   owner.ID,
 	})
 	if err != nil {
@@ -83,16 +64,15 @@ func TestS1QuickFindTeamspaceSlugAndNoJSReadOnly(t *testing.T) {
 		t.Fatalf("FE-02: missing data-editable-title hook for JS progressive enhancement")
 	}
 
-	// Quick Find omits teamspace In: chip branding while keeping Title only / Last 30 Days chips.
+	// Verify Quick Find omits legacy In: chip while /api/v1/search finds Helios Runbook
 	if strings.Contains(html, `data-chip="in"`) {
-		t.Fatalf("unexpected teamspace In: chip in Quick Find HTML")
+		t.Fatalf("unexpected In: chip in Quick Find HTML")
 	}
 	if !strings.Contains(html, `data-chip="title"`) || !strings.Contains(html, `data-chip="recent"`) {
 		t.Fatalf("expected standard Quick Find filter chips in HTML")
 	}
 
-	// Verify /api/v1/search with that slug filters exclusively to Engineering Ops
-	recSearch := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/search?workspace_id="+ws.ID+"&q=Helios&in=engineering-ops", cookies, "", nil, nil)
+	recSearch := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/search?workspace_id="+ws.ID+"&q=Helios", cookies, "", nil, nil)
 	if recSearch.Code != http.StatusOK {
 		t.Fatalf("GET search got %d: %s", recSearch.Code, recSearch.Body.String())
 	}
@@ -106,6 +86,6 @@ func TestS1QuickFindTeamspaceSlugAndNoJSReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(searchOut.Results) != 1 || searchOut.Results[0].PageID != engPg.ID {
-		t.Fatalf("FE-03: expected 1 search hit for engineering-ops (%s), got %+v", engPg.ID, searchOut.Results)
+		t.Fatalf("FE-03: expected 1 search hit (%s), got %+v", engPg.ID, searchOut.Results)
 	}
 }

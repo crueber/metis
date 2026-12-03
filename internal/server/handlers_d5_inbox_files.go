@@ -12,18 +12,15 @@ import (
 	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/notify"
 	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/internal/view"
 )
 
-func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext, items []notify.InboxItem, selectedID string, teamspaces []store.Teamspace, members []store.WorkspaceMember, loadExcerpt bool) ([]view.InboxItemView, *view.InboxItemView) {
+func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext, items []notify.InboxItem, selectedID string, members []store.WorkspaceMember, loadExcerpt bool) ([]view.InboxItemView, *view.InboxItemView) {
 	now := s.nowFn().UTC()
 	memberByID := buildMemberMap(members)
-	tsNames := make(map[string]string, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsNames[ts.ID] = ts.Name
-	}
 
 	out := make([]view.InboxItemView, 0, len(items))
 	var selected *view.InboxItemView
@@ -70,11 +67,7 @@ func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext,
 				if pageTitle == "" {
 					pageTitle = fallbackTitle(pg.Title)
 				}
-				if pg.TeamspaceID != nil && tsNames[*pg.TeamspaceID] != "" {
-					breadcrumb = tsNames[*pg.TeamspaceID] + " / " + pageTitle
-				} else {
-					breadcrumb = wctx.ws.Name + " / " + pageTitle
-				}
+				breadcrumb = wctx.ws.Name + " / " + pageTitle
 			} else {
 				pageTitle = "Restricted page"
 				breadcrumb = wctx.ws.Name + " / Restricted page"
@@ -178,7 +171,6 @@ func (s *Server) handleWorkspaceInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	teamspaces, _ := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
 	sidebarPages, _ := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	favSummaries, _ := s.deps.Store.ListFavoritePages(ctx, wctx.principal.UserID, wctx.ws.ID, 50)
 	members, _ := s.deps.Store.ListWorkspaceMembers(ctx, wctx.ws.ID)
@@ -187,10 +179,10 @@ func (s *Server) handleWorkspaceInbox(w http.ResponseWriter, r *http.Request) {
 	if selectedID == "" && len(pageRes.Items) > 0 {
 		selectedID = pageRes.Items[0].Notification.ID
 	}
-	items, selected := s.buildInboxItemViews(ctx, wctx, pageRes.Items, selectedID, teamspaces, members, true)
+	items, selected := s.buildInboxItemViews(ctx, wctx, pageRes.Items, selectedID, members, true)
 	if selected == nil && explicitSelection {
 		if extra, nerr := s.notifySvc.GetNotification(ctx, wctx.ws.ID, wctx.principal.UserID, selectedID); nerr == nil {
-			_, selected = s.buildInboxItemViews(ctx, wctx, []notify.InboxItem{extra}, selectedID, teamspaces, members, true)
+			_, selected = s.buildInboxItemViews(ctx, wctx, []notify.InboxItem{extra}, selectedID, members, true)
 		}
 	}
 
@@ -198,7 +190,7 @@ func (s *Server) handleWorkspaceInbox(w http.ResponseWriter, r *http.Request) {
 		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
 		{Label: "Inbox", IsCurrent: true},
 	}
-	shell := s.buildShellData(ctx, w, r, wctx, "inbox", "Inbox", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "inbox", "Inbox", "", crumbs, nil, sidebarPages, favSummaries)
 	shell.IncludeInboxScript = true
 	shell.InboxUnreadCount = pageRes.UnreadCount
 
@@ -248,14 +240,13 @@ func (s *Server) handleAPINotificationsList(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	teamspaces, _ := s.deps.Store.ListTeamspaces(r.Context(), ws.ID, false)
 	members, _ := s.deps.Store.ListWorkspaceMembers(r.Context(), ws.ID)
 	wctx := workspaceContext{ws: ws, mem: mem, principal: p}
 	selectedID := strings.TrimSpace(q.Get("item"))
-	items, selected := s.buildInboxItemViews(r.Context(), wctx, pageRes.Items, selectedID, teamspaces, members, selectedID != "")
+	items, selected := s.buildInboxItemViews(r.Context(), wctx, pageRes.Items, selectedID, members, selectedID != "")
 	if selected == nil && selectedID != "" {
 		if extra, nerr := s.notifySvc.GetNotification(r.Context(), ws.ID, p.UserID, selectedID); nerr == nil {
-			_, selected = s.buildInboxItemViews(r.Context(), wctx, []notify.InboxItem{extra}, selectedID, teamspaces, members, true)
+			_, selected = s.buildInboxItemViews(r.Context(), wctx, []notify.InboxItem{extra}, selectedID, members, true)
 		}
 	}
 
@@ -421,14 +412,8 @@ func (s *Server) handleAPIAccessRequestDecide(w http.ResponseWriter, r *http.Req
 	}
 
 	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
-	isTSAdmin := false
-	if pg.TeamspaceID != nil && *pg.TeamspaceID != "" {
-		if tsMem, merr := s.deps.Store.GetTeamspaceMembership(r.Context(), ws.ID, *pg.TeamspaceID, p.UserID); merr == nil && tsMem.Role == "admin" {
-			isTSAdmin = true
-		}
-	}
-	if !dec.Allowed && !isTSAdmin {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access holders, teamspace admins, or workspace admins can decide access requests.", false, nil)
+	if !dec.Allowed {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access holders or workspace admins can decide access requests.", false, nil)
 		return
 	}
 
@@ -466,14 +451,10 @@ func (s *Server) handleAPIAccessRequestDecide(w http.ResponseWriter, r *http.Req
 		role = ar.DesiredRole
 	}
 	if approve {
-		effCaps := dec.Caps
-		if isTSAdmin {
-			effCaps |= acl.ExpandRole(acl.RoleTeamspaceAdmin) | acl.CapabilitySet(acl.CapShare)
-		}
 		okGrant, reason := acl.CanGrant(acl.GrantorInfo{
 			IsWorkspaceMember: true,
 			WorkspaceRole:     acl.Role(mem.Role),
-			EffectivePageCaps: effCaps,
+			EffectivePageCaps: dec.Caps,
 		}, acl.ScopePage, acl.Role(role))
 		if !okGrant {
 			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Cannot grant requested role ("+reason+").", false, nil)
@@ -658,8 +639,10 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if rec.PageID == nil || *rec.PageID != claims.PageID {
-			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "File does not belong to shared page.", false)
-			return
+			if !s.pageLiveBlocksReferenceFile(r.Context(), claims.PageID, fileID) {
+				s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "File does not belong to shared page.", false)
+				return
+			}
 		}
 		_, f, info, err := s.blobSvc.OpenFile(r.Context(), claims.WorkspaceID, rec.ID)
 		if err != nil {
@@ -740,4 +723,22 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'")
 	}
 	http.ServeContent(w, r, rec.Name, info.ModTime(), f)
+}
+
+func (s *Server) pageLiveBlocksReferenceFile(ctx context.Context, pageID, fileID string) bool {
+	if pageID == "" || fileID == "" {
+		return false
+	}
+	blocks, err := s.deps.Store.ListLiveBlocksByPage(ctx, pageID)
+	if err != nil {
+		return false
+	}
+	for _, b := range blocks {
+		for _, fid := range block.ExtractFileIDs(b.Type, json.RawMessage(b.Props)) {
+			if fid == fileID {
+				return true
+			}
+		}
+	}
+	return false
 }

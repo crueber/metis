@@ -68,9 +68,8 @@ func TestS2Wave3RateLimiterBoundedAndMissingSurfaces(t *testing.T) {
 	}
 
 	// Comment rate limit returns 429 after burst (10).
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	pg, _ := env.store.CreatePage(ctx, store.CreatePageInput{
-		WorkspaceID: ws.ID, TeamspaceID: &tss[0].ID, Title: "Comment RL", CreatedBy: owner.ID,
+		WorkspaceID: ws.ID, Title: "Comment RL", CreatedBy: owner.ID,
 	})
 	got429Comment := false
 	for i := 0; i < 15; i++ {
@@ -139,7 +138,7 @@ func TestS2Wave3SearchACLOrderingFiltersAndFullPath(t *testing.T) {
 
 	alice, aliceCookies, aliceCSRF := loginTestUser(t, env, "s2w3-alice@example.com", "Alice Author", "StrongPass!1234")
 	bob, bobCookies, _ := loginTestUser(t, env, "s2w3-bob@example.com", "Bob Viewer", "StrongPass!1234")
-	ws, err := env.store.CreateWorkspace(ctx, "s2w3-search", "S2W3 Search WS", alice.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "s2w3-search", "S2W3 Search WS", alice.ID, "shared")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,14 +157,9 @@ func TestS2Wave3SearchACLOrderingFiltersAndFullPath(t *testing.T) {
 		}
 	}
 
-	// Create a visible nested page in Engineering teamspace matching "NebulaKeyword".
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "eng-search", "Engineering", "accent", "", "viewer")
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Create a visible nested shared workspace page matching "NebulaKeyword".
 	parent, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &ts.ID,
 		Title:       "Architecture Hub",
 		CreatedBy:   alice.ID,
 	})
@@ -174,7 +168,6 @@ func TestS2Wave3SearchACLOrderingFiltersAndFullPath(t *testing.T) {
 	}
 	child, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID:  ws.ID,
-		TeamspaceID:  &ts.ID,
 		ParentPageID: &parent.ID,
 		Title:        "NebulaKeyword Public Runbook",
 		CreatedBy:    alice.ID,
@@ -183,10 +176,9 @@ func TestS2Wave3SearchACLOrderingFiltersAndFullPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Create a database matching "NebulaKeyword" in Engineering teamspace.
+	// Create a database matching "NebulaKeyword" in the shared workspace.
 	recColl := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections", aliceCookies, aliceCSRF, nil, mustJSON(t, map[string]any{
 		"workspace_id": ws.ID,
-		"teamspace_id": ts.ID,
 		"name":         "NebulaKeyword Tracker",
 	}))
 	if recColl.Code != http.StatusCreated {
@@ -211,12 +203,12 @@ func TestS2Wave3SearchACLOrderingFiltersAndFullPath(t *testing.T) {
 	}
 	foundFullPath := false
 	for _, r := range searchResp.Results {
-		if r.PageID == child.ID && r.Path == "Engineering / Architecture Hub" {
+		if r.PageID == child.ID && r.Path == "S2W3 Search WS / Architecture Hub" {
 			foundFullPath = true
 		}
 	}
 	if !foundFullPath {
-		t.Fatalf("expected full breadcrumb path 'Engineering / Architecture Hub' for nested child, got %+v", searchResp.Results)
+		t.Fatalf("expected full breadcrumb path 'S2W3 Search WS / Architecture Hub' for nested child, got %+v", searchResp.Results)
 	}
 
 	// Filter by type=database -> only the collection page returned!
@@ -270,8 +262,7 @@ func TestS2Wave3ProxyCIDRHeadersAnd404Fragments(t *testing.T) {
 	// HTML fragment (drawer comments) must include Cache-Control: no-store and strict CSP.
 	owner, cookies, _ := loginTestUser(t, env, "s2w3-hdr@example.com", "Hdr Owner", "StrongPass!1234")
 	ws, _ := env.store.CreateWorkspace(ctx, "s2w3-hdr", "S2W3 Hdr WS", owner.ID)
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
-	pg, _ := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, TeamspaceID: &tss[0].ID, Title: "Frag Doc", CreatedBy: owner.ID})
+	pg, _ := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: "Frag Doc", CreatedBy: owner.ID})
 	recFrag := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+pg.ID+"/comments", cookies, nil)
 	if recFrag.Code != http.StatusOK {
 		t.Fatalf("fragment got %d", recFrag.Code)

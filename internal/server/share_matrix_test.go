@@ -50,16 +50,15 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 
 	wsOwner := mkActor("wsOwner", "m-owner@example.com")
 	wsAdmin := mkActor("wsAdmin", "m-admin@example.com")
-	tsAdmin := mkActor("tsAdmin", "m-tsadmin@example.com")
-	tsEditor := mkActor("tsEditor", "m-tseditor@example.com")
-	tsCommenter := mkActor("tsCommenter", "m-tscommenter@example.com")
-	tsViewer := mkActor("tsViewer", "m-tsviewer@example.com")
 	pageFull := mkActor("pageFull", "m-pagefull@example.com")
 	pageEdit := mkActor("pageEdit", "m-pageedit@example.com")
+	pageEdit2 := mkActor("pageEdit2", "m-pageedit2@example.com")
 	pageComment := mkActor("pageComment", "m-pagecomment@example.com")
 	pageView := mkActor("pageView", "m-pageview@example.com")
+	pageView2 := mkActor("pageView2", "m-pageview2@example.com")
 	pageNone := mkActor("pageNone", "m-pagenone@example.com")
 	plainMember := mkActor("plainMember", "m-plain@example.com")
+	plainMember2 := mkActor("plainMember2", "m-plain2@example.com")
 	crossWSUser := mkActor("crossWSUser", "m-cross@example.com")
 	crossWSUser.isCross = true
 	anon := matrixActor{name: "anon", isAnon: true}
@@ -76,36 +75,15 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 	addWSMember := func(uid, role string) {
 		t.Helper()
 		if _, err := env.store.Writer().ExecContext(ctx,
-			`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at)
-			 VALUES (?, ?, NULL, ?, ?, '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+			`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
 			ids.New(), ws1.ID, uid, role); err != nil {
 			t.Fatal(err)
 		}
 	}
 	addWSMember(wsAdmin.user.ID, "admin")
-	for _, a := range []matrixActor{tsAdmin, tsEditor, tsCommenter, tsViewer, pageFull, pageEdit, pageComment, pageView, pageNone, plainMember} {
+	for _, a := range []matrixActor{pageFull, pageEdit, pageEdit2, pageComment, pageView, pageView2, pageNone, plainMember, plainMember2} {
 		addWSMember(a.user.ID, "member")
-	}
-
-	// Dedicated Engineering teamspace with default_role='viewer'
-	engTS, err := env.store.CreateTeamspace(ctx, ws1.ID, "eng", "Engineering", "#C25934", "", "viewer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, pair := range []struct {
-		uid  string
-		role string
-	}{
-		{tsAdmin.user.ID, "admin"},
-		{tsEditor.user.ID, "editor"},
-		{tsCommenter.user.ID, "commenter"},
-		{tsViewer.user.ID, "viewer"},
-		// Give pageComment an explicit teamspace editor role, then downgrade on teamspacePage to 'comment' (R4)!
-		{pageComment.user.ID, "editor"},
-	} {
-		if _, err := env.store.UpsertTeamspaceMembership(ctx, ws1.ID, engTS.ID, pair.uid, pair.role, &wsOwner.user.ID, env.now); err != nil {
-			t.Fatal(err)
-		}
 	}
 
 	pageFullMem, _ := env.store.GetWorkspaceMembership(ctx, ws1.ID, pageFull.user.ID)
@@ -176,31 +154,39 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 	mustUpsertACL(privPage.ID, pageView.user.ID, "view", pageFull.user.ID)
 	privFileID := seedBlockAndFile(privPage, pageFull, "SECRET_TOKEN_PRIV_ALPHA")
 
-	// Page 2: Teamspace page in engTS (default_role='viewer'); pageComment downgraded from tsEditor to 'comment' (R4),
-	// pageFull has 'full', pageEdit has 'edit'.
-	tsPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
+	// Page 2: Workspace-level page (owner_member_id=NULL -> plainMember baseline 'comment'); explicit page grants
+	// grant full/edit/comment or downgrade to view/none (R4).
+	wsPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws1.ID,
-		TeamspaceID: &engTS.ID,
 		Title:       "Engineering Runbook Beta",
 		CreatedBy:   wsOwner.user.ID,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustUpsertACL(tsPage.ID, pageFull.user.ID, "full", wsOwner.user.ID)
-	mustUpsertACL(tsPage.ID, pageEdit.user.ID, "edit", wsOwner.user.ID)
-	mustUpsertACL(tsPage.ID, pageComment.user.ID, "comment", wsOwner.user.ID)
-	tsFileID := seedBlockAndFile(tsPage, wsOwner, "SECRET_TOKEN_TS_BETA")
+	if _, err := env.store.Writer().ExecContext(ctx, `UPDATE page SET owner_member_id = NULL WHERE workspace_id = ? AND id = ?;`, ws1.ID, wsPage.ID); err != nil {
+		t.Fatal(err)
+	}
+	mustUpsertACL(wsPage.ID, pageFull.user.ID, "full", wsOwner.user.ID)
+	mustUpsertACL(wsPage.ID, pageEdit.user.ID, "edit", wsOwner.user.ID)
+	mustUpsertACL(wsPage.ID, pageEdit2.user.ID, "edit", wsOwner.user.ID)
+	mustUpsertACL(wsPage.ID, pageComment.user.ID, "comment", wsOwner.user.ID)
+	mustUpsertACL(wsPage.ID, pageView.user.ID, "view", wsOwner.user.ID)
+	mustUpsertACL(wsPage.ID, pageView2.user.ID, "view", wsOwner.user.ID)
+	mustUpsertACL(wsPage.ID, pageNone.user.ID, "none", wsOwner.user.ID)
+	wsFileID := seedBlockAndFile(wsPage, wsOwner, "SECRET_TOKEN_WS_BETA")
 
-	// Page 3 & 4: Restricted parent & child in engTS (R9). Only wsOwner, wsAdmin, pageFull (full on parent & child),
-	// and pageView (view on parent, edit on child -> capped to view!) can access restrictedChild.
+	// Page 3 & 4: Restricted parent & child (R9). Only wsOwner, wsAdmin, pageFull (full on parent & child),
+	// and pageView (view on parent, edit on child -> capped to view!) can access restrChild.
 	restrParent, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws1.ID,
-		TeamspaceID: &engTS.ID,
 		Title:       "Restricted Parent Gamma",
 		CreatedBy:   wsOwner.user.ID,
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Writer().ExecContext(ctx, `UPDATE page SET owner_member_id = NULL WHERE workspace_id = ? AND id = ?;`, ws1.ID, restrParent.ID); err != nil {
 		t.Fatal(err)
 	}
 	restrTrue := true
@@ -212,12 +198,14 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 
 	restrChild, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID:  ws1.ID,
-		TeamspaceID:  &engTS.ID,
 		ParentPageID: &restrParent.ID,
 		Title:        "Restricted Child Delta",
 		CreatedBy:    wsOwner.user.ID,
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Writer().ExecContext(ctx, `UPDATE page SET owner_member_id = NULL WHERE workspace_id = ? AND id = ?;`, ws1.ID, restrChild.ID); err != nil {
 		t.Fatal(err)
 	}
 	// Grant pageFull 'full' on child and pageView 'edit' on child (R9 must intersect pageView with parent's 'view' so pageView CANNOT edit or comment!).
@@ -249,19 +237,19 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 
 	// Reload pages so Version/ACLEpoch reflect current DB state.
 	privPage, _ = env.store.GetPageByID(ctx, ws1.ID, privPage.ID)
-	tsPage, _ = env.store.GetPageByID(ctx, ws1.ID, tsPage.ID)
+	wsPage, _ = env.store.GetPageByID(ctx, ws1.ID, wsPage.ID)
 	restrParent, _ = env.store.GetPageByID(ctx, ws1.ID, restrParent.ID)
 	restrChild, _ = env.store.GetPageByID(ctx, ws1.ID, restrChild.ID)
 	genPage, _ = env.store.GetPageByID(ctx, ws1.ID, genPage.ID)
 
 	actors := []matrixActor{
-		wsOwner, wsAdmin, tsAdmin, tsEditor, tsCommenter, tsViewer,
-		pageFull, pageEdit, pageComment, pageView, pageNone, plainMember,
+		wsOwner, wsAdmin,
+		pageFull, pageEdit, pageEdit2, pageComment, pageView, pageView2, pageNone, plainMember, plainMember2,
 		crossWSUser, anon,
 	}
 	pages := []matrixPageSpec{
 		{name: "privPage", page: privPage, fileID: privFileID},
-		{name: "tsPage", page: tsPage, fileID: tsFileID},
+		{name: "wsPage", page: wsPage, fileID: wsFileID},
 		{name: "restrParent", page: restrParent},
 		{name: "restrChild", page: restrChild, fileID: restrFileID},
 		{name: "genPage", page: genPage},
@@ -289,16 +277,18 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 			default:
 				return "none"
 			}
-		case "tsPage":
+		case "wsPage":
 			switch actorName {
 			case "pageFull":
 				return "full"
-			case "pageEdit", "tsAdmin", "tsEditor":
+			case "pageEdit", "pageEdit2":
 				return "edit"
-			case "pageComment", "tsCommenter":
+			case "pageComment", "plainMember", "plainMember2":
 				return "comment"
-			default: // tsViewer, pageView, pageNone, plainMember via engTS default_role='viewer'
+			case "pageView", "pageView2":
 				return "view"
+			default: // pageNone denied via explicit page_acl none
+				return "none"
 			}
 		case "restrParent":
 			switch actorName {
@@ -487,8 +477,8 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 		if !roleAllows(expectedEffective(actor.name, "privPage"), "view") && strings.Contains(searchBody, privPage.ID) {
 			t.Fatalf("Search leaked privPage to %s", actor.name)
 		}
-		if !roleAllows(expectedEffective(actor.name, "tsPage"), "view") && strings.Contains(searchBody, tsPage.ID) {
-			t.Fatalf("Search leaked tsPage to %s", actor.name)
+		if !roleAllows(expectedEffective(actor.name, "wsPage"), "view") && strings.Contains(searchBody, wsPage.ID) {
+			t.Fatalf("Search leaked wsPage to %s", actor.name)
 		}
 		if !roleAllows(expectedEffective(actor.name, "restrChild"), "view") && strings.Contains(searchBody, restrChild.ID) {
 			t.Fatalf("Search leaked restrChild to %s", actor.name)
@@ -514,10 +504,10 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 		}
 	}
 
-	recPub := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+tsPage.ID+"/share", wsOwner.cookies, wsOwner.csrf, nil, []byte(`{"published":true,"allow_index":false}`))
+	recPub := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+wsPage.ID+"/share", wsOwner.cookies, wsOwner.csrf, nil, []byte(`{"published":true,"allow_index":false}`))
 	totalHTTPRequests++
 	if recPub.Code != http.StatusOK {
-		t.Fatalf("publish tsPage failed: %d", recPub.Code)
+		t.Fatalf("publish wsPage failed: %d", recPub.Code)
 	}
 	var pubOut struct {
 		Publish struct {
@@ -534,7 +524,7 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 	}
 
 	// Unpublish -> immediate 404
-	recUnpub := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+tsPage.ID+"/share", wsOwner.cookies, wsOwner.csrf, nil, []byte(`{"published":false}`))
+	recUnpub := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+wsPage.ID+"/share", wsOwner.cookies, wsOwner.csrf, nil, []byte(`{"published":false}`))
 	totalHTTPRequests++
 	if recUnpub.Code != http.StatusOK {
 		t.Fatalf("unpublish failed: %d", recUnpub.Code)
@@ -650,10 +640,10 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 		t.Fatalf("expired share link got %d, want 410", recExpiredLink.Code)
 	}
 
-	// R10 Creator demotion attenuation: give tsAdmin a full grant on privPage, create a comment share link as tsAdmin,
-	// then demote tsAdmin to 'view' -> link comment POST must fail 403!
+	// R10 Creator demotion attenuation: give plainMember a full grant on privPage, create a comment share link as plainMember,
+	// then demote plainMember to 'view' -> link comment POST must fail 403!
 	recGrantCreator := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+privPage.ID+"/invite", wsOwner.cookies, wsOwner.csrf, nil,
-		[]byte(fmt.Sprintf(`{"email":%q,"role":"full"}`, tsAdmin.user.Email)))
+		[]byte(fmt.Sprintf(`{"email":%q,"role":"full"}`, plainMember.user.Email)))
 	totalHTTPRequests++
 	if recGrantCreator.Code != http.StatusCreated {
 		t.Fatalf("grant creator full got %d", recGrantCreator.Code)
@@ -664,7 +654,7 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 		} `json:"grant"`
 	}
 	_ = json.Unmarshal(recGrantCreator.Body.Bytes(), &gOut)
-	_, attenTok := createLink(tsAdmin, privPage.ID, map[string]any{"role": "comment"})
+	_, attenTok := createLink(plainMember, privPage.ID, map[string]any{"role": "comment"})
 	recDemoteCreator := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+privPage.ID+"/share/grants/"+gOut.Grant.ID, wsOwner.cookies, wsOwner.csrf, nil, []byte(`{"role":"view"}`))
 	totalHTTPRequests++
 	if recDemoteCreator.Code != http.StatusOK {

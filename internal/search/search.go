@@ -17,16 +17,15 @@ const (
 
 // Query represents workspace search parameters corresponding to Quick Find chips and /search filters.
 type Query struct {
-	WorkspaceID   string
-	Q             string
-	TitleOnly     bool
-	TeamspaceSlug string // "in" filter
-	AuthorID      string // "by" filter
-	Kind          string // "type" filter: "", "page", "database"/"collection", "row"
-	SinceDays     int    // e.g. 30 for "Last 30 Days"
-	Since         *time.Time
-	Limit         int
-	Offset        int
+	WorkspaceID string
+	Q           string
+	TitleOnly   bool
+	AuthorID    string // "by" filter
+	Kind        string // "type" filter: "", "page", "database"/"collection", "row"
+	SinceDays   int    // e.g. 30 for "Last 30 Days"
+	Since       *time.Time
+	Limit       int
+	Offset      int
 }
 
 // Service wraps FTS5 search with strict per-page ACL filtering, chip filters, and <mark> highlighting.
@@ -85,7 +84,6 @@ func (s *Service) Search(ctx context.Context, q Query, canView func(pageID strin
 		WorkspaceID:   q.WorkspaceID,
 		Query:         q.Q,
 		TitleOnly:     q.TitleOnly,
-		TeamspaceSlug: q.TeamspaceSlug,
 		AuthorID:      q.AuthorID,
 		Kind:          q.Kind,
 		Since:         since,

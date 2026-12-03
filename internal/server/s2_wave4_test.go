@@ -219,14 +219,14 @@ func TestWave4CollectionGlobalSortPaginationSavedViews(t *testing.T) {
 
 func intPtr(v int) *int { return &v }
 
-func TestWave4NewPageContextTeamspaceAdminAndSingleOwner(t *testing.T) {
+func TestWave4NewPageContextAndSingleOwner(t *testing.T) {
 	env := newTestEnv(t, false, false)
 	ctx := context.Background()
 	base := "https://metis.example.com"
 
 	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "w4-owner@acme.test", "Owner", "CorrectHorseBattery1!")
-	tsAdmin, tsAdminCookies, tsAdminCSRF := loginTestUser(t, env, "w4-tsadmin@acme.test", "TS Admin", "CorrectHorseBattery1!")
-	member, memberCookies, memberCSRF := loginTestUser(t, env, "w4-member@acme.test", "Regular Member", "CorrectHorseBattery1!")
+	member2, _, _ := loginTestUser(t, env, "w4-member2@acme.test", "Admin Candidate", "CorrectHorseBattery1!")
+	member, memberCookies, _ := loginTestUser(t, env, "w4-member@acme.test", "Regular Member", "CorrectHorseBattery1!")
 	ws, err := env.store.CreateWorkspace(ctx, "w4-ctx", "W4 Context", owner.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -235,27 +235,19 @@ func TestWave4NewPageContextTeamspaceAdminAndSingleOwner(t *testing.T) {
 	tsAdminMemID := ids.New()
 	nowStr := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	if _, err := env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', ?, ?);`,
-		tsAdminMemID, ws.ID, tsAdmin.ID, nowStr, nowStr); err != nil {
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', ?, ?);`,
+		tsAdminMemID, ws.ID, member2.ID, nowStr, nowStr); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', ?, ?);`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', ?, ?);`,
 		ids.New(), ws.ID, member.ID, nowStr, nowStr); err != nil {
 		t.Fatal(err)
 	}
 	tsAdminMem := store.Membership{ID: tsAdminMemID}
 
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "eng", "Engineering", "accent", "", "viewer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.store.UpsertTeamspaceMembership(ctx, ws.ID, ts.ID, tsAdmin.ID, "admin", &owner.ID, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	tsPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
+	parentPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &ts.ID,
 		Title:       "Eng Root",
 		CreatedBy:   owner.ID,
 	})
@@ -263,29 +255,28 @@ func TestWave4NewPageContextTeamspaceAdminAndSingleOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. New-page context: viewing tsPage exposes active_teamspace_id & active_parent_page_id in bootstrap & form.
-	reqPg := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s/w/%s/p/%s", base, ws.Slug, tsPage.ID), nil)
+	// 1. New-page context: viewing parentPage exposes active_parent_page_id in bootstrap & form (no teamspace fields).
+	reqPg := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s/w/%s/p/%s", base, ws.Slug, parentPage.ID), nil)
 	for _, c := range ownerCookies {
 		reqPg.AddCookie(c)
 	}
 	recPg := httptest.NewRecorder()
 	env.server.Handler().ServeHTTP(recPg, reqPg)
 	if recPg.Code != http.StatusOK {
-		t.Fatalf("GET tsPage status=%d", recPg.Code)
+		t.Fatalf("GET parentPage status=%d", recPg.Code)
 	}
 	body := recPg.Body.String()
-	if !strings.Contains(body, `"active_teamspace_id":"`+ts.ID+`"`) || !strings.Contains(body, `"active_parent_page_id":"`+tsPage.ID+`"`) {
-		t.Fatalf("expected active_teamspace_id and active_parent_page_id in page bootstrap")
+	if !strings.Contains(body, `"active_parent_page_id":"`+parentPage.ID+`"`) || strings.Contains(body, "active_teamspace_id") {
+		t.Fatalf("expected active_parent_page_id without active_teamspace_id in page bootstrap")
 	}
-	if !strings.Contains(body, `name="teamspace_id" value="`+ts.ID+`"`) || !strings.Contains(body, `name="parent_page_id" value="`+tsPage.ID+`"`) {
-		t.Fatalf("expected teamspace_id and parent_page_id hidden inputs in #new-page-form")
+	if !strings.Contains(body, `name="parent_page_id" value="`+parentPage.ID+`"`) || strings.Contains(body, `name="teamspace_id"`) {
+		t.Fatalf("expected parent_page_id without teamspace_id hidden inputs in #new-page-form")
 	}
 
-	// Creating page with that context lands inside the teamspace under tsPage.
+	// Creating page with that context lands under parentPage.
 	createBody, _ := json.Marshal(map[string]any{
 		"workspace_id":   ws.ID,
-		"teamspace_id":   ts.ID,
-		"parent_page_id": tsPage.ID,
+		"parent_page_id": parentPage.ID,
 		"title":          "Contextual Child",
 	})
 	recCreate := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages", ownerCookies, ownerCSRF, nil, createBody)
@@ -302,71 +293,19 @@ func TestWave4NewPageContextTeamspaceAdminAndSingleOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if childPg.TeamspaceID == nil || *childPg.TeamspaceID != ts.ID || childPg.ParentPageID == nil || *childPg.ParentPageID != tsPage.ID {
-		t.Fatalf("expected child page in teamspace %s under %s, got ts=%v parent=%v", ts.ID, tsPage.ID, childPg.TeamspaceID, childPg.ParentPageID)
+	if childPg.ParentPageID == nil || *childPg.ParentPageID != parentPage.ID {
+		t.Fatalf("expected child page under %s, got parent=%v", parentPage.ID, childPg.ParentPageID)
 	}
 
-	// 2. Teamspace admin can update teamspace settings and add a member; regular workspace member gets 403.
-	updForm := url.Values{
-		"csrf_token":     {tsAdminCSRF},
-		"action":         {"update"},
-		"name":           {"Platform Eng"},
-		"color":          {"sage"},
-		"default_access": {"comment"},
-	}
-	reqTSUpd := httptest.NewRequest(http.MethodPost, fmt.Sprintf("%s/w/%s/settings/teamspaces/%s", base, ws.Slug, ts.ID), strings.NewReader(updForm.Encode()))
-	reqTSUpd.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqTSUpd.Header.Set("Origin", base)
-	for _, c := range tsAdminCookies {
-		reqTSUpd.AddCookie(c)
-	}
-	recTSUpd := httptest.NewRecorder()
-	env.server.Handler().ServeHTTP(recTSUpd, reqTSUpd)
-	if recTSUpd.Code != http.StatusSeeOther {
-		t.Fatalf("teamspace admin update status=%d body=%s", recTSUpd.Code, recTSUpd.Body.String())
-	}
-	updatedTS, err := env.store.GetTeamspaceByID(ctx, ws.ID, ts.ID)
-	if err != nil || updatedTS.Name != "Platform Eng" || updatedTS.DefaultRole != "commenter" {
-		t.Fatalf("teamspace not updated: %+v err=%v", updatedTS, err)
-	}
-
-	// Teamspace admin can add a teamspace member.
-	addMemForm := url.Values{
-		"csrf_token": {tsAdminCSRF},
-		"action":     {"add_member"},
-		"user_id":    {member.ID},
-		"role":       {"editor"},
-	}
-	reqAddMem := httptest.NewRequest(http.MethodPost, fmt.Sprintf("%s/w/%s/settings/teamspaces/%s", base, ws.Slug, ts.ID), strings.NewReader(addMemForm.Encode()))
-	reqAddMem.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqAddMem.Header.Set("Origin", base)
-	for _, c := range tsAdminCookies {
-		reqAddMem.AddCookie(c)
-	}
-	recAddMem := httptest.NewRecorder()
-	env.server.Handler().ServeHTTP(recAddMem, reqAddMem)
-	if recAddMem.Code != http.StatusSeeOther {
-		t.Fatalf("teamspace admin add_member status=%d body=%s", recAddMem.Code, recAddMem.Body.String())
-	}
-
-	// Non-admin member cannot modify teamspace settings.
-	deniedForm := url.Values{
-		"csrf_token":     {memberCSRF},
-		"action":         {"update"},
-		"name":           {"Hacked"},
-		"color":          {"accent"},
-		"default_access": {"edit"},
-	}
-	reqDenied := httptest.NewRequest(http.MethodPost, fmt.Sprintf("%s/w/%s/settings/teamspaces/%s", base, ws.Slug, ts.ID), strings.NewReader(deniedForm.Encode()))
-	reqDenied.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	reqDenied.Header.Set("Origin", base)
+	// 2. Removed /w/{ws}/settings/teamspaces returns 404.
+	reqRemovedTS := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s/w/%s/settings/teamspaces", base, ws.Slug), nil)
 	for _, c := range memberCookies {
-		reqDenied.AddCookie(c)
+		reqRemovedTS.AddCookie(c)
 	}
-	recDenied := httptest.NewRecorder()
-	env.server.Handler().ServeHTTP(recDenied, reqDenied)
-	if recDenied.Code != http.StatusForbidden {
-		t.Fatalf("non-admin member teamspace update status=%d, want 403", recDenied.Code)
+	recRemovedTS := httptest.NewRecorder()
+	env.server.Handler().ServeHTTP(recRemovedTS, reqRemovedTS)
+	if recRemovedTS.Code != http.StatusNotFound {
+		t.Fatalf("removed settings/teamspaces status=%d, want 404", recRemovedTS.Code)
 	}
 
 	// 3. Single workspace owner invariant: promoting a second owner is rejected (409), atomic transfer succeeds.
@@ -378,7 +317,7 @@ func TestWave4NewPageContextTeamspaceAdminAndSingleOwner(t *testing.T) {
 	xferForm := url.Values{
 		"csrf_token":   {ownerCSRF},
 		"action":       {"transfer_ownership"},
-		"new_owner_id": {tsAdmin.ID},
+		"new_owner_id": {member2.ID},
 	}
 	reqXfer := httptest.NewRequest(http.MethodPost, fmt.Sprintf("%s/w/%s/settings/workspace", base, ws.Slug), strings.NewReader(xferForm.Encode()))
 	reqXfer.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -400,8 +339,8 @@ func TestWave4NewPageContextTeamspaceAdminAndSingleOwner(t *testing.T) {
 	for _, m := range memsAfter {
 		if m.Role == "owner" {
 			owners++
-			if m.UserID != tsAdmin.ID {
-				t.Errorf("unexpected owner user_id=%s, want %s", m.UserID, tsAdmin.ID)
+			if m.UserID != member2.ID {
+				t.Errorf("unexpected owner user_id=%s, want %s", m.UserID, member2.ID)
 			}
 		}
 		if m.UserID == owner.ID && m.Role != "admin" {
@@ -424,23 +363,19 @@ func TestWave4PageRenderUnderSixSQLQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ts, err := env.store.CreateTeamspace(ctx, ws.ID, "docs", "Docs", "accent", "", "editor")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Create 24 pages across teamspace + private space to catch any N+1 ACL evaluation!
+	// Create 24 pages across workspace + private ownership to catch any N+1 ACL evaluation!
 	var targetPage store.Page
+	ownerMem, _ := env.store.GetWorkspaceMembership(ctx, ws.ID, owner.ID)
 	for i := 0; i < 24; i++ {
-		var tsPtr *string
-		if i%2 == 0 {
-			tsPtr = &ts.ID
+		var ownerPtr *string
+		if i%2 == 1 {
+			ownerPtr = &ownerMem.ID
 		}
 		pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
-			WorkspaceID: ws.ID,
-			TeamspaceID: tsPtr,
-			Title:       fmt.Sprintf("Sidebar Page %02d", i),
-			CreatedBy:   owner.ID,
+			WorkspaceID:   ws.ID,
+			OwnerMemberID: ownerPtr,
+			Title:         fmt.Sprintf("Sidebar Page %02d", i),
+			CreatedBy:     owner.ID,
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -22,11 +22,6 @@ func (s *Server) handleWorkspaceTrashGet(w http.ResponseWriter, r *http.Request)
 	}
 	ctx := r.Context()
 
-	teamspaces, err := s.deps.Store.ListTeamspaces(ctx, wctx.ws.ID, false)
-	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load teamspaces.", true)
-		return
-	}
 	sidebarPages, err := s.deps.Store.ListSidebarPages(ctx, wctx.ws.ID, wctx.principal.UserID)
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load pages.", true)
@@ -40,11 +35,6 @@ func (s *Server) handleWorkspaceTrashGet(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	tsNames := make(map[string]string, len(teamspaces))
-	for _, ts := range teamspaces {
-		tsNames[ts.ID] = ts.Name
-	}
-
 	now := s.nowFn().UTC()
 	items := make([]view.TrashedPageItem, 0, len(trashed))
 	for _, pg := range trashed {
@@ -54,12 +44,6 @@ func (s *Server) handleWorkspaceTrashGet(w http.ResponseWriter, r *http.Request)
 		if !s.evaluatePageACL(ctx, w, r, wctx.ws, wctx.mem, checkPg, acl.CapDelete).Allowed {
 			continue
 		}
-		container := "My Docs"
-		if pg.TeamspaceID != nil {
-			if name, ok := tsNames[*pg.TeamspaceID]; ok && name != "" {
-				container = name
-			}
-		}
 		deletedLabel := "Recently"
 		if pg.DeletedAt != nil {
 			deletedLabel = formatRelativeTime(now, *pg.DeletedAt)
@@ -68,7 +52,7 @@ func (s *Server) handleWorkspaceTrashGet(w http.ResponseWriter, r *http.Request)
 			ID:            pg.ID,
 			Title:         pg.Title,
 			Kind:          pg.Kind,
-			ContainerName: container,
+			ContainerName: wctx.ws.Name,
 			DeletedLabel:  deletedLabel,
 		})
 	}
@@ -77,7 +61,7 @@ func (s *Server) handleWorkspaceTrashGet(w http.ResponseWriter, r *http.Request)
 		{Label: wctx.ws.Name, Href: "/w/" + wctx.ws.Slug + "/home"},
 		{Label: "Trash", IsCurrent: true},
 	}
-	shell := s.buildShellData(ctx, w, r, wctx, "trash", "Trash", "", crumbs, nil, teamspaces, sidebarPages, favSummaries)
+	shell := s.buildShellData(ctx, w, r, wctx, "trash", "Trash", "", crumbs, nil, sidebarPages, favSummaries)
 	notice := ""
 	if r.URL.Query().Get("notice") == "restored" {
 		notice = "Page restored."
@@ -149,7 +133,7 @@ func (s *Server) handleAPIPageDuplicate(w http.ResponseWriter, r *http.Request) 
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
 		return
 	}
-	if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, src.TeamspaceID, src.ParentPageID) {
+	if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, src.ParentPageID) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to duplicate this page here.", false, nil)
 		return
 	}
@@ -189,7 +173,6 @@ func (s *Server) handleAPIPageDuplicate(w http.ResponseWriter, r *http.Request) 
 	}
 	createIn := store.CreatePageInput{
 		WorkspaceID:        ws.ID,
-		TeamspaceID:        src.TeamspaceID,
 		ParentPageID:       src.ParentPageID,
 		OwnerMemberID:      src.OwnerMemberID,
 		Kind:               "doc",

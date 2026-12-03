@@ -29,16 +29,14 @@ func TestD3CollectionsTableBoardListConcurrentRowsAndDetail(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
 		ids.New(), ws.ID, viewer.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
 	coll, hostPage, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Name:        "Task Tracker",
 		RowIDPrefix: "MET",
 		CreatedBy:   owner.ID,
@@ -235,7 +233,6 @@ func TestD3CollectionsTableBoardListConcurrentRowsAndDetail(t *testing.T) {
 	// Embedded collection block inside a regular doc page (FR-038)
 	docPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Project Overview",
 		CreatedBy:   owner.ID,
 	})
@@ -393,11 +390,8 @@ func TestD3StandaloneZeroPortCollectionAndRowDetail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
-
 	coll, hostPage, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Name:        "Roadmap",
 		RowIDPrefix: "RDM",
 		CreatedBy:   ownerID,
@@ -446,26 +440,21 @@ func TestD4CommentsThreadsBacklinksSearchAndACL(t *testing.T) {
 	colleague, collCookies, collCSRF := loginTestUser(t, env, "d4-colleague@example.com", "Alex Member", "strong-d4-coll-pass-123")
 	viewer, viewerCookies, viewerCSRF := loginTestUser(t, env, "d4-viewer@example.com", "Sam Viewer", "strong-d4-viewer-pass-123")
 
-	ws, err := env.store.CreateWorkspace(ctx, "d4-acme", "D4 Acme", owner.ID)
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "d4-acme", "D4 Acme", owner.ID, "shared")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
 		ids.New(), ws.ID, colleague.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.store.Writer().ExecContext(ctx,
-		`INSERT INTO membership (id, workspace_id, teamspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, NULL, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
 		ids.New(), ws.ID, viewer.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
-	engTS, err := env.store.CreateTeamspace(ctx, ws.ID, "engineering", "Engineering", "accent", "", "editor")
-	if err != nil {
-		t.Fatal(err)
-	}
 	ownerMem, err := env.store.GetWorkspaceMembership(ctx, ws.ID, owner.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -473,7 +462,6 @@ func TestD4CommentsThreadsBacklinksSearchAndACL(t *testing.T) {
 
 	targetPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &engTS.ID,
 		Title:       "Sync Architecture",
 		CreatedBy:   owner.ID,
 	})
@@ -485,7 +473,6 @@ func TestD4CommentsThreadsBacklinksSearchAndACL(t *testing.T) {
 	}
 	sourcePage, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Q4 Runbook",
 		CreatedBy:   colleague.ID,
 	})
@@ -746,11 +733,8 @@ func TestD4StandaloneZeroPortCommentsAndSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, _ := env.store.ListTeamspaces(ctx, ws.ID, false)
-
 	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Desktop Handbook",
 		CreatedBy:   ownerID,
 	})
@@ -792,13 +776,8 @@ func TestDeepUXDatabaseEmbedMediaAndOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tss, err := env.store.ListTeamspaces(ctx, ws.ID, false)
-	if err != nil || len(tss) == 0 {
-		t.Fatalf("ListTeamspaces: %v", err)
-	}
 	docPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
 		WorkspaceID: ws.ID,
-		TeamspaceID: &tss[0].ID,
 		Title:       "Embedded Dogfood Doc",
 		CreatedBy:   owner.ID,
 	})
@@ -809,7 +788,6 @@ func TestDeepUXDatabaseEmbedMediaAndOrdering(t *testing.T) {
 	// 1. POST /api/v1/pages with kind:"collection" returns collection + default_view_id + slug
 	createCollBody, _ := json.Marshal(map[string]any{
 		"workspace_id": ws.ID,
-		"teamspace_id": tss[0].ID,
 		"kind":         "collection",
 		"title":        "Sprint Tracker",
 	})

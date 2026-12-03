@@ -222,7 +222,7 @@ func TestListPageAncestorsMovePageAndEncryptedBackup(t *testing.T) {
 	}
 
 	// Move child out of restricted root -> must atomically inherit Restricted=true + GeneralRole="view".
-	moved, err := st.MovePage(ctx, ws.ID, child.ID, nil, nil, nil, u.ID, time.Now().UTC())
+	moved, err := st.MovePage(ctx, ws.ID, child.ID, nil, nil, u.ID, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("MovePage: %v", err)
 	}
