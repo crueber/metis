@@ -166,7 +166,7 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 
 	m := opts.Mailer
 	if m == nil {
-		m, err = mailer.NewFromConfig(cfg.Mailer, cfg.SMTPAddr, cfg.SMTPFrom, cfg.SMTPUsername, cfg.SMTPPassword)
+		m, err = mailer.NewFromConfigWithTLS(cfg.Mailer, cfg.SMTPAddr, cfg.SMTPFrom, cfg.SMTPUsername, cfg.SMTPPassword, cfg.SMTPTLS)
 		if err != nil {
 			return nil, fmt.Errorf("mailer init: %w", err)
 		}

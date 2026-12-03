@@ -41,7 +41,8 @@ type Config struct {
 	SMTPFrom                      string        `json:"smtp_from"`
 	SMTPUsername                  string        `json:"smtp_username"`
 	SMTPPassword                  string        `json:"smtp_password"`
-	Mailer                        string        `json:"mailer"` // smtp, console, noop
+	SMTPTLS                       string        `json:"smtp_tls"` // auto, implicit, starttls, none
+	Mailer                        string        `json:"mailer"`   // smtp, console, noop
 	ClamAVAddr                    string        `json:"clamav_addr"`
 	BackupTarget                  string        `json:"backup_target"`
 	BackupEncryptionKey           string        `json:"-"`
@@ -78,6 +79,7 @@ func DefaultConfig() Config {
 		WorkspaceQuotaBytes:           10 * 1024 * 1024 * 1024, // 10 GiB
 		SessionIdle:                   168 * time.Hour,         // 7 days
 		SessionAbsolute:               720 * time.Hour,         // 30 days
+		SMTPTLS:                       "auto",
 		Mailer:                        "",
 		OIDCScopes:                    "openid profile email",
 		OIDCGroupsClaim:               "groups",
@@ -109,6 +111,7 @@ var validEnvKeys = map[string]bool{
 	"METIS_SMTP_FROM":                        true,
 	"METIS_SMTP_USERNAME":                    true,
 	"METIS_SMTP_PASSWORD":                    true,
+	"METIS_SMTP_TLS":                         true,
 	"METIS_MAILER":                           true,
 	"METIS_CLAMAV_ADDR":                      true,
 	"METIS_BACKUP_TARGET":                    true,
@@ -278,6 +281,7 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 	resolveString("smtp-from", &cfg.SMTPFrom, "METIS_SMTP_FROM")
 	resolveString("smtp-username", &cfg.SMTPUsername, "METIS_SMTP_USERNAME")
 	resolveString("smtp-password", &cfg.SMTPPassword, "METIS_SMTP_PASSWORD")
+	resolveString("smtp-tls", &cfg.SMTPTLS, "METIS_SMTP_TLS")
 	resolveString("mailer", &cfg.Mailer, "METIS_MAILER")
 	resolveString("clamav-addr", &cfg.ClamAVAddr, "METIS_CLAMAV_ADDR")
 	resolveString("backup-target", &cfg.BackupTarget, "METIS_BACKUP_TARGET")
@@ -328,6 +332,10 @@ func (c *Config) Validate() error {
 		}
 	default:
 		return fmt.Errorf("invalid log_level: %s", c.LogLevel)
+	}
+
+	if err := validateSMTPTLS(c.SMTPTLS); err != nil {
+		return err
 	}
 
 	if c.Mode == ModeStandalone {
@@ -414,6 +422,15 @@ func validateMailerName(m string) error {
 	}
 }
 
+func validateSMTPTLS(v string) error {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "auto", "implicit", "tls", "smtps", "starttls", "none", "plain":
+		return nil
+	default:
+		return fmt.Errorf("invalid smtp_tls: %s (must be auto, implicit, starttls, or none)", v)
+	}
+}
+
 // Redacted returns a copy of the configuration with sensitive values masked.
 func (c Config) Redacted() map[string]string {
 	dbURLRedacted := redactDBURL(c.DBURL)
@@ -459,6 +476,7 @@ func (c Config) Redacted() map[string]string {
 		"smtp_from":                        c.SMTPFrom,
 		"smtp_username":                    c.SMTPUsername,
 		"smtp_password":                    smtpPassMask,
+		"smtp_tls":                         c.SMTPTLS,
 		"mailer":                           c.Mailer,
 		"clamav_addr":                      c.ClamAVAddr,
 		"backup_target":                    c.BackupTarget,

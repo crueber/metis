@@ -216,3 +216,31 @@ func TestOIDCAndFederationConfig(t *testing.T) {
 		t.Fatal("expected error for invalid METIS_FEDERATION_ALLOW_PRIVATE_NETWORK")
 	}
 }
+
+func TestSMTPTLSConfig(t *testing.T) {
+	for _, mode := range []string{"auto", "implicit", "starttls", "none"} {
+		cfg, err := Load(nil, func(k string) string {
+			if k == "METIS_SMTP_TLS" {
+				return mode
+			}
+			return ""
+		}, "nonexistent.env")
+		if err != nil {
+			t.Fatalf("Load with METIS_SMTP_TLS=%q failed: %v", mode, err)
+		}
+		if cfg.SMTPTLS != mode {
+			t.Fatalf("SMTPTLS = %q, want %q", cfg.SMTPTLS, mode)
+		}
+		if red := cfg.Redacted(); red["smtp_tls"] != mode {
+			t.Fatalf("Redacted()[smtp_tls] = %q, want %q", red["smtp_tls"], mode)
+		}
+	}
+	if _, err := Load(nil, func(k string) string {
+		if k == "METIS_SMTP_TLS" {
+			return "invalid-mode"
+		}
+		return ""
+	}, "nonexistent.env"); err == nil {
+		t.Fatal("expected error for invalid METIS_SMTP_TLS")
+	}
+}

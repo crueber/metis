@@ -32,6 +32,9 @@ services:
       METIS_MAILER: ${METIS_MAILER:-noop}
       METIS_SMTP_ADDR: ${METIS_SMTP_ADDR:-mailpit:1025}
       METIS_SMTP_FROM: ${METIS_SMTP_FROM:-noreply@metis.local}
+      METIS_SMTP_USERNAME: ${METIS_SMTP_USERNAME:-}
+      METIS_SMTP_PASSWORD: ${METIS_SMTP_PASSWORD:-}
+      METIS_SMTP_TLS: ${METIS_SMTP_TLS:-auto}
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

@@ -3,16 +3,47 @@ package mailer
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
 	"log/slog"
+	"net"
+	"net/mail"
 	"net/smtp"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
+
+const (
+	// TLSModeAuto uses implicit TLS on port 465 and upgrades via STARTTLS on other ports when advertised.
+	TLSModeAuto = "auto"
+	// TLSModeImplicit dials TLS directly on connect (SMTPS / RFC 8314 submission).
+	TLSModeImplicit = "implicit"
+	// TLSModeStartTLS connects over plain TCP and requires STARTTLS before auth/sending.
+	TLSModeStartTLS = "starttls"
+	// TLSModeNone disables TLS (intended only for trusted local relays such as Mailpit).
+	TLSModeNone = "none"
+)
+
+// NormalizeTLSMode validates and canonicalizes an SMTP TLS mode string.
+func NormalizeTLSMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", TLSModeAuto:
+		return TLSModeAuto, nil
+	case TLSModeImplicit, "tls", "smtps":
+		return TLSModeImplicit, nil
+	case TLSModeStartTLS:
+		return TLSModeStartTLS, nil
+	case TLSModeNone, "plain":
+		return TLSModeNone, nil
+	default:
+		return "", fmt.Errorf("invalid smtp tls mode %q (expected auto, implicit, starttls, or none)", raw)
+	}
+}
 
 type Message struct {
 	To       string
@@ -25,14 +56,25 @@ type Mailer interface {
 	Send(ctx context.Context, msg Message) error
 }
 
-// NewFromConfig constructs the configured Mailer implementation.
+// NewFromConfig constructs the configured Mailer implementation using TLSModeAuto.
 func NewFromConfig(kind, smtpAddr, smtpFrom, smtpUser, smtpPass string) (Mailer, error) {
+	return NewFromConfigWithTLS(kind, smtpAddr, smtpFrom, smtpUser, smtpPass, TLSModeAuto)
+}
+
+// NewFromConfigWithTLS constructs the configured Mailer implementation with an explicit SMTP TLS mode.
+func NewFromConfigWithTLS(kind, smtpAddr, smtpFrom, smtpUser, smtpPass, smtpTLS string) (Mailer, error) {
 	switch kind {
 	case "smtp":
 		if smtpAddr == "" || smtpFrom == "" {
 			return nil, errors.New("smtp_addr and smtp_from are required for smtp mailer")
 		}
-		return NewSMTPMailer(smtpAddr, smtpFrom, smtpUser, smtpPass), nil
+		mode, err := NormalizeTLSMode(smtpTLS)
+		if err != nil {
+			return nil, err
+		}
+		m := NewSMTPMailer(smtpAddr, smtpFrom, smtpUser, smtpPass)
+		m.TLSMode = mode
+		return m, nil
 	case "console":
 		return NewConsoleMailerNoCapture(), nil
 	case "noop", "":
@@ -42,12 +84,15 @@ func NewFromConfig(kind, smtpAddr, smtpFrom, smtpUser, smtpPass string) (Mailer,
 	}
 }
 
-// SMTPMailer implements Mailer using standard net/smtp.
+// SMTPMailer implements Mailer using explicit net/smtp + crypto/tls transport
+// supporting implicit TLS (port 465 / SMTPS), STARTTLS, and plain local relays.
 type SMTPMailer struct {
-	Addr     string
-	From     string
-	Username string
-	Password string
+	Addr      string
+	From      string
+	Username  string
+	Password  string
+	TLSMode   string
+	TLSConfig *tls.Config
 }
 
 func NewSMTPMailer(addr, from, username, password string) *SMTPMailer {
@@ -56,7 +101,35 @@ func NewSMTPMailer(addr, from, username, password string) *SMTPMailer {
 		From:     from,
 		Username: username,
 		Password: password,
+		TLSMode:  TLSModeAuto,
 	}
+}
+
+func resolveEffectiveTLSMode(port, mode string) string {
+	norm, err := NormalizeTLSMode(mode)
+	if err != nil {
+		return TLSModeAuto
+	}
+	if norm == TLSModeAuto && strings.TrimSpace(port) == "465" {
+		return TLSModeImplicit
+	}
+	return norm
+}
+
+func (s *SMTPMailer) clientTLSConfig(host string) *tls.Config {
+	var cfg *tls.Config
+	if s.TLSConfig != nil {
+		cfg = s.TLSConfig.Clone()
+	} else {
+		cfg = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	if cfg.ServerName == "" {
+		cfg.ServerName = host
+	}
+	if cfg.MinVersion < tls.VersionTLS12 {
+		cfg.MinVersion = tls.VersionTLS12
+	}
+	return cfg
 }
 
 func (s *SMTPMailer) Send(ctx context.Context, msg Message) error {
@@ -72,15 +145,6 @@ func (s *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	}
 	from := sanitizeHeader(s.From)
 	subject := sanitizeHeader(msg.Subject)
-
-	var auth smtp.Auth
-	if s.Username != "" {
-		host := s.Addr
-		if idx := strings.Index(host, ":"); idx != -1 {
-			host = host[:idx]
-		}
-		auth = smtp.PlainAuth("", s.Username, s.Password, host)
-	}
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("From: %s\r\n", from))
@@ -106,17 +170,150 @@ func (s *SMTPMailer) Send(ctx context.Context, msg Message) error {
 		sb.WriteString(msg.TextBody)
 	}
 
-	errChan := make(chan error, 1)
-	go func() {
-		errChan <- smtp.SendMail(s.Addr, auth, from, []string{to}, []byte(sb.String()))
-	}()
+	return s.sendSMTP(ctx, s.Addr, from, to, []byte(sb.String()))
+}
 
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-errChan:
+func (s *SMTPMailer) sendSMTP(ctx context.Context, addr, fromHeader, toHeader string, rawMsg []byte) error {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return fmt.Errorf("invalid smtp address %q: %w", addr, err)
+	}
+	mode, err := NormalizeTLSMode(s.TLSMode)
+	if err != nil {
 		return err
 	}
+	effMode := resolveEffectiveTLSMode(port, mode)
+	tlsCfg := s.clientTLSConfig(host)
+
+	dialer := &net.Dialer{Timeout: 15 * time.Second}
+	var conn net.Conn
+	if effMode == TLSModeImplicit {
+		conn, err = (&tls.Dialer{NetDialer: dialer, Config: tlsCfg}).DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stopWatch:
+		}
+	}()
+
+	client, err := smtp.NewClient(conn, host)
+	if err != nil {
+		_ = conn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return err
+	}
+	defer func() { _ = client.Close() }()
+
+	if effMode != TLSModeImplicit && effMode != TLSModeNone {
+		hasStartTLS, _ := client.Extension("STARTTLS")
+		if hasStartTLS {
+			if err := client.StartTLS(tlsCfg); err != nil {
+				return fmt.Errorf("smtp starttls: %w", err)
+			}
+		} else if effMode == TLSModeStartTLS {
+			return errors.New("smtp server does not advertise STARTTLS")
+		}
+	}
+
+	if s.Username != "" {
+		auth := selectSMTPAuth(client, s.Username, s.Password, host)
+		if err := client.Auth(auth); err != nil {
+			return fmt.Errorf("smtp auth: %w", err)
+		}
+	}
+
+	if err := client.Mail(envelopeAddress(fromHeader)); err != nil {
+		return fmt.Errorf("smtp MAIL FROM: %w", err)
+	}
+	if err := client.Rcpt(envelopeAddress(toHeader)); err != nil {
+		return fmt.Errorf("smtp RCPT TO: %w", err)
+	}
+	wc, err := client.Data()
+	if err != nil {
+		return fmt.Errorf("smtp DATA: %w", err)
+	}
+	if _, err := wc.Write(rawMsg); err != nil {
+		_ = wc.Close()
+		return fmt.Errorf("smtp write body: %w", err)
+	}
+	if err := wc.Close(); err != nil {
+		return fmt.Errorf("smtp commit body: %w", err)
+	}
+	if err := client.Quit(); err != nil {
+		return fmt.Errorf("smtp QUIT: %w", err)
+	}
+	return nil
+}
+
+func envelopeAddress(header string) string {
+	if addr, err := mail.ParseAddress(header); err == nil && addr.Address != "" {
+		return addr.Address
+	}
+	return strings.TrimSpace(header)
+}
+
+func selectSMTPAuth(client *smtp.Client, username, password, host string) smtp.Auth {
+	if ok, mechs := client.Extension("AUTH"); ok {
+		upper := " " + strings.ToUpper(mechs) + " "
+		if strings.Contains(upper, " LOGIN ") && !strings.Contains(upper, " PLAIN ") {
+			return &loginAuth{username: username, password: password}
+		}
+	}
+	return smtp.PlainAuth("", username, password, host)
+}
+
+type loginAuth struct {
+	username string
+	password string
+}
+
+func (a *loginAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	if !server.TLS && !isLoopbackHost(server.Name) {
+		return "", nil, errors.New("unencrypted connection")
+	}
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	prompt := strings.ToLower(strings.TrimSpace(string(fromServer)))
+	switch {
+	case strings.Contains(prompt, "username"):
+		return []byte(a.username), nil
+	case strings.Contains(prompt, "password"):
+		return []byte(a.password), nil
+	default:
+		return nil, fmt.Errorf("unexpected SMTP LOGIN challenge: %q", string(fromServer))
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 var (

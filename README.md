@@ -76,6 +76,14 @@ METIS_OIDC_GROUP_GUEST=metis_guest
 
 # Optional: set to 1 only if connecting cross-host to private/LAN Metis servers
 METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=0
+
+# SMTP / SMTPS / STARTTLS (required in production METIS_DEV=0)
+METIS_MAILER=smtp
+METIS_SMTP_ADDR=smtp.example.com:465
+METIS_SMTP_FROM="Metis <noreply@example.com>"
+METIS_SMTP_USERNAME=noreply@example.com
+METIS_SMTP_PASSWORD=<your-smtp-password>
+METIS_SMTP_TLS=auto
 ```
 
 Start with Caddy automatic HTTPS (`--profile tls`):
@@ -90,6 +98,17 @@ For local/LAN testing without Caddy TLS (listening on `127.0.0.1:8080`):
 docker compose up -d --build
 curl -fsS http://127.0.0.1:8080/readyz
 ```
+
+#### SMTP (SMTPS & STARTTLS)
+
+Production server mode (`METIS_DEV=0`) uses `METIS_MAILER=smtp`. Control transport TLS with `METIS_SMTP_TLS`:
+
+- **`auto` (default):** Dials **implicit TLS (`SMTPS`)** automatically when `METIS_SMTP_ADDR` uses port `465`, and upgrades via **`STARTTLS`** when advertised on port `587` or other ports.
+- **`implicit`** (aliases: `tls`, `smtps`): Forces implicit TLS on connect for any port (use this for implicit-TLS submission servers running on non-465 ports).
+- **`starttls`**: Connects over TCP and requires `STARTTLS` before authentication or sending (fails closed if `STARTTLS` is not advertised).
+- **`none`** (alias: `plain`): Disables TLS (only for trusted local development relays such as Mailpit).
+
+All TLS modes enforce TLS 1.2+ with certificate verification, and authentication supports both `AUTH PLAIN` and `AUTH LOGIN`.
 
 #### Prebuilt container images
 
