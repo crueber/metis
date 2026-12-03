@@ -162,10 +162,6 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 			UpdatedAt:     now,
 		}
 
-		restrictedInt := 0
-		if created.Restricted {
-			restrictedInt = 1
-		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
 				id, workspace_id, parent_page_id, collection_id, owner_member_id,
 				kind, title, icon, slug, depth, restricted, general_role, order_key, version, acl_epoch,
@@ -174,7 +170,7 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 			created.ID, created.WorkspaceID, nullStringPtr(created.ParentPageID),
 			nullStringPtr(created.CollectionID), nullStringPtr(created.OwnerMemberID),
 			created.Kind, created.Title, nullStringPtr(created.Icon), created.Slug, created.Depth,
-			restrictedInt, nullStringPtr(created.GeneralRole),
+			s.boolParam(created.Restricted), nullStringPtr(created.GeneralRole),
 			created.OrderKey, created.CreatedBy, created.UpdatedBy, nowStr, nowStr); err != nil {
 			return err
 		}
@@ -188,9 +184,15 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 			}
 		}
 
-		if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
-			created.ID, created.WorkspaceID, created.Title); err != nil {
-			return err
+		if !s.isPostgres() {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
+				created.ID, created.WorkspaceID, created.Title); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A') WHERE id = ?;`, created.ID); err != nil {
+				return err
+			}
 		}
 
 		_, err = tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, updated_at = ? WHERE id = ?;`, nowStr, in.WorkspaceID)
@@ -312,10 +314,24 @@ func (s *Store) RenamePage(ctx context.Context, workspaceID, pageID, newTitle, u
 			}
 		}
 
-		if _, err := tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, cur.Title, pageID, workspaceID); err != nil {
-			return err
+		if !s.isPostgres() {
+			if _, err := tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, cur.Title, pageID, workspaceID); err != nil {
+				return err
+			}
+			_, _ = tx.ExecContext(ctx, `UPDATE block_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, cur.Title, pageID, workspaceID)
+		} else {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE page p
+				SET search = setweight(to_tsvector('english', coalesce(p.title, '')), 'A') ||
+					setweight(to_tsvector('english', coalesce((
+						SELECT string_agg(b.plain_text, E'\n')
+						FROM block b
+						WHERE b.page_id = p.id AND b.deleted_at IS NULL AND b.plain_text <> ''
+					), '')), 'B')
+				WHERE p.workspace_id = ? AND p.id = ?;`, workspaceID, pageID); err != nil {
+				return err
+			}
 		}
-		_, _ = tx.ExecContext(ctx, `UPDATE block_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, cur.Title, pageID, workspaceID)
 		if cur.Kind == "collection" {
 			_, _ = tx.ExecContext(ctx, `UPDATE collection SET name = ?, updated_at = ? WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL;`, cur.Title, nowStr, workspaceID, pageID)
 		} else if cur.Kind == "row" && cur.CollectionID != nil && *cur.CollectionID != "" {
@@ -769,17 +785,13 @@ func (s *Store) MovePage(ctx context.Context, workspaceID, pageID string, newPar
 			cur.GeneralRole = inheritFrom.GeneralRole
 		}
 
-		restrictedInt := 0
-		if cur.Restricted {
-			restrictedInt = 1
-		}
 		if _, err := tx.ExecContext(ctx, `UPDATE page
 			SET parent_page_id = ?, owner_member_id = ?, depth = ?, order_key = ?,
 				restricted = ?, general_role = ?,
 				version = ?, acl_epoch = ?, updated_by = ?, updated_at = ?
 			WHERE workspace_id = ? AND id = ?;`,
 			nullStringPtr(cur.ParentPageID), nullStringPtr(cur.OwnerMemberID),
-			cur.Depth, cur.OrderKey, restrictedInt, nullStringPtr(cur.GeneralRole),
+			cur.Depth, cur.OrderKey, s.boolParam(cur.Restricted), nullStringPtr(cur.GeneralRole),
 			cur.Version, cur.ACLEpoch, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
 			return err
 		}
@@ -855,8 +867,10 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 
 	var moved Page
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys = ON;`); err != nil {
-			return err
+		if !s.isPostgres() {
+			if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys = ON;`); err != nil {
+				return err
+			}
 		}
 
 		cur, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, srcWorkspaceID, pageID))
@@ -1068,14 +1082,16 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			return err
 		}
 
-		// Delete old FTS index entries before mutating workspace_id.
-		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
-		if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`, append([]any{srcWorkspaceID}, pageArgs...)...); err != nil {
-			return err
-		}
-		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
-		if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`, append([]any{srcWorkspaceID}, pageArgs...)...); err != nil {
-			return err
+		// Delete old FTS5 index entries before mutating workspace_id (SQLite only; Postgres uses search tsvector on page/block rows).
+		if !s.isPostgres() {
+			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+			if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`, append([]any{srcWorkspaceID}, pageArgs...)...); err != nil {
+				return err
+			}
+			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+			if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`, append([]any{srcWorkspaceID}, pageArgs...)...); err != nil {
+				return err
+			}
 		}
 
 		// Reparent all moved pages to dstWorkspaceID; root resets parent & depth, descendants shift depth.
@@ -1187,26 +1203,28 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			}
 		}
 
-		// Rebuild FTS5 entries under dstWorkspaceID for live moved pages & blocks.
-		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO page_fts (page_id, workspace_id, title, body)
-			SELECT id, workspace_id, title, ''
-			FROM page
-			WHERE workspace_id = ? AND id IN (`+pagePH+`) AND deleted_at IS NULL AND archived_at IS NULL;`,
-			append([]any{dstWorkspaceID}, pageArgs...)...); err != nil {
-			return err
-		}
-		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO block_fts (block_id, page_id, workspace_id, title, body)
-			SELECT b.id, b.page_id, b.workspace_id, p.title, b.plain_text
-			FROM block b
-			JOIN page p ON p.workspace_id = b.workspace_id AND p.id = b.page_id
-			WHERE b.workspace_id = ? AND b.page_id IN (`+pagePH+`)
-			  AND b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL;`,
-			append([]any{dstWorkspaceID}, pageArgs...)...); err != nil {
-			return err
+		// Rebuild FTS5 entries under dstWorkspaceID for live moved pages & blocks (SQLite only).
+		if !s.isPostgres() {
+			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO page_fts (page_id, workspace_id, title, body)
+				SELECT id, workspace_id, title, ''
+				FROM page
+				WHERE workspace_id = ? AND id IN (`+pagePH+`) AND deleted_at IS NULL AND archived_at IS NULL;`,
+				append([]any{dstWorkspaceID}, pageArgs...)...); err != nil {
+				return err
+			}
+			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO block_fts (block_id, page_id, workspace_id, title, body)
+				SELECT b.id, b.page_id, b.workspace_id, p.title, b.plain_text
+				FROM block b
+				JOIN page p ON p.workspace_id = b.workspace_id AND p.id = b.page_id
+				WHERE b.workspace_id = ? AND b.page_id IN (`+pagePH+`)
+				  AND b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL;`,
+				append([]any{dstWorkspaceID}, pageArgs...)...); err != nil {
+				return err
+			}
 		}
 
 		for _, wsID := range []string{srcWorkspaceID, dstWorkspaceID} {
@@ -1289,16 +1307,18 @@ func (s *Store) DeletePageSoft(ctx context.Context, workspaceID, pageID, updated
 				  AND c.page_id IN (SELECT id FROM sub)
 			)`
 
-		if _, err := tx.ExecContext(ctx, targetCTE+`
-			DELETE FROM page_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM affected);`,
-			workspaceID, pageID, workspaceID, workspaceID, workspaceID); err != nil {
-			return err
-		}
+		if !s.isPostgres() {
+			if _, err := tx.ExecContext(ctx, targetCTE+`
+				DELETE FROM page_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM affected);`,
+				workspaceID, pageID, workspaceID, workspaceID, workspaceID); err != nil {
+				return err
+			}
 
-		if _, err := tx.ExecContext(ctx, targetCTE+`
-			DELETE FROM block_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM affected);`,
-			workspaceID, pageID, workspaceID, workspaceID, workspaceID); err != nil {
-			return err
+			if _, err := tx.ExecContext(ctx, targetCTE+`
+				DELETE FROM block_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM affected);`,
+				workspaceID, pageID, workspaceID, workspaceID, workspaceID); err != nil {
+				return err
+			}
 		}
 
 		if _, err := tx.ExecContext(ctx, targetCTE+`
@@ -1404,8 +1424,8 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 							FROM page p JOIN anc a ON p.id = a.parent_page_id AND p.workspace_id = ?
 							WHERE a.lvl < 10
 						)
-						SELECT id, general_role FROM anc WHERE restricted = 1 ORDER BY lvl ASC LIMIT 1;`,
-						workspaceID, *cur.ParentPageID, workspaceID).Scan(&ancID, &ancGeneral)
+						SELECT id, general_role FROM anc WHERE restricted = ? ORDER BY lvl ASC LIMIT 1;`,
+						workspaceID, *cur.ParentPageID, workspaceID, s.boolParam(true)).Scan(&ancID, &ancGeneral)
 					if aerr == nil && ancID != "" {
 						cur.Restricted = true
 						if ancGeneral.Valid && ancGeneral.String != "" {
@@ -1449,16 +1469,12 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 		cur.UpdatedBy = updatedBy
 		cur.UpdatedAt = nowUTC
 
-		restrictedInt := 0
-		if cur.Restricted {
-			restrictedInt = 1
-		}
 		if _, err := tx.ExecContext(ctx, `UPDATE page
 			SET parent_page_id = ?, depth = ?, slug = ?, order_key = ?, restricted = ?, general_role = ?,
 				deleted_at = NULL, archived_at = NULL,
 				version = ?, acl_epoch = ?, updated_by = ?, updated_at = ?
 			WHERE workspace_id = ? AND id = ?;`,
-			nullStringPtr(cur.ParentPageID), cur.Depth, cur.Slug, cur.OrderKey, restrictedInt, nullStringPtr(cur.GeneralRole),
+			nullStringPtr(cur.ParentPageID), cur.Depth, cur.Slug, cur.OrderKey, s.boolParam(cur.Restricted), nullStringPtr(cur.GeneralRole),
 			cur.Version, cur.ACLEpoch, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
 			return err
 		}
@@ -1560,50 +1576,48 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 			}
 		}
 
-		// Rebuild page_fts and block_fts for every restored page from live block plain_text.
+		// Rebuild page_fts and block_fts (or Postgres search tsvector) for every restored page from live block plain_text.
 		for _, pid := range restoredIDs {
-			var pTitle string
-			if err := tx.QueryRowContext(ctx, `SELECT title FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, pid).Scan(&pTitle); err != nil {
+			if err := s.RebuildPageFTSBodyTx(ctx, tx, workspaceID, pid); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id = ? AND workspace_id = ?;`, pid, workspaceID); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE page_id = ? AND workspace_id = ?;`, pid, workspaceID); err != nil {
-				return err
-			}
-			bRows, berr := tx.QueryContext(ctx, `SELECT id, plain_text FROM block WHERE page_id = ? AND deleted_at IS NULL ORDER BY order_key ASC;`, pid)
-			if berr != nil {
-				return berr
-			}
-			type blkTxt struct {
-				id  string
-				txt string
-			}
-			var blks []blkTxt
-			var bodyParts []string
-			for bRows.Next() {
-				var bt blkTxt
-				if err := bRows.Scan(&bt.id, &bt.txt); err != nil {
-					_ = bRows.Close()
+			if !s.isPostgres() {
+				var pTitle string
+				if err := tx.QueryRowContext(ctx, `SELECT title FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, pid).Scan(&pTitle); err != nil {
 					return err
 				}
-				blks = append(blks, bt)
-				if strings.TrimSpace(bt.txt) != "" {
-					bodyParts = append(bodyParts, bt.txt)
+				if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE page_id = ? AND workspace_id = ?;`, pid, workspaceID); err != nil {
+					return err
 				}
-			}
-			_ = bRows.Close()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, ?);`,
-				pid, workspaceID, pTitle, strings.Join(bodyParts, "\n")); err != nil {
-				return err
-			}
-			for _, bt := range blks {
-				if strings.TrimSpace(bt.txt) == "" {
-					continue
+				bRows, berr := tx.QueryContext(ctx, `SELECT id, plain_text FROM block WHERE page_id = ? AND deleted_at IS NULL AND plain_text != '' ORDER BY order_key ASC;`, pid)
+				if berr != nil {
+					return berr
 				}
-				if _, err := tx.ExecContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES (?, ?, ?, ?, ?);`,
-					bt.id, pid, workspaceID, pTitle, bt.txt); err != nil {
+				type blkTxt struct {
+					id  string
+					txt string
+				}
+				var blks []blkTxt
+				for bRows.Next() {
+					var bt blkTxt
+					if err := bRows.Scan(&bt.id, &bt.txt); err != nil {
+						_ = bRows.Close()
+						return err
+					}
+					blks = append(blks, bt)
+				}
+				_ = bRows.Close()
+				for _, bt := range blks {
+					if strings.TrimSpace(bt.txt) == "" {
+						continue
+					}
+					if _, err := tx.ExecContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES (?, ?, ?, ?, ?);`,
+						bt.id, pid, workspaceID, pTitle, bt.txt); err != nil {
+						return err
+					}
+				}
+			} else {
+				if _, err := tx.ExecContext(ctx, `UPDATE block SET search = to_tsvector('english', coalesce(plain_text, '')) WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL;`, workspaceID, pid); err != nil {
 					return err
 				}
 			}
@@ -1708,19 +1722,37 @@ func uniquePageSlugTx(ctx context.Context, tx *sql.Tx, workspaceID, base, exclud
 func nextSiblingPageOrderKeyTx(ctx context.Context, tx *sql.Tx, workspaceID string, parentPageID, afterPageID *string, excludeID string) (string, error) {
 	var lo, hi string
 
+	buildWhere := func(extraCond string, extraArgs ...any) (string, []any) {
+		var conds []string
+		var args []any
+		conds = append(conds, "workspace_id = ?")
+		args = append(args, workspaceID)
+		if parentPageID == nil || *parentPageID == "" {
+			conds = append(conds, "parent_page_id IS NULL")
+		} else {
+			conds = append(conds, "parent_page_id = ?")
+			args = append(args, *parentPageID)
+		}
+		conds = append(conds, "deleted_at IS NULL")
+		if excludeID != "" {
+			conds = append(conds, "id != ?")
+			args = append(args, excludeID)
+		}
+		if extraCond != "" {
+			conds = append(conds, extraCond)
+			args = append(args, extraArgs...)
+		}
+		return strings.Join(conds, " AND "), args
+	}
+
 	if afterPageID != nil && *afterPageID != "" {
 		err := tx.QueryRowContext(ctx, `SELECT order_key FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, *afterPageID).Scan(&lo)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
 		if lo != "" {
-			if parentPageID == nil || *parentPageID == "" {
-				err = tx.QueryRowContext(ctx, `SELECT order_key FROM page WHERE workspace_id = ? AND parent_page_id IS NULL AND deleted_at IS NULL AND id != ? AND order_key > ? ORDER BY order_key ASC LIMIT 1;`,
-					workspaceID, excludeID, lo).Scan(&hi)
-			} else {
-				err = tx.QueryRowContext(ctx, `SELECT order_key FROM page WHERE workspace_id = ? AND parent_page_id = ? AND deleted_at IS NULL AND id != ? AND order_key > ? ORDER BY order_key ASC LIMIT 1;`,
-					workspaceID, *parentPageID, excludeID, lo).Scan(&hi)
-			}
+			where, args := buildWhere("order_key > ?", lo)
+			err = tx.QueryRowContext(ctx, `SELECT order_key FROM page WHERE `+where+` ORDER BY order_key ASC LIMIT 1;`, args...).Scan(&hi)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return "", err
 			}
@@ -1728,15 +1760,8 @@ func nextSiblingPageOrderKeyTx(ctx context.Context, tx *sql.Tx, workspaceID stri
 		}
 	}
 
-	var err error
-	if parentPageID == nil || *parentPageID == "" {
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(order_key), '') FROM page WHERE workspace_id = ? AND parent_page_id IS NULL AND deleted_at IS NULL AND id != ?;`,
-			workspaceID, excludeID).Scan(&lo)
-	} else {
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(order_key), '') FROM page WHERE workspace_id = ? AND parent_page_id = ? AND deleted_at IS NULL AND id != ?;`,
-			workspaceID, *parentPageID, excludeID).Scan(&lo)
-	}
-	if err != nil {
+	where, args := buildWhere("")
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(order_key), '') FROM page WHERE `+where+`;`, args...).Scan(&lo); err != nil {
 		return "", err
 	}
 	return keyBetween(lo, ""), nil
@@ -1862,18 +1887,19 @@ func scanPage(row rowScanner) (Page, error) {
 
 func scanPageWithExtras(row rowScanner, extras ...any) (Page, error) {
 	var p Page
-	var parentID, collID, ownerID, genRole, icon, archived, deleted sql.NullString
+	var parentID, collID, ownerID, genRole, icon sql.NullString
+	var archived, deleted SQLNullTime
 	var rowNum sql.NullInt64
-	var restrictedInt, editProtectedInt, protectManagersInt int
-	var createdStr, updatedStr string
+	var restrictedBool, editProtectedBool, protectManagersBool SQLBool
+	var createdAt, updatedAt SQLTime
 
 	dest := make([]any, 0, 24+len(extras))
 	dest = append(dest,
 		&p.ID, &p.WorkspaceID, &parentID, &collID,
 		&ownerID, &genRole, &p.Kind, &p.Title, &icon, &p.Slug, &p.Depth,
-		&restrictedInt, &rowNum, &p.OrderKey, &p.Version, &p.ACLEpoch,
-		&p.CreatedBy, &p.UpdatedBy, &createdStr, &updatedStr, &archived, &deleted,
-		&editProtectedInt, &protectManagersInt,
+		&restrictedBool, &rowNum, &p.OrderKey, &p.Version, &p.ACLEpoch,
+		&p.CreatedBy, &p.UpdatedBy, &createdAt, &updatedAt, &archived, &deleted,
+		&editProtectedBool, &protectManagersBool,
 	)
 	dest = append(dest, extras...)
 
@@ -1881,9 +1907,9 @@ func scanPageWithExtras(row rowScanner, extras ...any) (Page, error) {
 		return Page{}, err
 	}
 
-	p.Restricted = restrictedInt == 1
-	p.EditProtected = editProtectedInt == 1
-	p.ProtectManagers = protectManagersInt == 1
+	p.Restricted = bool(restrictedBool)
+	p.EditProtected = bool(editProtectedBool)
+	p.ProtectManagers = bool(protectManagersBool)
 	if parentID.Valid {
 		v := parentID.String
 		p.ParentPageID = &v
@@ -1908,21 +1934,9 @@ func scanPageWithExtras(row rowScanner, extras ...any) (Page, error) {
 		v := int(rowNum.Int64)
 		p.RowNumber = &v
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		p.CreatedAt = t
-	}
-	if t, err := parseTime(updatedStr); err == nil {
-		p.UpdatedAt = t
-	}
-	if archived.Valid {
-		if t, err := parseTime(archived.String); err == nil {
-			p.ArchivedAt = &t
-		}
-	}
-	if deleted.Valid {
-		if t, err := parseTime(deleted.String); err == nil {
-			p.DeletedAt = &t
-		}
-	}
+	p.CreatedAt = createdAt.Time()
+	p.UpdatedAt = updatedAt.Time()
+	p.ArchivedAt = archived.Ptr()
+	p.DeletedAt = deleted.Ptr()
 	return p, nil
 }

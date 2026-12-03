@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -44,10 +45,16 @@ func SnapshotManifestPath(backupPath string) string {
 	return filepath.Join(dir, base+".manifest.json")
 }
 
+// ErrBackupUnsupportedOnPostgres is returned when SQLite VACUUM INTO backup is invoked against a PostgreSQL store.
+var ErrBackupUnsupportedOnPostgres = errors.New("sqlite VACUUM INTO backup is not supported on postgresql; use pg_dump or WAL archiving")
+
 // Backup writes a consistent VACUUM INTO SQLite snapshot, fsyncs it, hashes it,
 // records the content-addressed blob manifest, and writes both a per-snapshot manifest
 // (<snapshot>.manifest.json) and the latest manifest.json pointer.
 func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, error) {
+	if s.isPostgres() {
+		return BackupManifest{}, ErrBackupUnsupportedOnPostgres
+	}
 	if err := os.MkdirAll(destDir, 0700); err != nil {
 		return BackupManifest{}, fmt.Errorf("failed to create backup dest dir: %w", err)
 	}
@@ -239,19 +246,29 @@ type DoctorReport struct {
 	ErrorDetails string           `json:"error_details,omitempty"`
 }
 
-// DoctorVerify checks SQLite integrity, migration checksums, FTS5 tables, and the audit hash chain.
+// DoctorVerify checks database integrity, migration checksums, search readiness (FTS5 or PostgreSQL tsvector), and the audit hash chain.
 func (s *Store) DoctorVerify(ctx context.Context) (DoctorReport, error) {
 	report := DoctorReport{
 		TableCounts: make(map[string]int64),
 	}
 
-	// 1. Integrity check
-	var integrityRes string
-	if err := s.reader.QueryRowContext(ctx, "PRAGMA integrity_check;").Scan(&integrityRes); err != nil || integrityRes != "ok" {
-		report.IntegrityOK = false
-		report.ErrorDetails += fmt.Sprintf("integrity_check failed: %v / %s; ", err, integrityRes)
+	// 1. Integrity / connectivity check
+	if s.isPostgres() {
+		var okVal int
+		if err := s.reader.QueryRowContext(ctx, "SELECT 1;").Scan(&okVal); err != nil || okVal != 1 {
+			report.IntegrityOK = false
+			report.ErrorDetails += fmt.Sprintf("postgres connectivity check failed: %v; ", err)
+		} else {
+			report.IntegrityOK = true
+		}
 	} else {
-		report.IntegrityOK = true
+		var integrityRes string
+		if err := s.reader.QueryRowContext(ctx, "PRAGMA integrity_check;").Scan(&integrityRes); err != nil || integrityRes != "ok" {
+			report.IntegrityOK = false
+			report.ErrorDetails += fmt.Sprintf("integrity_check failed: %v / %s; ", err, integrityRes)
+		} else {
+			report.IntegrityOK = true
+		}
 	}
 
 	// 2. Migration checksums & schema count
@@ -264,17 +281,26 @@ func (s *Store) DoctorVerify(ctx context.Context) (DoctorReport, error) {
 		report.SchemaOK = true
 	}
 
-	// 3. FTS5 check (block_fts & page_fts)
-	var blockFTSCount, pageFTSCount int64
-	errBlockFTS := s.reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM block_fts;").Scan(&blockFTSCount)
-	errPageFTS := s.reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM page_fts;").Scan(&pageFTSCount)
-	if errBlockFTS != nil || errPageFTS != nil {
-		report.FTS5OK = false
-		report.ErrorDetails += fmt.Sprintf("FTS5 check failed: block_fts=%v page_fts=%v; ", errBlockFTS, errPageFTS)
+	// 3. Full-text search check (SQLite block_fts & page_fts, or PostgreSQL tsvector)
+	if s.isPostgres() {
+		if err := s.VerifyFTS5(ctx); err != nil {
+			report.FTS5OK = false
+			report.ErrorDetails += fmt.Sprintf("PostgreSQL tsvector check failed: %v; ", err)
+		} else {
+			report.FTS5OK = true
+		}
 	} else {
-		report.FTS5OK = true
-		report.TableCounts["block_fts"] = blockFTSCount
-		report.TableCounts["page_fts"] = pageFTSCount
+		var blockFTSCount, pageFTSCount int64
+		errBlockFTS := s.reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM block_fts;").Scan(&blockFTSCount)
+		errPageFTS := s.reader.QueryRowContext(ctx, "SELECT COUNT(*) FROM page_fts;").Scan(&pageFTSCount)
+		if errBlockFTS != nil || errPageFTS != nil {
+			report.FTS5OK = false
+			report.ErrorDetails += fmt.Sprintf("FTS5 check failed: block_fts=%v page_fts=%v; ", errBlockFTS, errPageFTS)
+		} else {
+			report.FTS5OK = true
+			report.TableCounts["block_fts"] = blockFTSCount
+			report.TableCounts["page_fts"] = pageFTSCount
+		}
 	}
 
 	// 4. Audit chain check

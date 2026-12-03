@@ -222,3 +222,51 @@ func TestStandaloneSecretKeyPersistenceAndConcurrentNoLock(t *testing.T) {
 		t.Fatal("expected non-nil Server() on app2")
 	}
 }
+
+func TestServerAppS3EnsureBucketStartup(t *testing.T) {
+	ctx := context.Background()
+	var headSeen, putSeen bool
+	s3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/metis-test-bucket" {
+			t.Fatalf("unexpected S3 request path: %s %s", r.Method, r.URL.Path)
+		}
+		switch r.Method {
+		case http.MethodHead:
+			headSeen = true
+			w.WriteHeader(http.StatusNotFound)
+		case http.MethodPut:
+			putSeen = true
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer s3Srv.Close()
+
+	dir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeServer
+	cfg.BaseURL = "https://metis.example.com"
+	cfg.DataDir = dir
+	cfg.DBURL = filepath.Join(dir, "metis.db")
+	cfg.SecretKey = "0123456789abcdef0123456789abcdef"
+	cfg.Mailer = "console"
+	cfg.Dev = true
+	cfg.BlobBackend = "s3"
+	cfg.BlobS3Endpoint = s3Srv.URL
+	cfg.BlobS3Bucket = "metis-test-bucket"
+	cfg.BlobS3Region = "us-east-1"
+	cfg.BlobS3AccessKey = "ak"
+	cfg.BlobS3SecretKey = "sk"
+	cfg.BlobS3PathStyle = true
+
+	application, err := NewServerApp(ctx, cfg, Options{NoScheduler: true})
+	if err != nil {
+		t.Fatalf("NewServerApp with S3 EnsureBucket failed: %v", err)
+	}
+	defer application.Close(context.Background())
+
+	if !headSeen || !putSeen {
+		t.Fatalf("expected HEAD and PUT bucket creation on startup, head=%v put=%v", headSeen, putSeen)
+	}
+}

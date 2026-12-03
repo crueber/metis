@@ -20,6 +20,7 @@ const (
 	defaultValkeyChannelPrefix = "metis:rt:"
 	valkeyLeasePrefix          = "metis:lease:"
 	valkeyWatchCooldownPrefix  = "metis:watch_cd:"
+	valkeyTicketPrefix         = "metis:wsticket:"
 )
 
 var (
@@ -386,6 +387,20 @@ func (b *ValkeyBroker) AllowWatchNotify(ctx context.Context, pageID, userID stri
 		cooldown = time.Millisecond
 	}
 	return b.client.SetNX(ctx, valkeyWatchCooldownPrefix+pageID+":"+userID, "1", cooldown)
+}
+
+// ConsumeTicket atomically claims ticketID across all cluster replicas via Valkey SET NX PX.
+func (b *ValkeyBroker) ConsumeTicket(ctx context.Context, ticketID string, ttl time.Duration) (bool, error) {
+	if ticketID == "" {
+		return false, errors.New("realtime: ticketID is required")
+	}
+	if b.isClosed() {
+		return false, ErrBrokerClosed
+	}
+	if ttl < time.Millisecond {
+		ttl = time.Millisecond
+	}
+	return b.client.SetNX(ctx, valkeyTicketPrefix+ticketID, "1", ttl)
 }
 
 // Close cancels all active subscription loops, closes the Valkey client, and waits for goroutines.

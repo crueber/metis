@@ -598,3 +598,125 @@ func TestS3BackendWithBlobServiceAndVariants(t *testing.T) {
 		t.Fatalf("expected variant %q to be persisted in S3 backend, ok=%v err=%v", variantKey, ok, err)
 	}
 }
+
+func TestS3EnsureBucket(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("existing_bucket_head_200", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodHead || r.URL.Path != "/metis-blobs" {
+				t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		b, err := NewS3Backend(S3Config{
+			Endpoint:  srv.URL,
+			Bucket:    "metis-blobs",
+			Region:    "us-east-1",
+			AccessKey: "ak",
+			SecretKey: "sk",
+			PathStyle: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.EnsureBucket(ctx); err != nil {
+			t.Fatalf("EnsureBucket existing failed: %v", err)
+		}
+	})
+
+	t.Run("missing_bucket_head_404_put_200", func(t *testing.T) {
+		var sawHead, sawPut bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/metis-blobs" {
+				t.Fatalf("unexpected path: %s", r.URL.Path)
+			}
+			switch r.Method {
+			case http.MethodHead:
+				sawHead = true
+				w.WriteHeader(http.StatusNotFound)
+			case http.MethodPut:
+				sawPut = true
+				body, _ := io.ReadAll(r.Body)
+				if !strings.Contains(string(body), "<LocationConstraint>us-west-2</LocationConstraint>") {
+					t.Fatalf("expected LocationConstraint XML for non-us-east-1, got %q", string(body))
+				}
+				w.WriteHeader(http.StatusOK)
+			default:
+				t.Fatalf("unexpected method: %s", r.Method)
+			}
+		}))
+		defer srv.Close()
+
+		b, err := NewS3Backend(S3Config{
+			Endpoint:  srv.URL,
+			Bucket:    "metis-blobs",
+			Region:    "us-west-2",
+			AccessKey: "ak",
+			SecretKey: "sk",
+			PathStyle: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.EnsureBucket(ctx); err != nil {
+			t.Fatalf("EnsureBucket create failed: %v", err)
+		}
+		if !sawHead || !sawPut {
+			t.Fatalf("expected HEAD and PUT calls, got head=%v put=%v", sawHead, sawPut)
+		}
+	})
+
+	t.Run("concurrent_create_409_bucket_already_owned", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodHead:
+				w.WriteHeader(http.StatusNotFound)
+			case http.MethodPut:
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `<Error><Code>BucketAlreadyOwnedByYou</Code></Error>`)
+			}
+		}))
+		defer srv.Close()
+
+		b, err := NewS3Backend(S3Config{
+			Endpoint:  srv.URL,
+			Bucket:    "metis-blobs",
+			Region:    "us-east-1",
+			AccessKey: "ak",
+			SecretKey: "sk",
+			PathStyle: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.EnsureBucket(ctx); err != nil {
+			t.Fatalf("EnsureBucket concurrent 409 failed: %v", err)
+		}
+	})
+
+	t.Run("auth_failure_head_403", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `<Error><Code>AccessDenied</Code></Error>`)
+		}))
+		defer srv.Close()
+
+		b, err := NewS3Backend(S3Config{
+			Endpoint:  srv.URL,
+			Bucket:    "metis-blobs",
+			Region:    "us-east-1",
+			AccessKey: "ak",
+			SecretKey: "sk",
+			PathStyle: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.EnsureBucket(ctx); err == nil || !strings.Contains(err.Error(), "403") {
+			t.Fatalf("expected 403 error, got %v", err)
+		}
+	})
+}

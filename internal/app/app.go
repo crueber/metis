@@ -203,6 +203,9 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 			if s3err != nil {
 				return nil, fmt.Errorf("s3 blob backend init: %w", s3err)
 			}
+			if berr := s3b.EnsureBucket(ctx); berr != nil {
+				return nil, fmt.Errorf("s3 ensure bucket %q: %w", cfg.BlobS3Bucket, berr)
+			}
 			bs, berr = blob.NewStoreWithBackend(cfg.DataDir, s3b, cfg.MaxUploadBytes, cfg.WorkspaceQuotaBytes)
 		} else {
 			bs, berr = blob.NewStore(cfg.DataDir, cfg.MaxUploadBytes, cfg.WorkspaceQuotaBytes)

@@ -370,7 +370,12 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 
 // DBPath returns the filesystem path for SQLite DBURL values (supporting optional "sqlite:" prefix).
 func (c Config) DBPath() string {
-	p := strings.TrimPrefix(c.DBURL, "sqlite:")
+	trimmed := strings.TrimSpace(c.DBURL)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+		return trimmed
+	}
+	p := strings.TrimPrefix(trimmed, "sqlite:")
 	if idx := strings.IndexByte(p, '?'); idx != -1 {
 		p = p[:idx]
 	}

@@ -288,14 +288,12 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 	}
 	for rvRows.Next() {
 		var rv ExportRowValue
-		var updatedStr string
-		if err := rvRows.Scan(&rv.RowPageID, &rv.PropertyID, &rv.Value, &rv.Version, &updatedStr); err != nil {
+		var updatedAt SQLTime
+		if err := rvRows.Scan(&rv.RowPageID, &rv.PropertyID, &rv.Value, &rv.Version, &updatedAt); err != nil {
 			_ = rvRows.Close()
 			return WorkspaceExport{}, err
 		}
-		if t, err := parseTime(updatedStr); err == nil {
-			rv.UpdatedAt = t
-		}
+		rv.UpdatedAt = updatedAt.Time()
 		out.RowValues = append(out.RowValues, rv)
 	}
 	if err := rvRows.Close(); err != nil {
@@ -635,14 +633,12 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 			return nil, nil, err
 		}
 		var rv ExportRowValue
-		var updatedStr string
-		if err := rvRows.Scan(&rv.RowPageID, &rv.PropertyID, &rv.Value, &rv.Version, &updatedStr); err != nil {
+		var updatedAt SQLTime
+		if err := rvRows.Scan(&rv.RowPageID, &rv.PropertyID, &rv.Value, &rv.Version, &updatedAt); err != nil {
 			_ = rvRows.Close()
 			return nil, nil, err
 		}
-		if t, err := parseTime(updatedStr); err == nil {
-			rv.UpdatedAt = t
-		}
+		rv.UpdatedAt = updatedAt.Time()
 		if !first {
 			if err := writeRaw(","); err != nil {
 				_ = rvRows.Close()

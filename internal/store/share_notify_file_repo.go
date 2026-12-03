@@ -300,10 +300,7 @@ func (s *Store) CreateShareLink(ctx context.Context, in CreateShareLinkInput) (S
 			slug = fmt.Sprintf("%s-%d", truncateSlugBase(baseSlug, 50), i)
 		}
 
-		allowIdx := 0
-		if in.AllowIndex {
-			allowIdx = 1
-		}
+		allowIdx := s.boolParam(in.AllowIndex)
 		var expVal any
 		if in.ExpiresAt != nil {
 			expVal = formatTime(*in.ExpiresAt)
@@ -452,10 +449,7 @@ func (s *Store) ReactivatePublishedShareLink(ctx context.Context, workspaceID, p
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	idxInt := 0
-	if allowIndex {
-		idxInt = 1
-	}
+	idxParam := s.boolParam(allowIndex)
 	var out ShareLink
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		sl, err := scanShareLink(tx.QueryRowContext(ctx, selectShareLinkCols+`
@@ -467,7 +461,7 @@ func (s *Store) ReactivatePublishedShareLink(ctx context.Context, workspaceID, p
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE share_link SET revoked_at = NULL, allow_index = ? WHERE id = ?;`, idxInt, sl.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE share_link SET revoked_at = NULL, allow_index = ? WHERE id = ?;`, idxParam, sl.ID); err != nil {
 			return err
 		}
 		if _, _, err := s.BumpACLEpochTx(ctx, tx, workspaceID, pageID, now); err != nil {
@@ -548,23 +542,14 @@ func (s *Store) UpdatePageShareSettings(ctx context.Context, workspaceID, pageID
 		if restricted != nil {
 			cur.Restricted = *restricted
 		}
-		restrictedInt := 0
-		if cur.Restricted {
-			restrictedInt = 1
-		}
-
 		if _, err := tx.ExecContext(ctx, `UPDATE page SET general_role = ?, restricted = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
-			nullStringPtr(cur.GeneralRole), restrictedInt, nowStr, workspaceID, pageID); err != nil {
+			nullStringPtr(cur.GeneralRole), s.boolParam(cur.Restricted), nowStr, workspaceID, pageID); err != nil {
 			return err
 		}
 
 		if allowIndex != nil {
-			idxInt := 0
-			if *allowIndex {
-				idxInt = 1
-			}
 			if _, err := tx.ExecContext(ctx, `UPDATE share_link SET allow_index = ? WHERE workspace_id = ? AND page_id = ? AND kind = 'publish' AND revoked_at IS NULL;`,
-				idxInt, workspaceID, pageID); err != nil {
+				s.boolParam(*allowIndex), workspaceID, pageID); err != nil {
 				return err
 			}
 		}
@@ -761,9 +746,9 @@ func (s *Store) EnsureShareVisitorUser(ctx context.Context) (User, error) {
 		INSERT INTO app_user (
 			id, email, password_hash, display_name, avatar_color, timezone, preferences,
 			is_instance_admin, session_version, created_at, deactivated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
 		ON CONFLICT DO NOTHING;`,
-		u.ID, u.Email, u.PasswordHash, u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, nowStr, nowStr)
+		u.ID, u.Email, u.PasswordHash, u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, s.boolParam(false), nowStr, nowStr)
 	if err != nil {
 		return User{}, err
 	}
@@ -804,7 +789,7 @@ func (s *Store) CreateAccessRequest(ctx context.Context, workspaceID, pageID, re
 				SELECT user_id AS uid FROM membership WHERE workspace_id = ? AND role IN ('owner','admin')
 				UNION
 				SELECT user_id AS uid FROM page_acl WHERE workspace_id = ? AND page_id = ? AND role = 'full'
-			) WHERE uid != ?;`, workspaceID, workspaceID, pageID, requesterID)
+			) AS ar_recipients WHERE uid != ?;`, workspaceID, workspaceID, pageID, requesterID)
 		if err != nil {
 			return err
 		}
@@ -828,8 +813,8 @@ func (s *Store) CreateAccessRequest(ctx context.Context, workspaceID, pageID, re
 		for _, rid := range recipients {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO notification (
 					id, workspace_id, user_id, type, actor_id, page_id, access_request_id, is_mention, payload, created_at
-				) VALUES (?, ?, ?, 'access_request', ?, ?, ?, 0, ?, ?);`,
-				ids.New(), workspaceID, rid, requesterID, pageID, out.ID, string(payloadBytes), nowStr); err != nil {
+				) VALUES (?, ?, ?, 'access_request', ?, ?, ?, ?, ?, ?);`,
+				ids.New(), workspaceID, rid, requesterID, pageID, out.ID, s.boolParam(false), string(payloadBytes), nowStr); err != nil {
 				return err
 			}
 		}
@@ -903,8 +888,8 @@ func (s *Store) DecideAccessRequestTx(ctx context.Context, workspaceID, requestI
 		})
 		if _, err := tx.ExecContext(ctx, `INSERT INTO notification (
 				id, workspace_id, user_id, type, actor_id, page_id, access_request_id, is_mention, payload, created_at
-			) VALUES (?, ?, ?, 'system', ?, ?, ?, 0, ?, ?);`,
-			ids.New(), workspaceID, cur.RequesterID, deciderID, cur.PageID, cur.ID, string(payloadBytes), nowStr); err != nil {
+			) VALUES (?, ?, ?, 'system', ?, ?, ?, ?, ?, ?);`,
+			ids.New(), workspaceID, cur.RequesterID, deciderID, cur.PageID, cur.ID, s.boolParam(false), string(payloadBytes), nowStr); err != nil {
 			return err
 		}
 
@@ -929,12 +914,16 @@ func (s *Store) ListNotifications(ctx context.Context, workspaceID, userID, filt
 		return NotificationPageResult{}, err
 	}
 
+	mentionFilter := `1`
+	if s.isPostgres() {
+		mentionFilter = `TRUE`
+	}
 	var filterClause string
 	switch filter {
 	case "unread":
 		filterClause = ` AND read_at IS NULL`
 	case "mentions":
-		filterClause = ` AND (type = 'mention' OR is_mention = 1)`
+		filterClause = ` AND (type = 'mention' OR is_mention = ` + mentionFilter + `)`
 	default:
 		filterClause = ``
 	}
@@ -1049,10 +1038,14 @@ func (s *Store) MarkAllNotificationsReadFiltered(ctx context.Context, workspaceI
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	mentionVal := `1`
+	if s.isPostgres() {
+		mentionVal = `TRUE`
+	}
 	var query string
 	switch strings.ToLower(strings.TrimSpace(filter)) {
 	case "mentions":
-		query = `UPDATE notification SET read_at = ? WHERE workspace_id = ? AND user_id = ? AND read_at IS NULL AND (type = 'mention' OR is_mention = 1);`
+		query = `UPDATE notification SET read_at = ? WHERE workspace_id = ? AND user_id = ? AND read_at IS NULL AND (type = 'mention' OR is_mention = ` + mentionVal + `);`
 	default:
 		query = `UPDATE notification SET read_at = ? WHERE workspace_id = ? AND user_id = ? AND read_at IS NULL;`
 	}
@@ -1185,33 +1178,30 @@ const selectFileCols = `SELECT id, workspace_id, page_id, block_id, uploader_id,
 func scanPageACL(row rowScanner) (PageACL, error) {
 	var g PageACL
 	var createdBy sql.NullString
-	var createdStr, updatedStr string
-	if err := row.Scan(&g.ID, &g.WorkspaceID, &g.PageID, &g.UserID, &g.Role, &createdBy, &g.UserEmail, &g.UserDisplayName, &g.UserAvatarColor, &createdStr, &updatedStr); err != nil {
+	var createdAt, updatedAt SQLTime
+	if err := row.Scan(&g.ID, &g.WorkspaceID, &g.PageID, &g.UserID, &g.Role, &createdBy, &g.UserEmail, &g.UserDisplayName, &g.UserAvatarColor, &createdAt, &updatedAt); err != nil {
 		return PageACL{}, err
 	}
 	if createdBy.Valid {
 		v := createdBy.String
 		g.CreatedBy = &v
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		g.CreatedAt = t
-	}
-	if t, err := parseTime(updatedStr); err == nil {
-		g.UpdatedAt = t
-	}
+	g.CreatedAt = createdAt.Time()
+	g.UpdatedAt = updatedAt.Time()
 	return g, nil
 }
 
 func scanShareLink(row rowScanner) (ShareLink, error) {
 	var sl ShareLink
-	var pageID, tokenHash, passHash, expStr, revStr, lastUsedStr sql.NullString
+	var pageID, tokenHash, passHash sql.NullString
+	var expAt, revAt, lastUsedAt SQLNullTime
 	var maxUses sql.NullInt64
-	var allowIdx int
-	var createdStr string
-	if err := row.Scan(&sl.ID, &sl.WorkspaceID, &pageID, &sl.Kind, &sl.Slug, &tokenHash, &sl.Role, &passHash, &allowIdx, &maxUses, &sl.UseCount, &expStr, &revStr, &sl.CreatedBy, &createdStr, &lastUsedStr); err != nil {
+	var allowIdx SQLBool
+	var createdAt SQLTime
+	if err := row.Scan(&sl.ID, &sl.WorkspaceID, &pageID, &sl.Kind, &sl.Slug, &tokenHash, &sl.Role, &passHash, &allowIdx, &maxUses, &sl.UseCount, &expAt, &revAt, &sl.CreatedBy, &createdAt, &lastUsedAt); err != nil {
 		return ShareLink{}, err
 	}
-	sl.AllowIndex = allowIdx == 1
+	sl.AllowIndex = bool(allowIdx)
 	if pageID.Valid {
 		v := pageID.String
 		sl.PageID = &v
@@ -1228,32 +1218,19 @@ func scanShareLink(row rowScanner) (ShareLink, error) {
 		v := int(maxUses.Int64)
 		sl.MaxUses = &v
 	}
-	if expStr.Valid {
-		if t, err := parseTime(expStr.String); err == nil {
-			sl.ExpiresAt = &t
-		}
-	}
-	if revStr.Valid {
-		if t, err := parseTime(revStr.String); err == nil {
-			sl.RevokedAt = &t
-		}
-	}
-	if t, err := parseTime(createdStr); err == nil {
-		sl.CreatedAt = t
-	}
-	if lastUsedStr.Valid {
-		if t, err := parseTime(lastUsedStr.String); err == nil {
-			sl.LastUsedAt = &t
-		}
-	}
+	sl.ExpiresAt = expAt.Ptr()
+	sl.RevokedAt = revAt.Ptr()
+	sl.CreatedAt = createdAt.Time()
+	sl.LastUsedAt = lastUsedAt.Ptr()
 	return sl, nil
 }
 
 func scanWorkspaceInvite(row rowScanner) (WorkspaceInvite, error) {
 	var inv WorkspaceInvite
-	var pageID, pageRole, accStr, revStr sql.NullString
-	var expStr, createdStr string
-	if err := row.Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.WorkspaceRole, &pageID, &pageRole, &inv.TokenHash, &inv.InvitedBy, &expStr, &accStr, &revStr, &createdStr); err != nil {
+	var pageID, pageRole sql.NullString
+	var accAt, revAt SQLNullTime
+	var expAt, createdAt SQLTime
+	if err := row.Scan(&inv.ID, &inv.WorkspaceID, &inv.Email, &inv.WorkspaceRole, &pageID, &pageRole, &inv.TokenHash, &inv.InvitedBy, &expAt, &accAt, &revAt, &createdAt); err != nil {
 		return WorkspaceInvite{}, err
 	}
 	if pageID.Valid {
@@ -1264,56 +1241,40 @@ func scanWorkspaceInvite(row rowScanner) (WorkspaceInvite, error) {
 		v := pageRole.String
 		inv.PageRole = &v
 	}
-	if t, err := parseTime(expStr); err == nil {
-		inv.ExpiresAt = t
-	}
-	if accStr.Valid {
-		if t, err := parseTime(accStr.String); err == nil {
-			inv.AcceptedAt = &t
-		}
-	}
-	if revStr.Valid {
-		if t, err := parseTime(revStr.String); err == nil {
-			inv.RevokedAt = &t
-		}
-	}
-	if t, err := parseTime(createdStr); err == nil {
-		inv.CreatedAt = t
-	}
+	inv.ExpiresAt = expAt.Time()
+	inv.AcceptedAt = accAt.Ptr()
+	inv.RevokedAt = revAt.Ptr()
+	inv.CreatedAt = createdAt.Time()
 	return inv, nil
 }
 
 func scanAccessRequest(row rowScanner) (AccessRequest, error) {
 	var ar AccessRequest
-	var decBy, decAt sql.NullString
-	var createdStr string
-	if err := row.Scan(&ar.ID, &ar.WorkspaceID, &ar.PageID, &ar.RequesterID, &ar.DesiredRole, &ar.Status, &decBy, &decAt, &createdStr); err != nil {
+	var decBy sql.NullString
+	var decAt SQLNullTime
+	var createdAt SQLTime
+	if err := row.Scan(&ar.ID, &ar.WorkspaceID, &ar.PageID, &ar.RequesterID, &ar.DesiredRole, &ar.Status, &decBy, &decAt, &createdAt); err != nil {
 		return AccessRequest{}, err
 	}
 	if decBy.Valid {
 		v := decBy.String
 		ar.DecidedBy = &v
 	}
-	if decAt.Valid {
-		if t, err := parseTime(decAt.String); err == nil {
-			ar.DecidedAt = &t
-		}
-	}
-	if t, err := parseTime(createdStr); err == nil {
-		ar.CreatedAt = t
-	}
+	ar.DecidedAt = decAt.Ptr()
+	ar.CreatedAt = createdAt.Time()
 	return ar, nil
 }
 
 func scanNotification(row rowScanner) (Notification, error) {
 	var n Notification
-	var actorID, pageID, threadID, commentID, arID, readStr, expStr sql.NullString
-	var isMention int
-	var createdStr string
-	if err := row.Scan(&n.ID, &n.WorkspaceID, &n.UserID, &n.Type, &actorID, &pageID, &threadID, &commentID, &arID, &isMention, &n.Payload, &readStr, &createdStr, &expStr); err != nil {
+	var actorID, pageID, threadID, commentID, arID sql.NullString
+	var readAt, expAt SQLNullTime
+	var isMention SQLBool
+	var createdAt SQLTime
+	if err := row.Scan(&n.ID, &n.WorkspaceID, &n.UserID, &n.Type, &actorID, &pageID, &threadID, &commentID, &arID, &isMention, &n.Payload, &readAt, &createdAt, &expAt); err != nil {
 		return Notification{}, err
 	}
-	n.IsMention = isMention == 1
+	n.IsMention = bool(isMention)
 	if actorID.Valid {
 		v := actorID.String
 		n.ActorID = &v
@@ -1334,28 +1295,19 @@ func scanNotification(row rowScanner) (Notification, error) {
 		v := arID.String
 		n.AccessRequestID = &v
 	}
-	if readStr.Valid {
-		if t, err := parseTime(readStr.String); err == nil {
-			n.ReadAt = &t
-		}
-	}
-	if t, err := parseTime(createdStr); err == nil {
-		n.CreatedAt = t
-	}
-	if expStr.Valid {
-		if t, err := parseTime(expStr.String); err == nil {
-			n.ExpiresAt = &t
-		}
-	}
+	n.ReadAt = readAt.Ptr()
+	n.CreatedAt = createdAt.Time()
+	n.ExpiresAt = expAt.Ptr()
 	return n, nil
 }
 
 func scanFileRecord(row rowScanner) (FileRecord, error) {
 	var f FileRecord
-	var pageID, blockID, delStr sql.NullString
+	var pageID, blockID sql.NullString
+	var delAt SQLNullTime
 	var width, height sql.NullInt64
-	var createdStr string
-	if err := row.Scan(&f.ID, &f.WorkspaceID, &pageID, &blockID, &f.UploaderID, &f.Name, &f.MIME, &f.SizeBytes, &f.SHA256, &f.StorageKey, &width, &height, &f.Status, &createdStr, &delStr); err != nil {
+	var createdAt SQLTime
+	if err := row.Scan(&f.ID, &f.WorkspaceID, &pageID, &blockID, &f.UploaderID, &f.Name, &f.MIME, &f.SizeBytes, &f.SHA256, &f.StorageKey, &width, &height, &f.Status, &createdAt, &delAt); err != nil {
 		return FileRecord{}, err
 	}
 	if pageID.Valid {
@@ -1374,14 +1326,8 @@ func scanFileRecord(row rowScanner) (FileRecord, error) {
 		v := int(height.Int64)
 		f.Height = &v
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		f.CreatedAt = t
-	}
-	if delStr.Valid {
-		if t, err := parseTime(delStr.String); err == nil {
-			f.DeletedAt = &t
-		}
-	}
+	f.CreatedAt = createdAt.Time()
+	f.DeletedAt = delAt.Ptr()
 	return f, nil
 }
 

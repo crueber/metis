@@ -267,3 +267,44 @@ func TestD6MaintenanceRetentionPseudonymizationAndExport(t *testing.T) {
 		}
 	}
 }
+
+func TestEnqueueSingletonJobDeduplicates(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx := context.Background()
+	st, err := Open(ctx, tmpDir, filepath.Join(tmpDir, "metis.db"), Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC()
+	j1, created1, err := st.EnqueueSingletonJob(ctx, nil, "maintenance_prune", "{}", now, 3)
+	if err != nil || !created1 || j1.ID == "" {
+		t.Fatalf("first EnqueueSingletonJob = (%+v, %t, %v), want created=true", j1, created1, err)
+	}
+
+	// Second enqueue while pending is suppressed.
+	_, created2, err := st.EnqueueSingletonJob(ctx, nil, "maintenance_prune", "{}", now, 3)
+	if err != nil || created2 {
+		t.Fatalf("second EnqueueSingletonJob while pending = (%t, %v), want (false, nil)", created2, err)
+	}
+
+	// Claim transitions job to running -> still deduplicated.
+	claimed, err := st.ClaimJob(ctx, "worker-a", "maintenance_prune", now, time.Minute)
+	if err != nil || claimed.ID != j1.ID {
+		t.Fatalf("ClaimJob = (%+v, %v)", claimed, err)
+	}
+	_, created3, err := st.EnqueueSingletonJob(ctx, nil, "maintenance_prune", "{}", now, 3)
+	if err != nil || created3 {
+		t.Fatalf("third EnqueueSingletonJob while running = (%t, %v), want (false, nil)", created3, err)
+	}
+
+	// Completing the job allows a subsequent singleton enqueue.
+	if err := st.CompleteJob(ctx, j1.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	j2, created4, err := st.EnqueueSingletonJob(ctx, nil, "maintenance_prune", "{}", now, 3)
+	if err != nil || !created4 || j2.ID == "" || j2.ID == j1.ID {
+		t.Fatalf("EnqueueSingletonJob after completion = (%+v, %t, %v)", j2, created4, err)
+	}
+}

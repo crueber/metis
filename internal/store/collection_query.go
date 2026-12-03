@@ -578,11 +578,12 @@ func (s *Store) scanAndHydrateCollectionQuery(
 	defer vRows.Close()
 
 	for vRows.Next() {
-		var rowPageID, updatedStr string
+		var rowPageID string
+		var updatedAt SQLTime
 		var cv RowCellValue
 		var st, sts sql.NullString
 		var sn sql.NullFloat64
-		if err := vRows.Scan(&rowPageID, &cv.PropertyID, &cv.Value, &st, &sn, &sts, &cv.Version, &updatedStr); err != nil {
+		if err := vRows.Scan(&rowPageID, &cv.PropertyID, &cv.Value, &st, &sn, &sts, &cv.Version, &updatedAt); err != nil {
 			return QueryCollectionRowsResult{}, err
 		}
 		if st.Valid {
@@ -597,9 +598,7 @@ func (s *Store) scanAndHydrateCollectionQuery(
 			v := sts.String
 			cv.SortTS = &v
 		}
-		if t, perr := parseTime(updatedStr); perr == nil {
-			cv.UpdatedAt = t
-		}
+		cv.UpdatedAt = updatedAt.Time()
 		if target, ok := rowByID[rowPageID]; ok {
 			target.Values[cv.PropertyID] = cv
 		}

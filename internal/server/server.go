@@ -200,28 +200,31 @@ func New(deps Deps) (*Server, error) {
 		visitTracker:  newVisitTracker(deps.Store.RecordPageVisitsBatch, logger),
 	}
 
+	var allowedOrigins []string
+	if deps.Config.BaseURL != "" {
+		allowedOrigins = []string{deps.Config.BaseURL}
+	}
+	hubOpts := realtime.HubOptions{
+		Tickets:         realtime.NewTicketManager(secretKey, nowFn),
+		AllowedOrigins:  allowedOrigins,
+		AuthorizeTopic:  s.authorizeRealtimeTopic,
+		ValidateSession: s.validateRealtimeSession,
+		TopicVersion:    s.realtimeTopicVersion,
+		LookupUser: func(ctx context.Context, userID string) realtime.UserRef {
+			u, err := deps.Store.GetUserByID(ctx, userID)
+			if err != nil {
+				return realtime.UserRef{ID: userID}
+			}
+			return realtime.UserRef{ID: u.ID, Name: u.DisplayName, Color: u.AvatarColor}
+		},
+		Now:     nowFn,
+		Metrics: reg,
+	}
 	hub := deps.Hub
 	if hub == nil {
-		var allowedOrigins []string
-		if deps.Config.BaseURL != "" {
-			allowedOrigins = []string{deps.Config.BaseURL}
-		}
-		hub = realtime.NewHub(realtime.HubOptions{
-			Tickets:         realtime.NewTicketManager(secretKey, nowFn),
-			AllowedOrigins:  allowedOrigins,
-			AuthorizeTopic:  s.authorizeRealtimeTopic,
-			ValidateSession: s.validateRealtimeSession,
-			TopicVersion:    s.realtimeTopicVersion,
-			LookupUser: func(ctx context.Context, userID string) realtime.UserRef {
-				u, err := deps.Store.GetUserByID(ctx, userID)
-				if err != nil {
-					return realtime.UserRef{ID: userID}
-				}
-				return realtime.UserRef{ID: u.ID, Name: u.DisplayName, Color: u.AvatarColor}
-			},
-			Now:     nowFn,
-			Metrics: reg,
-		})
+		hub = realtime.NewHub(hubOpts)
+	} else {
+		hub.AttachServerDefaults(hubOpts)
 	}
 	s.hub = hub
 	if s.pageSvc != nil && s.pageSvc.Leases() != nil && s.hub != nil {

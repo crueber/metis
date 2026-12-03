@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/web"
 )
 
@@ -134,9 +135,14 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
+	searchKey := "fts5"
+	if s.deps.Store.Dialect() == store.DialectPostgres {
+		searchKey = "search"
+	}
+
 	checks := map[string]string{
 		"db":         "ok",
-		"fts5":       "ok",
+		searchKey:    "ok",
 		"migrations": "ok",
 	}
 	ready := true
@@ -152,9 +158,9 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.deps.Store.VerifyFTS5(ctx); err != nil {
-		checks["fts5"] = "error"
+		checks[searchKey] = "error"
 		ready = false
-		s.logger.Error("readyz fts5 check failed", "request_id", RequestIDFromContext(r.Context()), "error", err)
+		s.logger.Error("readyz search check failed", "request_id", RequestIDFromContext(r.Context()), "check", searchKey, "error", err)
 	}
 
 	if err := s.deps.Store.VerifyMigrationChecksums(ctx); err != nil {

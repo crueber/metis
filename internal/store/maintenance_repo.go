@@ -188,14 +188,16 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			if _, err := tx.ExecContext(ctx, `UPDATE share_link SET revoked_at = COALESCE(revoked_at, ?), page_id = NULL WHERE page_id IN (`+ph+`);`, revokeArgs...); err != nil {
 				return err
 			}
-			// FTS cleanup
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
+			// FTS cleanup (SQLite FTS5 only; Postgres cascades page/block deletions automatically)
+			if !s.isPostgres() {
+				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+				if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
+					return err
+				}
+				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+				if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
+					return err
+				}
 			}
 
 			// 7. Blocks bottom-up by depth 4 -> 0
@@ -273,9 +275,11 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			if _, err := tx.ExecContext(ctx, `DELETE FROM block_revision WHERE block_id IN (`+bph+`);`, bArgs...); err != nil {
 				return err
 			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id IN (`+bph+`);`, bArgs...); err != nil {
-				return err
+			if !s.isPostgres() {
+				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+				if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id IN (`+bph+`);`, bArgs...); err != nil {
+					return err
+				}
 			}
 			for d := 4; d >= 0; d-- {
 				dArgs := append([]any{d}, bArgs...)

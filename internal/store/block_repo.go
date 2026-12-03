@@ -85,14 +85,14 @@ const blockSelectCols = `id, workspace_id, page_id, parent_block_id, depth, orde
 func (s *Store) ListLiveBlocksByPage(ctx context.Context, pageID string) ([]Block, error) {
 	query := `SELECT ` + blockSelectCols + ` FROM block
 		WHERE page_id = ? AND deleted_at IS NULL
-		ORDER BY COALESCE(parent_block_id, '') ASC, order_key ASC, id ASC;`
+		ORDER BY parent_block_id ASC NULLS FIRST, order_key ASC, id ASC;`
 	return queryBlocks(ctx, s.reader, query, pageID)
 }
 
 func (s *Store) ListLiveBlocksByPageTx(ctx context.Context, tx *sql.Tx, pageID string) ([]Block, error) {
 	query := `SELECT ` + blockSelectCols + ` FROM block
 		WHERE page_id = ? AND deleted_at IS NULL
-		ORDER BY COALESCE(parent_block_id, '') ASC, order_key ASC, id ASC;`
+		ORDER BY parent_block_id ASC NULLS FIRST, order_key ASC, id ASC;`
 	return queryBlocks(ctx, tx, query, pageID)
 }
 
@@ -105,7 +105,7 @@ func (s *Store) ListLiveBlocksWindow(ctx context.Context, pageID string, limit, 
 	}
 	query := `SELECT ` + blockSelectCols + ` FROM block
 		WHERE page_id = ? AND deleted_at IS NULL
-		ORDER BY COALESCE(parent_block_id, '') ASC, order_key ASC, id ASC
+		ORDER BY parent_block_id ASC NULLS FIRST, order_key ASC, id ASC
 		LIMIT ? OFFSET ?;`
 	return queryBlocks(ctx, s.reader, query, pageID, limit, offset)
 }
@@ -122,7 +122,7 @@ func (s *Store) GetBlocksByIDs(ctx context.Context, pageID string, blockIDs []st
 	}
 	query := `SELECT ` + blockSelectCols + ` FROM block
 		WHERE page_id = ? AND id IN (` + placeholders + `) AND deleted_at IS NULL
-		ORDER BY COALESCE(parent_block_id, '') ASC, order_key ASC, id ASC;`
+		ORDER BY parent_block_id ASC NULLS FIRST, order_key ASC, id ASC;`
 	return queryBlocks(ctx, s.reader, query, args...)
 }
 
@@ -288,17 +288,19 @@ func (s *Store) SoftDeleteBlockSubtreeTx(ctx context.Context, tx *sql.Tx, worksp
 		return nil, ErrNotFound
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-		WITH RECURSIVE sub(id, lvl) AS (
-			SELECT id, 0 FROM block WHERE workspace_id = ? AND page_id = ? AND id = ? AND deleted_at IS NULL
-			UNION ALL
-			SELECT b.id, s.lvl + 1 FROM block b
-			JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
-			WHERE b.deleted_at IS NULL AND s.lvl < 5
-		)
-		DELETE FROM block_fts WHERE page_id = ? AND block_id IN (SELECT id FROM sub);`,
-		workspaceID, pageID, blockID, pageID, pageID); err != nil {
-		return nil, err
+	if !s.isPostgres() {
+		if _, err := tx.ExecContext(ctx, `
+			WITH RECURSIVE sub(id, lvl) AS (
+				SELECT id, 0 FROM block WHERE workspace_id = ? AND page_id = ? AND id = ? AND deleted_at IS NULL
+				UNION ALL
+				SELECT b.id, s.lvl + 1 FROM block b
+				JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
+				WHERE b.deleted_at IS NULL AND s.lvl < 5
+			)
+			DELETE FROM block_fts WHERE page_id = ? AND block_id IN (SELECT id FROM sub);`,
+			workspaceID, pageID, blockID, pageID, pageID); err != nil {
+			return nil, err
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -469,13 +471,13 @@ func (s *Store) FindBlockRevisionByOpIDTx(ctx context.Context, tx *sql.Tx, pageI
 	}
 	var r BlockRevision
 	var opIDNull, before, after sql.NullString
-	var createdStr string
+	var createdAt SQLTime
 	err := tx.QueryRowContext(ctx, `SELECT id, workspace_id, page_id, block_id, page_version, block_version, op, op_id, batch_id, actor_id, before, after, created_at
 		FROM block_revision
 		WHERE page_id = ? AND op_id = ?
 		ORDER BY id ASC LIMIT 1;`, pageID, opID).Scan(
 		&r.ID, &r.WorkspaceID, &r.PageID, &r.BlockID, &r.PageVersion, &r.BlockVersion,
-		&r.Op, &opIDNull, &r.BatchID, &r.ActorID, &before, &after, &createdStr,
+		&r.Op, &opIDNull, &r.BatchID, &r.ActorID, &before, &after, &createdAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return BlockRevision{}, ErrNotFound
@@ -492,7 +494,7 @@ func (s *Store) FindBlockRevisionByOpIDTx(ctx context.Context, tx *sql.Tx, pageI
 		v := after.String
 		r.After = &v
 	}
-	r.CreatedAt, _ = parseTime(createdStr)
+	r.CreatedAt = createdAt.Time()
 	return r, nil
 }
 
@@ -501,8 +503,13 @@ func (s *Store) FindSplitCreatedBlockByOpIDTx(ctx context.Context, tx *sql.Tx, p
 		return ""
 	}
 	var createdID string
-	_ = tx.QueryRowContext(ctx, `SELECT block_id FROM block_revision WHERE page_id = ? AND op_id = ? AND block_id != ? ORDER BY id DESC LIMIT 1;`,
-		pageID, opID, sourceBlockID).Scan(&createdID)
+	if sourceBlockID == "" {
+		_ = tx.QueryRowContext(ctx, `SELECT block_id FROM block_revision WHERE page_id = ? AND op_id = ? ORDER BY id DESC LIMIT 1;`,
+			pageID, opID).Scan(&createdID)
+	} else {
+		_ = tx.QueryRowContext(ctx, `SELECT block_id FROM block_revision WHERE page_id = ? AND op_id = ? AND block_id != ? ORDER BY id DESC LIMIT 1;`,
+			pageID, opID, sourceBlockID).Scan(&createdID)
+	}
 	return createdID
 }
 
@@ -549,8 +556,8 @@ func (s *Store) ListRevisionsSince(ctx context.Context, pageID string, sincePage
 	for rows.Next() {
 		var r BlockRevision
 		var opID, before, after sql.NullString
-		var createdStr string
-		if err := rows.Scan(&r.ID, &r.WorkspaceID, &r.PageID, &r.BlockID, &r.PageVersion, &r.BlockVersion, &r.Op, &opID, &r.BatchID, &r.ActorID, &before, &after, &createdStr); err != nil {
+		var createdAt SQLTime
+		if err := rows.Scan(&r.ID, &r.WorkspaceID, &r.PageID, &r.BlockID, &r.PageVersion, &r.BlockVersion, &r.Op, &opID, &r.BatchID, &r.ActorID, &before, &after, &createdAt); err != nil {
 			return nil, err
 		}
 		r.OpID = opID.String
@@ -562,15 +569,17 @@ func (s *Store) ListRevisionsSince(ctx context.Context, pageID string, sincePage
 			v := after.String
 			r.After = &v
 		}
-		if t, err := parseTime(createdStr); err == nil {
-			r.CreatedAt = t
-		}
+		r.CreatedAt = createdAt.Time()
 		revs = append(revs, r)
 	}
 	return revs, rows.Err()
 }
 
 func (s *Store) UpsertBlockFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID, blockID, pageTitle, plainText string) error {
+	if s.isPostgres() {
+		_, err := tx.ExecContext(ctx, `UPDATE block SET search = to_tsvector('english', coalesce(plain_text, '')) WHERE id = ?;`, blockID)
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id = ?;`, blockID); err != nil {
 		return err
 	}
@@ -580,11 +589,19 @@ func (s *Store) UpsertBlockFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, p
 }
 
 func (s *Store) DeleteBlockFTSTx(ctx context.Context, tx *sql.Tx, blockID string) error {
+	if s.isPostgres() {
+		return nil
+	}
 	_, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id = ?;`, blockID)
 	return err
 }
 
 func (s *Store) UpsertPageFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID, title, body string) error {
+	if s.isPostgres() {
+		_, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(?, '')), 'A') || setweight(to_tsvector('english', coalesce(?, '')), 'B') WHERE workspace_id = ? AND id = ?;`,
+			title, body, workspaceID, pageID)
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id = ?;`, pageID); err != nil {
 		return err
 	}
@@ -654,9 +671,9 @@ func (s *Store) GetIdempotencyKeyTx(ctx context.Context, tx *sql.Tx, workspaceID
 		WHERE workspace_id = ? AND actor_id = ? AND key = ? AND expires_at > ?;`
 	var rec IdempotencyRecord
 	var resp, resID sql.NullString
-	var createdStr, expStr string
+	var createdAt, expAt SQLTime
 	err := tx.QueryRowContext(ctx, query, workspaceID, actorID, key, formatTime(now)).Scan(
-		&rec.WorkspaceID, &rec.ActorID, &rec.Key, &rec.RequestHash, &rec.Status, &resp, &resID, &createdStr, &expStr,
+		&rec.WorkspaceID, &rec.ActorID, &rec.Key, &rec.RequestHash, &rec.Status, &resp, &resID, &createdAt, &expAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return IdempotencyRecord{}, ErrNotFound
@@ -672,12 +689,8 @@ func (s *Store) GetIdempotencyKeyTx(ctx context.Context, tx *sql.Tx, workspaceID
 		v := resID.String
 		rec.ResourceID = &v
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		rec.CreatedAt = t
-	}
-	if t, err := parseTime(expStr); err == nil {
-		rec.ExpiresAt = t
-	}
+	rec.CreatedAt = createdAt.Time()
+	rec.ExpiresAt = expAt.Time()
 	return rec, nil
 }
 
@@ -766,23 +779,17 @@ func (s *Store) ListActiveLeases(ctx context.Context, pageID string, now time.Ti
 	for rows.Next() {
 		var l LeaseRow
 		var connID sql.NullString
-		var expStr, createdStr, updatedStr string
-		if err := rows.Scan(&l.ID, &l.WorkspaceID, &l.PageID, &l.BlockID, &l.Field, &l.HolderID, &connID, &expStr, &createdStr, &updatedStr); err != nil {
+		var expAt, createdAt, updatedAt SQLTime
+		if err := rows.Scan(&l.ID, &l.WorkspaceID, &l.PageID, &l.BlockID, &l.Field, &l.HolderID, &connID, &expAt, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
 		if connID.Valid {
 			v := connID.String
 			l.ConnID = &v
 		}
-		if t, err := parseTime(expStr); err == nil {
-			l.ExpiresAt = t
-		}
-		if t, err := parseTime(createdStr); err == nil {
-			l.CreatedAt = t
-		}
-		if t, err := parseTime(updatedStr); err == nil {
-			l.UpdatedAt = t
-		}
+		l.ExpiresAt = expAt.Time()
+		l.CreatedAt = createdAt.Time()
+		l.UpdatedAt = updatedAt.Time()
 		leases = append(leases, l)
 	}
 	return leases, rows.Err()
@@ -806,12 +813,23 @@ func (s *Store) InsertMentionNotification(ctx context.Context, in MentionNotific
 	inserted := false
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		var exists int
+		qArgs := []any{in.WorkspaceID, in.RecipientUserID}
+		actorCond := "actor_id IS NULL"
+		if in.ActorID != "" {
+			actorCond = "actor_id = ?"
+			qArgs = append(qArgs, in.ActorID)
+		}
+		pageCond := "page_id IS NULL"
+		if in.PageID != "" {
+			pageCond = "page_id = ?"
+			qArgs = append(qArgs, in.PageID)
+		}
+		qArgs = append(qArgs, in.Payload)
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM notification
 			WHERE workspace_id = ? AND user_id = ? AND type = 'mention'
-				AND COALESCE(actor_id, '') = ? AND COALESCE(page_id, '') = ?
+				AND `+actorCond+` AND `+pageCond+`
 				AND payload = ? AND read_at IS NULL
-			LIMIT 1;`,
-			in.WorkspaceID, in.RecipientUserID, in.ActorID, in.PageID, in.Payload).Scan(&exists)
+			LIMIT 1;`, qArgs...).Scan(&exists)
 		if err == nil {
 			return nil
 		}
@@ -821,8 +839,8 @@ func (s *Store) InsertMentionNotification(ctx context.Context, in MentionNotific
 
 		_, err = tx.ExecContext(ctx, `INSERT INTO notification (
 				id, workspace_id, user_id, type, actor_id, page_id, is_mention, payload, created_at
-			) VALUES (?, ?, ?, 'mention', ?, ?, 1, ?, ?);`,
-			ids.New(), in.WorkspaceID, in.RecipientUserID, nullString(in.ActorID), nullString(in.PageID), in.Payload, formatTime(in.CreatedAt))
+			) VALUES (?, ?, ?, 'mention', ?, ?, ?, ?, ?);`,
+			ids.New(), in.WorkspaceID, in.RecipientUserID, nullString(in.ActorID), nullString(in.PageID), s.boolParam(true), in.Payload, formatTime(in.CreatedAt))
 		if err != nil {
 			return err
 		}
@@ -869,9 +887,9 @@ func (s *Store) InsertReplyNotification(ctx context.Context, in ReplyNotificatio
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO notification (
 				id, workspace_id, user_id, type, actor_id, page_id, thread_id, comment_id, is_mention, payload, created_at
-			) VALUES (?, ?, ?, 'reply', ?, ?, ?, ?, 0, ?, ?);`,
+			) VALUES (?, ?, ?, 'reply', ?, ?, ?, ?, ?, ?, ?);`,
 			ids.New(), in.WorkspaceID, in.RecipientUserID, nullString(in.ActorID), nullString(in.PageID),
-			nullString(in.ThreadID), nullString(in.CommentID), in.Payload, formatTime(in.CreatedAt))
+			nullString(in.ThreadID), nullString(in.CommentID), s.boolParam(false), in.Payload, formatTime(in.CreatedAt))
 		if err != nil {
 			return err
 		}
@@ -887,7 +905,7 @@ func (s *Store) ListThreadParticipantIDs(ctx context.Context, workspaceID, threa
 			SELECT created_by AS uid FROM thread WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL
 			UNION
 			SELECT author_id AS uid FROM comment WHERE workspace_id = ? AND thread_id = ? AND deleted_at IS NULL
-		) WHERE uid != '';`, workspaceID, threadID, workspaceID, threadID)
+		) AS tp WHERE uid != '';`, workspaceID, threadID, workspaceID, threadID)
 	if err != nil {
 		return nil, err
 	}
@@ -927,13 +945,14 @@ func queryBlocks(ctx context.Context, q blockQuerier, query string, args ...any)
 
 func scanBlock(row rowScanner) (Block, error) {
 	var b Block
-	var parentID, deleted sql.NullString
-	var createdStr, updatedStr string
+	var parentID sql.NullString
+	var deleted SQLNullTime
+	var createdAt, updatedAt SQLTime
 
 	if err := row.Scan(
 		&b.ID, &b.WorkspaceID, &b.PageID, &parentID, &b.Depth, &b.OrderKey,
 		&b.Type, &b.Props, &b.PlainText, &b.Version, &b.CreatedBy, &b.UpdatedBy,
-		&createdStr, &updatedStr, &deleted,
+		&createdAt, &updatedAt, &deleted,
 	); err != nil {
 		return Block{}, err
 	}
@@ -941,16 +960,8 @@ func scanBlock(row rowScanner) (Block, error) {
 		v := parentID.String
 		b.ParentBlockID = &v
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		b.CreatedAt = t
-	}
-	if t, err := parseTime(updatedStr); err == nil {
-		b.UpdatedAt = t
-	}
-	if deleted.Valid {
-		if t, err := parseTime(deleted.String); err == nil {
-			b.DeletedAt = &t
-		}
-	}
+	b.CreatedAt = createdAt.Time()
+	b.UpdatedAt = updatedAt.Time()
+	b.DeletedAt = deleted.Ptr()
 	return b, nil
 }

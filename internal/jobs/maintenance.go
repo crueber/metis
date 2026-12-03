@@ -68,7 +68,11 @@ func (p *Pool) EnqueueDueMaintenance(ctx context.Context, now time.Time) ([]stri
 	now = now.UTC()
 	var enqueued []string
 
+	isPG := p.store.Dialect() == store.DialectPostgres
 	for _, item := range defaultMaintenanceSchedule {
+		if isPG && item.kind == KindBackup {
+			continue
+		}
 		p.schedMu.Lock()
 		last := p.lastRun[item.kind]
 		due := last.IsZero() || !now.Before(last.Add(item.interval))
@@ -77,15 +81,12 @@ func (p *Pool) EnqueueDueMaintenance(ctx context.Context, now time.Time) ([]stri
 			continue
 		}
 
-		// Avoid flooding the queue if an instance of this maintenance kind is already pending/running.
-		activeCount, err := p.store.CountActiveJobsByKind(ctx, item.kind)
+		// Avoid flooding the queue (and race-duplicating across replicas) if an instance is already pending/running.
+		_, created, err := p.store.EnqueueSingletonJob(ctx, nil, item.kind, "{}", now, 5)
 		if err != nil {
 			return enqueued, err
 		}
-		if activeCount == 0 {
-			if _, err := p.store.EnqueueJob(ctx, nil, item.kind, "{}", now, 5); err != nil {
-				return enqueued, err
-			}
+		if created {
 			enqueued = append(enqueued, item.kind)
 		}
 

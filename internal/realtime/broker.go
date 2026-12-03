@@ -10,8 +10,8 @@ import (
 // ErrBrokerClosed is returned when an operation is attempted on a closed Broker.
 var ErrBrokerClosed = errors.New("realtime: broker closed")
 
-// Broker abstracts cross-node pub/sub, distributed ephemeral leases, and
-// watched-page notification cooldown gates.
+// Broker abstracts cross-node pub/sub, distributed ephemeral leases,
+// single-use tickets, and watched-page notification cooldown gates.
 type Broker interface {
 	Publish(ctx context.Context, topic string, frame Frame) error
 	Subscribe(ctx context.Context, topic string, handler func(Frame)) (unsubscribe func(), err error)
@@ -19,6 +19,7 @@ type Broker interface {
 	RenewLease(ctx context.Context, key, owner string, ttl time.Duration) (bool, error)
 	ReleaseLease(ctx context.Context, key, owner string) error
 	AllowWatchNotify(ctx context.Context, pageID, userID string, cooldown time.Duration) (bool, error)
+	ConsumeTicket(ctx context.Context, ticketID string, ttl time.Duration) (bool, error)
 	Close() error
 }
 
@@ -39,6 +40,7 @@ type InProcessBroker struct {
 	closed   bool
 	leases   map[string]inProcessLease
 	cooldown map[watchCooldownKey]time.Time
+	tickets  map[string]time.Time
 	nowFn    func() time.Time
 }
 
@@ -54,6 +56,7 @@ func newInProcessBrokerWithNow(nowFn func() time.Time) *InProcessBroker {
 	return &InProcessBroker{
 		leases:   make(map[string]inProcessLease),
 		cooldown: make(map[watchCooldownKey]time.Time),
+		tickets:  make(map[string]time.Time),
 		nowFn:    nowFn,
 	}
 }
@@ -186,6 +189,35 @@ func (b *InProcessBroker) AllowWatchNotify(_ context.Context, pageID, userID str
 	return true, nil
 }
 
+// ConsumeTicket atomically claims a single-use ticketID for ttl.
+// Returns (true, nil) on first claim and (false, nil) if already claimed and unexpired.
+func (b *InProcessBroker) ConsumeTicket(_ context.Context, ticketID string, ttl time.Duration) (bool, error) {
+	if ticketID == "" {
+		return false, errors.New("realtime: ticketID is required")
+	}
+	if ttl <= 0 {
+		ttl = DefaultTicketTTL
+	}
+	now := b.now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return false, ErrBrokerClosed
+	}
+	if len(b.tickets) > 1024 {
+		for k, exp := range b.tickets {
+			if !now.Before(exp) {
+				delete(b.tickets, k)
+			}
+		}
+	}
+	if exp, ok := b.tickets[ticketID]; ok && now.Before(exp) {
+		return false, nil
+	}
+	b.tickets[ticketID] = now.Add(ttl)
+	return true, nil
+}
+
 func (b *InProcessBroker) pruneExpiredLeasesLocked(now time.Time) {
 	if len(b.leases) <= 1024 {
 		return
@@ -203,6 +235,7 @@ func (b *InProcessBroker) Close() error {
 	b.closed = true
 	clear(b.leases)
 	clear(b.cooldown)
+	clear(b.tickets)
 	b.mu.Unlock()
 	return nil
 }

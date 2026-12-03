@@ -37,6 +37,10 @@ func (s *Store) rebind(query string) string {
 	return Rebind(s.Dialect(), query)
 }
 
+func (s *Store) boolParam(v bool) any {
+	return SQLBoolParam(s.Dialect(), v)
+}
+
 // Rebind converts unquoted, uncommented '?' placeholders to PostgreSQL '$1', '$2', ...
 // placeholders when d is DialectPostgres, leaving other dialects unchanged.
 func Rebind(d Dialect, query string) string {

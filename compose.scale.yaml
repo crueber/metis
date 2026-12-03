@@ -27,7 +27,8 @@ x-metis-replica: &metis-replica
     METIS_BLOB_ACCEL_HEADER: X-Accel-Redirect
     METIS_BLOB_ACCEL_PREFIX: /_internal_blobs
     METIS_ADDR: 0.0.0.0:8080
-    METIS_ADMIN_ADDR: 127.0.0.1:9090
+    # Bound to all interfaces inside metis-internal (internal: true network); never published publicly.
+    METIS_ADMIN_ADDR: ${METIS_ADMIN_ADDR:-0.0.0.0:9090}
     METIS_BASE_URL: ${METIS_BASE_URL:-https://localhost}
     METIS_DEV: ${METIS_DEV:-0}
     METIS_SECRET_KEY: ${METIS_SECRET_KEY:-}
@@ -101,7 +102,11 @@ services:
     networks:
       - metis-internal
     healthcheck:
-      test: ["CMD-SHELL", "valkey-cli ping | grep -q PONG"]
+      test:
+        [
+          "CMD-SHELL",
+          "if [ -n \"$$METIS_VALKEY_PASSWORD\" ]; then valkey-cli -a \"$$METIS_VALKEY_PASSWORD\" --no-auth-warning ping | grep -q PONG; else valkey-cli ping | grep -q PONG; fi",
+        ]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -120,17 +125,19 @@ services:
     networks:
       - metis-internal
 
+  # Stateless replicas: DB lives in PostgreSQL, blobs/exports in RustFS (S3), and realtime/tickets in Valkey 8.
+  # /data holds ephemeral scratch temp files only.
   metis-1:
     <<: *metis-replica
     container_name: metis-1
-    volumes:
-      - metis-1-data:/data
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=512m
 
   metis-2:
     <<: *metis-replica
     container_name: metis-2
-    volumes:
-      - metis-2-data:/data
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=512m
 
   proxy:
     image: nginx:1.27-alpine
@@ -159,5 +166,3 @@ volumes:
   postgres-data:
   valkey-data:
   rustfs-data:
-  metis-1-data:
-  metis-2-data:

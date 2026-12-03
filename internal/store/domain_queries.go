@@ -84,8 +84,8 @@ func (s *Store) ListRowCellValues(ctx context.Context, workspaceID, rowPageID st
 		var cv RowCellValue
 		var st, sts sql.NullString
 		var sn sql.NullFloat64
-		var updStr string
-		if err := rows.Scan(&cv.PropertyID, &cv.Value, &st, &sn, &sts, &cv.Version, &updStr); err != nil {
+		var updAt SQLTime
+		if err := rows.Scan(&cv.PropertyID, &cv.Value, &st, &sn, &sts, &cv.Version, &updAt); err != nil {
 			return nil, err
 		}
 		if st.Valid {
@@ -100,9 +100,7 @@ func (s *Store) ListRowCellValues(ctx context.Context, workspaceID, rowPageID st
 			v := sts.String
 			cv.SortTS = &v
 		}
-		if t, perr := parseTime(updStr); perr == nil {
-			cv.UpdatedAt = t
-		}
+		cv.UpdatedAt = updAt.Time()
 		cellsMap[cv.PropertyID] = cv
 	}
 	return cellsMap, rows.Err()
@@ -247,7 +245,11 @@ func (s *Store) UpsertRowCellValueTx(ctx context.Context, tx *sql.Tx, workspaceI
 	if strings.TrimSpace(syncTitle) != "" {
 		t := strings.TrimSpace(syncTitle)
 		_, _ = tx.ExecContext(ctx, `UPDATE page SET title = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, t, actorID, nowStr, workspaceID, rowPageID)
-		_, _ = tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, t, rowPageID, workspaceID)
+		if !s.isPostgres() {
+			_, _ = tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, t, rowPageID, workspaceID)
+		} else {
+			_, _ = tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A') WHERE workspace_id = ? AND id = ?;`, workspaceID, rowPageID)
+		}
 	}
 	return nextVer, nil
 }

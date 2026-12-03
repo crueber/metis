@@ -284,6 +284,10 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		fmt.Fprintf(stderr, "config error: %v\n", err)
 		return 1
 	}
+	if store.DetectDialect(cfg.DBURL) == store.DialectPostgres {
+		fmt.Fprintln(stderr, "backup error: sqlite VACUUM INTO snapshot is not supported for PostgreSQL; use pg_dump or WAL archiving instead")
+		return 2
+	}
 
 	if destVal == "" {
 		destVal = filepath.Join(cfg.DataDir, "backups", time.Now().UTC().Format("20060102T150405Z"))
@@ -357,6 +361,12 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 	}
 	if *dbFile == "" || *targetDir == "" {
 		fmt.Fprintln(stderr, "usage: metis restore --db <file> [--blobs <dir>] --target <dir> [--decrypt] [--key <key>|--key-file <path>] [--age-identity <path>]")
+		return 2
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(*targetDir)), "postgres://") ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(*targetDir)), "postgresql://") ||
+		(getenv != nil && store.DetectDialect(getenv("METIS_DB_URL")) == store.DialectPostgres) {
+		fmt.Fprintln(stderr, "restore error: metis restore is for SQLite snapshots; PostgreSQL deployments must restore with pg_restore or WAL recovery")
 		return 2
 	}
 

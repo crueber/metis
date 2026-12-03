@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
@@ -44,7 +45,23 @@ type exportTokenClaims struct {
 	ExportID    string    `json:"eid"`
 	WorkspaceID string    `json:"ws"`
 	UserID      string    `json:"uid"`
+	Slug        string    `json:"slug,omitempty"`
 	ExpiresAt   time.Time `json:"exp"`
+}
+
+func (s *Server) useSharedBlobExports(isStandalone bool) bool {
+	if isStandalone || s.blobSvc == nil || s.blobSvc.Store() == nil {
+		return false
+	}
+	backend := s.blobSvc.Store().Backend()
+	if backend == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(s.deps.Config.BlobBackend), "s3") {
+		return true
+	}
+	_, isLocal := backend.(*blob.LocalFSBackend)
+	return !isLocal
 }
 
 func (s *Server) authorizeRealtimeTopic(ctx context.Context, userID, workspaceID, topic string) bool {
@@ -467,6 +484,7 @@ func (s *Server) handleAPIWorkspaceExportCreate(w http.ResponseWriter, r *http.R
 		ExportID:    exportID,
 		WorkspaceID: ws.ID,
 		UserID:      p.UserID,
+		Slug:        ws.Slug,
 		ExpiresAt:   expAt,
 	})
 	if err != nil {
@@ -475,16 +493,33 @@ func (s *Server) handleAPIWorkspaceExportCreate(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	s.exportsMu.Lock()
-	s.exports[exportID] = storedExport{
-		WorkspaceID: ws.ID,
-		UserID:      p.UserID,
-		Slug:        ws.Slug,
-		FilePath:    filePath,
-		SizeBytes:   sizeBytes,
-		ExpiresAt:   expAt,
+	if s.useSharedBlobExports(p.IsStandalone) {
+		// #nosec G304 -- filePath is built in writeExportZipToDisk from s.exportDir() and server-generated exportID
+		f, ferr := os.Open(filePath)
+		if ferr != nil {
+			_ = os.Remove(filePath)
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to stage export archive.", true, nil)
+			return
+		}
+		_, putErr := s.blobSvc.Store().Backend().Put(r.Context(), "exports/"+exportID+".zip", f)
+		_ = f.Close()
+		_ = os.Remove(filePath)
+		if putErr != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to store export archive.", true, nil)
+			return
+		}
+	} else {
+		s.exportsMu.Lock()
+		s.exports[exportID] = storedExport{
+			WorkspaceID: ws.ID,
+			UserID:      p.UserID,
+			Slug:        ws.Slug,
+			FilePath:    filePath,
+			SizeBytes:   sizeBytes,
+			ExpiresAt:   expAt,
+		}
+		s.exportsMu.Unlock()
 	}
-	s.exportsMu.Unlock()
 
 	downloadURL := fmt.Sprintf("/api/v1/exports/%s", exportID)
 	secureCookie := auth.ShouldUseSecureCookie(r, s.deps.Config.BaseURL, s.deps.Config.Dev)
@@ -567,6 +602,57 @@ func (s *Server) handleAPIWorkspaceExportDownload(w http.ResponseWriter, r *http
 		mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), claims.WorkspaceID, p.UserID)
 		if err != nil || !isWorkspaceAdmin(mem.Role) {
 			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Workspace owner or admin access required.", false, nil)
+			return
+		}
+
+		if s.useSharedBlobExports(false) {
+			secureCookie := auth.ShouldUseSecureCookie(r, s.deps.Config.BaseURL, s.deps.Config.Dev)
+			// #nosec G124 -- Secure computed via ShouldUseSecureCookie; HttpOnly and SameSite=Strict set explicitly
+			http.SetCookie(w, &http.Cookie{
+				Name:     "metis_export_tok",
+				Value:    "",
+				Path:     fmt.Sprintf("/api/v1/exports/%s", exportID),
+				HttpOnly: true,
+				Secure:   secureCookie,
+				SameSite: http.SameSiteStrictMode,
+				MaxAge:   -1,
+			})
+
+			if s.hub != nil && s.hub.Broker() != nil {
+				ttlRemaining := claims.ExpiresAt.Sub(s.nowFn().UTC())
+				if ttlRemaining < time.Second {
+					ttlRemaining = time.Second
+				}
+				claimed, berr := s.hub.Broker().ConsumeTicket(r.Context(), "export:"+exportID, ttlRemaining)
+				if berr != nil || !claimed {
+					writeProblem(w, r, http.StatusGone, "export_expired", "Gone", "Export archive is no longer available.", false, nil)
+					return
+				}
+			}
+
+			key := "exports/" + exportID + ".zip"
+			backend := s.blobSvc.Store().Backend()
+			rc, _, oerr := backend.Open(r.Context(), key)
+			if oerr != nil || errors.Is(oerr, blob.ErrBlobNotFound) {
+				writeProblem(w, r, http.StatusGone, "export_expired", "Gone", "Export archive is no longer available.", false, nil)
+				return
+			}
+			defer func() {
+				_ = rc.Close()
+				_ = backend.Delete(context.Background(), key)
+			}()
+
+			slug := strings.TrimSpace(claims.Slug)
+			if slug == "" {
+				slug = claims.WorkspaceID
+			}
+			s.recordAudit(r.Context(), r, p.UserID, "user", "workspace_export_download", "workspace", claims.WorkspaceID, "allow", claims.WorkspaceID, map[string]any{"export_id": exportID})
+			w.Header().Set("Content-Type", "application/zip")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="metis-export-%s.zip"`, slug))
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.Copy(w, rc)
 			return
 		}
 

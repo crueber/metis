@@ -283,6 +283,7 @@ func NewHub(opts HubOptions) *Hub {
 	if broker == nil {
 		broker = NewInProcessBroker()
 	}
+	tickets.SetBroker(broker)
 	nodeID := strings.TrimSpace(opts.NodeID)
 	if nodeID == "" {
 		nodeID = ids.New()
@@ -417,6 +418,7 @@ func (h *Hub) AttachServerDefaults(opts HubOptions) {
 		h.hasNow = true
 	}
 	if !h.hasTickets && opts.Tickets != nil {
+		opts.Tickets.SetBroker(h.broker)
 		h.tickets = opts.Tickets
 		h.hasTickets = true
 	}
@@ -620,7 +622,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	claims, err := h.tickets.ConsumeTicket(ticket, origin)
+	claims, err := h.tickets.ConsumeTicketContext(r.Context(), ticket, origin)
 	if err != nil {
 		if errors.Is(err, ErrTicketOriginMismatch) {
 			http.Error(w, err.Error(), http.StatusForbidden)

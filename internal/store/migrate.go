@@ -185,14 +185,30 @@ func (s *Store) Migrate(ctx context.Context) error {
 }
 
 // migratePostgres verifies applied PostgreSQL migration checksums and applies pending .pg.sql
-// migrations transactionally without SQLite VACUUM INTO or PRAGMA checks.
+// migrations transactionally under a PostgreSQL session advisory lock so concurrent replicas serialize.
 func migratePostgres(ctx context.Context, writer *sql.DB) error {
 	mFiles, err := loadEmbeddedMigrations(".pg.sql")
 	if err != nil {
 		return err
 	}
 
-	_, err = writer.ExecContext(ctx, `
+	const pgMigrationLockID int64 = 781234901234
+	conn, err := writer.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to acquire postgres migration connection: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1);", pgMigrationLockID); err != nil {
+		return fmt.Errorf("failed to acquire postgres migration advisory lock: %w", err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1);", pgMigrationLockID)
+	}()
+
+	_, err = conn.ExecContext(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migration (
 			version    BIGINT PRIMARY KEY,
 			name       TEXT NOT NULL,
@@ -207,7 +223,7 @@ func migratePostgres(ctx context.Context, writer *sql.DB) error {
 	var pending []migrationFile
 	for _, m := range mFiles {
 		var existingChecksum string
-		err := writer.QueryRowContext(ctx, "SELECT checksum FROM schema_migration WHERE version = $1;", m.version).Scan(&existingChecksum)
+		err := conn.QueryRowContext(ctx, "SELECT checksum FROM schema_migration WHERE version = $1;", m.version).Scan(&existingChecksum)
 		if err == nil {
 			if existingChecksum != m.checksum {
 				return fmt.Errorf("migration checksum mismatch for version %d (%s): database has %s, embedded has %s", m.version, m.name, existingChecksum, m.checksum)
@@ -224,7 +240,7 @@ func migratePostgres(ctx context.Context, writer *sql.DB) error {
 	}
 
 	for _, m := range pending {
-		tx, err := writer.BeginTx(ctx, nil)
+		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("failed to begin tx for postgres migration %s: %w", m.name, err)
 		}

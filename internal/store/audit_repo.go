@@ -93,6 +93,8 @@ func (s *Store) AppendAuditEvent(ctx context.Context, tx *sql.Tx, in AuditEventI
 	}
 	if in.Metadata == "" {
 		in.Metadata = "{}"
+	} else {
+		in.Metadata = canonicalAuditJSON(in.Metadata)
 	}
 	if in.ActorKind == "" {
 		in.ActorKind = "user"
@@ -112,11 +114,11 @@ func (s *Store) AppendAuditEvent(ctx context.Context, tx *sql.Tx, in AuditEventI
 		id := ids.New()
 
 		var prevHash sql.NullString
-		err := t.QueryRowContext(ctx, "SELECT hash FROM audit_event ORDER BY rowid DESC LIMIT 1;").Scan(&prevHash)
+		err := t.QueryRowContext(ctx, "SELECT hash FROM audit_event ORDER BY created_at DESC, id DESC LIMIT 1;").Scan(&prevHash)
 		if errors.Is(err, sql.ErrNoRows) {
 			// If all earlier events were checkpoint-pruned, chain onto the latest checkpoint hash.
 			var cpHash sql.NullString
-			if cerr := t.QueryRowContext(ctx, "SELECT last_pruned_hash FROM audit_checkpoint ORDER BY rowid DESC LIMIT 1;").Scan(&cpHash); cerr == nil && cpHash.Valid {
+			if cerr := t.QueryRowContext(ctx, "SELECT last_pruned_hash FROM audit_checkpoint ORDER BY created_at DESC, id DESC LIMIT 1;").Scan(&cpHash); cerr == nil && cpHash.Valid {
 				prevHash = cpHash
 			}
 		} else if err != nil {
@@ -185,12 +187,12 @@ func (s *Store) VerifyAuditChain(ctx context.Context) (bool, error) {
 
 func verifyAuditChainQ(ctx context.Context, q auditQueryer) (bool, error) {
 	var checkpointHash sql.NullString
-	if err := q.QueryRowContext(ctx, `SELECT last_pruned_hash FROM audit_checkpoint ORDER BY rowid DESC LIMIT 1;`).Scan(&checkpointHash); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := q.QueryRowContext(ctx, `SELECT last_pruned_hash FROM audit_checkpoint ORDER BY created_at DESC, id DESC LIMIT 1;`).Scan(&checkpointHash); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
 
 	query := `SELECT id, workspace_id, actor_id, actor_kind, action, target_type, target_id, outcome, request_id, metadata, ip, user_agent, pii_digest, prev_hash, hash, created_at
-		FROM audit_event ORDER BY rowid ASC;`
+		FROM audit_event ORDER BY created_at ASC, id ASC;`
 	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return false, err
@@ -204,12 +206,14 @@ func verifyAuditChainQ(ctx context.Context, q auditQueryer) (bool, error) {
 	}
 
 	for rows.Next() {
-		var id, workspaceID, actorKind, action, targetType, outcome, metadata, hash, createdAtStr string
+		var id, workspaceID, actorKind, action, targetType, outcome, metadata, hash string
 		var actorID, targetID, requestID, ip, userAgent, piiDigest, prevHash sql.NullString
+		var createdAt SQLTime
 
-		if err := rows.Scan(&id, &workspaceID, &actorID, &actorKind, &action, &targetType, &targetID, &outcome, &requestID, &metadata, &ip, &userAgent, &piiDigest, &prevHash, &hash, &createdAtStr); err != nil {
+		if err := rows.Scan(&id, &workspaceID, &actorID, &actorKind, &action, &targetType, &targetID, &outcome, &requestID, &metadata, &ip, &userAgent, &piiDigest, &prevHash, &hash, &createdAt); err != nil {
 			return false, err
 		}
+		createdAtStr := formatTime(createdAt.Time())
 
 		if first {
 			if checkpointHash.Valid {
@@ -231,7 +235,12 @@ func verifyAuditChainQ(ctx context.Context, q auditQueryer) (bool, error) {
 			if !isMetadataPseudonymized(metadata) {
 				wantPII := computeAuditPIIDigest(actorID.String, targetID.String, metadata, ip.String, userAgent.String)
 				if wantPII != piiDigest.String {
-					return false, nil
+					// PostgreSQL jsonb normalizes key ordering and whitespace on storage;
+					// verify against Go-canonicalized JSON before rejecting.
+					canonMeta := canonicalAuditJSON(metadata)
+					if canonMeta == metadata || computeAuditPIIDigest(actorID.String, targetID.String, canonMeta, ip.String, userAgent.String) != piiDigest.String {
+						return false, nil
+					}
 				}
 			}
 			expectedHash = computeAuditHashV2(
@@ -244,6 +253,16 @@ func verifyAuditChainQ(ctx context.Context, q auditQueryer) (bool, error) {
 				actorID.String, actorKind, action, targetType, targetID.String,
 				outcome, requestID.String, metadata, ip.String, userAgent.String,
 			)
+			if hash != expectedHash {
+				canonMeta := canonicalAuditJSON(metadata)
+				if canonMeta != metadata {
+					expectedHash = computeAuditHash(
+						prevHash.String, id, createdAtStr, workspaceID,
+						actorID.String, actorKind, action, targetType, targetID.String,
+						outcome, requestID.String, canonMeta, ip.String, userAgent.String,
+					)
+				}
+			}
 		}
 		if hash != expectedHash {
 			return false, nil
@@ -256,6 +275,22 @@ func verifyAuditChainQ(ctx context.Context, q auditQueryer) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func canonicalAuditJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "{}"
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		return raw
+	}
+	canon, err := json.Marshal(decoded)
+	if err != nil {
+		return raw
+	}
+	return string(canon)
 }
 
 func isMetadataPseudonymized(raw string) bool {
@@ -288,11 +323,11 @@ func (s *Store) ListAuditEvents(ctx context.Context, workspaceID string, limit, 
 	var err error
 	if workspaceID != "" {
 		query := `SELECT id, workspace_id, actor_id, actor_kind, action, target_type, target_id, outcome, request_id, metadata, ip, user_agent, pii_digest, prev_hash, hash, created_at
-			FROM audit_event WHERE workspace_id = ? ORDER BY rowid DESC LIMIT ? OFFSET ?;`
+			FROM audit_event WHERE workspace_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;`
 		rows, err = s.reader.QueryContext(ctx, query, workspaceID, limit, offset)
 	} else {
 		query := `SELECT id, workspace_id, actor_id, actor_kind, action, target_type, target_id, outcome, request_id, metadata, ip, user_agent, pii_digest, prev_hash, hash, created_at
-			FROM audit_event ORDER BY rowid DESC LIMIT ? OFFSET ?;`
+			FROM audit_event ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;`
 		rows, err = s.reader.QueryContext(ctx, query, limit, offset)
 	}
 	if err != nil {
@@ -304,8 +339,8 @@ func (s *Store) ListAuditEvents(ctx context.Context, workspaceID string, limit, 
 	for rows.Next() {
 		var evt AuditEvent
 		var actorID, targetID, reqID, ip, ua, piiDigest, prevHash sql.NullString
-		var createdAtStr string
-		if err := rows.Scan(&evt.ID, &evt.WorkspaceID, &actorID, &evt.ActorKind, &evt.Action, &evt.TargetType, &targetID, &evt.Outcome, &reqID, &evt.Metadata, &ip, &ua, &piiDigest, &prevHash, &evt.Hash, &createdAtStr); err != nil {
+		var createdAt SQLTime
+		if err := rows.Scan(&evt.ID, &evt.WorkspaceID, &actorID, &evt.ActorKind, &evt.Action, &evt.TargetType, &targetID, &evt.Outcome, &reqID, &evt.Metadata, &ip, &ua, &piiDigest, &prevHash, &evt.Hash, &createdAt); err != nil {
 			return nil, err
 		}
 		evt.ActorID = actorID.String
@@ -315,9 +350,7 @@ func (s *Store) ListAuditEvents(ctx context.Context, workspaceID string, limit, 
 		evt.UserAgent = ua.String
 		evt.PIIDigest = piiDigest.String
 		evt.PrevHash = prevHash.String
-		if t, err := parseTime(createdAtStr); err == nil {
-			evt.CreatedAt = t
-		}
+		evt.CreatedAt = createdAt.Time()
 		events = append(events, evt)
 	}
 	return events, rows.Err()
@@ -330,7 +363,7 @@ func (s *Store) AuditChainHead(ctx context.Context) (int64, string, error) {
 		return 0, "", err
 	}
 	var head sql.NullString
-	err := s.reader.QueryRowContext(ctx, `SELECT hash FROM audit_event ORDER BY rowid DESC LIMIT 1;`).Scan(&head)
+	err := s.reader.QueryRowContext(ctx, `SELECT hash FROM audit_event ORDER BY created_at DESC, id DESC LIMIT 1;`).Scan(&head)
 	if errors.Is(err, sql.ErrNoRows) {
 		return count, "", nil
 	}
@@ -397,11 +430,11 @@ func (s *Store) PruneAndPseudonymizeAuditEvents(ctx context.Context, pseudonymiz
 			}
 			if pruneCount > 0 {
 				var lastPrunedID, lastPrunedHash string
-				if err := tx.QueryRowContext(ctx, `SELECT id, hash FROM audit_event WHERE created_at < ? ORDER BY rowid DESC LIMIT 1;`, pruneStr).Scan(&lastPrunedID, &lastPrunedHash); err != nil {
+				if err := tx.QueryRowContext(ctx, `SELECT id, hash FROM audit_event WHERE created_at < ? ORDER BY created_at DESC, id DESC LIMIT 1;`, pruneStr).Scan(&lastPrunedID, &lastPrunedHash); err != nil {
 					return err
 				}
 				var firstKeptID, firstKeptPrev sql.NullString
-				if err := tx.QueryRowContext(ctx, `SELECT id, prev_hash FROM audit_event WHERE created_at >= ? ORDER BY rowid ASC LIMIT 1;`, pruneStr).Scan(&firstKeptID, &firstKeptPrev); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				if err := tx.QueryRowContext(ctx, `SELECT id, prev_hash FROM audit_event WHERE created_at >= ? ORDER BY created_at ASC, id ASC LIMIT 1;`, pruneStr).Scan(&firstKeptID, &firstKeptPrev); err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
 				if _, err := tx.ExecContext(ctx, `

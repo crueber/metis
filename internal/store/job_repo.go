@@ -58,6 +58,63 @@ func (s *Store) EnqueueJob(ctx context.Context, workspaceID *string, kind, paylo
 	return job, nil
 }
 
+// EnqueueSingletonJob atomically inserts a new pending job of kind only if no pending or running
+// job of that kind already exists. Returns (job, true, nil) when inserted, or (Job{}, false, nil)
+// when an active instance is already queued/running.
+func (s *Store) EnqueueSingletonJob(ctx context.Context, workspaceID *string, kind, payload string, runAfter time.Time, maxAttempts int) (Job, bool, error) {
+	if maxAttempts <= 0 {
+		maxAttempts = 5
+	}
+	if payload == "" {
+		payload = "{}"
+	}
+	now := time.Now().UTC()
+	if runAfter.IsZero() {
+		runAfter = now
+	}
+	runAfter = runAfter.UTC()
+
+	var job Job
+	var created bool
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		if s.isPostgres() {
+			// Serialize singleton job checks for this kind across concurrent server replicas.
+			if _, err := tx.ExecContext(ctx, s.rebind(`SELECT pg_advisory_xact_lock(hashtext(?));`), kind); err != nil {
+				return err
+			}
+		}
+		var activeCount int
+		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COUNT(*) FROM job WHERE kind = ? AND status IN ('pending', 'running');`), kind).Scan(&activeCount); err != nil {
+			return err
+		}
+		if activeCount > 0 {
+			return nil
+		}
+		job = Job{
+			ID:          ids.New(),
+			WorkspaceID: workspaceID,
+			Kind:        kind,
+			Payload:     payload,
+			Status:      "pending",
+			RunAfter:    runAfter,
+			Attempts:    0,
+			MaxAttempts: maxAttempts,
+			CreatedAt:   now,
+		}
+		query := s.rebind(`INSERT INTO job (id, workspace_id, kind, payload, status, run_after, attempts, max_attempts, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`)
+		if _, err := tx.ExecContext(ctx, query, job.ID, nullStringPtr(job.WorkspaceID), job.Kind, job.Payload, job.Status, formatTime(job.RunAfter), job.Attempts, job.MaxAttempts, formatTime(job.CreatedAt)); err != nil {
+			return err
+		}
+		created = true
+		return nil
+	})
+	if err != nil {
+		return Job{}, false, err
+	}
+	return job, created, nil
+}
+
 // ClaimJob atomically claims the next ready pending job (or expired running lease) using UPDATE ... RETURNING.
 func (s *Store) ClaimJob(ctx context.Context, workerID, kind string, now time.Time, lockDuration time.Duration) (Job, error) {
 	if lockDuration <= 0 {
@@ -70,7 +127,11 @@ func (s *Store) ClaimJob(ctx context.Context, workerID, kind string, now time.Ti
 
 	var job Job
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		query := `
+		skipLocked := ""
+		if s.isPostgres() {
+			skipLocked = "\n\t\t\t\tFOR UPDATE SKIP LOCKED"
+		}
+		query := s.rebind(`
 			UPDATE job
 			SET status = 'running',
 				attempts = attempts + 1,
@@ -84,15 +145,16 @@ func (s *Store) ClaimJob(ctx context.Context, workerID, kind string, now time.Ti
 				)
 				AND (kind = ? OR ? = '')
 				ORDER BY run_after ASC, id ASC
-				LIMIT 1
+				LIMIT 1` + skipLocked + `
 			)
 			RETURNING id, workspace_id, kind, payload, status, run_after, attempts, max_attempts, locked_by, locked_until, last_error, created_at, finished_at;
-		`
+		`)
 		row := tx.QueryRowContext(ctx, query, workerID, lockUntilStr, nowStr, nowStr, kind, kind)
-		var wsID, lockedBy, lockedUntilStr, lastErr, finishedStr sql.NullString
-		var runAfterStr, createdAtStr string
+		var wsID, lockedBy, lastErr sql.NullString
+		var lockedUntilTS, finishedAtTS SQLNullTime
+		var runAfterTS, createdAtTS SQLTime
 
-		if err := row.Scan(&job.ID, &wsID, &job.Kind, &job.Payload, &job.Status, &runAfterStr, &job.Attempts, &job.MaxAttempts, &lockedBy, &lockedUntilStr, &lastErr, &createdAtStr, &finishedStr); err != nil {
+		if err := row.Scan(&job.ID, &wsID, &job.Kind, &job.Payload, &job.Status, &runAfterTS, &job.Attempts, &job.MaxAttempts, &lockedBy, &lockedUntilTS, &lastErr, &createdAtTS, &finishedAtTS); err != nil {
 			return err
 		}
 		if wsID.Valid {
@@ -103,26 +165,14 @@ func (s *Store) ClaimJob(ctx context.Context, workerID, kind string, now time.Ti
 			v := lockedBy.String
 			job.LockedBy = &v
 		}
-		if lockedUntilStr.Valid {
-			if t, err := parseTime(lockedUntilStr.String); err == nil {
-				job.LockedUntil = &t
-			}
-		}
+		job.LockedUntil = lockedUntilTS.Ptr()
 		if lastErr.Valid {
 			v := lastErr.String
 			job.LastError = &v
 		}
-		if t, err := parseTime(runAfterStr); err == nil {
-			job.RunAfter = t
-		}
-		if t, err := parseTime(createdAtStr); err == nil {
-			job.CreatedAt = t
-		}
-		if finishedStr.Valid {
-			if t, err := parseTime(finishedStr.String); err == nil {
-				job.FinishedAt = &t
-			}
-		}
+		job.RunAfter = runAfterTS.Time()
+		job.CreatedAt = createdAtTS.Time()
+		job.FinishedAt = finishedAtTS.Ptr()
 		return nil
 	})
 	if err != nil {
@@ -169,9 +219,10 @@ func (s *Store) GetJob(ctx context.Context, jobID string) (Job, error) {
 		FROM job WHERE id = ?;`
 	row := s.reader.QueryRowContext(ctx, query, jobID)
 	var job Job
-	var wsID, lockedBy, lockedUntilStr, lastErr, finishedStr sql.NullString
-	var runAfterStr, createdAtStr string
-	if err := row.Scan(&job.ID, &wsID, &job.Kind, &job.Payload, &job.Status, &runAfterStr, &job.Attempts, &job.MaxAttempts, &lockedBy, &lockedUntilStr, &lastErr, &createdAtStr, &finishedStr); err != nil {
+	var wsID, lockedBy, lastErr sql.NullString
+	var lockedUntilTS, finishedAtTS SQLNullTime
+	var runAfterTS, createdAtTS SQLTime
+	if err := row.Scan(&job.ID, &wsID, &job.Kind, &job.Payload, &job.Status, &runAfterTS, &job.Attempts, &job.MaxAttempts, &lockedBy, &lockedUntilTS, &lastErr, &createdAtTS, &finishedAtTS); err != nil {
 		return Job{}, err
 	}
 	if wsID.Valid {
@@ -182,26 +233,14 @@ func (s *Store) GetJob(ctx context.Context, jobID string) (Job, error) {
 		v := lockedBy.String
 		job.LockedBy = &v
 	}
-	if lockedUntilStr.Valid {
-		if t, err := parseTime(lockedUntilStr.String); err == nil {
-			job.LockedUntil = &t
-		}
-	}
+	job.LockedUntil = lockedUntilTS.Ptr()
 	if lastErr.Valid {
 		v := lastErr.String
 		job.LastError = &v
 	}
-	if t, err := parseTime(runAfterStr); err == nil {
-		job.RunAfter = t
-	}
-	if t, err := parseTime(createdAtStr); err == nil {
-		job.CreatedAt = t
-	}
-	if finishedStr.Valid {
-		if t, err := parseTime(finishedStr.String); err == nil {
-			job.FinishedAt = &t
-		}
-	}
+	job.RunAfter = runAfterTS.Time()
+	job.CreatedAt = createdAtTS.Time()
+	job.FinishedAt = finishedAtTS.Ptr()
 	return job, nil
 }
 

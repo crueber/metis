@@ -94,10 +94,7 @@ func (s *Store) UpsertOIDCUser(ctx context.Context, in UpsertOIDCUserInput) (Use
 	if displayName == "" {
 		displayName = email
 	}
-	adminInt := 0
-	if tier == "metis_admin" {
-		adminInt = 1
-	}
+	adminParam := s.boolParam(tier == "metis_admin")
 
 	var out User
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
@@ -123,7 +120,7 @@ func (s *Store) UpsertOIDCUser(ctx context.Context, in UpsertOIDCUserInput) (Use
 				AvatarColor:     "#5B6068",
 				Timezone:        "UTC",
 				Preferences:     "{}",
-				IsInstanceAdmin: adminInt == 1,
+				IsInstanceAdmin: tier == "metis_admin",
 				SessionVersion:  1,
 				LastSeenAt:      &now,
 				CreatedAt:       now,
@@ -137,7 +134,7 @@ func (s *Store) UpsertOIDCUser(ctx context.Context, in UpsertOIDCUserInput) (Use
 				created_at, oidc_issuer, oidc_subject, oidc_tier
 			) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?);`,
 				u.ID, u.Email, nowStr, u.DisplayName, u.AvatarColor,
-				u.Timezone, u.Preferences, adminInt, nowStr,
+				u.Timezone, u.Preferences, adminParam, nowStr,
 				nowStr, issuer, subject, tier,
 			)
 			if err != nil {
@@ -160,7 +157,7 @@ func (s *Store) UpsertOIDCUser(ctx context.Context, in UpsertOIDCUserInput) (Use
 			email_verified_at = COALESCE(email_verified_at, ?),
 			last_seen_at = ?
 			WHERE id = ?;`,
-			email, displayName, adminInt, issuer, subject, tier, nowStr, nowStr, u.ID,
+			email, displayName, adminParam, issuer, subject, tier, nowStr, nowStr, u.ID,
 		); err != nil {
 			return err
 		}
@@ -224,7 +221,7 @@ func (s *Store) CreateWorkspaceWithKind(ctx context.Context, slug, name, ownerUs
 	var ws Workspace
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		ws, err = createWorkspaceWithKindTx(ctx, tx, slug, name, ownerUserID, kind, time.Now().UTC())
+		ws, err = s.createWorkspaceWithKindTx(ctx, tx, slug, name, ownerUserID, kind, time.Now().UTC())
 		return err
 	})
 	return ws, err
@@ -236,7 +233,7 @@ func (s *Store) SetPageEditProtection(ctx context.Context, workspaceID, pageID s
 	var updated Page
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		nowStr := formatTime(time.Now().UTC())
-		ep, pm := boolInt(editProtected), boolInt(protectManagers)
+		ep, pm := s.boolParam(editProtected), s.boolParam(protectManagers)
 		res, err := tx.ExecContext(ctx, `UPDATE page
 			SET edit_protected = ?, protect_managers = ?, acl_epoch = acl_epoch + 1, updated_by = ?, updated_at = ?
 			WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
@@ -442,19 +439,17 @@ func (s *Store) CreateOAuthClient(ctx context.Context, c OAuthClient) (OAuthClie
 // GetOAuthClient retrieves an OAuth 2.1 client by client_id.
 func (s *Store) GetOAuthClient(ctx context.Context, clientID string) (OAuthClient, error) {
 	var c OAuthClient
-	var createdStr string
+	var createdAt SQLTime
 	err := s.reader.QueryRowContext(ctx, `SELECT client_id, client_name, redirect_uris, grant_types, token_endpoint_auth_method, created_at
 		FROM oauth_client WHERE client_id = ?;`, clientID).
-		Scan(&c.ClientID, &c.ClientName, &c.RedirectURIs, &c.GrantTypes, &c.TokenEndpointAuthMethod, &createdStr)
+		Scan(&c.ClientID, &c.ClientName, &c.RedirectURIs, &c.GrantTypes, &c.TokenEndpointAuthMethod, &createdAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OAuthClient{}, ErrNotFound
 	}
 	if err != nil {
 		return OAuthClient{}, err
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		c.CreatedAt = t
-	}
+	c.CreatedAt = createdAt.Time()
 	return c, nil
 }
 
@@ -484,36 +479,32 @@ func (s *Store) ConsumeOAuthAuthCode(ctx context.Context, codeHash string, now t
 	var out OAuthAuthCode
 	nowStr := formatTime(now.UTC())
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		var expStr, createdStr string
-		var usedStr sql.NullString
+		var expAt, createdAt SQLTime
+		var usedAt SQLNullTime
 		err := tx.QueryRowContext(ctx, `SELECT code_hash, client_id, user_id, redirect_uri, scope, resource,
 			code_challenge, code_challenge_method, expires_at, used_at, created_at
 			FROM oauth_auth_code WHERE code_hash = ?;`, codeHash).
 			Scan(&out.CodeHash, &out.ClientID, &out.UserID, &out.RedirectURI, &out.Scope, &out.Resource,
-				&out.CodeChallenge, &out.CodeChallengeMethod, &expStr, &usedStr, &createdStr)
+				&out.CodeChallenge, &out.CodeChallengeMethod, &expAt, &usedAt, &createdAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if usedStr.Valid {
+		if usedAt.Valid {
 			return ErrConflict
 		}
-		if exp, err := parseTime(expStr); err == nil {
-			out.ExpiresAt = exp
-			if !exp.After(now.UTC()) {
-				return ErrNotFound
-			}
+		out.ExpiresAt = expAt.Time()
+		if !out.ExpiresAt.After(now.UTC()) {
+			return ErrNotFound
 		}
-		if created, err := parseTime(createdStr); err == nil {
-			out.CreatedAt = created
-		}
+		out.CreatedAt = createdAt.Time()
 		if _, err := tx.ExecContext(ctx, `UPDATE oauth_auth_code SET used_at = ? WHERE code_hash = ? AND used_at IS NULL;`, nowStr, codeHash); err != nil {
 			return err
 		}
-		usedAt := now.UTC()
-		out.UsedAt = &usedAt
+		usedNow := now.UTC()
+		out.UsedAt = &usedNow
 		return nil
 	})
 	return out, err
@@ -617,40 +608,29 @@ func (s *Store) RevokeOAuthToken(ctx context.Context, tokenID string, now time.T
 
 func scanRemoteConnection(row rowScanner) (RemoteConnection, error) {
 	var rc RemoteConnection
-	var expStr, syncStr sql.NullString
-	var createdStr, updatedStr string
+	var expAt, syncAt SQLNullTime
+	var createdAt, updatedAt SQLTime
 	if err := row.Scan(
 		&rc.ID, &rc.UserID, &rc.Name, &rc.ServerURL, &rc.ClientID,
-		&rc.AccessTokenEnc, &rc.RefreshTokenEnc, &expStr, &syncStr, &createdStr, &updatedStr,
+		&rc.AccessTokenEnc, &rc.RefreshTokenEnc, &expAt, &syncAt, &createdAt, &updatedAt,
 	); err != nil {
 		return RemoteConnection{}, err
 	}
-	if expStr.Valid {
-		if t, err := parseTime(expStr.String); err == nil {
-			rc.ExpiresAt = &t
-		}
-	}
-	if syncStr.Valid {
-		if t, err := parseTime(syncStr.String); err == nil {
-			rc.LastSyncedAt = &t
-		}
-	}
-	if t, err := parseTime(createdStr); err == nil {
-		rc.CreatedAt = t
-	}
-	if t, err := parseTime(updatedStr); err == nil {
-		rc.UpdatedAt = t
-	}
+	rc.ExpiresAt = expAt.Ptr()
+	rc.LastSyncedAt = syncAt.Ptr()
+	rc.CreatedAt = createdAt.Time()
+	rc.UpdatedAt = updatedAt.Time()
 	return rc, nil
 }
 
 func scanOAuthToken(row rowScanner) (OAuthToken, error) {
 	var tok OAuthToken
-	var refreshHash, refreshExpStr, revokedStr sql.NullString
-	var accessExpStr, createdStr string
+	var refreshHash sql.NullString
+	var refreshExpAt, revokedAt SQLNullTime
+	var accessExpAt, createdAt SQLTime
 	if err := row.Scan(
 		&tok.ID, &tok.ClientID, &tok.UserID, &tok.AccessTokenHash, &refreshHash,
-		&tok.Scope, &tok.Resource, &accessExpStr, &refreshExpStr, &revokedStr, &createdStr,
+		&tok.Scope, &tok.Resource, &accessExpAt, &refreshExpAt, &revokedAt, &createdAt,
 	); err != nil {
 		return OAuthToken{}, err
 	}
@@ -658,22 +638,10 @@ func scanOAuthToken(row rowScanner) (OAuthToken, error) {
 		v := refreshHash.String
 		tok.RefreshTokenHash = &v
 	}
-	if t, err := parseTime(accessExpStr); err == nil {
-		tok.AccessExpiresAt = t
-	}
-	if refreshExpStr.Valid {
-		if t, err := parseTime(refreshExpStr.String); err == nil {
-			tok.RefreshExpiresAt = &t
-		}
-	}
-	if revokedStr.Valid {
-		if t, err := parseTime(revokedStr.String); err == nil {
-			tok.RevokedAt = &t
-		}
-	}
-	if t, err := parseTime(createdStr); err == nil {
-		tok.CreatedAt = t
-	}
+	tok.AccessExpiresAt = accessExpAt.Time()
+	tok.RefreshExpiresAt = refreshExpAt.Ptr()
+	tok.RevokedAt = revokedAt.Ptr()
+	tok.CreatedAt = createdAt.Time()
 	return tok, nil
 }
 
@@ -684,13 +652,6 @@ func normalizeOIDCTier(tier string) string {
 	default:
 		return "metis_user"
 	}
-}
-
-func boolInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 func formatNullTime(t *time.Time) any {

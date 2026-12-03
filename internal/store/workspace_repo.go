@@ -37,7 +37,7 @@ func (s *Store) CreateWorkspace(ctx context.Context, slug, name, ownerUserID str
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
 		var err error
-		ws, err = createWorkspaceTx(ctx, tx, slug, name, ownerUserID, now)
+		ws, err = s.createWorkspaceTx(ctx, tx, slug, name, ownerUserID, now)
 		return err
 	})
 	if err != nil {
@@ -46,11 +46,11 @@ func (s *Store) CreateWorkspace(ctx context.Context, slug, name, ownerUserID str
 	return ws, nil
 }
 
-func createWorkspaceTx(ctx context.Context, tx *sql.Tx, slug, name, ownerUserID string, now time.Time) (Workspace, error) {
-	return createWorkspaceWithKindTx(ctx, tx, slug, name, ownerUserID, "private", now)
+func (s *Store) createWorkspaceTx(ctx context.Context, tx *sql.Tx, slug, name, ownerUserID string, now time.Time) (Workspace, error) {
+	return s.createWorkspaceWithKindTx(ctx, tx, slug, name, ownerUserID, "private", now)
 }
 
-func createWorkspaceWithKindTx(ctx context.Context, tx *sql.Tx, slug, name, ownerUserID, kind string, now time.Time) (Workspace, error) {
+func (s *Store) createWorkspaceWithKindTx(ctx context.Context, tx *sql.Tx, slug, name, ownerUserID, kind string, now time.Time) (Workspace, error) {
 	if kind == "" {
 		kind = "private"
 	}
@@ -92,12 +92,18 @@ func createWorkspaceWithKindTx(ctx context.Context, tx *sql.Tx, slug, name, owne
 		return Workspace{}, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
-		welcomeID, ws.ID, welcomeTitle); err != nil {
-		return Workspace{}, err
+	if !s.isPostgres() {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
+			welcomeID, ws.ID, welcomeTitle); err != nil {
+			return Workspace{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A') WHERE id = ?;`, welcomeID); err != nil {
+			return Workspace{}, err
+		}
 	}
 
-	if _, _, err := createCollectionTx(ctx, tx, now, CreateCollectionInput{
+	if _, _, err := s.createCollectionTx(ctx, tx, now, CreateCollectionInput{
 		WorkspaceID: ws.ID,
 		Name:        "Task Tracker",
 		RowIDPrefix: "MET",
@@ -239,16 +245,12 @@ func (s *Store) ListWorkspaceMembers(ctx context.Context, workspaceID string) ([
 	var members []WorkspaceMember
 	for rows.Next() {
 		var wm WorkspaceMember
-		var createdStr, updatedStr string
-		if err := rows.Scan(&wm.MembershipID, &wm.WorkspaceID, &wm.UserID, &wm.Email, &wm.DisplayName, &wm.AvatarColor, &wm.Role, &createdStr, &updatedStr); err != nil {
+		var createdAt, updatedAt SQLTime
+		if err := rows.Scan(&wm.MembershipID, &wm.WorkspaceID, &wm.UserID, &wm.Email, &wm.DisplayName, &wm.AvatarColor, &wm.Role, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
-		if t, err := parseTime(createdStr); err == nil {
-			wm.CreatedAt = t
-		}
-		if t, err := parseTime(updatedStr); err == nil {
-			wm.UpdatedAt = t
-		}
+		wm.CreatedAt = createdAt.Time()
+		wm.UpdatedAt = updatedAt.Time()
 		members = append(members, wm)
 	}
 	return members, rows.Err()

@@ -167,6 +167,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		Tier:        ident.Tier,
 	})
 	if err != nil {
+		s.logger.Error("oidc callback upsert user failed", "request_id", RequestIDFromContext(r.Context()), "error", err)
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to provision user account.", true)
 		return
 	}
@@ -178,6 +179,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	workspaces, err := s.deps.Store.ListUserWorkspaces(r.Context(), user.ID)
 	if err != nil {
+		s.logger.Error("oidc callback list workspaces failed", "request_id", RequestIDFromContext(r.Context()), "user_id", user.ID, "error", err)
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to inspect workspaces.", true)
 		return
 	}
@@ -195,6 +197,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		if !hasPrivate {
 			ws, err := s.createUniquePrivateWorkspace(r.Context(), user.ID)
 			if err != nil {
+				s.logger.Error("oidc callback provision private workspace failed", "request_id", RequestIDFromContext(r.Context()), "user_id", user.ID, "error", err)
 				s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to provision private workspace.", true)
 				return
 			}
@@ -217,10 +220,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	rawToken, sess, err := s.deps.Auth.CreateSession(r.Context(), user, activeWS, r.UserAgent(), s.clientIP(r))
 	if err != nil {
+		s.logger.Error("oidc callback create session failed", "request_id", RequestIDFromContext(r.Context()), "user_id", user.ID, "error", err)
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to establish session.", true)
 		return
 	}
 	if err := s.deps.Auth.SetSessionCookies(w, r, rawToken, sess.ID); err != nil {
+		s.logger.Error("oidc callback set session cookies failed", "request_id", RequestIDFromContext(r.Context()), "user_id", user.ID, "error", err)
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to store session cookies.", true)
 		return
 	}

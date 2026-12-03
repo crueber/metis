@@ -358,6 +358,10 @@ type BackupJobPayload struct {
 }
 
 func (p *Pool) handleBackup(ctx context.Context, job store.Job) error {
+	if p.store.Dialect() == store.DialectPostgres {
+		slog.Info("skipping sqlite backup job on postgresql backend; use pg_dump or WAL archiving")
+		return nil
+	}
 	var payload BackupJobPayload
 	if job.Payload != "" && job.Payload != "{}" {
 		if err := json.Unmarshal([]byte(job.Payload), &payload); err != nil {

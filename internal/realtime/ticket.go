@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -41,8 +42,9 @@ type TicketManager struct {
 	secret []byte
 	Now    func() time.Time
 
-	mu   sync.Mutex
-	used map[string]time.Time
+	mu     sync.Mutex
+	broker Broker
+	used   map[string]time.Time
 }
 
 // NewTicketManager creates a TicketManager using secret (or a random 32-byte key if empty).
@@ -61,6 +63,16 @@ func NewTicketManager(secret []byte, nowFn func() time.Time) *TicketManager {
 		Now:    nowFn,
 		used:   make(map[string]time.Time),
 	}
+}
+
+// SetBroker attaches a shared Broker (e.g., ValkeyBroker) for cluster-wide single-use enforcement.
+func (m *TicketManager) SetBroker(b Broker) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.broker = b
+	m.mu.Unlock()
 }
 
 func (m *TicketManager) nowUTC() time.Time {
@@ -109,6 +121,12 @@ func (m *TicketManager) MintTicket(sessionID, userID, workspaceID, origin string
 
 // ConsumeTicket verifies signature, expiration, origin binding, and marks the ticket used atomically.
 func (m *TicketManager) ConsumeTicket(token, requestOrigin string) (TicketClaims, error) {
+	return m.ConsumeTicketContext(context.Background(), token, requestOrigin)
+}
+
+// ConsumeTicketContext verifies signature, expiration, origin binding, and marks the ticket
+// used atomically across replicas when a Broker is attached (falling back to local map otherwise).
+func (m *TicketManager) ConsumeTicketContext(ctx context.Context, token, requestOrigin string) (TicketClaims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return TicketClaims{}, ErrTicketInvalid
@@ -144,8 +162,24 @@ func (m *TicketManager) ConsumeTicket(token, requestOrigin string) (TicketClaims
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	broker := m.broker
+	if broker != nil {
+		m.mu.Unlock()
+		ttl := claims.ExpiresAt.Sub(now)
+		if ttl < time.Second {
+			ttl = time.Second
+		}
+		ok, berr := broker.ConsumeTicket(ctx, claims.TicketID, ttl)
+		if berr != nil {
+			return TicketClaims{}, berr
+		}
+		if !ok {
+			return TicketClaims{}, ErrTicketReused
+		}
+		return claims, nil
+	}
 
+	defer m.mu.Unlock()
 	for k, exp := range m.used {
 		if !now.Before(exp) {
 			delete(m.used, k)

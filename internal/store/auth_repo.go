@@ -94,14 +94,9 @@ func (s *Store) CreateUser(ctx context.Context, email, passwordHash, displayName
 		u.OIDCTier = "metis_admin"
 	}
 
-	adminInt := 0
-	if isInstanceAdmin {
-		adminInt = 1
-	}
-
 	query := `INSERT INTO app_user (id, email, password_hash, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, created_at, oidc_tier)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`
-	if _, err := s.writer.ExecContext(ctx, query, u.ID, u.Email, nullString(u.PasswordHash), u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, adminInt, u.SessionVersion, nowStr, u.OIDCTier); err != nil {
+	if _, err := s.writer.ExecContext(ctx, query, u.ID, u.Email, nullString(u.PasswordHash), u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, s.boolParam(isInstanceAdmin), u.SessionVersion, nowStr, u.OIDCTier); err != nil {
 		return User{}, err
 	}
 	return u, nil
@@ -201,8 +196,8 @@ func (s *Store) EnsureStandaloneOwner(ctx context.Context, email, passwordHash, 
 				OIDCTier:        "metis_admin",
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO app_user (id, email, password_hash, email_verified_at, display_name, avatar_color, timezone, preferences, is_instance_admin, session_version, created_at, oidc_tier)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?);`,
-				u.ID, u.Email, nullString(u.PasswordHash), nowStr, u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, nowStr, u.OIDCTier)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?);`,
+				u.ID, u.Email, nullString(u.PasswordHash), nowStr, u.DisplayName, u.AvatarColor, u.Timezone, u.Preferences, s.boolParam(true), nowStr, u.OIDCTier)
 			if err != nil {
 				return err
 			}
@@ -219,7 +214,7 @@ func (s *Store) EnsureStandaloneOwner(ctx context.Context, email, passwordHash, 
 			ORDER BY w.created_at ASC LIMIT 1;`, user.ID)
 		existingWS, err := scanWorkspace(wsRow)
 		if errors.Is(err, sql.ErrNoRows) {
-			existingWS, err = createWorkspaceWithKindTx(ctx, tx, "local", "Personal", user.ID, "local", now)
+			existingWS, err = s.createWorkspaceWithKindTx(ctx, tx, "local", "Personal", user.ID, "local", now)
 			if err != nil {
 				return err
 			}
@@ -250,7 +245,7 @@ func (s *Store) CreateSession(ctx context.Context, userID, tokenHash string, act
 				SELECT id FROM session
 				WHERE user_id = ? AND revoked_at IS NULL
 				ORDER BY last_seen_at DESC, created_at DESC
-				LIMIT -1 OFFSET ?
+				LIMIT 1000000 OFFSET ?
 			);`, nowStr, userID, maxConcurrentSessions-1)
 		if err != nil {
 			return err
@@ -297,11 +292,12 @@ func (s *Store) GetSessionAndUserByTokenHash(ctx context.Context, tokenHash stri
 
 	var sess Session
 	var u User
-	var sessActiveWS, sessUA, sessIP, sessRevoked sql.NullString
-	var sessCreated, sessLastSeen, sessExpires string
-	var uPassHash, uVerifiedAt, uLastSeen, uDeactivated sql.NullString
-	var uCreated string
-	var uAdmin int
+	var sessActiveWS, sessUA, sessIP sql.NullString
+	var sessCreated, sessLastSeen, sessExpires SQLTime
+	var sessRevoked, uVerifiedAt, uLastSeen, uDeactivated SQLNullTime
+	var uPassHash sql.NullString
+	var uCreated SQLTime
+	var uAdmin SQLBool
 
 	err := row.Scan(
 		&sess.ID, &sess.UserID, &sess.TokenHash, &sessActiveWS, &sess.SessionVersion, &sessUA, &sessIP, &sessCreated, &sessLastSeen, &sessExpires, &sessRevoked,
@@ -323,41 +319,17 @@ func (s *Store) GetSessionAndUserByTokenHash(ctx context.Context, tokenHash stri
 		v := sessIP.String
 		sess.IP = &v
 	}
-	if sessRevoked.Valid {
-		if t, err := parseTime(sessRevoked.String); err == nil {
-			sess.RevokedAt = &t
-		}
-	}
-	if t, err := parseTime(sessCreated); err == nil {
-		sess.CreatedAt = t
-	}
-	if t, err := parseTime(sessLastSeen); err == nil {
-		sess.LastSeenAt = t
-	}
-	if t, err := parseTime(sessExpires); err == nil {
-		sess.ExpiresAt = t
-	}
+	sess.RevokedAt = sessRevoked.Ptr()
+	sess.CreatedAt = sessCreated.Time()
+	sess.LastSeenAt = sessLastSeen.Time()
+	sess.ExpiresAt = sessExpires.Time()
 
 	u.PasswordHash = uPassHash.String
-	u.IsInstanceAdmin = uAdmin == 1
-	if uVerifiedAt.Valid {
-		if t, err := parseTime(uVerifiedAt.String); err == nil {
-			u.EmailVerifiedAt = &t
-		}
-	}
-	if uLastSeen.Valid {
-		if t, err := parseTime(uLastSeen.String); err == nil {
-			u.LastSeenAt = &t
-		}
-	}
-	if t, err := parseTime(uCreated); err == nil {
-		u.CreatedAt = t
-	}
-	if uDeactivated.Valid {
-		if t, err := parseTime(uDeactivated.String); err == nil {
-			u.DeactivatedAt = &t
-		}
-	}
+	u.IsInstanceAdmin = bool(uAdmin)
+	u.EmailVerifiedAt = uVerifiedAt.Ptr()
+	u.LastSeenAt = uLastSeen.Ptr()
+	u.CreatedAt = uCreated.Time()
+	u.DeactivatedAt = uDeactivated.Ptr()
 
 	return sess, u, nil
 }
@@ -462,9 +434,9 @@ func (s *Store) ConsumeVerificationToken(ctx context.Context, tokenHash string, 
 	var userID string
 	nowStr := formatTime(now)
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		var expStr string
-		var usedAt sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT user_id, expires_at, used_at FROM email_verification_token WHERE token_hash = ?;`, tokenHash).Scan(&userID, &expStr, &usedAt)
+		var expAt SQLTime
+		var usedAt SQLNullTime
+		err := tx.QueryRowContext(ctx, `SELECT user_id, expires_at, used_at FROM email_verification_token WHERE token_hash = ?;`, tokenHash).Scan(&userID, &expAt, &usedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -474,14 +446,7 @@ func (s *Store) ConsumeVerificationToken(ctx context.Context, tokenHash string, 
 		if usedAt.Valid {
 			return ErrTokenUsed
 		}
-		expiresAt, err := parseTime(expStr)
-		if err != nil {
-			return err
-		}
-		if !now.UTC().Before(expiresAt) && now.UTC().After(expiresAt) {
-			return ErrTokenExpired
-		}
-		if now.UTC().After(expiresAt) {
+		if now.UTC().After(expAt.Time()) {
 			return ErrTokenExpired
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE email_verification_token SET used_at = ? WHERE token_hash = ?;`, nowStr, tokenHash)
@@ -504,9 +469,9 @@ func (s *Store) ConsumeResetToken(ctx context.Context, tokenHash string, now tim
 	var userID string
 	nowStr := formatTime(now)
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		var expStr string
-		var usedAt sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT user_id, expires_at, used_at FROM password_reset_token WHERE token_hash = ?;`, tokenHash).Scan(&userID, &expStr, &usedAt)
+		var expAt SQLTime
+		var usedAt SQLNullTime
+		err := tx.QueryRowContext(ctx, `SELECT user_id, expires_at, used_at FROM password_reset_token WHERE token_hash = ?;`, tokenHash).Scan(&userID, &expAt, &usedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -516,11 +481,7 @@ func (s *Store) ConsumeResetToken(ctx context.Context, tokenHash string, now tim
 		if usedAt.Valid {
 			return ErrTokenUsed
 		}
-		expiresAt, err := parseTime(expStr)
-		if err != nil {
-			return err
-		}
-		if now.UTC().After(expiresAt) {
+		if now.UTC().After(expAt.Time()) {
 			return ErrTokenExpired
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE password_reset_token SET used_at = ? WHERE token_hash = ?;`, nowStr, tokenHash)
@@ -538,19 +499,20 @@ type rowScanner interface {
 
 func scanUser(row rowScanner) (User, error) {
 	var u User
-	var passHash, verifiedAt, lastSeen, deactivated, oidcIssuer, oidcSubject sql.NullString
-	var createdStr string
-	var adminInt int
+	var passHash, oidcIssuer, oidcSubject sql.NullString
+	var verifiedAt, lastSeen, deactivated SQLNullTime
+	var createdAt SQLTime
+	var isAdmin SQLBool
 
 	if err := row.Scan(
 		&u.ID, &u.Email, &passHash, &verifiedAt, &u.DisplayName, &u.AvatarColor,
-		&u.Timezone, &u.Preferences, &adminInt, &u.SessionVersion, &lastSeen,
-		&createdStr, &deactivated, &oidcIssuer, &oidcSubject, &u.OIDCTier,
+		&u.Timezone, &u.Preferences, &isAdmin, &u.SessionVersion, &lastSeen,
+		&createdAt, &deactivated, &oidcIssuer, &oidcSubject, &u.OIDCTier,
 	); err != nil {
 		return User{}, err
 	}
 	u.PasswordHash = passHash.String
-	u.IsInstanceAdmin = adminInt == 1
+	u.IsInstanceAdmin = bool(isAdmin)
 	if oidcIssuer.Valid {
 		v := oidcIssuer.String
 		u.OIDCIssuer = &v
@@ -559,33 +521,20 @@ func scanUser(row rowScanner) (User, error) {
 		v := oidcSubject.String
 		u.OIDCSubject = &v
 	}
-	if verifiedAt.Valid {
-		if t, err := parseTime(verifiedAt.String); err == nil {
-			u.EmailVerifiedAt = &t
-		}
-	}
-	if lastSeen.Valid {
-		if t, err := parseTime(lastSeen.String); err == nil {
-			u.LastSeenAt = &t
-		}
-	}
-	if t, err := parseTime(createdStr); err == nil {
-		u.CreatedAt = t
-	}
-	if deactivated.Valid {
-		if t, err := parseTime(deactivated.String); err == nil {
-			u.DeactivatedAt = &t
-		}
-	}
+	u.EmailVerifiedAt = verifiedAt.Ptr()
+	u.LastSeenAt = lastSeen.Ptr()
+	u.CreatedAt = createdAt.Time()
+	u.DeactivatedAt = deactivated.Ptr()
 	return u, nil
 }
 
 func scanSession(row rowScanner) (Session, error) {
 	var sess Session
-	var activeWS, ua, ip, revoked sql.NullString
-	var createdStr, lastSeenStr, expStr string
+	var activeWS, ua, ip sql.NullString
+	var createdAt, lastSeen, expiresAt SQLTime
+	var revoked SQLNullTime
 
-	if err := row.Scan(&sess.ID, &sess.UserID, &sess.TokenHash, &activeWS, &sess.SessionVersion, &ua, &ip, &createdStr, &lastSeenStr, &expStr, &revoked); err != nil {
+	if err := row.Scan(&sess.ID, &sess.UserID, &sess.TokenHash, &activeWS, &sess.SessionVersion, &ua, &ip, &createdAt, &lastSeen, &expiresAt, &revoked); err != nil {
 		return Session{}, err
 	}
 	if activeWS.Valid {
@@ -600,66 +549,45 @@ func scanSession(row rowScanner) (Session, error) {
 		v := ip.String
 		sess.IP = &v
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		sess.CreatedAt = t
-	}
-	if t, err := parseTime(lastSeenStr); err == nil {
-		sess.LastSeenAt = t
-	}
-	if t, err := parseTime(expStr); err == nil {
-		sess.ExpiresAt = t
-	}
-	if revoked.Valid {
-		if t, err := parseTime(revoked.String); err == nil {
-			sess.RevokedAt = &t
-		}
-	}
+	sess.CreatedAt = createdAt.Time()
+	sess.LastSeenAt = lastSeen.Time()
+	sess.ExpiresAt = expiresAt.Time()
+	sess.RevokedAt = revoked.Ptr()
 	return sess, nil
 }
 
 func scanWorkspace(row rowScanner) (Workspace, error) {
 	var ws Workspace
-	var createdStr, updatedStr string
-	var deleted, ownerUserID sql.NullString
+	var createdAt, updatedAt SQLTime
+	var deleted SQLNullTime
+	var ownerUserID sql.NullString
 
-	if err := row.Scan(&ws.ID, &ws.Slug, &ws.Name, &ws.Plan, &ws.ACLEpoch, &ws.TreeVersion, &ws.Settings, &createdStr, &updatedStr, &deleted, &ws.Kind, &ownerUserID); err != nil {
+	if err := row.Scan(&ws.ID, &ws.Slug, &ws.Name, &ws.Plan, &ws.ACLEpoch, &ws.TreeVersion, &ws.Settings, &createdAt, &updatedAt, &deleted, &ws.Kind, &ownerUserID); err != nil {
 		return Workspace{}, err
 	}
 	if ownerUserID.Valid {
 		v := ownerUserID.String
 		ws.OwnerUserID = &v
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		ws.CreatedAt = t
-	}
-	if t, err := parseTime(updatedStr); err == nil {
-		ws.UpdatedAt = t
-	}
-	if deleted.Valid {
-		if t, err := parseTime(deleted.String); err == nil {
-			ws.DeletedAt = &t
-		}
-	}
+	ws.CreatedAt = createdAt.Time()
+	ws.UpdatedAt = updatedAt.Time()
+	ws.DeletedAt = deleted.Ptr()
 	return ws, nil
 }
 
 func scanMembership(row rowScanner) (Membership, error) {
 	var m Membership
 	var invBy sql.NullString
-	var createdStr, updatedStr string
+	var createdAt, updatedAt SQLTime
 
-	if err := row.Scan(&m.ID, &m.WorkspaceID, &m.UserID, &m.Role, &invBy, &createdStr, &updatedStr); err != nil {
+	if err := row.Scan(&m.ID, &m.WorkspaceID, &m.UserID, &m.Role, &invBy, &createdAt, &updatedAt); err != nil {
 		return Membership{}, err
 	}
 	if invBy.Valid {
 		v := invBy.String
 		m.InvitedBy = &v
 	}
-	if t, err := parseTime(createdStr); err == nil {
-		m.CreatedAt = t
-	}
-	if t, err := parseTime(updatedStr); err == nil {
-		m.UpdatedAt = t
-	}
+	m.CreatedAt = createdAt.Time()
+	m.UpdatedAt = updatedAt.Time()
 	return m, nil
 }

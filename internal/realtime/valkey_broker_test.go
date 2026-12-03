@@ -576,21 +576,68 @@ func TestTwoHubsSyncedThroughSharedMultiNodeBroker(t *testing.T) {
 	}
 }
 
+func TestValkeyTicketSingleUseAndServerDefaults(t *testing.T) {
+	srv := newFakeValkeyServer(nil)
+	broker1 := newValkeyBrokerWithClient(srv.newClient(), "vk-ticket:")
+	broker2 := newValkeyBrokerWithClient(srv.newClient(), "vk-ticket:")
+	defer broker1.Close()
+	defer broker2.Close()
+
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	tm1 := NewTicketManager(secret, nil)
+	tm2 := NewTicketManager(secret, nil)
+
+	hub1 := NewHub(HubOptions{Broker: broker1})
+	hub2 := NewHub(HubOptions{Broker: broker2})
+	defer hub1.Close()
+	defer hub2.Close()
+
+	// AttachServerDefaults must bind hub's shared broker onto the newly attached TicketManager.
+	hub1.AttachServerDefaults(HubOptions{
+		Tickets:        tm1,
+		AllowedOrigins: []string{"https://app.metis.test"},
+	})
+	hub2.AttachServerDefaults(HubOptions{
+		Tickets:        tm2,
+		AllowedOrigins: []string{"https://app.metis.test"},
+	})
+
+	tok, _, err := tm1.MintTicket("sess-1", "u1", "ws-1", "https://app.metis.test")
+	if err != nil {
+		t.Fatalf("MintTicket: %v", err)
+	}
+
+	// Consume on replica 2 succeeds because secret matches and Valkey records consumption.
+	claims, err := tm2.ConsumeTicketContext(context.Background(), tok, "https://app.metis.test")
+	if err != nil {
+		t.Fatalf("replica 2 ConsumeTicketContext failed: %v", err)
+	}
+	if claims.UserID != "u1" || claims.WorkspaceID != "ws-1" {
+		t.Fatalf("unexpected claims: %+v", claims)
+	}
+
+	// Replaying the same ticket on replica 1 MUST fail with ErrTicketReused via Valkey SET NX.
+	if _, err := tm1.ConsumeTicketContext(context.Background(), tok, "https://app.metis.test"); !errors.Is(err, ErrTicketReused) {
+		t.Fatalf("expected ErrTicketReused on replica 1 replay, got %v", err)
+	}
+}
+
 func TestValkeyBrokerLiveIntegration(t *testing.T) {
 	addr := os.Getenv("METIS_TEST_VALKEY_ADDR")
 	if addr == "" {
 		t.Skip("METIS_TEST_VALKEY_ADDR is not set")
 	}
+	password := os.Getenv("METIS_TEST_VALKEY_PASSWORD")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	b1, err := NewValkeyBroker(ValkeyConfig{Addr: addr, ChannelPrefix: "metis:test:"})
+	b1, err := NewValkeyBroker(ValkeyConfig{Addr: addr, Password: password, ChannelPrefix: "metis:test:"})
 	if err != nil {
 		t.Fatalf("NewValkeyBroker b1: %v", err)
 	}
 	defer b1.Close()
 
-	b2, err := NewValkeyBroker(ValkeyConfig{Addr: addr, ChannelPrefix: "metis:test:"})
+	b2, err := NewValkeyBroker(ValkeyConfig{Addr: addr, Password: password, ChannelPrefix: "metis:test:"})
 	if err != nil {
 		t.Fatalf("NewValkeyBroker b2: %v", err)
 	}
@@ -617,4 +664,33 @@ func TestValkeyBrokerLiveIntegration(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for live Valkey pub/sub message")
 	}
+
+	// Cross-instance single-use WebSocket ticket consumption over live Valkey 8.
+	secret := []byte("0123456789abcdef0123456789abcdef")
+	tmA := NewTicketManager(secret, nil)
+	tmA.SetBroker(b1)
+	tmB := NewTicketManager(secret, nil)
+	tmB.SetBroker(b2)
+
+	tok, _, err := tmA.MintTicket("live-sess", "live-user", "live-ws", "https://metis.example.com")
+	if err != nil {
+		t.Fatalf("MintTicket: %v", err)
+	}
+	claims, err := tmB.ConsumeTicketContext(ctx, tok, "https://metis.example.com")
+	if err != nil || claims.UserID != "live-user" {
+		t.Fatalf("tmB ConsumeTicketContext = (%+v, %v)", claims, err)
+	}
+	if _, err := tmA.ConsumeTicketContext(ctx, tok, "https://metis.example.com"); !errors.Is(err, ErrTicketReused) {
+		t.Fatalf("expected ErrTicketReused on live Valkey ticket replay, got %v", err)
+	}
+
+	// Live Valkey distributed lease mutual exclusion.
+	leaseKey := "live-page:live-block:" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if ok, err := b1.AcquireLease(ctx, leaseKey, "node-a", 5*time.Second); err != nil || !ok {
+		t.Fatalf("b1.AcquireLease = (%v, %v), want (true, nil)", ok, err)
+	}
+	if ok, err := b2.AcquireLease(ctx, leaseKey, "node-b", 5*time.Second); err != nil || ok {
+		t.Fatalf("b2.AcquireLease contention = (%v, %v), want (false, nil)", ok, err)
+	}
+	_ = b1.ReleaseLease(ctx, leaseKey, "node-a")
 }

@@ -8,15 +8,24 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"git.packden.us/crueber/metis/internal/audit"
+	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/config"
 	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/jobs"
+	"git.packden.us/crueber/metis/internal/mailer"
 	"git.packden.us/crueber/metis/internal/realtime"
 	"git.packden.us/crueber/metis/internal/store"
+	"git.packden.us/crueber/metis/internal/view"
 )
 
 func TestD6RealtimeWSInvalidationACLRevocationAndCookieOnlyReject(t *testing.T) {
@@ -510,5 +519,160 @@ func TestD6WorkspaceZIPImportRoundTrip(t *testing.T) {
 	recFile := doAuthedForm(env, http.MethodGet, base+"/f/"+imgProps.FileID, ownerCookies, nil)
 	if recFile.Code != http.StatusOK || !bytes.Equal(recFile.Body.Bytes(), pngRaw) {
 		t.Fatalf("remapped imported file fetch code=%d len=%d", recFile.Code, recFile.Body.Len())
+	}
+}
+
+type sharedMemReadSeekCloser struct {
+	*bytes.Reader
+}
+
+func (sharedMemReadSeekCloser) Close() error { return nil }
+
+type sharedMemBlobBackend struct {
+	mu      sync.Mutex
+	objects map[string][]byte
+}
+
+func newSharedMemBlobBackend() *sharedMemBlobBackend {
+	return &sharedMemBlobBackend{objects: make(map[string][]byte)}
+}
+
+func (b *sharedMemBlobBackend) Put(_ context.Context, key string, r io.Reader) (int64, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return 0, err
+	}
+	b.mu.Lock()
+	b.objects[key] = data
+	b.mu.Unlock()
+	return int64(len(data)), nil
+}
+
+func (b *sharedMemBlobBackend) Open(_ context.Context, key string) (blob.ReadSeekCloser, blob.ObjectInfo, error) {
+	b.mu.Lock()
+	data, ok := b.objects[key]
+	b.mu.Unlock()
+	if !ok {
+		return nil, blob.ObjectInfo{}, blob.ErrBlobNotFound
+	}
+	return sharedMemReadSeekCloser{Reader: bytes.NewReader(data)}, blob.ObjectInfo{Size: int64(len(data))}, nil
+}
+
+func (b *sharedMemBlobBackend) Delete(_ context.Context, key string) error {
+	b.mu.Lock()
+	delete(b.objects, key)
+	b.mu.Unlock()
+	return nil
+}
+
+func (b *sharedMemBlobBackend) Exists(_ context.Context, key string) (bool, error) {
+	b.mu.Lock()
+	_, ok := b.objects[key]
+	b.mu.Unlock()
+	return ok, nil
+}
+
+func TestMultiReplicaSharedBlobExportDownloadAndReplay(t *testing.T) {
+	ctx := context.Background()
+	sharedDir := t.TempDir()
+	st, err := store.Open(ctx, sharedDir, filepath.Join(sharedDir, "metis.db"), store.Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	nowFn := func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) }
+	sharedBackend := newSharedMemBlobBackend()
+	sharedBroker := realtime.NewInProcessBroker()
+	defer sharedBroker.Close()
+
+	makeReplica := func() *testEnv {
+		repDir := t.TempDir()
+		cfg := config.DefaultConfig()
+		cfg.Mode = config.ModeServer
+		cfg.DataDir = repDir
+		cfg.DBURL = filepath.Join(sharedDir, "metis.db")
+		cfg.BaseURL = "https://metis.example.com"
+		cfg.SecretKey = "0123456789abcdef0123456789abcdef"
+		cfg.Mailer = "console"
+		cfg.BlobBackend = "s3"
+
+		authSvc := auth.NewService(st, auth.Config{SecretKey: []byte(cfg.SecretKey), BaseURL: cfg.BaseURL, Now: nowFn})
+		bs, berr := blob.NewStoreWithBackend(repDir, sharedBackend, cfg.MaxUploadBytes, cfg.WorkspaceQuotaBytes)
+		if berr != nil {
+			t.Fatal(berr)
+		}
+		blobSvc := blob.NewService(st, bs, nowFn)
+		rend, rerr := view.NewRenderer("test")
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		hub := realtime.NewHub(realtime.HubOptions{Broker: sharedBroker, Now: nowFn})
+		t.Cleanup(func() { _ = hub.Close() })
+		srv, serr := New(Deps{
+			Config: cfg,
+			Store:  st,
+			Auth:   authSvc,
+			Audit:  audit.NewService(st),
+			View:   rend,
+			Jobs:   jobs.NewPool(st, mailer.NewConsoleMailer(), jobs.Options{}),
+			Mailer: mailer.NewConsoleMailer(),
+			Blob:   blobSvc,
+			Hub:    hub,
+			Now:    nowFn,
+		})
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		return &testEnv{store: st, auth: authSvc, server: srv}
+	}
+
+	replicaA := makeReplica()
+	replicaB := makeReplica()
+	base := "https://metis.example.com"
+
+	owner, cookies, csrf := loginTestUser(t, replicaA, "cluster-export@example.com", "Cluster Owner", "strong-cluster-pass-123")
+	ws, err := st.CreateWorkspace(ctx, "cluster-ws", "Cluster WS", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: "Replicated Export", CreatedBy: owner.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create export on Replica A.
+	recCreate := doAuthedJSONWithHeaders(replicaA, http.MethodPost, base+"/api/v1/workspaces/"+ws.ID+"/export", cookies, csrf, nil, nil)
+	if recCreate.Code != http.StatusCreated {
+		t.Fatalf("replicaA create export got %d: %s", recCreate.Code, recCreate.Body.String())
+	}
+	var expResp struct {
+		ExportID    string `json:"export_id"`
+		DownloadURL string `json:"download_url"`
+	}
+	_ = json.Unmarshal(recCreate.Body.Bytes(), &expResp)
+	if expResp.ExportID == "" {
+		t.Fatalf("expected export_id in response: %s", recCreate.Body.String())
+	}
+	if ok, _ := sharedBackend.Exists(ctx, "exports/"+expResp.ExportID+".zip"); !ok {
+		t.Fatalf("expected export archive staged in shared blob backend")
+	}
+
+	// Download export from Replica B cleanly succeeds!
+	dlCookies := append(append([]*http.Cookie{}, cookies...), recCreate.Result().Cookies()...)
+	recDL := doAuthedForm(replicaB, http.MethodGet, base+expResp.DownloadURL, dlCookies, nil)
+	if recDL.Code != http.StatusOK || recDL.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("replicaB download export got %d ct=%q body=%s", recDL.Code, recDL.Header().Get("Content-Type"), recDL.Body.String())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(recDL.Body.Bytes()), int64(recDL.Body.Len()))
+	if err != nil || len(zr.File) == 0 {
+		t.Fatalf("replicaB downloaded invalid zip: err=%v files=%d", err, len(zr.File))
+	}
+	if ok, _ := sharedBackend.Exists(ctx, "exports/"+expResp.ExportID+".zip"); ok {
+		t.Fatalf("expected shared blob export object to be deleted after download")
+	}
+
+	// Replay on Replica A must return 410 Gone via shared broker single-use ticket claim.
+	if recReplay := doAuthedForm(replicaA, http.MethodGet, base+expResp.DownloadURL, dlCookies, nil); recReplay.Code != http.StatusGone {
+		t.Fatalf("replay export on replicaA got %d, want 410", recReplay.Code)
 	}
 }

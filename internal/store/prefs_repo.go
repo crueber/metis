@@ -143,28 +143,19 @@ func (s *Store) queryPageSummaries(ctx context.Context, query, userID, workspace
 	var items []PageSummary
 	for rows.Next() {
 		var ps PageSummary
-		var icon, lastOpened, favorited sql.NullString
-		var updatedStr string
-		if err := rows.Scan(&ps.ID, &ps.WorkspaceID, &ps.Kind, &ps.Title, &icon, &ps.Slug, &ps.Version, &updatedStr, &lastOpened, &favorited); err != nil {
+		var icon sql.NullString
+		var updatedAt SQLTime
+		var lastOpened, favorited SQLNullTime
+		if err := rows.Scan(&ps.ID, &ps.WorkspaceID, &ps.Kind, &ps.Title, &icon, &ps.Slug, &ps.Version, &updatedAt, &lastOpened, &favorited); err != nil {
 			return nil, err
 		}
 		if icon.Valid {
 			v := icon.String
 			ps.Icon = &v
 		}
-		if t, err := parseTime(updatedStr); err == nil {
-			ps.UpdatedAt = t
-		}
-		if lastOpened.Valid {
-			if t, err := parseTime(lastOpened.String); err == nil {
-				ps.LastOpenedAt = &t
-			}
-		}
-		if favorited.Valid {
-			if t, err := parseTime(favorited.String); err == nil {
-				ps.FavoritedAt = &t
-			}
-		}
+		ps.UpdatedAt = updatedAt.Time()
+		ps.LastOpenedAt = lastOpened.Ptr()
+		ps.FavoritedAt = favorited.Ptr()
 		items = append(items, ps)
 	}
 	return items, rows.Err()

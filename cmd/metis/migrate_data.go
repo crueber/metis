@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/store"
@@ -29,6 +34,7 @@ type migrateDataConfig struct {
 	toS3Prefix    string
 	toS3PathStyle bool
 	dryRun        bool
+	resume        bool
 }
 
 type tableCopySpec struct {
@@ -90,10 +96,11 @@ func newMigrateDataFlagSet(out io.Writer, cfg *migrateDataConfig) *flag.FlagSet 
 	fs.StringVar(&cfg.toS3Prefix, "to-s3-prefix", "", "optional target S3 object key prefix")
 	fs.BoolVar(&cfg.toS3PathStyle, "to-s3-path-style", true, "use path-style S3 URLs")
 	fs.BoolVar(&cfg.dryRun, "dry-run", false, "validate inputs and report planned counts without mutating targets")
+	fs.BoolVar(&cfg.resume, "resume", false, "resume an interrupted migration (skip empty-target check, use ON CONFLICT DO NOTHING, and skip already-verified S3 blobs)")
 	fs.Usage = func() {
 		printCommandUsage(fs.Output(), fs,
 			"metis migrate-data [--from-sqlite <path> --to-postgres <url>] [--from-blobs <dir> --to-s3-endpoint <url> --to-s3-bucket <bucket> --to-s3-access-key <ak> --to-s3-secret-key <sk>] [flags]",
-			"Migrate canonical data from SQLite to PostgreSQL and/or local blobs to an S3-compatible bucket with row-count and byte-size verification.")
+			"Migrate canonical data from SQLite to PostgreSQL and/or local blobs to an S3-compatible bucket with row-count and SHA-256 content verification.")
 	}
 	return fs
 }
@@ -153,7 +160,7 @@ func runMigrateData(args []string, stdout, stderr io.Writer, _ func(string) stri
 
 	ctx := context.Background()
 	if hasDB {
-		counts, err := migrateSQLiteToPostgres(ctx, cfg.fromSQLite, cfg.toPostgres, cfg.dryRun)
+		counts, err := migrateSQLiteToPostgres(ctx, cfg.fromSQLite, cfg.toPostgres, cfg.dryRun, cfg.resume)
 		if err != nil {
 			fmt.Fprintf(stderr, "migrate-data database error: %v\n", err)
 			return 1
@@ -164,16 +171,23 @@ func runMigrateData(args []string, stdout, stderr io.Writer, _ func(string) stri
 		}
 		if cfg.dryRun {
 			fmt.Fprintf(stdout, "dry-run database: %d tables inspected (%d source rows)\n", len(counts), totalRows)
+			for _, tc := range counts {
+				fmt.Fprintf(stdout, "  %-26s %d rows\n", tc.table, tc.rows)
+			}
 		} else {
-			fmt.Fprintf(stdout, "migrated database: %d tables verified (%d rows copied)\n", len(counts), totalRows)
-		}
-		for _, tc := range counts {
-			fmt.Fprintf(stdout, "  %-26s %d rows\n", tc.table, tc.rows)
+			fmt.Fprintf(stdout, "migrated database: %d tables sha256-verified (%d rows processed)\n", len(counts), totalRows)
+			for _, tc := range counts {
+				shortHash := tc.sha256
+				if len(shortHash) > 12 {
+					shortHash = shortHash[:12]
+				}
+				fmt.Fprintf(stdout, "  %-26s %d rows (sha256:%s)\n", tc.table, tc.rows, shortHash)
+			}
 		}
 	}
 
 	if hasBlobs {
-		blobCount, totalBytes, err := migrateLocalBlobsToS3(ctx, cfg.fromBlobs, s3Backend, cfg.dryRun)
+		blobCount, totalBytes, err := migrateLocalBlobsToS3(ctx, cfg.fromBlobs, s3Backend, cfg.dryRun, cfg.resume)
 		if err != nil {
 			fmt.Fprintf(stderr, "migrate-data blobs error: %v\n", err)
 			return 1
@@ -181,7 +195,7 @@ func runMigrateData(args []string, stdout, stderr io.Writer, _ func(string) stri
 		if cfg.dryRun {
 			fmt.Fprintf(stdout, "dry-run blobs: %d objects (%d bytes) ready to copy\n", blobCount, totalBytes)
 		} else {
-			fmt.Fprintf(stdout, "migrated blobs: %d objects verified (%d bytes copied)\n", blobCount, totalBytes)
+			fmt.Fprintf(stdout, "migrated blobs: %d objects sha256-verified (%d bytes)\n", blobCount, totalBytes)
 		}
 	}
 
@@ -189,11 +203,20 @@ func runMigrateData(args []string, stdout, stderr io.Writer, _ func(string) stri
 }
 
 type tableRowCount struct {
-	table string
-	rows  int64
+	table  string
+	rows   int64
+	sha256 string
 }
 
-func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryRun bool) ([]tableRowCount, error) {
+type verifiedTableMeta struct {
+	spec    tableCopySpec
+	cols    []string
+	pgCols  map[string]string
+	rows    int64
+	allCols []string
+}
+
+func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryRun, resume bool) ([]tableRowCount, error) {
 	info, err := os.Stat(sqlitePath)
 	if err != nil {
 		return nil, fmt.Errorf("stat source sqlite %s: %w", sqlitePath, err)
@@ -217,7 +240,7 @@ func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryR
 	}
 	defer pgStore.Close()
 
-	if !dryRun {
+	if !dryRun && !resume {
 		var userCount, wsCount int64
 		if err := pgStore.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM app_user;").Scan(&userCount); err != nil {
 			return nil, fmt.Errorf("check target app_user count: %w", err)
@@ -226,7 +249,7 @@ func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryR
 			return nil, fmt.Errorf("check target workspace count: %w", err)
 		}
 		if userCount+wsCount != 0 {
-			return nil, fmt.Errorf("target postgres database is not empty (app_user=%d, workspace=%d)", userCount, wsCount)
+			return nil, fmt.Errorf("target postgres database is not empty (app_user=%d, workspace=%d); pass --resume to resume an interrupted migration", userCount, wsCount)
 		}
 	}
 
@@ -257,6 +280,7 @@ func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryR
 		collectionID string
 	}
 	var deferredPages []deferredPageCollection
+	var verifyList []verifiedTableMeta
 
 	err = pgStore.WithTx(ctx, func(tx *sql.Tx) error {
 		for _, spec := range canonicalMigrationTables {
@@ -285,12 +309,14 @@ func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryR
 			}
 
 			var cols []string
+			var allCols []string
 			hasCollectionID := false
 			for _, col := range srcCols {
 				dt, ok := pgCols[col]
 				if !ok || dt == "tsvector" {
 					continue
 				}
+				allCols = append(allCols, col)
 				if spec.deferCollection && col == "collection_id" {
 					hasCollectionID = true
 					continue
@@ -301,7 +327,7 @@ func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryR
 				return fmt.Errorf("no common columns found for table %q", spec.name)
 			}
 
-			copied, err := copyTableRows(ctx, srcStore.Reader(), tx, spec, cols, pgCols)
+			copied, err := copyTableRows(ctx, srcStore.Reader(), tx, spec, cols, pgCols, resume)
 			if err != nil {
 				return fmt.Errorf("copy table %s: %w", spec.name, err)
 			}
@@ -334,7 +360,13 @@ func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryR
 				}
 			}
 
-			results = append(results, tableRowCount{table: spec.name, rows: copied})
+			verifyList = append(verifyList, verifiedTableMeta{
+				spec:    spec,
+				cols:    cols,
+				pgCols:  pgCols,
+				rows:    copied,
+				allCols: allCols,
+			})
 		}
 
 		// Populate PostgreSQL tsvector FTS columns for all migrated blocks and pages.
@@ -356,18 +388,25 @@ func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryR
 			return fmt.Errorf("populate page tsvector: %w", err)
 		}
 
-		// Verify row count parity for every copied table.
-		for _, tc := range results {
-			var srcCnt, dstCnt int64
-			if err := srcStore.Reader().QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quoteIdent(tc.table)+";").Scan(&srcCnt); err != nil {
-				return fmt.Errorf("verify source count %s: %w", tc.table, err)
+		// Verify row count AND deterministic SHA-256 content parity for every copied table.
+		for _, meta := range verifyList {
+			srcCnt, srcHash, err := computeTableContentHash(ctx, srcStore.Reader(), meta.spec.name, meta.allCols, meta.pgCols)
+			if err != nil {
+				return fmt.Errorf("hash source %s: %w", meta.spec.name, err)
 			}
-			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quoteIdent(tc.table)+";").Scan(&dstCnt); err != nil {
-				return fmt.Errorf("verify target count %s: %w", tc.table, err)
+			dstCnt, dstHash, err := computeTableContentHash(ctx, tx, meta.spec.name, meta.allCols, meta.pgCols)
+			if err != nil {
+				return fmt.Errorf("hash target %s: %w", meta.spec.name, err)
 			}
-			if srcCnt != dstCnt || tc.rows != dstCnt {
-				return fmt.Errorf("row count mismatch on %s: sqlite=%d copied=%d postgres=%d", tc.table, srcCnt, tc.rows, dstCnt)
+			if srcCnt != dstCnt || srcHash != dstHash {
+				return fmt.Errorf("content parity mismatch on %s: sqlite=(rows=%d sha256=%s) postgres=(rows=%d sha256=%s)",
+					meta.spec.name, srcCnt, srcHash, dstCnt, dstHash)
 			}
+			results = append(results, tableRowCount{
+				table:  meta.spec.name,
+				rows:   dstCnt,
+				sha256: dstHash,
+			})
 		}
 		return nil
 	})
@@ -377,7 +416,7 @@ func migrateSQLiteToPostgres(ctx context.Context, sqlitePath, pgDSN string, dryR
 	return results, nil
 }
 
-func copyTableRows(ctx context.Context, src *sql.DB, tx *sql.Tx, spec tableCopySpec, cols []string, pgTypes map[string]string) (int64, error) {
+func copyTableRows(ctx context.Context, src *sql.DB, tx *sql.Tx, spec tableCopySpec, cols []string, pgTypes map[string]string, resume bool) (int64, error) {
 	if !isSafeSQLIdent(spec.name) {
 		return 0, fmt.Errorf("invalid table identifier %q", spec.name)
 	}
@@ -398,8 +437,12 @@ func copyTableRows(ctx context.Context, src *sql.DB, tx *sql.Tx, spec tableCopyS
 	}
 	selectSQL += ";"
 
+	conflictClause := ""
+	if resume {
+		conflictClause = " ON CONFLICT DO NOTHING"
+	}
 	// #nosec G202 -- table/column identifiers pass isSafeSQLIdent; all row values are bound via $1..$N
-	insertSQL := "INSERT INTO " + quoteIdent(spec.name) + " (" + strings.Join(quotedCols, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ");"
+	insertSQL := "INSERT INTO " + quoteIdent(spec.name) + " (" + strings.Join(quotedCols, ", ") + ") VALUES (" + strings.Join(placeholders, ", ") + ")" + conflictClause + ";"
 
 	rows, err := src.QueryContext(ctx, selectSQL)
 	if err != nil {
@@ -545,7 +588,163 @@ func quoteIdent(name string) string {
 	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
-func migrateLocalBlobsToS3(ctx context.Context, fromBlobs string, s3Backend *blob.S3Backend, dryRun bool) (int, int64, error) {
+type rowQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func computeTableContentHash(ctx context.Context, q rowQueryer, table string, cols []string, pgTypes map[string]string) (int64, string, error) {
+	if !isSafeSQLIdent(table) {
+		return 0, "", fmt.Errorf("invalid table identifier %q", table)
+	}
+	sortedCols := append([]string(nil), cols...)
+	sort.Strings(sortedCols)
+	quotedCols := make([]string, len(sortedCols))
+	for i, c := range sortedCols {
+		if !isSafeSQLIdent(c) {
+			return 0, "", fmt.Errorf("invalid column identifier %q on %s", c, table)
+		}
+		quotedCols[i] = quoteIdent(c)
+	}
+
+	// #nosec G202 -- table/column identifiers pass isSafeSQLIdent
+	querySQL := "SELECT " + strings.Join(quotedCols, ", ") + " FROM " + quoteIdent(table) + ";"
+	rows, err := q.QueryContext(ctx, querySQL)
+	if err != nil {
+		return 0, "", err
+	}
+	defer rows.Close()
+
+	vals := make([]any, len(sortedCols))
+	ptrs := make([]any, len(sortedCols))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+
+	var rowDigests [][sha256.Size]byte
+	for rows.Next() {
+		if err := rows.Scan(ptrs...); err != nil {
+			return 0, "", err
+		}
+		h := sha256.New()
+		for i, col := range sortedCols {
+			_, _ = io.WriteString(h, col)
+			_, _ = io.WriteString(h, "=")
+			_, _ = io.WriteString(h, canonicalizeMigrationValue(vals[i], pgTypes[col]))
+			_, _ = h.Write([]byte{0})
+		}
+		var sum [sha256.Size]byte
+		copy(sum[:], h.Sum(nil))
+		rowDigests = append(rowDigests, sum)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, "", err
+	}
+
+	sort.Slice(rowDigests, func(i, j int) bool {
+		return bytes.Compare(rowDigests[i][:], rowDigests[j][:]) < 0
+	})
+	agg := sha256.New()
+	_, _ = fmt.Fprintf(agg, "%s:%d:", table, len(rowDigests))
+	for i := range rowDigests {
+		_, _ = agg.Write(rowDigests[i][:])
+	}
+	return int64(len(rowDigests)), hex.EncodeToString(agg.Sum(nil)), nil
+}
+
+func canonicalizeMigrationValue(v any, pgType string) string {
+	if v == nil {
+		return "<NULL>"
+	}
+	switch {
+	case pgType == "boolean":
+		b, ok := convertSQLiteValForPG(v, "boolean").(bool)
+		if ok {
+			if b {
+				return "bool:true"
+			}
+			return "bool:false"
+		}
+	case pgType == "bytea":
+		if b, ok := v.([]byte); ok {
+			return "bytes:" + hex.EncodeToString(b)
+		}
+		if s, ok := v.(string); ok {
+			return "bytes:" + hex.EncodeToString([]byte(s))
+		}
+	case pgType == "jsonb" || pgType == "json":
+		var raw []byte
+		switch x := v.(type) {
+		case []byte:
+			raw = x
+		case string:
+			raw = []byte(x)
+		}
+		if len(raw) > 0 {
+			var decoded any
+			if err := json.Unmarshal(raw, &decoded); err == nil {
+				if canon, merr := json.Marshal(decoded); merr == nil {
+					return "json:" + string(canon)
+				}
+			}
+		}
+	case strings.Contains(pgType, "timestamp"):
+		switch x := v.(type) {
+		case time.Time:
+			return "ts:" + x.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+		case []byte:
+			if t, ok := parseMigrationTimestamp(string(x)); ok {
+				return "ts:" + t.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+			}
+		case string:
+			if t, ok := parseMigrationTimestamp(x); ok {
+				return "ts:" + t.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+			}
+		}
+	}
+
+	switch x := v.(type) {
+	case time.Time:
+		return "ts:" + x.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
+	case []byte:
+		return "str:" + string(x)
+	case string:
+		return "str:" + x
+	case int64:
+		return "int:" + strconv.FormatInt(x, 10)
+	case int:
+		return "int:" + strconv.Itoa(x)
+	case float64:
+		return "flt:" + strconv.FormatFloat(x, 'g', -1, 64)
+	case bool:
+		if x {
+			return "bool:true"
+		}
+		return "bool:false"
+	default:
+		return fmt.Sprintf("other:%v", x)
+	}
+}
+
+func parseMigrationTimestamp(raw string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		"2006-01-02T15:04:05.000Z",
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.000",
+		"2006-01-02 15:04:05",
+	} {
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+func migrateLocalBlobsToS3(ctx context.Context, fromBlobs string, s3Backend *blob.S3Backend, dryRun, resume bool) (int, int64, error) {
 	info, err := os.Stat(fromBlobs)
 	if err != nil {
 		return 0, 0, fmt.Errorf("stat source blobs dir %s: %w", fromBlobs, err)
@@ -576,6 +775,24 @@ func migrateLocalBlobsToS3(ctx context.Context, fromBlobs string, s3Backend *blo
 			continue
 		}
 
+		localSHA, _, hashErr := hashStreamAndRewind(rc)
+		if hashErr != nil {
+			_ = rc.Close()
+			return 0, 0, fmt.Errorf("hash local blob %q: %w", key, hashErr)
+		}
+
+		if resume {
+			if existingRC, existingInfo, oerr := s3Backend.Open(ctx, key); oerr == nil {
+				s3SHA, _, s3HashErr := hashStreamAndRewind(existingRC)
+				_ = existingRC.Close()
+				if s3HashErr == nil && existingInfo.Size == objInfo.Size && s3SHA == localSHA {
+					_ = rc.Close()
+					totalBytes += objInfo.Size
+					continue
+				}
+			}
+		}
+
 		written, putErr := s3Backend.Put(ctx, key, rc)
 		closeErr := rc.Close()
 		if putErr != nil {
@@ -588,16 +805,36 @@ func migrateLocalBlobsToS3(ctx context.Context, fromBlobs string, s3Backend *blo
 			return 0, 0, fmt.Errorf("blob %q upload size mismatch: uploaded=%d local=%d", key, written, objInfo.Size)
 		}
 
-		s3Info, err := s3Backend.Stat(ctx, key)
+		verifyRC, s3Info, err := s3Backend.Open(ctx, key)
 		if err != nil {
-			return 0, 0, fmt.Errorf("verify s3 blob %q: %w", key, err)
+			return 0, 0, fmt.Errorf("readback s3 blob %q: %w", key, err)
 		}
-		if s3Info.Size != objInfo.Size {
-			return 0, 0, fmt.Errorf("blob %q byte size parity failed: s3=%d local=%d", key, s3Info.Size, objInfo.Size)
+		s3SHA, s3ReadBytes, verifyErr := hashStreamAndRewind(verifyRC)
+		_ = verifyRC.Close()
+		if verifyErr != nil {
+			return 0, 0, fmt.Errorf("hash s3 blob %q: %w", key, verifyErr)
+		}
+		if s3Info.Size != objInfo.Size || s3ReadBytes != objInfo.Size || s3SHA != localSHA {
+			return 0, 0, fmt.Errorf("blob %q content parity failed: local=(size=%d sha256=%s) s3=(size=%d read=%d sha256=%s)",
+				key, objInfo.Size, localSHA, s3Info.Size, s3ReadBytes, s3SHA)
 		}
 		totalBytes += objInfo.Size
 	}
 	return len(keys), totalBytes, nil
+}
+
+func hashStreamAndRewind(r io.Reader) (string, int64, error) {
+	h := sha256.New()
+	n, err := io.Copy(h, r)
+	if err != nil {
+		return "", 0, err
+	}
+	if s, ok := r.(io.Seeker); ok {
+		if _, serr := s.Seek(0, io.SeekStart); serr != nil {
+			return "", 0, serr
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
 func listLocalBlobKeys(rootDir string) ([]string, error) {

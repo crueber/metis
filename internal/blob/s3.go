@@ -615,6 +615,76 @@ func hmacSHA256(key []byte, data string) []byte {
 	return mac.Sum(nil)
 }
 
+type s3ErrorXML struct {
+	Code string `xml:"Code"`
+}
+
+// EnsureBucket verifies the configured S3 bucket exists via HEAD and creates it if missing (404).
+// Treats 409 BucketAlreadyOwnedByYou / BucketAlreadyExists as success so concurrent replicas race cleanly.
+func (b *S3Backend) EnsureBucket(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	headReq, err := b.newSignedRequest(ctx, http.MethodHead, "", nil, nil, 0, emptySHA256Hex)
+	if err != nil {
+		return err
+	}
+	headResp, err := b.client.Do(headReq)
+	if err != nil {
+		return fmt.Errorf("s3 head bucket %q: %w", b.bucket, err)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(headResp.Body, s3ErrBodyLimit))
+	_ = headResp.Body.Close()
+
+	switch headResp.StatusCode {
+	case http.StatusOK, http.StatusNoContent:
+		return nil
+	case http.StatusNotFound:
+	default:
+		return s3StatusError("head-bucket", b.bucket, headResp)
+	}
+
+	var body io.ReadCloser
+	var size int64
+	payloadHash := emptySHA256Hex
+	if b.region != "" && b.region != defaultS3Region {
+		cfgXML := fmt.Sprintf(`<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>%s</LocationConstraint></CreateBucketConfiguration>`, b.region)
+		raw := []byte(cfgXML)
+		sum := sha256.Sum256(raw)
+		payloadHash = hex.EncodeToString(sum[:])
+		size = int64(len(raw))
+		body = io.NopCloser(bytes.NewReader(raw))
+	}
+
+	putReq, err := b.newSignedRequest(ctx, http.MethodPut, "", nil, body, size, payloadHash)
+	if err != nil {
+		return err
+	}
+	if size > 0 {
+		putReq.Header.Set("Content-Type", "application/xml")
+	}
+	putResp, err := b.client.Do(putReq)
+	if err != nil {
+		return fmt.Errorf("s3 create bucket %q: %w", b.bucket, err)
+	}
+	defer putResp.Body.Close()
+
+	if putResp.StatusCode == http.StatusOK || putResp.StatusCode == http.StatusNoContent || putResp.StatusCode == http.StatusCreated {
+		_, _ = io.Copy(io.Discard, io.LimitReader(putResp.Body, s3ErrBodyLimit))
+		return nil
+	}
+	if putResp.StatusCode == http.StatusConflict {
+		rawErr, _ := io.ReadAll(io.LimitReader(putResp.Body, s3ErrBodyLimit))
+		var parsed s3ErrorXML
+		if xml.Unmarshal(rawErr, &parsed) == nil &&
+			(parsed.Code == "BucketAlreadyOwnedByYou" || parsed.Code == "BucketAlreadyExists") {
+			return nil
+		}
+		return fmt.Errorf("s3 create-bucket %q: status %d: %s", b.bucket, putResp.StatusCode, strings.TrimSpace(string(rawErr)))
+	}
+	return s3StatusError("create-bucket", b.bucket, putResp)
+}
+
 func encodeAWSPath(rawPath string) string {
 	if rawPath == "" || rawPath == "/" {
 		return "/"
