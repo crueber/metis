@@ -78,11 +78,12 @@ jobs:
       - name: Push container image
         env:
           REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
-          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          # Repository-level REGISTRY_TOKEN wins; the account-level secret is REGISTRY_PASSWORD.
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN || secrets.REGISTRY_PASSWORD }}
         run: |
           set -euo pipefail
           if [ -z "${REGISTRY_USER}" ] || [ -z "${REGISTRY_TOKEN}" ]; then
-            echo "ERROR: REGISTRY_USER and REGISTRY_TOKEN repository secrets (Forgejo token with package write scope) are required to push container images to git.packden.us" >&2
+            echo "ERROR: REGISTRY_USER and REGISTRY_TOKEN (or account-level REGISTRY_PASSWORD) secrets are required to push container images to git.packden.us" >&2
             exit 1
           fi
           IMG="git.packden.us/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
