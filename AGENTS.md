@@ -89,7 +89,7 @@ Architecture, security, operations, and decision records live under `docs/plan/`
 This repository deliberately deviates from `REPO-BASELINE.md`: CI job budgets are 20–25 minutes (baseline: 15), runner images are not pinned (baseline: pinned), conventional commit prefixes are allowed (baseline: none), the sole maintainer commits directly to `main` (baseline: branch/PR only), and plans live under `docs/plan/` (baseline: `docs/PLANS/`).
 
 ## Working Rules
-- **Weave board first (`Metis` board via Weave MCP, never the local `weave` CLI):** Always use the **Weave MCP** (`weave_*` tools) — not the local `weave` CLI — whenever interacting with the `Metis` board (fall back to the CLI only if Weave MCP tools are not available in the active session). Whenever any update, bug fix, or feature is requested, **update the Weave board first**: create or locate/claim the relevant card(s) and place them in `In progress` *before* writing code or docs (card creation/updates must never be left for last). Post concise progress comments/checklist updates throughout the work as milestones finish, move the card(s) to `Review` with verification results once checks pass, and only move cards to `Done` when the user confirms or requests it.
+- **Weave board first (`Metis` board via Weave MCP, never the local `weave` CLI):** Always use the **Weave MCP** (`weave_*` tools) — not the local `weave` CLI — whenever interacting with the `Metis` board (fall back to the CLI only if Weave MCP tools are not available in the active session). Whenever any update, bug fix, or feature is requested, **update the Weave board first**: create or locate/claim the relevant card(s) and place them in `In progress` *before* writing code or docs (card creation/updates must never be left for last). **Always attach an appropriate board label to every created card** (e.g., `Bug`, `Feature`, `Chore`, or `Spike`). Post concise progress comments/checklist updates throughout the work as milestones finish, move the card(s) to `Review` with verification results once checks pass, and only move cards to `Done` when the user confirms or requests it.
 - Read the plan before writing code; update docs, `CHANGELOG.md`, and ADRs in the same change.
 - Write idiomatic, well-tested Go using parameterized SQL exclusively.
 - For frontend JS changes, edit `web/src/` and run `make assets`; verify `TestAssetGzipBudgets` stays green.
@@ -108,7 +108,7 @@ This repository deliberately deviates from `REPO-BASELINE.md`: CI job budgets ar
 - Stop if tests fail, `make cover-check` regresses, or `make repo-check` reports errors.
 
 ## Definition Of Done
-- Weave board (`Metis`) card(s) created/tracked via Weave MCP from `In progress` throughout execution and moved to `Review` with verification comments (moved to `Done` when requested).
+- Weave board (`Metis`) card(s) created, labeled (e.g., `Bug`/`Feature`/`Chore`/`Spike`), and tracked via Weave MCP from `In progress` throughout execution and moved to `Review` with verification comments (moved to `Done` when requested).
 - All code implemented, tested, formatted, and linted.
 - `make check` exits 0 with `repo-check: ok` and `coverage-check: ok`.
 - A test fails without the change.
