@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -608,6 +609,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		Title:           fallbackTitle(page.Title),
 		Slug:            page.Slug,
 		Icon:            ptrString(page.Icon),
+		Cover:           s.buildPageCoverView(page.Cover, wctx.ws.ID, page.ID, ""),
 		Kind:            page.Kind,
 		Version:         page.Version,
 		SyncState:       "synced",
@@ -1255,8 +1257,10 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Title                 *string `json:"title"`
-		Icon                  *string `json:"icon"`
+		Title                 *string         `json:"title"`
+		Icon                  *string         `json:"icon"`
+		Cover                 json.RawMessage `json:"cover"`
+		HasCover              bool
 		ParentPageID          *string `json:"parent_page_id"`
 		HasParent             bool
 		WorkspaceID           *string `json:"workspace_id"`
@@ -1271,6 +1275,7 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		var rawMap map[string]json.RawMessage
 		if json.Unmarshal(raw, &rawMap) == nil {
 			_, body.HasParent = rawMap["parent_page_id"]
+			_, body.HasCover = rawMap["cover"]
 		}
 	}
 
@@ -1501,6 +1506,17 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if body.HasCover {
+		nextCover, okCover := s.parseAndValidateCoverPatch(r.Context(), w, r, ws.ID, page.ID, body.Cover)
+		if !okCover {
+			return
+		}
+		page, err = s.deps.Store.UpdatePageCover(r.Context(), ws.ID, page.ID, nextCover, p.UserID, now)
+		if err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update page cover.", true, nil)
+			return
+		}
+	}
 
 	s.recordAudit(r.Context(), r, p.UserID, "user", "page_update", "page", page.ID, "allow", ws.ID, nil)
 	if s.hub != nil {
@@ -1516,8 +1532,88 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			"version": page.Version,
 			"title":   page.Title,
 			"slug":    page.Slug,
+			"cover":   page.Cover,
 		},
 	})
+}
+
+func (s *Server) buildPageCoverView(raw *string, wsID, pageID, shareLinkID string) view.PageCoverView {
+	if raw == nil {
+		return view.PageCoverView{}
+	}
+	pc, ok := store.ParsePageCover(*raw)
+	if !ok {
+		return view.PageCoverView{}
+	}
+	focalStep := ((pc.FocalY + 2) / 5) * 5
+	if focalStep < 0 {
+		focalStep = 0
+	} else if focalStep > 100 {
+		focalStep = 100
+	}
+	out := view.PageCoverView{
+		HasCover: true,
+		Kind:     pc.Kind,
+		Value:    pc.Value,
+		FileID:   pc.FileID,
+		FocalY:   focalStep,
+		IsLight:  pc.IsLight(),
+	}
+	if pc.Kind == "image" && pc.FileID != "" {
+		imgURL := "/f/" + url.PathEscape(pc.FileID) + "?size=preview"
+		if shareLinkID != "" && wsID != "" && pageID != "" {
+			if tok, err := s.signShareMediaToken(shareMediaTokenClaims{
+				WorkspaceID: wsID,
+				PageID:      pageID,
+				ShareLinkID: shareLinkID,
+				FileID:      pc.FileID,
+				ExpiresAt:   s.nowFn().UTC().Add(shareMediaTokenTTL),
+			}); err == nil {
+				imgURL += "&st=" + url.QueryEscape(tok)
+			}
+		}
+		out.ImageURL = imgURL
+	}
+	return out
+}
+
+func (s *Server) parseAndValidateCoverPatch(ctx context.Context, w http.ResponseWriter, r *http.Request, wsID, pageID string, raw json.RawMessage) (*string, bool) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" || trimmed == `""` || trimmed == "{}" {
+		return nil, true
+	}
+	var payload struct {
+		Kind   string `json:"kind"`
+		Value  string `json:"value"`
+		FileID string `json:"file_id"`
+		FocalY *int   `json:"focal_y"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid cover payload.", false, []FieldError{{Field: "cover", Code: "invalid"}})
+		return nil, false
+	}
+	focalY := 50
+	if payload.FocalY != nil {
+		focalY = *payload.FocalY
+	}
+	normStr, norm, err := store.NormalizePageCover(store.PageCover{
+		Kind:   payload.Kind,
+		Value:  payload.Value,
+		FileID: payload.FileID,
+		FocalY: focalY,
+	})
+	if err != nil {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Unsupported cover configuration.", false, []FieldError{{Field: "cover", Code: "invalid"}})
+		return nil, false
+	}
+	if norm.Kind == "image" {
+		rec, ferr := s.deps.Store.GetFileByID(ctx, wsID, norm.FileID)
+		if ferr != nil || rec.DeletedAt != nil || rec.Status != "ready" || rec.PageID == nil || *rec.PageID != pageID || !strings.HasPrefix(rec.MIME, "image/") {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Cover image must be a ready image file uploaded to this page.", false, []FieldError{{Field: "cover", Code: "invalid_file"}})
+			return nil, false
+		}
+	}
+	return &normStr, true
 }
 
 func (s *Server) checkLeaveRestrictedAncestor(

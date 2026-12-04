@@ -18,12 +18,17 @@
     </form>
   </div>
   {{else}}
-  <header class="page-header">
-    <div class="page-title-row">
-      {{if .Icon}}
-      <span class="page-icon" aria-hidden="true"><span>{{.Icon}}</span></span>
-      {{end}}
-      <h1 class="page-h1">{{.Title}}</h1>
+  <header class="page-header{{if .Cover.HasCover}} page-masthead{{if .Cover.IsLight}} is-light{{end}}{{end}}"{{if .Cover.HasCover}} data-cover-kind="{{.Cover.Kind}}" data-cover-value="{{.Cover.Value}}" data-cover-focal="{{.Cover.FocalY}}"{{end}}>
+    {{if .Cover.HasCover}}
+    <div class="masthead-bg" aria-hidden="true">{{if .Cover.ImageURL}}<img class="masthead-img" src="{{.Cover.ImageURL}}" alt="">{{end}}</div>
+    {{end}}
+    <div class="masthead-body">
+      <div class="page-title-row">
+        {{if .Icon}}
+        <span class="page-icon" aria-hidden="true"><span>{{.Icon}}</span></span>
+        {{end}}
+        <h1 class="page-h1">{{.Title}}</h1>
+      </div>
     </div>
   </header>
 

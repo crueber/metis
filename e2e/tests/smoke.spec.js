@@ -750,4 +750,97 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await context.close();
     }
   });
+
+  test('S16: Editorial Masthead page covers (colors, light patterns, uploaded PNG, reposition, and /pub/)', async ({ browser }) => {
+    const { context, page, monitor } = await openAuthedPage(browser);
+    const pubContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    try {
+      const pgId = await page.evaluate(async () => {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        const wsId = JSON.parse(document.getElementById('page-bootstrap')?.textContent || '{}').workspace_id;
+        const r = await fetch('/api/v1/pages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ workspace_id: wsId, title: 'Masthead Showcase' }),
+        });
+        return (await r.json()).page.id;
+      });
+
+      await page.goto(`${server.baseURL}/w/${wsSlug}/p/${pgId}`, { waitUntil: 'networkidle' });
+      const hdr = page.locator('#page-header');
+      await expect(hdr).not.toHaveClass(/page-masthead/);
+      await expect(page.locator('#btn-page-cover')).toContainText('Add cover');
+
+      // 1. Add dark color cover ("prussian") and audit contrast.
+      await page.click('#btn-page-cover');
+      await expect(page.locator('#cover-picker')).toBeVisible();
+      await page.click('#cover-picker .cover-swatch[data-kind="color"][data-val="prussian"]');
+      await expect(hdr).toHaveClass(/page-masthead/);
+      await expect(hdr).not.toHaveClass(/is-light/);
+      await expect(hdr).toHaveAttribute('data-cover-value', 'prussian');
+      await expectNoA11yViolations(page, '#page-header');
+
+      // 2. Switch to light paper pattern ("linen") and verify is-light class + contrast.
+      await page.click('#cover-picker [data-tab="patterns"]');
+      await page.click('#cover-picker .cover-swatch[data-kind="pattern"][data-val="linen"]');
+      await expect(hdr).toHaveClass(/page-masthead/);
+      await expect(hdr).toHaveClass(/is-light/);
+      await expect(hdr).toHaveAttribute('data-cover-value', 'linen');
+      await expectNoA11yViolations(page, '#page-header');
+
+      // 3. Upload local PNG cover and adjust vertical focal position -> verify reload persistence.
+      await page.click('#cover-picker [data-tab="upload"]');
+      const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64');
+      await page.setInputFiles('#cover-upload-file', { name: 'cover.png', mimeType: 'image/png', buffer: pngBytes });
+      await expect(hdr).toHaveAttribute('data-cover-kind', 'image');
+      await expect(page.locator('#page-cover-img')).toBeVisible();
+      await expect.poll(() => page.evaluate(() => {
+        const im = document.getElementById('page-cover-img');
+        return Boolean(im && im.complete && im.naturalWidth > 0);
+      })).toBe(true);
+
+      await page.click('#btn-cover-repos');
+      await expect(page.locator('#cover-repos-bar')).toBeVisible();
+      await page.fill('#cover-focal-range', '25');
+      await page.dispatchEvent('#cover-focal-range', 'input');
+      await page.click('#btn-cover-repos-done');
+
+      await page.reload({ waitUntil: 'networkidle' });
+      await expect(hdr).toHaveAttribute('data-cover-kind', 'image');
+      await expect(hdr).toHaveAttribute('data-cover-focal', '25');
+      await expect.poll(() => page.evaluate(() => {
+        const im = document.getElementById('page-cover-img');
+        return Boolean(im && im.complete && im.naturalWidth > 0);
+      })).toBe(true);
+
+      // 4. Publish page and verify chrome-free /pub/ renders the Editorial Masthead with signed image.
+      const pubUrl = await page.evaluate(async (id) => {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        const r = await fetch(`/api/v1/pages/${encodeURIComponent(id)}/share`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ published: true }),
+        });
+        return (await r.json()).publish.url;
+      }, pgId);
+      const pubPage = await pubContext.newPage();
+      await pubPage.goto(pubUrl, { waitUntil: 'networkidle' });
+      await expect(pubPage.locator('header.page-header.page-masthead')).toHaveAttribute('data-cover-kind', 'image');
+      await expect.poll(() => pubPage.evaluate(() => {
+        const im = document.querySelector('img.masthead-img');
+        return Boolean(im && im.complete && im.naturalWidth > 0);
+      })).toBe(true);
+
+      // 5. Remove cover and verify persistence across reload.
+      await page.click('#btn-cover-remove');
+      await expect(hdr).not.toHaveClass(/page-masthead/);
+      await page.reload({ waitUntil: 'networkidle' });
+      await expect(hdr).not.toHaveClass(/page-masthead/);
+
+      await monitor.assertClean('S16');
+    } finally {
+      await pubContext.close();
+      await context.close();
+    }
+  });
 });

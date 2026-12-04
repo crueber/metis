@@ -435,7 +435,7 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 				'id', p.id, 'workspace_id', p.workspace_id,
 				'parent_page_id', p.parent_page_id, 'collection_id', p.collection_id,
 				'owner_member_id', p.owner_member_id, 'general_role', p.general_role,
-				'kind', p.kind, 'title', p.title, 'icon', p.icon, 'slug', p.slug,
+				'kind', p.kind, 'title', p.title, 'icon', p.icon, 'cover', p.cover, 'slug', p.slug,
 				'depth', p.depth, 'restricted', p.restricted, 'edit_protected', p.edit_protected, 'protect_managers', p.protect_managers, 'row_number', p.row_number,
 				'order_key', p.order_key, 'version', p.version, 'acl_epoch', p.acl_epoch,
 				'created_by', p.created_by, 'updated_by', p.updated_by,
@@ -571,6 +571,7 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 				Kind            string  `json:"kind"`
 				Title           string  `json:"title"`
 				Icon            *string `json:"icon"`
+				Cover           *string `json:"cover"`
 				Slug            string  `json:"slug"`
 				Depth           int     `json:"depth"`
 				Restricted      int     `json:"restricted"`
@@ -596,6 +597,7 @@ func (s *Store) ResolveWorkspaceBundle(ctx context.Context, userID, wsSlug strin
 					Kind:            rec.Kind,
 					Title:           rec.Title,
 					Icon:            rec.Icon,
+					Cover:           rec.Cover,
 					Slug:            rec.Slug,
 					Depth:           rec.Depth,
 					Restricted:      rec.Restricted == 1,
@@ -790,7 +792,7 @@ func (s *Store) resolveWorkspaceBundlePostgres(ctx context.Context, userID, wsSl
 
 	pageRows, err := s.reader.QueryContext(ctx, `
 		SELECT p.id, p.workspace_id, p.parent_page_id, p.collection_id,
-			p.owner_member_id, p.general_role, p.kind, p.title, p.icon, p.slug,
+			p.owner_member_id, p.general_role, p.kind, p.title, p.icon, p.cover, p.slug,
 			p.depth, p.restricted, p.edit_protected, p.protect_managers, p.row_number,
 			p.order_key, p.version, p.acl_epoch, p.created_by, p.updated_by,
 			p.created_at, p.updated_at
@@ -808,13 +810,13 @@ func (s *Store) resolveWorkspaceBundlePostgres(ctx context.Context, userID, wsSl
 
 	for pageRows.Next() {
 		var pg Page
-		var parentPageID, collectionID, ownerMemberID, generalRole, icon sql.NullString
+		var parentPageID, collectionID, ownerMemberID, generalRole, icon, cover sql.NullString
 		var rowNum sql.NullInt64
 		var restricted, editProtected, protectManagers SQLBool
 		var createdAt, updatedAt SQLTime
 		if err := pageRows.Scan(
 			&pg.ID, &pg.WorkspaceID, &parentPageID, &collectionID,
-			&ownerMemberID, &generalRole, &pg.Kind, &pg.Title, &icon, &pg.Slug,
+			&ownerMemberID, &generalRole, &pg.Kind, &pg.Title, &icon, &cover, &pg.Slug,
 			&pg.Depth, &restricted, &editProtected, &protectManagers, &rowNum,
 			&pg.OrderKey, &pg.Version, &pg.ACLEpoch, &pg.CreatedBy, &pg.UpdatedBy,
 			&createdAt, &updatedAt,
@@ -840,6 +842,10 @@ func (s *Store) resolveWorkspaceBundlePostgres(ctx context.Context, userID, wsSl
 		if icon.Valid {
 			v := icon.String
 			pg.Icon = &v
+		}
+		if cover.Valid {
+			v := cover.String
+			pg.Cover = &v
 		}
 		if rowNum.Valid {
 			v := int(rowNum.Int64)

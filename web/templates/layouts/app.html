@@ -10,6 +10,7 @@
   <link rel="icon" sizes="any" href="/favicon.ico">
   <link rel="apple-touch-icon" href="{{asset "apple-touch-icon.png"}}">
   <link rel="stylesheet" href="{{asset "app.css"}}">
+  {{if .Shell.ShowPageControls}}<link rel="stylesheet" href="{{asset "cover.css"}}">{{end}}
   {{if .Shell.User.IsStandalone}}<script type="module" src="/wails/runtime.js"></script>{{end}}
   <script type="module" defer src="{{asset "islands/chrome.js"}}"></script>
   <script type="module" defer src="{{asset "islands/quickfind.js"}}"></script>

@@ -57,6 +57,7 @@
         <button class="btn btn-ghost btn-xs icon-btn" id="page-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="page-menu" aria-label="Page actions" title="Page actions">⋯</button>
         <div class="ws-menu page-actions-menu" id="page-menu" role="menu" aria-label="Page actions" hidden>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="move">Move / Copy…</button>
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="cover">Change cover…</button>{{end}}
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="width">{{if eq .Width "fluid"}}Fixed width{{else}}Full width{{end}}</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="history">Version history</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="print">Print / Save PDF</button>

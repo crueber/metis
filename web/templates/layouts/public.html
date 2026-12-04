@@ -9,6 +9,7 @@
   <link rel="icon" sizes="any" href="/favicon.ico">
   <link rel="apple-touch-icon" href="{{asset "apple-touch-icon.png"}}">
   <link rel="stylesheet" href="{{asset "app.css"}}">
+  {{if .Cover.HasCover}}<link rel="stylesheet" href="{{asset "cover.css"}}">{{end}}
   <script type="module" defer src="{{asset "blocks/public/theme.js"}}"></script>
 </head>
 <body>

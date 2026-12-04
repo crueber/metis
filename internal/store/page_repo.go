@@ -38,6 +38,7 @@ type Page struct {
 	Kind            string     `json:"kind"`
 	Title           string     `json:"title"`
 	Icon            *string    `json:"icon,omitempty"`
+	Cover           *string    `json:"cover"`
 	Slug            string     `json:"slug"`
 	Depth           int        `json:"depth"`
 	Restricted      bool       `json:"restricted"`
@@ -63,6 +64,7 @@ type CreatePageInput struct {
 	Kind               string
 	Title              string
 	Icon               *string
+	Cover              *string
 	AfterPageID        *string
 	Restricted         bool
 	GeneralRole        *string
@@ -150,6 +152,7 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 			Kind:          in.Kind,
 			Title:         title,
 			Icon:          in.Icon,
+			Cover:         in.Cover,
 			Slug:          slug,
 			Depth:         depth,
 			Restricted:    in.Restricted,
@@ -165,12 +168,12 @@ func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error
 
 		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
 				id, workspace_id, parent_page_id, collection_id, owner_member_id,
-				kind, title, icon, slug, depth, restricted, general_role, order_key, version, acl_epoch,
+				kind, title, icon, cover, slug, depth, restricted, general_role, order_key, version, acl_epoch,
 				created_by, updated_by, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?);`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?);`,
 			created.ID, created.WorkspaceID, nullStringPtr(created.ParentPageID),
 			nullStringPtr(created.CollectionID), nullStringPtr(created.OwnerMemberID),
-			created.Kind, created.Title, nullStringPtr(created.Icon), created.Slug, created.Depth,
+			created.Kind, created.Title, nullStringPtr(created.Icon), nullStringPtr(created.Cover), created.Slug, created.Depth,
 			s.boolParam(created.Restricted), nullStringPtr(created.GeneralRole),
 			created.OrderKey, created.CreatedBy, created.UpdatedBy, nowStr, nowStr); err != nil {
 			return err
@@ -358,6 +361,15 @@ func (s *Store) RenamePage(ctx context.Context, workspaceID, pageID, newTitle, u
 }
 
 func (s *Store) UpdatePageIcon(ctx context.Context, workspaceID, pageID string, icon *string, updatedBy string, now time.Time) (Page, error) {
+	return s.updatePageAppearanceCol(ctx, workspaceID, pageID, "icon", icon, updatedBy, now)
+}
+
+// UpdatePageCover updates a live page's optional JSON cover configuration and bumps page/tree versions.
+func (s *Store) UpdatePageCover(ctx context.Context, workspaceID, pageID string, cover *string, updatedBy string, now time.Time) (Page, error) {
+	return s.updatePageAppearanceCol(ctx, workspaceID, pageID, "cover", cover, updatedBy, now)
+}
+
+func (s *Store) updatePageAppearanceCol(ctx context.Context, workspaceID, pageID, field string, val *string, updatedBy string, now time.Time) (Page, error) {
 	var updated Page
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		cur, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, pageID))
@@ -367,14 +379,23 @@ func (s *Store) UpdatePageIcon(ctx context.Context, workspaceID, pageID string, 
 		if err != nil {
 			return err
 		}
-		cur.Icon = icon
 		cur.Version++
 		cur.UpdatedBy = updatedBy
 		cur.UpdatedAt = now.UTC()
 		nowStr := formatTime(cur.UpdatedAt)
 
-		if _, err := tx.ExecContext(ctx, `UPDATE page SET icon = ?, version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
-			nullStringPtr(cur.Icon), cur.Version, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
+		var q string
+		switch field {
+		case "icon":
+			cur.Icon = val
+			q = `UPDATE page SET icon = ?, version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`
+		case "cover":
+			cur.Cover = val
+			q = `UPDATE page SET cover = ?, version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`
+		default:
+			return errors.New("unsupported appearance field")
+		}
+		if _, err := tx.ExecContext(ctx, q, nullStringPtr(val), cur.Version, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID); err != nil {
@@ -2421,7 +2442,7 @@ func truncateSlugBase(base string, maxLen int) string {
 func pageColumnsList(alias string) string {
 	cols := []string{
 		"id", "workspace_id", "parent_page_id", "collection_id",
-		"owner_member_id", "general_role", "kind", "title", "icon", "slug", "depth",
+		"owner_member_id", "general_role", "kind", "title", "icon", "cover", "slug", "depth",
 		"restricted", "row_number", "order_key", "version", "acl_epoch",
 		"created_by", "updated_by", "created_at", "updated_at", "archived_at", "deleted_at",
 		"edit_protected", "protect_managers",
@@ -2465,16 +2486,16 @@ func scanPage(row rowScanner) (Page, error) {
 
 func scanPageWithExtras(row rowScanner, extras ...any) (Page, error) {
 	var p Page
-	var parentID, collID, ownerID, genRole, icon sql.NullString
+	var parentID, collID, ownerID, genRole, icon, cover sql.NullString
 	var archived, deleted SQLNullTime
 	var rowNum sql.NullInt64
 	var restrictedBool, editProtectedBool, protectManagersBool SQLBool
 	var createdAt, updatedAt SQLTime
 
-	dest := make([]any, 0, 24+len(extras))
+	dest := make([]any, 0, 25+len(extras))
 	dest = append(dest,
 		&p.ID, &p.WorkspaceID, &parentID, &collID,
-		&ownerID, &genRole, &p.Kind, &p.Title, &icon, &p.Slug, &p.Depth,
+		&ownerID, &genRole, &p.Kind, &p.Title, &icon, &cover, &p.Slug, &p.Depth,
 		&restrictedBool, &rowNum, &p.OrderKey, &p.Version, &p.ACLEpoch,
 		&p.CreatedBy, &p.UpdatedBy, &createdAt, &updatedAt, &archived, &deleted,
 		&editProtectedBool, &protectManagersBool,
@@ -2508,6 +2529,10 @@ func scanPageWithExtras(row rowScanner, extras ...any) (Page, error) {
 		v := icon.String
 		p.Icon = &v
 	}
+	if cover.Valid {
+		v := cover.String
+		p.Cover = &v
+	}
 	if rowNum.Valid {
 		v := int(rowNum.Int64)
 		p.RowNumber = &v
@@ -2527,6 +2552,7 @@ type DuplicatePageInput struct {
 	OwnerMemberID      *string
 	Title              string
 	Icon               *string
+	Cover              *string
 	Restricted         bool
 	GeneralRole        *string
 	CopyACLFromPageIDs []string
@@ -2633,6 +2659,14 @@ func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page,
 			return err
 		}
 
+		dupCover := in.Cover
+		if dupCover == nil && src.Cover != nil {
+			if pc, ok := ParsePageCover(*src.Cover); ok && pc.Kind != "image" {
+				cCopy := *src.Cover
+				dupCover = &cCopy
+			}
+		}
+
 		created = Page{
 			ID:            ids.New(),
 			WorkspaceID:   in.WorkspaceID,
@@ -2642,6 +2676,7 @@ func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page,
 			Kind:          src.Kind,
 			Title:         title,
 			Icon:          in.Icon,
+			Cover:         dupCover,
 			Slug:          slug,
 			Depth:         depth,
 			Restricted:    in.Restricted,
@@ -2655,11 +2690,11 @@ func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page,
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO page (
 				id, workspace_id, parent_page_id, collection_id, owner_member_id,
-				kind, title, icon, slug, depth, restricted, general_role, order_key, version, acl_epoch,
+				kind, title, icon, cover, slug, depth, restricted, general_role, order_key, version, acl_epoch,
 				created_by, updated_by, created_at, updated_at
-			) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?);`,
+			) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?);`,
 			created.ID, created.WorkspaceID, nullStringPtr(created.ParentPageID), nullStringPtr(created.OwnerMemberID),
-			created.Kind, created.Title, nullStringPtr(created.Icon), created.Slug, created.Depth,
+			created.Kind, created.Title, nullStringPtr(created.Icon), nullStringPtr(created.Cover), created.Slug, created.Depth,
 			s.boolParam(created.Restricted), nullStringPtr(created.GeneralRole),
 			created.OrderKey, created.CreatedBy, created.UpdatedBy, nowStr, nowStr); err != nil {
 			return err

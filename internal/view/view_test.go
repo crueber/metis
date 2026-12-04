@@ -423,6 +423,16 @@ func TestAssetGzipBudgets(t *testing.T) {
 		t.Errorf("app.css gzipped size (%d bytes) exceeds 18 KiB (18432 bytes) limit", cssGz)
 	}
 
+	coverCSSData, err := web.FS.ReadFile("static/cover.css")
+	if err != nil {
+		t.Fatalf("failed to read web/static/cover.css from embed.FS: %v", err)
+	}
+	coverCSSGz := gzipSize(t, coverCSSData)
+	t.Logf("cover.css raw=%d bytes, gzip=%d bytes (limit=4096)", len(coverCSSData), coverCSSGz)
+	if coverCSSGz > 4096 {
+		t.Errorf("cover.css gzipped size (%d bytes) exceeds 4 KiB (4096 bytes) limit", coverCSSGz)
+	}
+
 	var jsCombined bytes.Buffer
 	var jsCount int
 	var pluginCount int
@@ -520,10 +530,16 @@ func TestCSSAccessibilityRules(t *testing.T) {
 		}
 	}
 
-	// Ensure no px font-size declarations slipped into app.css.
-	for i, line := range strings.Split(css, "\n") {
-		if strings.Contains(line, "font-size:") && strings.Contains(line, "px") && !strings.Contains(line, "/*") {
-			t.Errorf("app.css line %d uses px font-size instead of rem: %s", i+1, strings.TrimSpace(line))
+	// Ensure no px font-size declarations slipped into app.css or cover.css.
+	for _, cssFile := range []string{"static/app.css", "static/cover.css"} {
+		rawCSS, rerr := web.FS.ReadFile(cssFile)
+		if rerr != nil {
+			t.Fatalf("read %s: %v", cssFile, rerr)
+		}
+		for i, line := range strings.Split(string(rawCSS), "\n") {
+			if strings.Contains(line, "font-size:") && strings.Contains(line, "px") && !strings.Contains(line, "/*") {
+				t.Errorf("%s line %d uses px font-size instead of rem: %s", cssFile, i+1, strings.TrimSpace(line))
+			}
 		}
 	}
 

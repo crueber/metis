@@ -195,12 +195,24 @@ type HomeData struct {
 	Error           string
 }
 
+// PageCoverView holds validated Editorial Masthead cover state for templates.
+type PageCoverView struct {
+	HasCover bool
+	Kind     string
+	Value    string
+	FileID   string
+	ImageURL string
+	FocalY   int
+	IsLight  bool
+}
+
 // PageDetail describes the active page metadata rendered by screens/page.html.
 type PageDetail struct {
 	ID              string
 	Title           string
 	Slug            string
 	Icon            string
+	Cover           PageCoverView
 	Kind            string // "doc" | "collection" | "row"
 	Version         int
 	SyncState       string // "synced" | "offline"
@@ -550,6 +562,7 @@ type ShareModalData struct {
 type PublicPageData struct {
 	Title            string
 	Icon             string
+	Cover            PageCoverView
 	Kind             string // "publish" | "share"
 	AllowIndex       bool
 	AllowComment     bool

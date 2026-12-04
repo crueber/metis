@@ -49,6 +49,7 @@ type ExportPage struct {
 	Kind            string     `json:"kind"`
 	Title           string     `json:"title"`
 	Icon            *string    `json:"icon,omitempty"`
+	Cover           *string    `json:"cover,omitempty"`
 	Slug            string     `json:"slug"`
 	Depth           int        `json:"depth"`
 	Restricted      bool       `json:"restricted,omitempty"`
@@ -1332,6 +1333,7 @@ func buildExportPage(p Page, memberUserByMemID map[string]string) ExportPage {
 		Kind:            p.Kind,
 		Title:           p.Title,
 		Icon:            p.Icon,
+		Cover:           p.Cover,
 		Slug:            p.Slug,
 		Depth:           p.Depth,
 		Restricted:      p.Restricted,
@@ -1634,6 +1636,7 @@ type ImportWorkspaceInput struct {
 	StripPrivacy       bool
 	Export             *WorkspaceExport
 	PageIDMap          map[string]string
+	PageCovers         map[string]*string
 	CollectionIDMap    map[string]string
 	PropertyIDMap      map[string]string
 	ViewIDMap          map[string]string
@@ -1892,13 +1895,23 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				importedPageArchived[newPageID] = true
 			}
 
+			var impCover *string
+			if mappedCover, ok := in.PageCovers[src.ID]; ok {
+				impCover = mappedCover
+			} else if src.Cover != nil {
+				if pc, pok := ParsePageCover(*src.Cover); pok && pc.Kind != "image" {
+					cCopy := *src.Cover
+					impCover = &cCopy
+				}
+			}
+
 			if _, err := tx.ExecContext(ctx, `INSERT INTO page (
 					id, workspace_id, parent_page_id, collection_id, owner_member_id,
-					kind, title, icon, slug, depth, restricted, general_role, order_key, version, acl_epoch,
+					kind, title, icon, cover, slug, depth, restricted, general_role, order_key, version, acl_epoch,
 					created_by, updated_by, created_at, updated_at, archived_at, edit_protected, protect_managers
-				) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?);`,
+				) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?);`,
 				newPageID, in.WorkspaceID, nullStringPtr(parentPtr), nullStringPtr(ownerMemID),
-				kind, title, nullStringPtr(src.Icon), slug, depth,
+				kind, title, nullStringPtr(src.Icon), nullStringPtr(impCover), slug, depth,
 				s.boolParam(restricted), nullStringPtr(generalRole), orderKey,
 				createdBy, createdBy, formatTime(createdAt), formatTime(updatedAt), archivedVal,
 				s.boolParam(editProtected), s.boolParam(protectManagers)); err != nil {

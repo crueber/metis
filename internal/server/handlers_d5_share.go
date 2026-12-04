@@ -1311,6 +1311,7 @@ func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
 	if err := s.deps.View.Render(w, http.StatusOK, "public_page", view.PublicPageData{
 		Title:      fallbackTitle(pg.Title),
 		Icon:       ptrString(pg.Icon),
+		Cover:      s.buildPageCoverView(pg.Cover, sl.WorkspaceID, pg.ID, sl.ID),
 		Kind:       "publish",
 		AllowIndex: sl.AllowIndex,
 		BlockTree:  tree,
@@ -1567,6 +1568,7 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 	if err := s.deps.View.Render(w, http.StatusOK, "public_page", view.PublicPageData{
 		Title:            fallbackTitle(pg.Title),
 		Icon:             ptrString(pg.Icon),
+		Cover:            s.buildPageCoverView(pg.Cover, sl.WorkspaceID, pg.ID, sl.ID),
 		Kind:             "share",
 		AllowComment:     allowComment,
 		ActionURL:        actionURL,

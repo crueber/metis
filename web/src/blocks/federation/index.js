@@ -883,6 +883,9 @@ export default {
         iconSlot.replaceChildren(makePageIcon());
       }
     }
+    if (pg.cover !== undefined) {
+      import('/static/blocks/cover/index.js').then((m) => m.default.applyCoverToDOM(pg.cover)).catch(() => {});
+    }
   },
 
   initSidebarTree({ sb, bootstrap, get, el, fail, pageHref }) {

@@ -560,6 +560,29 @@ func (s *Server) importWorkspaceExportWithOptions(
 		}
 	}
 
+	pageCovers := make(map[string]*string)
+	for _, p := range exp.Pages {
+		if p.Cover == nil || p.Kind == "row" || p.ID == "" {
+			continue
+		}
+		pc, ok := store.ParsePageCover(*p.Cover)
+		if !ok {
+			continue
+		}
+		if pc.Kind == "image" {
+			newFID, okFID := fileIDMap[pc.FileID]
+			if !okFID || newFID == "" {
+				continue
+			}
+			pc.FileID = newFID
+		}
+		normStr, _, nerr := store.NormalizePageCover(pc)
+		if nerr == nil && normStr != "" {
+			cp := normStr
+			pageCovers[p.ID] = &cp
+		}
+	}
+
 	// 4. Execute entire DB import atomically in a single transaction.
 	res, err := s.deps.Store.ImportWorkspaceSnapshotTx(ctx, store.ImportWorkspaceInput{
 		WorkspaceID:        ws.ID,
@@ -568,6 +591,7 @@ func (s *Server) importWorkspaceExportWithOptions(
 		StripPrivacy:       opts.StripPrivacy,
 		Export:             exp,
 		PageIDMap:          pageIDMap,
+		PageCovers:         pageCovers,
 		CollectionIDMap:    collIDMap,
 		PropertyIDMap:      propIDMap,
 		ViewIDMap:          viewIDMap,
