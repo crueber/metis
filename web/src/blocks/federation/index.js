@@ -30,8 +30,8 @@ function renderSidebarBranch(pg, { bootstrap, el, pageHref, childrenMap }) {
       className: 'nav-expand',
       type: 'button',
       dataset: { lazyExpand: pg.id },
-      ariaExpanded: 'false',
-      ariaLabel: `Expand ${title}`,
+      'aria-expanded': 'false',
+      'aria-label': `Expand ${title}`,
     }, '▸'));
   }
   const link = el('a', {
@@ -40,7 +40,7 @@ function renderSidebarBranch(pg, { bootstrap, el, pageHref, childrenMap }) {
     dataset: { pageId: pg.id, dropParent: pg.id },
     draggable: true,
   }, el('span', { className: 'nav-item-left' },
-    el('span', { className: 'nav-icon', ariaHidden: 'true' }, pg.icon || makePageIcon()),
+    el('span', { className: 'nav-icon', 'aria-hidden': 'true' }, pg.icon || makePageIcon()),
     el('span', { className: 'nav-label' }, title)));
   wrap.append(
     link,
@@ -48,7 +48,7 @@ function renderSidebarBranch(pg, { bootstrap, el, pageHref, childrenMap }) {
       className: 'nav-quick-add',
       type: 'button',
       dataset: { quickNewParent: pg.id },
-      ariaLabel: `New subpage in ${title}`,
+      'aria-label': `New subpage in ${title}`,
       title: 'New subpage',
     }, '+')
   );
@@ -741,7 +741,7 @@ export default {
       if (btn.dataset.loading === '1') return;
       btn.dataset.loading = '1';
       try {
-        const url = `${rPrefix}/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=${encodeURIComponent(pid)}&limit=100&offset=0`;
+        const url = `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=${encodeURIComponent(pid)}&limit=100&offset=0`;
         const res = await get(url);
         const frag = document.createDocumentFragment();
         for (const pg of res?.pages || []) frag.append(renderNode(pg));
@@ -764,7 +764,7 @@ export default {
             if (moreBtn) {
               ev.preventDefault(); ev.stopPropagation();
               const off = Number(moreBtn.dataset.offset || 0);
-              const pUrl = `${rPrefix}/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=${encodeURIComponent(pid)}&limit=100&offset=${off}`;
+              const pUrl = `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=${encodeURIComponent(pid)}&limit=100&offset=${off}`;
               moreBtn.disabled = true;
               get(pUrl).then((r) => {
                 const f = document.createDocumentFragment();
@@ -794,7 +794,7 @@ export default {
       const offset = Number(btn.dataset.lazyMoreRoot || 0);
       btn.disabled = true;
       try {
-        const url = `${rPrefix}/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=root&limit=100&offset=${offset}`;
+        const url = `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=root&limit=100&offset=${offset}`;
         const res = await get(url);
         const tree = document.getElementById('tree-pages');
         const frag = document.createDocumentFragment();
@@ -814,10 +814,10 @@ export default {
     }
   },
 
-  initRemoteRealtime(onFrame, onStatus, onOnline) {
+  initRemoteRealtime(onFrame, onStatus, onOnline, wailsEvents) {
     const connId = decodeURIComponent(remotePrefix.slice(3));
     const wsId = readBootstrap().workspace_id || '';
-    window.wails?.Events?.On('metis:remote-realtime', (ev) => {
+    (wailsEvents || window.wails?.Events)?.On('metis:remote-realtime', (ev) => {
       const d = ev?.data ?? ev;
       if (d?.conn_id === connId && d?.frame) onFrame(d.frame);
     });

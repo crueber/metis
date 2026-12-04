@@ -284,24 +284,33 @@ func (b *desktopRemoteRealtimeBridge) runLoop(ctx context.Context, done chan str
 			retrySub := false
 
 			b.mu.Lock()
-			if seq, ok := frame["seq"].(float64); ok && int64(seq) > b.since {
-				b.since = int64(seq)
-			}
-			if ep, ok := frame["epoch"].(string); ok && ep != "" {
-				b.epoch = ep
-			}
 			typ, _ := frame["type"].(string)
 			code, _ := frame["code"].(string)
-			if typ == "hello" && len(b.topics) > 0 {
-				sendSubNow = true
-				subTopics = append([]string(nil), b.topics...)
-				subSince = b.since
-				subEpoch = b.epoch
-			} else if typ == "subscribed" && b.subRetry != nil {
-				b.subRetry.Stop()
-				b.subRetry = nil
-			} else if typ == "error" && code == "rate_limited" && len(b.topics) > 0 {
-				retrySub = true
+			if typ == "hello" {
+				if len(b.topics) > 0 {
+					sendSubNow = true
+					subTopics = append([]string(nil), b.topics...)
+					subSince = b.since
+					subEpoch = b.epoch
+				}
+				if ep, ok := frame["epoch"].(string); ok && ep != "" {
+					b.epoch = ep
+				}
+			} else {
+				if typ != "subscribed" {
+					if seq, ok := frame["seq"].(float64); ok && int64(seq) > b.since {
+						b.since = int64(seq)
+					}
+				}
+				if ep, ok := frame["epoch"].(string); ok && ep != "" {
+					b.epoch = ep
+				}
+				if typ == "subscribed" && b.subRetry != nil {
+					b.subRetry.Stop()
+					b.subRetry = nil
+				} else if typ == "error" && code == "rate_limited" && len(b.topics) > 0 {
+					retrySub = true
+				}
 			}
 			b.mu.Unlock()
 

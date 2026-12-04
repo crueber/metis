@@ -344,7 +344,7 @@ func TestFederationOAuthFlowAcrossTwoServers(t *testing.T) {
 		strings.Contains(deskHTML, "remote-bad") {
 		t.Fatalf("rewriteRemoteHTML did not replace CSRF tokens: %s", deskHTML)
 	}
-	wailsIdx := strings.Index(deskHTML, `<script src="/wails/runtime.js" defer nonce="`)
+	wailsIdx := strings.Index(deskHTML, `<script type="module" src="/wails/runtime.js" nonce="`)
 	chromeIdx := strings.Index(deskHTML, `src="/static/islands/chrome.js"`)
 	if wailsIdx < 0 || chromeIdx < 0 || wailsIdx > chromeIdx {
 		t.Fatalf("expected /wails/runtime.js before islands/chrome.js in %s", deskHTML)

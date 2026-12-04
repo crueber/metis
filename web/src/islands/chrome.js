@@ -421,19 +421,13 @@ function initPageMenu() {
   });
   const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker');
   if (iconBtn && iconPop) {
-    const mkDocSvg = () => {
-      const ns = 'http://www.w3.org/2000/svg', g = document.createElementNS(ns, 'svg');
-      [['width', 12], ['height', 12], ['viewBox', '0 0 16 16'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', 1.4], ['aria-hidden', 'true']].forEach(([k, v]) => g.setAttribute(k, String(v)));
-      ['M4 2.5h6l2.5 2.5v8.5h-8.5z', 'M9.5 2.5v3h3'].forEach((d) => { const p = document.createElementNS(ns, 'path'); p.setAttribute('d', d); g.append(p); });
-      return g;
-    };
     const setIconOpen = bindMenuToggle(iconBtn, iconPop);
     on(iconPop, 'click', '[data-pick-icon]', (_e, it) => {
       setIconOpen(false);
       const pid = bootstrap.page_id, icon = it.dataset.pickIcon || '';
       if (pid) patch(pg(pid), { icon }).then(() => {
         iconBtn.textContent = icon || '📄';
-        $$(`#sidebar ${pageSel(pid)} .nav-icon`).forEach((slot) => (icon ? (slot.textContent = icon) : slot.replaceChildren(mkDocSvg())));
+        $$(`#sidebar ${pageSel(pid)} .nav-icon`).forEach((slot) => (icon ? (slot.textContent = icon) : slot.replaceChildren($('#tree-pages .nav-icon svg')?.cloneNode(true) || el('span', null, '📄'))));
         showToast(icon ? 'Icon updated' : 'Icon cleared');
       }).catch(fail);
     });

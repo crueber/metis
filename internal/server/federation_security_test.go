@@ -521,7 +521,7 @@ func TestRemoteProxyActiveContentIsolationAndCSP(t *testing.T) {
 			}
 		}
 		if standalone {
-			wantWails := `<script src="/wails/runtime.js" defer nonce="` + nonce1 + `"></script>`
+			wantWails := `<script type="module" src="/wails/runtime.js" nonce="` + nonce1 + `"></script>`
 			if !strings.Contains(body, wantWails) {
 				t.Errorf("standalone remote HTML missing %q:\n%s", wantWails, body)
 			}
@@ -555,7 +555,7 @@ func TestRewriteRemoteHTMLSanitizationEdgeCases(t *testing.T) {
 		}
 	}
 	for _, required := range []string{
-		`<script src="/wails/runtime.js" defer nonce="nonce-abc-123"></script>`,
+		`<script type="module" src="/wails/runtime.js" nonce="nonce-abc-123"></script>`,
 		`<script src="/static/islands/chrome.js?v=1" nonce="nonce-abc-123"></script>`,
 		`<a href="https://example.com">ok</a>`,
 		`<svg></svg>`,

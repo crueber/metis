@@ -376,4 +376,90 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await context.close();
     }
   });
+
+  test('S13: Multi-workspace Private+Shared live page tree & comment sync without session switch', async ({ browser }) => {
+    const { context, page, monitor } = await openAuthedPage(browser);
+    const page2 = await context.newPage();
+    try {
+      // Create a Shared workspace while keeping session active workspace at default Private.
+      const createdWS = await page.evaluate(async () => {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        const resp = await fetch('/api/v1/workspaces', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ name: 'Shared Team', kind: 'shared' }),
+        });
+        return { ok: resp.ok, body: await resp.json() };
+      });
+      expect(createdWS.ok).toBe(true);
+      const sharedWsId = createdWS.body.workspace.id;
+      const sharedSlug = createdWS.body.workspace.slug;
+
+      const waitSubFrame = (targetPage, requiredTopics) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`Timed out waiting for WS subscribed frame on ${targetPage.url()}`)), 6000);
+        targetPage.on('websocket', (ws) => {
+          ws.on('framereceived', (ev) => {
+            const raw = String(ev.payload || '');
+            if (!raw.includes('"subscribed"')) return;
+            try {
+              const f = JSON.parse(raw);
+              if (f.type === 'subscribed') {
+                clearTimeout(timer);
+                if (Array.isArray(f.denied) && f.denied.length) {
+                  reject(new Error(`Unexpected denied topics: ${f.denied.join(',')}`));
+                  return;
+                }
+                for (const t of requiredTopics) {
+                  if (!Array.isArray(f.topics) || !f.topics.includes(t)) {
+                    reject(new Error(`Missing topic ${t} in subscribed: ${JSON.stringify(f.topics)}`));
+                    return;
+                  }
+                }
+                resolve();
+              }
+            } catch {}
+          });
+        });
+      });
+
+      const subTab1 = waitSubFrame(page, [`tree:${sharedWsId}`]);
+      const subTab2 = waitSubFrame(page2, [`tree:${sharedWsId}`]);
+      await Promise.all([
+        page.goto(`${server.baseURL}/w/${sharedSlug}/home`, { waitUntil: 'networkidle' }),
+        page2.goto(`${server.baseURL}/w/${sharedSlug}/home`, { waitUntil: 'networkidle' }),
+      ]);
+      await Promise.all([subTab1, subTab2]);
+
+      // Create new page in Shared Team from Tab 1 -> must appear live in Tab 2 sidebar without reload.
+      await Promise.all([
+        page.waitForURL(new RegExp(`/w/${sharedSlug}/p/`)),
+        page.click('#btn-new-page'),
+      ]);
+      const sharedNewPageId = page.url().match(/\/p\/([^/?#]+)/)[1];
+      await expect(page2.locator(`#tree-pages a.nav-item[data-page-id="${sharedNewPageId}"]`)).toBeVisible();
+
+      // Open the newly synced page in Tab 2 via sidebar link, open drawer in both tabs, post comment in Tab 1 -> live sync in Tab 2.
+      const subPageTab2 = waitSubFrame(page2, [`tree:${sharedWsId}`, `page:${sharedNewPageId}`]);
+      await page2.click(`#tree-pages a.nav-item[data-page-id="${sharedNewPageId}"]`);
+      await page2.waitForURL(new RegExp(`/w/${sharedSlug}/p/${sharedNewPageId}`));
+      await subPageTab2;
+
+      await page.click('#toggle-drawer');
+      await page2.click('#toggle-drawer');
+      await expect(page2.locator('#right-drawer')).toBeVisible();
+
+      await page.fill('#comment-reply-input', 'Shared WS live comment');
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/threads') && r.request().method() === 'POST'),
+        page.click('#comment-reply-submit'),
+      ]);
+      await expect(page2.locator('#comment-thread-list')).toContainText('Shared WS live comment');
+      await expect(page2.locator('#topbar-comment-count')).toHaveText('1');
+      await expect(page2.locator('#drawer-open-count')).toHaveText('1');
+      await monitor.assertClean('S13');
+    } finally {
+      await page2.close();
+      await context.close();
+    }
+  });
 });

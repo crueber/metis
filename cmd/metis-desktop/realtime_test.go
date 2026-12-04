@@ -9,14 +9,18 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"git.packden.us/crueber/metis/internal/app"
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/config"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/mailer"
+	"git.packden.us/crueber/metis/internal/realtime"
 )
 
 func TestDesktopRemoteRealtimeBridgeAndProxy(t *testing.T) {
@@ -248,7 +252,7 @@ func TestDesktopRemoteRealtimeBridgeAndProxy(t *testing.T) {
 	if !desktopApp.VerifyStandaloneCSRFToken(remPageCSRF) {
 		t.Fatalf("proxied HTML csrf-token %q failed VerifyStandaloneCSRFToken", remPageCSRF)
 	}
-	wailsIdx := strings.Index(body, `<script src="/wails/runtime.js" defer nonce="`)
+	wailsIdx := strings.Index(body, `<script type="module" src="/wails/runtime.js" nonce="`)
 	chromeIdx := strings.Index(body, `/static/islands/chrome.js`)
 	if wailsIdx < 0 || chromeIdx < 0 || wailsIdx > chromeIdx {
 		t.Fatalf("expected /wails/runtime.js before islands/chrome.js in proxied desktop HTML")
@@ -584,4 +588,123 @@ func TestDesktopRemoteRealtimeBridgeAndProxy(t *testing.T) {
 	if activeConn != "" {
 		t.Fatalf("expected active remote WS bridge cleared on local navigation, got %q", activeConn)
 	}
+}
+
+func TestDesktopRemoteRealtimeBridgeReconnectReplayAndEpochResync(t *testing.T) {
+	oldBackoff := remoteRealtimeBackoff
+	remoteRealtimeBackoff = []time.Duration{20 * time.Millisecond}
+	defer func() { remoteRealtimeBackoff = oldBackoff }()
+
+	newHubSrv := func() (*realtime.Hub, *httptest.Server) {
+		hub := realtime.NewHub(realtime.HubOptions{
+			Tickets:           realtime.NewTicketManager([]byte("0123456789abcdef0123456789abcdef"), nil),
+			AuthorizeTopic:    func(context.Context, string, string, string) bool { return true },
+			HeartbeatInterval: 2 * time.Second,
+			SubTimeout:        2 * time.Second,
+		})
+		ts := httptest.NewServer(http.HandlerFunc(hub.HandleWS))
+		return hub, ts
+	}
+
+	hub1, ts1 := newHubSrv()
+	defer hub1.Close()
+	defer ts1.Close()
+
+	hub2, ts2 := newHubSrv()
+	defer hub2.Close()
+	defer ts2.Close()
+
+	var targetHub atomic.Int32
+	emittedCh := make(chan map[string]any, 64)
+
+	dialFn := func(ctx context.Context, connID, workspaceID string, since int64) (*websocket.Conn, error) {
+		hub, ts := hub1, ts1
+		if targetHub.Load() == 1 {
+			hub, ts = hub2, ts2
+		}
+		tok, _, err := hub.Tickets().MintTicket("s-bridge", "u1", workspaceID, ts.URL)
+		if err != nil {
+			return nil, err
+		}
+		wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/ws?ticket=" + tok
+		conn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			Subprotocols: []string{realtime.Subprotocol},
+			HTTPHeader:   http.Header{"Origin": []string{ts.URL}},
+		})
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return conn, err
+	}
+
+	bridge := &desktopRemoteRealtimeBridge{
+		dialFn: dialFn,
+		emit: func(event string, payload any) {
+			if event != "metis:remote-realtime" {
+				return
+			}
+			if m, ok := payload.(map[string]any); ok {
+				if f, ok := m["frame"].(map[string]any); ok {
+					emittedCh <- f
+				}
+			}
+		},
+	}
+	defer bridge.Close()
+
+	waitFrame := func(pred func(map[string]any) bool, desc string) map[string]any {
+		t.Helper()
+		deadline := time.After(4 * time.Second)
+		for {
+			select {
+			case f := <-emittedCh:
+				if pred(f) {
+					return f
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for %s", desc)
+			}
+		}
+	}
+
+	bridge.Subscribe("conn-r", "ws1", []string{"tree:ws1", "page:p1"}, 0, "")
+	waitFrame(func(f map[string]any) bool { return f["type"] == "subscribed" }, "initial subscribed frame")
+
+	// 1. Deliver inv v1 while connected -> bridge records since=1, epoch=hub1.Epoch().
+	hub1.PublishInv("ws1", "tree:ws1", 1, []string{"tree"}, "")
+	waitFrame(func(f map[string]any) bool {
+		return f["type"] == "inv" && int(f["version"].(float64)) == 1
+	}, "initial inv v1")
+
+	// 2. Drop active WS, emit v2 and v3 on hub1 while disconnected -> reconnect must NOT clobber since with hello.Seq=3!
+	bridge.mu.Lock()
+	curWS := bridge.ws
+	bridge.mu.Unlock()
+	if curWS == nil {
+		t.Fatal("expected connected WS before drop")
+	}
+	_ = curWS.Close(websocket.StatusGoingAway, "simulate blip")
+
+	hub1.PublishInv("ws1", "tree:ws1", 2, []string{"tree"}, "")
+	hub1.PublishInv("ws1", "page:p1", 3, []string{"comments"}, "")
+
+	waitFrame(func(f map[string]any) bool {
+		return f["type"] == "inv" && int(f["version"].(float64)) == 2
+	}, "replayed inv v2 after reconnect")
+	waitFrame(func(f map[string]any) bool {
+		return f["type"] == "inv" && int(f["version"].(float64)) == 3
+	}, "replayed inv v3 after reconnect")
+
+	// 3. Switch dialer to hub2 (new epoch) -> bridge must send pre-hello hub1 epoch so hub2 triggers resync(epoch_changed).
+	hub2.PublishInv("ws1", "tree:ws1", 1, []string{"tree"}, "")
+	targetHub.Store(1)
+	bridge.mu.Lock()
+	curWS = bridge.ws
+	bridge.mu.Unlock()
+	if curWS != nil {
+		_ = curWS.Close(websocket.StatusGoingAway, "simulate server restart")
+	}
+	waitFrame(func(f map[string]any) bool {
+		return f["type"] == "resync" && f["reason"] == "epoch_changed"
+	}, "resync(epoch_changed) after hub epoch rotation")
 }

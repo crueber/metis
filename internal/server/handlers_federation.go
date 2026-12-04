@@ -1002,7 +1002,7 @@ func rewriteRemoteHTMLWithNonce(body []byte, prefix, localCSRF, nonce string, in
 		out = reInputCSRFAttr.ReplaceAllString(out, `name="csrf_token" value="`+escCSRF+`"`)
 	}
 	if injectWailsRuntime && !strings.Contains(out, `src="/wails/runtime.js"`) {
-		runtimeTag := `<script src="/wails/runtime.js" defer nonce="` + html.EscapeString(nonce) + `"></script>`
+		runtimeTag := `<script type="module" src="/wails/runtime.js" nonce="` + html.EscapeString(nonce) + `"></script>`
 		if idx := strings.Index(out, "<script "); idx >= 0 {
 			if headEnd := indexFold(out, "</head>"); headEnd < 0 || idx < headEnd {
 				out = out[:idx] + runtimeTag + "\n  " + out[idx:]

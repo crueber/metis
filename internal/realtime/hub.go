@@ -191,15 +191,17 @@ type clientConn struct {
 	workspaceID string
 	sessionID   string
 
-	mu        sync.Mutex
-	topics    map[string]bool
-	hasSubbed bool
-	lastSubAt time.Time
-	queue     []Frame
-	closed    bool
-	wakeCh    chan struct{}
-	closeCode websocket.StatusCode
-	closeMsg  string
+	mu           sync.Mutex
+	topics       map[string]bool
+	hasSubbed    bool
+	lastSubAt    time.Time
+	lastSubSince int64
+	lastSubEpoch string
+	queue        []Frame
+	closed       bool
+	wakeCh       chan struct{}
+	closeCode    websocket.StatusCode
+	closeMsg     string
 }
 
 type brokerTopicSub struct {
@@ -955,20 +957,22 @@ func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
 		}
 	}
 	c.mu.Lock()
-	if c.hasSubbed && len(reqSet) == len(c.topics) && msg.Since == 0 && (msg.Epoch == "" || msg.Epoch == c.hub.epoch) {
-		same := true
+	sameTopics := c.hasSubbed && len(reqSet) == len(c.topics)
+	if sameTopics {
 		for t := range reqSet {
 			if !c.topics[t] {
-				same = false
+				sameTopics = false
 				break
 			}
 		}
-		if same {
-			c.mu.Unlock()
-			return
-		}
 	}
-	if c.hasSubbed && now.Sub(c.lastSubAt) < c.hub.subCooldown {
+	sameEpoch := msg.Epoch == "" || msg.Epoch == c.hub.epoch
+	if sameTopics && msg.Since == 0 && sameEpoch {
+		c.mu.Unlock()
+		return
+	}
+	sameSub := sameTopics && msg.Since == c.lastSubSince && msg.Epoch == c.lastSubEpoch
+	if !sameSub && c.hasSubbed && now.Sub(c.lastSubAt) < c.hub.subCooldown {
 		c.mu.Unlock()
 		c.enqueue(Frame{
 			Type:      FrameError,
@@ -980,6 +984,8 @@ func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
 	}
 	c.hasSubbed = true
 	c.lastSubAt = now
+	c.lastSubSince = msg.Since
+	c.lastSubEpoch = msg.Epoch
 	c.mu.Unlock()
 
 	allowed := make([]string, 0, len(msg.Topics))

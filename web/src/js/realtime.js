@@ -20,9 +20,9 @@ function notifyStatus(next) {
 
 function dispatchFrame(frame) {
   if (!frame || typeof frame !== 'object') return;
-  if (typeof frame.seq === 'number' && frame.seq > maxSince) maxSince = frame.seq;
-  if (frame.type === 'hello') { epoch = frame.epoch || epoch; sendSub(); }
-  else if (frame.type === 'subscribed' && frame.epoch) epoch = frame.epoch;
+  if (typeof frame.seq === 'number' && frame.seq > maxSince && frame.type !== 'hello' && frame.type !== 'subscribed') maxSince = frame.seq;
+  if (frame.type === 'hello') { if (!rdesk) sendSub(); epoch = frame.epoch || epoch; }
+  else if (frame.type === 'subscribed') { if (frame.epoch) epoch = frame.epoch; if (frame.denied?.length) console.warn('ws denied', frame.denied); }
   for (const entry of handlers) {
     if (!entry.topics?.length || matchesEntry(entry.topics, frame)) { try { entry.fn(frame); } catch {} }
   }
@@ -49,8 +49,13 @@ async function connectWebSocket() {
   connecting = true;
   notifyStatus('connecting');
   try {
-    const q = remotePrefix ? `workspace_id=${enc(readBootstrap().workspace_id || '')}` : `ticket=${enc((await post('/api/v1/ws-ticket', {}))?.ticket || '')}`;
-    if (!remotePrefix && q === 'ticket=') throw 0;
+    const wsId = readBootstrap().workspace_id || '';
+    let q = `workspace_id=${enc(wsId)}`;
+    if (!remotePrefix) {
+      const tr = await post('/api/v1/ws-ticket', wsId ? { workspace_id: wsId } : {});
+      if (!tr?.ticket || (wsId && tr.workspace_id && tr.workspace_id !== wsId)) throw 0;
+      q = `ticket=${enc(tr.ticket)}`;
+    }
     const sock = ws = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${remotePrefix}/api/v1/ws?${q}&since=${maxSince}`, 'metis.v1');
     sock.onopen = () => { reconnectIdx = 0; notifyStatus('connected'); };
     sock.onmessage = (ev) => { if (typeof ev.data === 'string') try { dispatchFrame(JSON.parse(ev.data)); } catch {} };
@@ -60,19 +65,28 @@ async function connectWebSocket() {
   finally { connecting = false; }
 }
 
+function getWailsEvents() {
+  if (window.wails?.Events?.On) return Promise.resolve(window.wails.Events);
+  if (location.protocol !== 'wails:') return Promise.resolve(null);
+  return import('/wails/runtime.js').then((m) => m?.Events || window.wails?.Events || null).catch(() => null);
+}
+
 function ensureStarted() {
   if (initialized) return;
   initialized = true;
   const b = readBootstrap();
   if (!b.user_id && !b.workspace_id) return;
-  if (window.wails?.Events?.On) {
+  if (window.wails?.Events?.On || location.protocol === 'wails:') {
     mode = 'wails';
-    if (remotePrefix) {
-      import('/static/blocks/federation/index.js').then((m) => { rdesk = m.default.initRemoteRealtime(dispatchFrame, notifyStatus, sendSub); sendSub(); }).catch(() => notifyStatus('offline'));
-    } else {
-      window.wails.Events.On('metis:realtime', (ev) => dispatchFrame(ev?.data ?? ev));
-      notifyStatus('connected');
-    }
+    getWailsEvents().then((events) => {
+      if (!events?.On) { notifyStatus(remotePrefix || !navigator.onLine ? 'offline' : 'connected'); return; }
+      if (remotePrefix) {
+        import('/static/blocks/federation/index.js').then((m) => { rdesk = m.default.initRemoteRealtime(dispatchFrame, notifyStatus, sendSub, events); sendSub(); }).catch(() => notifyStatus('offline'));
+      } else {
+        events.On('metis:realtime', (ev) => dispatchFrame(ev?.data ?? ev));
+        notifyStatus('connected');
+      }
+    });
     return;
   }
   if (b.is_standalone) { mode = 'wails'; notifyStatus(navigator.onLine ? 'connected' : 'offline'); return; }
