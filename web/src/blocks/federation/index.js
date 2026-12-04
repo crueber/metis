@@ -1,7 +1,8 @@
-import { post as apiPost, remotePrefix } from '../../js/api.js';
+import { get as apiGet, post as apiPost, remotePrefix } from '../../js/api.js';
 import { readBootstrap } from '../../js/dom.js';
 
 let treeSyncSeq = 0;
+let xferState = null;
 
 const collapsedKey = (wsId) => `metis:tree-collapsed:${wsId || 'default'}`;
 const scrollKey = (wsId) => `metis:sb-scroll:${wsId || 'default'}`;
@@ -727,7 +728,7 @@ export default {
 
   openPageContextMenu(event, target, h) {
     const { pid, href } = target || {};
-    const { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken } = h || {};
+    const { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove } = h || {};
     const slug = bootstrap?.workspace_slug || '';
     if (!pid || !slug) return;
 
@@ -769,6 +770,7 @@ export default {
       ctxMenuEl.appendChild(b);
     };
 
+    if (openMove) addItem('Move / Copy…', () => openMove(pid));
     if (canCreate) addItem('New subpage', () => mkPage({ parent_page_id: pid }));
     if (canEdit) addItem('Duplicate page', () => goPage(post(pg(pid, '/duplicate'), {})));
     if (canPin) {
@@ -1224,5 +1226,210 @@ export default {
       }
       return apiPost('/_desktop/realtime/send', { conn_id: connId, frame: msg }).catch(() => {});
     };
+  },
+
+  openTransferModal(target, h) {
+    const pid = target?.pid || '';
+    const { bootstrap = readBootstrap(), get = apiGet, post = apiPost, fail, showToast, enc = encodeURIComponent } = h || {};
+    const modal = document.getElementById('move-page-modal');
+    const form = document.getElementById('move-page-form');
+    const dest = document.getElementById('move-page-dest');
+    const search = document.getElementById('move-page-search');
+    const moveBtn = document.getElementById('move-mode-move');
+    const copyBtn = document.getElementById('move-mode-copy');
+    const scopeBox = document.getElementById('move-copy-scope');
+    const subtreeRadio = document.getElementById('move-scope-subtree');
+    const singleRadio = document.getElementById('move-scope-single');
+    const statusEl = document.getElementById('move-page-status');
+    const submitBtn = document.getElementById('move-page-submit');
+    if (!pid || !modal || !form || !dest) return;
+
+    const currentConnID = remotePrefix.startsWith('/r/') ? decodeURIComponent(remotePrefix.slice(3)) : '';
+    const canMove = pid === bootstrap?.page_id
+      ? Boolean(bootstrap?.can_edit)
+      : Boolean(bootstrap?.can_create_pages ?? bootstrap?.can_edit);
+
+    const setStatus = (msg) => {
+      if (!statusEl) return;
+      if (msg) {
+        statusEl.textContent = msg;
+        statusEl.hidden = false;
+      } else {
+        statusEl.textContent = '';
+        statusEl.hidden = true;
+      }
+    };
+
+    const setMode = (mode) => {
+      if (!xferState) return;
+      if (mode === 'move' && !xferState.canMove) mode = 'copy';
+      xferState.mode = mode;
+      const isCopy = mode === 'copy';
+      if (moveBtn) {
+        moveBtn.classList.toggle('btn-accent', !isCopy);
+        moveBtn.setAttribute('aria-pressed', String(!isCopy));
+      }
+      if (copyBtn) {
+        copyBtn.classList.toggle('btn-accent', isCopy);
+        copyBtn.setAttribute('aria-pressed', String(isCopy));
+      }
+      if (scopeBox) scopeBox.hidden = !isCopy;
+      if (submitBtn) submitBtn.textContent = isCopy ? 'Copy' : 'Move';
+    };
+
+    xferState = {
+      pid,
+      mode: canMove ? 'move' : 'copy',
+      canMove,
+      currentConnID,
+      bootstrap,
+      post,
+      fail,
+      showToast,
+      enc,
+      busy: false,
+    };
+
+    if (moveBtn) moveBtn.disabled = !canMove;
+    if (subtreeRadio) subtreeRadio.checked = true;
+    if (singleRadio) singleRadio.checked = false;
+    setMode(xferState.mode);
+    setStatus('');
+
+    // Enable all Nest options except the page itself.
+    for (const opt of dest.querySelectorAll('option')) {
+      if (opt.value.startsWith('p:')) {
+        opt.disabled = opt.value === `p:${pid}`;
+      }
+    }
+    const defaultOpt = dest.querySelector(`option[value="ws:${CSS.escape(bootstrap?.workspace_id || '')}"]`) || dest.querySelector('option:not([disabled])');
+    if (defaultOpt) dest.value = defaultOpt.value;
+
+    // Clear previous dynamic remote/local host optgroups.
+    for (const og of dest.querySelectorAll('optgroup[data-xfer-dyn]')) og.remove();
+
+    if (modal.dataset.xferBound !== '1') {
+      modal.dataset.xferBound = '1';
+      document.getElementById('close-move-page')?.addEventListener('click', () => !xferState?.busy && modal.close());
+      document.getElementById('cancel-move-page')?.addEventListener('click', () => !xferState?.busy && modal.close());
+      moveBtn?.addEventListener('click', () => !xferState?.busy && setMode('move'));
+      copyBtn?.addEventListener('click', () => !xferState?.busy && setMode('copy'));
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!xferState || xferState.busy) return;
+        const st = xferState;
+        const raw = dest.value || '';
+        let targetConnID = st.currentConnID;
+        let targetWSID = st.bootstrap?.workspace_id || '';
+        let targetParentID = '';
+        if (raw.startsWith('p:')) {
+          targetParentID = raw.slice(2);
+        } else if (raw.startsWith('ws:')) {
+          targetWSID = raw.slice(3);
+        } else if (raw.startsWith('loc::')) {
+          targetConnID = '';
+          targetWSID = raw.slice(5);
+        } else if (raw.startsWith('rem:')) {
+          const rest = raw.slice(4);
+          const sep = rest.indexOf(':');
+          if (sep > 0) {
+            targetConnID = rest.slice(0, sep);
+            targetWSID = rest.slice(sep + 1);
+          }
+        }
+        if (!targetWSID) return;
+
+        const isCrossHost = targetConnID !== st.currentConnID;
+        const payload = {
+          mode: st.mode,
+          include_subpages: st.mode === 'move' ? true : !singleRadio?.checked,
+          source_conn_id: st.currentConnID,
+          source_workspace_id: st.bootstrap?.workspace_id || '',
+          source_page_id: st.pid,
+          target_conn_id: targetConnID,
+          target_workspace_id: targetWSID,
+          ...(targetParentID ? { target_parent_page_id: targetParentID } : {}),
+        };
+
+        st.busy = true;
+        if (submitBtn) submitBtn.disabled = true;
+        const cancelBtn = document.getElementById('cancel-move-page');
+        if (cancelBtn) cancelBtn.disabled = true;
+        setStatus(isCrossHost ? 'Transferring across servers…' : (st.mode === 'copy' ? 'Copying page…' : 'Moving page…'));
+        const slowTimer = isCrossHost
+          ? setTimeout(() => { if (xferState?.busy) setStatus('Still transferring pages & media…'); }, 2500)
+          : null;
+
+        try {
+          const res = await st.post('/api/v1/transfer', payload, { local: true });
+          if (slowTimer) clearTimeout(slowTimer);
+          modal.close();
+          if (res?.source_delete_warning) st.showToast?.(res.source_delete_warning);
+          else st.showToast?.(st.mode === 'copy' ? 'Copied page' : 'Moved page');
+          const destPage = res?.first_page_id || res?.page_id || st.pid;
+          const destSlug = res?.workspace_slug || st.bootstrap?.workspace_slug || '';
+          const destPrefix = res?.target_conn_id ? `/r/${st.enc(res.target_conn_id)}` : '';
+          if (destSlug && destPage) {
+            location.assign(`${destPrefix}/w/${st.enc(destSlug)}/p/${st.enc(destPage)}`);
+          } else {
+            location.reload();
+          }
+        } catch (err) {
+          if (slowTimer) clearTimeout(slowTimer);
+          setStatus('');
+          st.fail?.(err, 'Transfer failed');
+        } finally {
+          st.busy = false;
+          if (submitBtn) submitBtn.disabled = false;
+          if (cancelBtn) cancelBtn.disabled = false;
+        }
+      });
+    }
+
+    if (search) {
+      search.value = '';
+      search.dispatchEvent(new Event('input'));
+    }
+    modal.showModal?.();
+    (search || dest).focus?.();
+
+    const seq = ++treeSyncSeq;
+    const reqs = [get('/api/v1/remotes?probe=1', { local: true }).catch(() => null)];
+    if (currentConnID !== '') {
+      reqs.push(get('/api/v1/workspaces', { local: true }).catch(() => null));
+    }
+    Promise.all(reqs).then(([remData, localData]) => {
+      if (seq !== treeSyncSeq || !modal.open) return;
+      for (const og of dest.querySelectorAll('optgroup[data-xfer-dyn]')) og.remove();
+      if (localData?.workspaces?.length) {
+        const og = document.createElement('optgroup');
+        og.label = 'Local Workspaces';
+        og.dataset.xferDyn = '1';
+        for (const ws of localData.workspaces) {
+          if (ws.can_write === false) continue;
+          const opt = document.createElement('option');
+          opt.value = `loc::${ws.id}`;
+          opt.textContent = ws.name;
+          og.appendChild(opt);
+        }
+        if (og.children.length) dest.appendChild(og);
+      }
+      for (const rem of remData?.remotes || []) {
+        if (!rem?.id || rem.id === currentConnID || !rem.workspaces?.length) continue;
+        const og = document.createElement('optgroup');
+        og.label = `${rem.name || rem.server_url} — Workspaces`;
+        og.dataset.xferDyn = '1';
+        for (const rws of rem.workspaces) {
+          if (rws.can_write === false) continue;
+          const opt = document.createElement('option');
+          opt.value = `rem:${rem.id}:${rws.id}`;
+          opt.textContent = rws.name;
+          og.appendChild(opt);
+        }
+        if (og.children.length) dest.appendChild(og);
+      }
+      if (search && search.value) search.dispatchEvent(new Event('input'));
+    });
   },
 };

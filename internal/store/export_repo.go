@@ -435,6 +435,423 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 	return out, nil
 }
 
+// ExportPageSubtreeInput configures a scoped live page (or subtree) snapshot export.
+type ExportPageSubtreeInput struct {
+	WorkspaceID     string
+	RootPageID      string
+	IncludeSubpages bool
+	MaxPages        int
+}
+
+// ExportPageSubtreeSnapshot builds a secret-free snapshot covering RootPageID and either
+// only its own hosted collections/rows (IncludeSubpages=false) or its full live descendant
+// subtree (IncludeSubpages=true). Soft-deleted descendants are excluded.
+func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubtreeInput) (WorkspaceExport, error) {
+	if strings.TrimSpace(in.WorkspaceID) == "" || strings.TrimSpace(in.RootPageID) == "" {
+		return WorkspaceExport{}, errors.New("workspace_id and root_page_id are required")
+	}
+	maxPages := in.MaxPages
+	if maxPages <= 0 {
+		maxPages = 5000
+	}
+
+	ws, err := s.GetWorkspaceByID(ctx, in.WorkspaceID)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	root, err := s.GetPageByID(ctx, in.WorkspaceID, in.RootPageID)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	if root.Kind == "row" {
+		return WorkspaceExport{}, fmt.Errorf("%w: database rows cannot be transferred independently", ErrInvalidMove)
+	}
+
+	pageSet := map[string]struct{}{root.ID: {}}
+	collSet := map[string]struct{}{}
+
+	for {
+		beforePages, beforeColls := len(pageSet), len(collSet)
+
+		if in.IncludeSubpages {
+			for {
+				added := false
+				inPH, inArgs := inClauseArgs(sortedKeys(pageSet))
+				args := append([]any{in.WorkspaceID}, inArgs...)
+				// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
+				rows, qerr := s.reader.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND deleted_at IS NULL AND parent_page_id IN (`+inPH+`);`, args...)
+				if qerr != nil {
+					return WorkspaceExport{}, qerr
+				}
+				var found []string
+				for rows.Next() {
+					var id string
+					if serr := rows.Scan(&id); serr != nil {
+						_ = rows.Close()
+						return WorkspaceExport{}, serr
+					}
+					found = append(found, id)
+				}
+				if cerr := rows.Close(); cerr != nil {
+					return WorkspaceExport{}, cerr
+				}
+				if rerr := rows.Err(); rerr != nil {
+					return WorkspaceExport{}, rerr
+				}
+				for _, id := range found {
+					if _, ok := pageSet[id]; !ok {
+						pageSet[id] = struct{}{}
+						added = true
+						if len(pageSet) > maxPages {
+							return WorkspaceExport{}, ErrExportTooLarge
+						}
+					}
+				}
+				if !added {
+					break
+				}
+			}
+		}
+
+		pPH, pArgs := inClauseArgs(sortedKeys(pageSet))
+		cArgs := append([]any{in.WorkspaceID}, pArgs...)
+		// #nosec G202 -- pPH only expands fixed "?,?" placeholders for parameterized IDs
+		cRows, cerr := s.reader.QueryContext(ctx, `SELECT id FROM collection WHERE workspace_id = ? AND deleted_at IS NULL AND page_id IN (`+pPH+`);`, cArgs...)
+		if cerr != nil {
+			return WorkspaceExport{}, cerr
+		}
+		for cRows.Next() {
+			var cid string
+			if serr := cRows.Scan(&cid); serr != nil {
+				_ = cRows.Close()
+				return WorkspaceExport{}, serr
+			}
+			collSet[cid] = struct{}{}
+		}
+		if cerr := cRows.Close(); cerr != nil {
+			return WorkspaceExport{}, cerr
+		}
+		if err := cRows.Err(); err != nil {
+			return WorkspaceExport{}, err
+		}
+
+		if len(collSet) > 0 {
+			cPH, collArgs := inClauseArgs(sortedKeys(collSet))
+			rpArgs := append([]any{in.WorkspaceID}, collArgs...)
+			// #nosec G202 -- cPH only expands fixed "?,?" placeholders for parameterized IDs
+			rpRows, rerr := s.reader.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND deleted_at IS NULL AND kind = 'row' AND collection_id IN (`+cPH+`);`, rpArgs...)
+			if rerr != nil {
+				return WorkspaceExport{}, rerr
+			}
+			for rpRows.Next() {
+				var pid string
+				if serr := rpRows.Scan(&pid); serr != nil {
+					_ = rpRows.Close()
+					return WorkspaceExport{}, serr
+				}
+				if _, ok := pageSet[pid]; !ok {
+					pageSet[pid] = struct{}{}
+					if len(pageSet) > maxPages {
+						_ = rpRows.Close()
+						return WorkspaceExport{}, ErrExportTooLarge
+					}
+				}
+			}
+			if cerr := rpRows.Close(); cerr != nil {
+				return WorkspaceExport{}, cerr
+			}
+			if err := rpRows.Err(); err != nil {
+				return WorkspaceExport{}, err
+			}
+		}
+
+		if !in.IncludeSubpages || (len(pageSet) == beforePages && len(collSet) == beforeColls) {
+			break
+		}
+	}
+
+	out := WorkspaceExport{
+		ExportedAt: time.Now().UTC(),
+		Workspace: ExportWorkspace{
+			ID:          ws.ID,
+			Slug:        ws.Slug,
+			Name:        ws.Name,
+			Plan:        ws.Plan,
+			TreeVersion: ws.TreeVersion,
+			Settings:    ws.Settings,
+			CreatedAt:   ws.CreatedAt,
+			UpdatedAt:   ws.UpdatedAt,
+		},
+	}
+
+	wmList, err := s.ListWorkspaceMembers(ctx, in.WorkspaceID)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	memberUserByMemID := buildMemberUserMap(wmList)
+	for _, wm := range wmList {
+		out.Members = append(out.Members, ExportMember{
+			MembershipID: wm.MembershipID,
+			UserID:       wm.UserID,
+			Email:        wm.Email,
+			DisplayName:  wm.DisplayName,
+			AvatarColor:  wm.AvatarColor,
+			Role:         wm.Role,
+			CreatedAt:    wm.CreatedAt,
+		})
+	}
+
+	pagePH, pageArgs := inClauseArgs(sortedKeys(pageSet))
+	pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
+	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+	pRows, err := s.reader.QueryContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (`+pagePH+`) ORDER BY depth ASC, order_key ASC, id ASC;`, pQueryArgs...)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	var nonRootPages []ExportPage
+	var rootExport *ExportPage
+	for pRows.Next() {
+		p, err := scanPage(pRows)
+		if err != nil {
+			_ = pRows.Close()
+			return WorkspaceExport{}, err
+		}
+		ep := buildExportPage(p, memberUserByMemID)
+		if ep.Kind != "row" {
+			if ep.Depth >= root.Depth {
+				ep.Depth -= root.Depth
+			} else {
+				ep.Depth = 0
+			}
+		}
+		if ep.ID == root.ID {
+			ep.ParentPageID = nil
+			cp := ep
+			rootExport = &cp
+			continue
+		}
+		if ep.ParentPageID != nil {
+			if _, ok := pageSet[*ep.ParentPageID]; !ok {
+				ep.ParentPageID = nil
+			}
+		}
+		nonRootPages = append(nonRootPages, ep)
+	}
+	if err := pRows.Close(); err != nil {
+		return WorkspaceExport{}, err
+	}
+	if err := pRows.Err(); err != nil {
+		return WorkspaceExport{}, err
+	}
+	if rootExport != nil {
+		out.Pages = append(out.Pages, *rootExport)
+	}
+	out.Pages = append(out.Pages, nonRootPages...)
+
+	// Blocks scoped to subtree pages.
+	// #nosec G202 -- blockSelectColsWithAlias and pagePH are constant column list and fixed placeholders
+	bRows, err := s.reader.QueryContext(ctx, `
+		SELECT `+blockSelectColsWithAlias("b")+`
+		FROM block b
+		WHERE b.workspace_id = ? AND b.deleted_at IS NULL AND b.page_id IN (`+pagePH+`)
+		ORDER BY b.page_id ASC, b.depth ASC, b.order_key ASC, b.id ASC;`, pQueryArgs...)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	for bRows.Next() {
+		b, err := scanBlock(bRows)
+		if err != nil {
+			_ = bRows.Close()
+			return WorkspaceExport{}, err
+		}
+		out.Blocks = append(out.Blocks, ExportBlock{
+			ID:            b.ID,
+			PageID:        b.PageID,
+			ParentBlockID: b.ParentBlockID,
+			Depth:         b.Depth,
+			OrderKey:      b.OrderKey,
+			Type:          b.Type,
+			Props:         b.Props,
+			PlainText:     b.PlainText,
+			Version:       b.Version,
+			CreatedBy:     b.CreatedBy,
+			CreatedAt:     b.CreatedAt,
+			UpdatedAt:     b.UpdatedAt,
+		})
+	}
+	if err := bRows.Close(); err != nil {
+		return WorkspaceExport{}, err
+	}
+	if err := bRows.Err(); err != nil {
+		return WorkspaceExport{}, err
+	}
+
+	// Collections hosted on subtree pages.
+	if len(collSet) > 0 {
+		collPH, collArgs := inClauseArgs(sortedKeys(collSet))
+		cQueryArgs := append([]any{in.WorkspaceID}, collArgs...)
+		// #nosec G202 -- collPH only expands fixed "?,?" placeholders
+		cRows, err := s.reader.QueryContext(ctx, `SELECT id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at, deleted_at
+			FROM collection WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (`+collPH+`) ORDER BY created_at ASC;`, cQueryArgs...)
+		if err != nil {
+			return WorkspaceExport{}, err
+		}
+		for cRows.Next() {
+			c, err := scanCollection(cRows)
+			if err != nil {
+				_ = cRows.Close()
+				return WorkspaceExport{}, err
+			}
+			out.Collections = append(out.Collections, c)
+		}
+		if err := cRows.Close(); err != nil {
+			return WorkspaceExport{}, err
+		}
+		for _, c := range out.Collections {
+			props, err := s.ListProperties(ctx, in.WorkspaceID, c.ID)
+			if err != nil {
+				return WorkspaceExport{}, err
+			}
+			out.Properties = append(out.Properties, props...)
+			views, err := s.ListViews(ctx, in.WorkspaceID, c.ID)
+			if err != nil {
+				return WorkspaceExport{}, err
+			}
+			out.Views = append(out.Views, views...)
+		}
+
+		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
+		rvRows, err := s.reader.QueryContext(ctx, `
+			SELECT rv.row_page_id, rv.property_id, rv.value, rv.version, rv.updated_at
+			FROM row_values rv
+			WHERE rv.workspace_id = ? AND rv.row_page_id IN (`+pagePH+`)
+			ORDER BY rv.row_page_id ASC, rv.property_id ASC;`, pQueryArgs...)
+		if err != nil {
+			return WorkspaceExport{}, err
+		}
+		for rvRows.Next() {
+			var rv ExportRowValue
+			var updatedAt SQLTime
+			if err := rvRows.Scan(&rv.RowPageID, &rv.PropertyID, &rv.Value, &rv.Version, &updatedAt); err != nil {
+				_ = rvRows.Close()
+				return WorkspaceExport{}, err
+			}
+			rv.UpdatedAt = updatedAt.Time()
+			out.RowValues = append(out.RowValues, rv)
+		}
+		if err := rvRows.Close(); err != nil {
+			return WorkspaceExport{}, err
+		}
+	}
+
+	// Threads & comments scoped to subtree pages.
+	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
+	thRows, err := s.reader.QueryContext(ctx, `
+		SELECT t.id, t.workspace_id, t.page_id, t.block_id, t.anchor, t.status, t.resolved_by, t.resolved_at, t.created_by, t.created_at, t.updated_at, t.deleted_at
+		FROM thread t
+		WHERE t.workspace_id = ? AND t.deleted_at IS NULL AND t.page_id IN (`+pagePH+`)
+		ORDER BY t.created_at ASC, t.id ASC;`, pQueryArgs...)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	threadIdx := make(map[string]int)
+	for thRows.Next() {
+		th, err := scanThread(thRows)
+		if err != nil {
+			_ = thRows.Close()
+			return WorkspaceExport{}, err
+		}
+		threadIdx[th.ID] = len(out.Threads)
+		out.Threads = append(out.Threads, ExportThread{
+			ID:         th.ID,
+			PageID:     th.PageID,
+			BlockID:    th.BlockID,
+			Anchor:     th.Anchor,
+			Status:     th.Status,
+			ResolvedBy: th.ResolvedBy,
+			ResolvedAt: th.ResolvedAt,
+			CreatedBy:  th.CreatedBy,
+			CreatedAt:  th.CreatedAt,
+		})
+	}
+	if err := thRows.Close(); err != nil {
+		return WorkspaceExport{}, err
+	}
+
+	if len(threadIdx) > 0 {
+		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
+		cmRows, err := s.reader.QueryContext(ctx, `
+			SELECT c.id, c.workspace_id, c.thread_id, c.page_id, c.author_id, u.display_name, u.avatar_color,
+				c.body, c.body_text, c.client_op_id, c.created_at, c.edited_at, c.deleted_at
+			FROM comment c
+			JOIN app_user u ON u.id = c.author_id
+			JOIN thread t ON t.id = c.thread_id
+			WHERE c.workspace_id = ? AND c.deleted_at IS NULL AND t.deleted_at IS NULL AND c.page_id IN (`+pagePH+`)
+			ORDER BY c.created_at ASC, c.id ASC;`, pQueryArgs...)
+		if err != nil {
+			return WorkspaceExport{}, err
+		}
+		for cmRows.Next() {
+			cm, err := scanComment(cmRows)
+			if err != nil {
+				_ = cmRows.Close()
+				return WorkspaceExport{}, err
+			}
+			if idx, ok := threadIdx[cm.ThreadID]; ok {
+				out.Threads[idx].Comments = append(out.Threads[idx].Comments, ExportComment{
+					ID:         cm.ID,
+					ThreadID:   cm.ThreadID,
+					PageID:     cm.PageID,
+					AuthorID:   cm.AuthorID,
+					AuthorName: cm.AuthorName,
+					Body:       cm.Body,
+					BodyText:   cm.BodyText,
+					CreatedAt:  cm.CreatedAt,
+					EditedAt:   cm.EditedAt,
+				})
+			}
+		}
+		if err := cmRows.Close(); err != nil {
+			return WorkspaceExport{}, err
+		}
+	}
+
+	// File references scoped to subtree pages (ready / non-deleted).
+	// #nosec G202 -- selectFileCols and pagePH are constant column list and fixed placeholders
+	fRows, err := s.reader.QueryContext(ctx, selectFileCols+` WHERE workspace_id = ? AND deleted_at IS NULL AND status = 'ready' AND page_id IN (`+pagePH+`) ORDER BY created_at ASC;`, pQueryArgs...)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return WorkspaceExport{}, err
+	}
+	if fRows != nil {
+		for fRows.Next() {
+			f, err := scanFileRecord(fRows)
+			if err != nil {
+				_ = fRows.Close()
+				return WorkspaceExport{}, err
+			}
+			out.Files = append(out.Files, ExportFileRef{
+				ID:         f.ID,
+				PageID:     f.PageID,
+				BlockID:    f.BlockID,
+				UploaderID: f.UploaderID,
+				Name:       f.Name,
+				MIME:       f.MIME,
+				SizeBytes:  f.SizeBytes,
+				SHA256:     f.SHA256,
+				StorageKey: f.StorageKey,
+				Width:      f.Width,
+				Height:     f.Height,
+				CreatedAt:  f.CreatedAt,
+			})
+		}
+		if err := fRows.Close(); err != nil {
+			return WorkspaceExport{}, err
+		}
+	}
+
+	return out, nil
+}
+
 // StreamWorkspaceExportJSON streams workspace.json directly to w row-by-row under a strict maxRows
 // budget (aborting early on either row limit or downstream io.Writer byte-limit errors) without
 // materializing blocks, row_values, or threads in memory.
@@ -1211,20 +1628,22 @@ type PreparedImportFile struct {
 
 // ImportWorkspaceInput configures an atomic full-model workspace import inside a single DB transaction.
 type ImportWorkspaceInput struct {
-	WorkspaceID     string
-	ActorID         string
-	Export          *WorkspaceExport
-	PageIDMap       map[string]string
-	CollectionIDMap map[string]string
-	PropertyIDMap   map[string]string
-	ViewIDMap       map[string]string
-	BlockIDMap      map[string]string
-	Blocks          []PreparedImportBlock
-	Files           []PreparedImportFile
-	CommentBodies   map[string]string
-	InitialWarnings []ImportWarning
-	Now             time.Time
-	BeforeCommit    func() error
+	WorkspaceID        string
+	ActorID            string
+	TargetParentPageID *string
+	StripPrivacy       bool
+	Export             *WorkspaceExport
+	PageIDMap          map[string]string
+	CollectionIDMap    map[string]string
+	PropertyIDMap      map[string]string
+	ViewIDMap          map[string]string
+	BlockIDMap         map[string]string
+	Blocks             []PreparedImportBlock
+	Files              []PreparedImportFile
+	CommentBodies      map[string]string
+	InitialWarnings    []ImportWarning
+	Now                time.Time
+	BeforeCommit       func() error
 }
 
 // ImportWorkspaceResult summarizes counts and structured warnings from an atomic workspace import.
@@ -1323,6 +1742,13 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 		}
 
 		resolvePagePrivacy := func(src ExportPage, newPageID string) (ownerMemID *string, restricted bool, generalRole *string) {
+			if in.StripPrivacy {
+				if wsKind != "shared" {
+					memID := actorMemID
+					return &memID, false, nil
+				}
+				return nil, false, nil
+			}
 			restricted = src.Restricted
 			if src.GeneralRole != nil {
 				gr := strings.TrimSpace(*src.GeneralRole)
@@ -1372,6 +1798,24 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			return nil, restricted, generalRole
 		}
 
+		var targetParentID string
+		var targetParentDepth int
+		var hasTargetParent bool
+		if in.TargetParentPageID != nil && strings.TrimSpace(*in.TargetParentPageID) != "" {
+			targetParentID = strings.TrimSpace(*in.TargetParentPageID)
+			var parentKind string
+			if err := tx.QueryRowContext(ctx, `SELECT depth, kind FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`,
+				in.WorkspaceID, targetParentID).Scan(&targetParentDepth, &parentKind); errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			} else if err != nil {
+				return err
+			}
+			if parentKind == "row" {
+				return fmt.Errorf("%w: target parent page cannot be a database row", ErrInvalidMove)
+			}
+			hasTargetParent = true
+		}
+
 		// 1. Insert non-row pages (doc + collection) in topological parent-before-child order.
 		nonRowPages := sortNonRowExportPages(in.Export.Pages)
 		importedPageDepth := make(map[string]int, len(in.Export.Pages))
@@ -1396,12 +1840,24 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			depth := 0
 			if src.ParentPageID != nil && *src.ParentPageID != "" {
 				if np, pok := in.PageIDMap[*src.ParentPageID]; pok {
-					if pd, dok := importedPageDepth[np]; dok && pd+1 <= MaxPageDepth {
-						pCopy := np
-						parentPtr = &pCopy
-						depth = pd + 1
+					if pd, dok := importedPageDepth[np]; dok {
+						if pd+1 <= MaxPageDepth {
+							pCopy := np
+							parentPtr = &pCopy
+							depth = pd + 1
+						} else if hasTargetParent {
+							return fmt.Errorf("%w: page nesting exceeds maximum depth (%d)", ErrInvalidMove, MaxPageDepth)
+						}
 					}
 				}
+			}
+			if parentPtr == nil && hasTargetParent {
+				if targetParentDepth+1 > MaxPageDepth {
+					return fmt.Errorf("%w: page nesting exceeds maximum depth (%d)", ErrInvalidMove, MaxPageDepth)
+				}
+				pCopy := targetParentID
+				parentPtr = &pCopy
+				depth = targetParentDepth + 1
 			}
 
 			baseSlug := normalizeSlug(src.Slug, normalizeSlug(title, "untitled"))
@@ -1415,6 +1871,12 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			}
 
 			ownerMemID, restricted, generalRole := resolvePagePrivacy(src, newPageID)
+			editProtected := src.EditProtected
+			protectManagers := src.ProtectManagers
+			if in.StripPrivacy {
+				editProtected = false
+				protectManagers = false
+			}
 			createdBy := resolveUser(src.CreatedBy, in.ActorID)
 			createdAt := src.CreatedAt.UTC()
 			if createdAt.IsZero() {
@@ -1439,7 +1901,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				kind, title, nullStringPtr(src.Icon), slug, depth,
 				s.boolParam(restricted), nullStringPtr(generalRole), orderKey,
 				createdBy, createdBy, formatTime(createdAt), formatTime(updatedAt), archivedVal,
-				s.boolParam(src.EditProtected), s.boolParam(src.ProtectManagers)); err != nil {
+				s.boolParam(editProtected), s.boolParam(protectManagers)); err != nil {
 				return err
 			}
 
@@ -1775,46 +2237,48 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 		}
 
 		// 4. Insert page_acl grants strictly for active destination workspace members (fail closed).
-		for _, g := range in.Export.PageACLs {
-			newPageID, ok := in.PageIDMap[g.PageID]
-			if !ok || newPageID == "" {
-				continue
+		if !in.StripPrivacy {
+			for _, g := range in.Export.PageACLs {
+				newPageID, ok := in.PageIDMap[g.PageID]
+				if !ok || newPageID == "" {
+					continue
+				}
+				switch g.Role {
+				case "full", "edit", "comment", "view", "none":
+				default:
+					continue
+				}
+				if _, isMember := activeDstMembers[g.UserID]; !isMember || (wsKind != "shared" && g.UserID != in.ActorID) {
+					res.Warnings = append(res.Warnings, ImportWarning{
+						Code:         "page_acl_user_unmapped",
+						Message:      "Page ACL grant dropped because user is not an active member of the destination workspace.",
+						PageID:       newPageID,
+						SourcePageID: g.PageID,
+						UserID:       g.UserID,
+					})
+					continue
+				}
+				createdBy := in.ActorID
+				if g.CreatedBy != nil && *g.CreatedBy != "" && existingUsers[*g.CreatedBy] {
+					createdBy = *g.CreatedBy
+				}
+				gCreated := g.CreatedAt.UTC()
+				if gCreated.IsZero() {
+					gCreated = now
+				}
+				gUpdated := g.UpdatedAt.UTC()
+				if gUpdated.IsZero() {
+					gUpdated = now
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO page_acl (
+						id, workspace_id, page_id, user_id, role, created_by, created_at, updated_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+					ON CONFLICT (page_id, user_id) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at;`,
+					ids.New(), in.WorkspaceID, newPageID, g.UserID, g.Role, createdBy, formatTime(gCreated), formatTime(gUpdated)); err != nil {
+					return err
+				}
+				res.ImportedACLs++
 			}
-			switch g.Role {
-			case "full", "edit", "comment", "view", "none":
-			default:
-				continue
-			}
-			if _, isMember := activeDstMembers[g.UserID]; !isMember || (wsKind != "shared" && g.UserID != in.ActorID) {
-				res.Warnings = append(res.Warnings, ImportWarning{
-					Code:         "page_acl_user_unmapped",
-					Message:      "Page ACL grant dropped because user is not an active member of the destination workspace.",
-					PageID:       newPageID,
-					SourcePageID: g.PageID,
-					UserID:       g.UserID,
-				})
-				continue
-			}
-			createdBy := in.ActorID
-			if g.CreatedBy != nil && *g.CreatedBy != "" && existingUsers[*g.CreatedBy] {
-				createdBy = *g.CreatedBy
-			}
-			gCreated := g.CreatedAt.UTC()
-			if gCreated.IsZero() {
-				gCreated = now
-			}
-			gUpdated := g.UpdatedAt.UTC()
-			if gUpdated.IsZero() {
-				gUpdated = now
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO page_acl (
-					id, workspace_id, page_id, user_id, role, created_by, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT (page_id, user_id) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at;`,
-				ids.New(), in.WorkspaceID, newPageID, g.UserID, g.Role, createdBy, formatTime(gCreated), formatTime(gUpdated)); err != nil {
-				return err
-			}
-			res.ImportedACLs++
 		}
 
 		// 5. Insert file records (all guaranteed to carry non-empty NewPageID).

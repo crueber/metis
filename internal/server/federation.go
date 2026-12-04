@@ -299,8 +299,16 @@ func newPinnedFederationTransport(target validatedRemoteTarget, isWebSocket bool
 }
 
 func federationHTTPClientForTarget(target validatedRemoteTarget) *http.Client {
+	return federationHTTPClientWithTimeout(target, 15*time.Second)
+}
+
+func federationTransferHTTPClientForTarget(target validatedRemoteTarget) *http.Client {
+	return federationHTTPClientWithTimeout(target, 5*time.Minute)
+}
+
+func federationHTTPClientWithTimeout(target validatedRemoteTarget, timeout time.Duration) *http.Client {
 	return &http.Client{
-		Timeout:   15 * time.Second,
+		Timeout:   timeout,
 		Transport: newPinnedFederationTransport(target, false),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse

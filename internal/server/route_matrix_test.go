@@ -263,11 +263,14 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 			continue
 		}
 		var req *http.Request
-		if rt.pattern == "POST /api/v1/files" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/import" {
+		if rt.pattern == "POST /api/v1/files" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/import" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/pages/import" {
 			req = httptest.NewRequest(method, base+path, strings.NewReader("x"))
-			if rt.pattern == "POST /api/v1/workspaces/{workspaceID}/import" {
+			switch rt.pattern {
+			case "POST /api/v1/workspaces/{workspaceID}/import":
 				req.ContentLength = maxImportArchiveBytes + 512*1024
-			} else {
+			case "POST /api/v1/workspaces/{workspaceID}/pages/import":
+				req.ContentLength = maxSubtreeBundleBytes + (2 << 20)
+			default:
 				req.ContentLength = blob.DefaultMaxFileBytes + 512*1024
 			}
 			req.Header.Set("Content-Type", "multipart/form-data; boundary=metis413")

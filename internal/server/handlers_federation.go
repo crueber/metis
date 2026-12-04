@@ -85,10 +85,11 @@ func (s *Server) handleAPIRemotesList(w http.ResponseWriter, r *http.Request) {
 	probe := r.URL.Query().Get("probe") == "1"
 
 	type remoteWS struct {
-		ID   string `json:"id"`
-		Slug string `json:"slug"`
-		Name string `json:"name"`
-		Kind string `json:"kind"`
+		ID       string `json:"id"`
+		Slug     string `json:"slug"`
+		Name     string `json:"name"`
+		Kind     string `json:"kind"`
+		CanWrite *bool  `json:"can_write,omitempty"`
 	}
 	type remoteItem struct {
 		ID         string     `json:"id"`
@@ -114,10 +115,11 @@ func (s *Server) handleAPIRemotesList(w http.ResponseWriter, r *http.Request) {
 			} else {
 				for _, ws := range wss {
 					item.Workspaces = append(item.Workspaces, remoteWS{
-						ID:   ws.ID,
-						Slug: ws.Slug,
-						Name: ws.Name,
-						Kind: ws.Kind,
+						ID:       ws.ID,
+						Slug:     ws.Slug,
+						Name:     ws.Name,
+						Kind:     ws.Kind,
+						CanWrite: ws.CanWrite,
 					})
 				}
 			}
@@ -128,10 +130,11 @@ func (s *Server) handleAPIRemotesList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) fetchRemoteWorkspaces(ctx context.Context, rc store.RemoteConnection) ([]struct {
-	ID   string `json:"id"`
-	Slug string `json:"slug"`
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	ID       string `json:"id"`
+	Slug     string `json:"slug"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	CanWrite *bool  `json:"can_write,omitempty"`
 }, error) {
 	target, err := resolveAndValidateRemoteURL(rc.ServerURL, s.deps.Config.FederationAllowPrivateNetwork)
 	if err != nil {
@@ -159,10 +162,11 @@ func (s *Server) fetchRemoteWorkspaces(ctx context.Context, rc store.RemoteConne
 	}
 	var payload struct {
 		Workspaces []struct {
-			ID   string `json:"id"`
-			Slug string `json:"slug"`
-			Name string `json:"name"`
-			Kind string `json:"kind"`
+			ID       string `json:"id"`
+			Slug     string `json:"slug"`
+			Name     string `json:"name"`
+			Kind     string `json:"kind"`
+			CanWrite *bool  `json:"can_write,omitempty"`
 		} `json:"workspaces"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&payload); err != nil {

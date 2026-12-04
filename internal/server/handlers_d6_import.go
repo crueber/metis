@@ -118,54 +118,17 @@ func (s *Server) handleAPIWorkspaceImport(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	var wsJSONEntry *zip.File
-	blobEntries := make(map[string]*zip.File)
-	for _, zf := range zr.File {
-		name := strings.ReplaceAll(strings.TrimSpace(zf.Name), "\\", "/")
-		if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
-			writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_archive", "Unprocessable Entity", "Workspace archive contains an invalid entry path.", false, nil)
-			return
-		}
-		cleaned := path.Clean(name)
-		if cleaned == "workspace.json" {
-			wsJSONEntry = zf
-			continue
-		}
-		if strings.HasPrefix(cleaned, "blobs/") && !zf.FileInfo().IsDir() {
-			sha := strings.TrimPrefix(cleaned, "blobs/")
-			if sha != "" && !strings.Contains(sha, "/") {
-				blobEntries[sha] = zf
-			}
-		}
-	}
-	if wsJSONEntry == nil {
-		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_archive", "Unprocessable Entity", "Archive is missing workspace.json.", false, nil)
-		return
-	}
-
-	budget := maxImportUncompressedBytes
-	rawJSON, err := readBoundedZipEntry(wsJSONEntry, minInt64(maxImportJSONBytes, budget))
+	exp, blobEntries, budget, pCode, pMsg, pStatus, err := scanImportZip(&zr.Reader, maxImportUncompressedBytes, maxImportJSONBytes, maxImportPages)
 	if err != nil {
-		if errors.Is(err, errImportTooLarge) {
-			writeProblem(w, r, http.StatusRequestEntityTooLarge, "import_too_large", "Payload Too Large", "Workspace archive uncompressed payload exceeds size limit.", false, nil)
-			return
+		title := "Unprocessable Entity"
+		if pStatus == http.StatusRequestEntityTooLarge {
+			title = "Payload Too Large"
 		}
-		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_archive", "Unprocessable Entity", "Unable to read workspace.json from archive.", false, nil)
-		return
-	}
-	budget -= int64(len(rawJSON))
-
-	var exp store.WorkspaceExport
-	if err := json.Unmarshal(rawJSON, &exp); err != nil {
-		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_archive", "Unprocessable Entity", "Archive workspace.json is malformed.", false, nil)
-		return
-	}
-	if len(exp.Pages) > maxImportPages {
-		writeProblem(w, r, http.StatusUnprocessableEntity, "invalid_archive", "Unprocessable Entity", "Workspace archive contains too many pages.", false, nil)
+		writeProblem(w, r, pStatus, pCode, title, pMsg, false, nil)
 		return
 	}
 
-	summary, err := s.importWorkspaceExport(r.Context(), ws, mem, p.UserID, &exp, blobEntries, budget)
+	summary, err := s.importWorkspaceExport(r.Context(), ws, mem, p.UserID, exp, blobEntries, budget)
 	if errors.Is(err, errImportTooLarge) {
 		writeProblem(w, r, http.StatusRequestEntityTooLarge, "import_too_large", "Payload Too Large", "Workspace archive uncompressed blobs exceed size limit.", false, nil)
 		return
@@ -234,12 +197,92 @@ func (s *Server) importWorkspaceExport(
 func (s *Server) importWorkspaceExportWithHooks(
 	ctx context.Context,
 	ws store.Workspace,
-	_ store.Membership,
+	mem store.Membership,
 	actorID string,
 	exp *store.WorkspaceExport,
 	blobEntries map[string]*zip.File,
 	remainingBudget int64,
 	beforeCommit func() error,
+) (workspaceImportSummary, error) {
+	return s.importWorkspaceExportWithOptions(ctx, ws, mem, actorID, exp, zipBlobOpener(blobEntries), remainingBudget, importArchiveOptions{
+		BeforeCommit: beforeCommit,
+	})
+}
+
+type blobOpenerFunc func(sha string) (io.ReadCloser, error)
+
+type importArchiveOptions struct {
+	TargetParentPageID *string
+	StripPrivacy       bool
+	BeforeCommit       func() error
+}
+
+func zipBlobOpener(blobEntries map[string]*zip.File) blobOpenerFunc {
+	if len(blobEntries) == 0 {
+		return nil
+	}
+	return func(sha string) (io.ReadCloser, error) {
+		zf, ok := blobEntries[sha]
+		if !ok || zf == nil {
+			return nil, os.ErrNotExist
+		}
+		return zf.Open()
+	}
+}
+
+func scanImportZip(zr *zip.Reader, maxUncompressed, maxJSON int64, maxPages int) (*store.WorkspaceExport, map[string]*zip.File, int64, string, string, int, error) {
+	var wsJSONEntry *zip.File
+	blobEntries := make(map[string]*zip.File)
+	for _, zf := range zr.File {
+		name := strings.ReplaceAll(strings.TrimSpace(zf.Name), "\\", "/")
+		if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
+			return nil, nil, 0, "invalid_archive", "Workspace archive contains an invalid entry path.", http.StatusUnprocessableEntity, errors.New("invalid entry path")
+		}
+		cleaned := path.Clean(name)
+		if cleaned == "workspace.json" {
+			wsJSONEntry = zf
+			continue
+		}
+		if strings.HasPrefix(cleaned, "blobs/") && !zf.FileInfo().IsDir() {
+			sha := strings.TrimPrefix(cleaned, "blobs/")
+			if sha != "" && !strings.Contains(sha, "/") {
+				blobEntries[sha] = zf
+			}
+		}
+	}
+	if wsJSONEntry == nil {
+		return nil, nil, 0, "invalid_archive", "Archive is missing workspace.json.", http.StatusUnprocessableEntity, errors.New("missing workspace.json")
+	}
+
+	budget := maxUncompressed
+	rawJSON, err := readBoundedZipEntry(wsJSONEntry, minInt64(maxJSON, budget))
+	if err != nil {
+		if errors.Is(err, errImportTooLarge) {
+			return nil, nil, 0, "import_too_large", "Workspace archive uncompressed payload exceeds size limit.", http.StatusRequestEntityTooLarge, errImportTooLarge
+		}
+		return nil, nil, 0, "invalid_archive", "Unable to read workspace.json from archive.", http.StatusUnprocessableEntity, err
+	}
+	budget -= int64(len(rawJSON))
+
+	var exp store.WorkspaceExport
+	if err := json.Unmarshal(rawJSON, &exp); err != nil {
+		return nil, nil, 0, "invalid_archive", "Archive workspace.json is malformed.", http.StatusUnprocessableEntity, err
+	}
+	if len(exp.Pages) > maxPages {
+		return nil, nil, 0, "invalid_archive", "Workspace archive contains too many pages.", http.StatusUnprocessableEntity, errors.New("too many pages")
+	}
+	return &exp, blobEntries, budget, "", "", 0, nil
+}
+
+func (s *Server) importWorkspaceExportWithOptions(
+	ctx context.Context,
+	ws store.Workspace,
+	_ store.Membership,
+	actorID string,
+	exp *store.WorkspaceExport,
+	openBlob blobOpenerFunc,
+	remainingBudget int64,
+	opts importArchiveOptions,
 ) (workspaceImportSummary, error) {
 	var summary workspaceImportSummary
 	if exp == nil {
@@ -248,20 +291,18 @@ func (s *Server) importWorkspaceExportWithHooks(
 
 	// 1. Pre-assign IDs for non-row pages, collections, properties, views, and valid row pages.
 	pageIDMap := make(map[string]string, len(exp.Pages))
-	collectionHostPages := make(map[string]bool, len(exp.Pages))
+	nonRowPages := make(map[string]bool, len(exp.Pages))
 	for _, p := range exp.Pages {
 		if p.Kind == "row" || p.ID == "" {
 			continue
 		}
 		pageIDMap[p.ID] = ids.New()
-		if p.Kind == "collection" {
-			collectionHostPages[p.ID] = true
-		}
+		nonRowPages[p.ID] = true
 	}
 
 	collIDMap := make(map[string]string, len(exp.Collections))
 	for _, c := range exp.Collections {
-		if c.ID == "" || !collectionHostPages[c.PageID] {
+		if c.ID == "" || !nonRowPages[c.PageID] {
 			continue
 		}
 		collIDMap[c.ID] = ids.New()
@@ -351,8 +392,7 @@ func (s *Server) importWorkspaceExportWithHooks(
 				})
 				continue
 			}
-			zf, zok := blobEntries[fl.SHA256]
-			if !zok {
+			if openBlob == nil {
 				warnings = append(warnings, store.ImportWarning{
 					Code:         "missing_blob_skipped",
 					Message:      "Skipped media file missing from archive blobs/.",
@@ -365,11 +405,16 @@ func (s *Server) importWorkspaceExportWithHooks(
 			if remainingBudget <= 0 {
 				return summary, errImportTooLarge
 			}
-			rc, oerr := zf.Open()
+			rc, oerr := openBlob(fl.SHA256)
 			if oerr != nil {
+				code := "missing_blob_skipped"
+				msg := "Skipped media file missing from archive blobs/."
+				if !errors.Is(oerr, os.ErrNotExist) {
+					msg = "Skipped unreadable media entry in archive."
+				}
 				warnings = append(warnings, store.ImportWarning{
-					Code:         "missing_blob_skipped",
-					Message:      "Skipped unreadable media entry in archive.",
+					Code:         code,
+					Message:      msg,
 					PageID:       newPID,
 					SourcePageID: *fl.PageID,
 					FileID:       fl.ID,
@@ -517,20 +562,22 @@ func (s *Server) importWorkspaceExportWithHooks(
 
 	// 4. Execute entire DB import atomically in a single transaction.
 	res, err := s.deps.Store.ImportWorkspaceSnapshotTx(ctx, store.ImportWorkspaceInput{
-		WorkspaceID:     ws.ID,
-		ActorID:         actorID,
-		Export:          exp,
-		PageIDMap:       pageIDMap,
-		CollectionIDMap: collIDMap,
-		PropertyIDMap:   propIDMap,
-		ViewIDMap:       viewIDMap,
-		BlockIDMap:      blockIDMap,
-		Blocks:          preparedBlocks,
-		Files:           preparedFiles,
-		CommentBodies:   commentBodies,
-		InitialWarnings: warnings,
-		Now:             s.nowFn().UTC(),
-		BeforeCommit:    beforeCommit,
+		WorkspaceID:        ws.ID,
+		ActorID:            actorID,
+		TargetParentPageID: opts.TargetParentPageID,
+		StripPrivacy:       opts.StripPrivacy,
+		Export:             exp,
+		PageIDMap:          pageIDMap,
+		CollectionIDMap:    collIDMap,
+		PropertyIDMap:      propIDMap,
+		ViewIDMap:          viewIDMap,
+		BlockIDMap:         blockIDMap,
+		Blocks:             preparedBlocks,
+		Files:              preparedFiles,
+		CommentBodies:      commentBodies,
+		InitialWarnings:    warnings,
+		Now:                s.nowFn().UTC(),
+		BeforeCommit:       opts.BeforeCommit,
 	})
 	if err != nil {
 		return summary, err

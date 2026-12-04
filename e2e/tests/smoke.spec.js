@@ -672,4 +672,82 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await context.close();
     }
   });
+
+  test('S15: Move and Copy modal supports Copy scopes and sidebar context menu Move across workspaces', async ({ browser }) => {
+    const { context, page, monitor } = await openAuthedPage(browser);
+    try {
+      const setup = await page.evaluate(async () => {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        const postJSON = async (u, body) => {
+          const r = await fetch(u, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+            body: JSON.stringify(body),
+          });
+          return r.json();
+        };
+        const ws1 = (await postJSON('/api/v1/workspaces', { name: 'Xfer Src WS' })).workspace;
+        const ws2 = (await postJSON('/api/v1/workspaces', { name: 'Xfer Dst WS' })).workspace;
+        const book = (await postJSON('/api/v1/pages', { workspace_id: ws1.id, title: 'Transfer Manual' })).page;
+        const chap = (await postJSON('/api/v1/pages', { workspace_id: ws1.id, parent_page_id: book.id, title: 'Chapter Alpha' })).page;
+        return { ws1Id: ws1.id, ws1Slug: ws1.slug, ws2Id: ws2.id, ws2Slug: ws2.slug, bookId: book.id, chapId: chap.id };
+      });
+
+      await page.goto(`${server.baseURL}/w/${setup.ws1Slug}/p/${setup.bookId}`, { waitUntil: 'networkidle' });
+
+      // 1. Copy "This page only" into Dest WS via topbar menu -> 0 subpages copied.
+      await page.click('#page-menu-btn');
+      await page.click('#page-menu [data-paction="move"]');
+      await expect(page.locator('#move-page-modal')).toBeVisible();
+      await expect(page.locator('#move-mode-move')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.locator('#move-copy-scope')).toBeHidden();
+
+      await page.click('#move-mode-copy');
+      await expect(page.locator('#move-copy-scope')).toBeVisible();
+      await page.check('#move-scope-single');
+      await page.selectOption('#move-page-dest', `ws:${setup.ws2Id}`);
+      await Promise.all([
+        page.waitForURL(new RegExp(`/w/${setup.ws2Slug}/p/`)),
+        page.click('#move-page-submit'),
+      ]);
+      await page.waitForLoadState('networkidle');
+      const singleCopyId = page.url().split('/p/')[1];
+      expect(singleCopyId).not.toBe(setup.bookId);
+      await expect(page.locator(`#tree-pages [data-row-page-id="${singleCopyId}"] button.nav-expand`)).toHaveCount(0);
+
+      // 2. Copy "This page and all subpages" into Dest WS -> child copied.
+      await page.goto(`${server.baseURL}/w/${setup.ws1Slug}/p/${setup.bookId}`, { waitUntil: 'networkidle' });
+      await page.click('#page-menu-btn');
+      await page.click('#page-menu [data-paction="move"]');
+      await page.click('#move-mode-copy');
+      await expect(page.locator('#move-scope-subtree')).toBeChecked();
+      await page.selectOption('#move-page-dest', `ws:${setup.ws2Id}`);
+      await Promise.all([
+        page.waitForURL(new RegExp(`/w/${setup.ws2Slug}/p/`)),
+        page.click('#move-page-submit'),
+      ]);
+      await page.waitForLoadState('networkidle');
+      const treeCopyId = page.url().split('/p/')[1];
+      expect(treeCopyId).not.toBe(singleCopyId);
+      await expect(page.locator(`#tree-pages [data-row-page-id="${treeCopyId}"] button.nav-expand`)).toHaveCount(1);
+
+      // 3. Right-click sidebar "Move / Copy…" in Move mode moves entire subtree into Dest WS.
+      await page.goto(`${server.baseURL}/w/${setup.ws1Slug}/p/${setup.bookId}`, { waitUntil: 'networkidle' });
+      await page.locator(`#tree-pages a.nav-item[data-page-id="${setup.bookId}"]`).click({ button: 'right' });
+      await page.locator('#page-ctx-menu button.ws-menu-item', { hasText: 'Move / Copy…' }).click();
+      await expect(page.locator('#move-page-modal')).toBeVisible();
+      await expect(page.locator('#move-mode-move')).toHaveAttribute('aria-pressed', 'true');
+      await page.selectOption('#move-page-dest', `ws:${setup.ws2Id}`);
+      await Promise.all([
+        page.waitForURL(new RegExp(`/w/${setup.ws2Slug}/p/${setup.bookId}`)),
+        page.click('#move-page-submit'),
+      ]);
+      await page.waitForLoadState('networkidle');
+      await expect(page.locator(`#tree-pages a.nav-item[data-page-id="${setup.chapId}"]`)).toBeVisible();
+
+      await monitor.assertClean('S15');
+    } finally {
+      await context.close();
+    }
+  });
 });

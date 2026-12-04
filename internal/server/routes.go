@@ -107,7 +107,7 @@ func (s *Server) enforceAPIBodyLimits(w http.ResponseWriter, r *http.Request, pa
 	if isFormSubmission {
 		return true
 	}
-	if pattern == "POST /api/v1/files" || pattern == "POST /api/v1/workspaces/{workspaceID}/import" {
+	if pattern == "POST /api/v1/files" || pattern == "POST /api/v1/workspaces/{workspaceID}/import" || pattern == "POST /api/v1/workspaces/{workspaceID}/pages/import" {
 		if ct != "" && !strings.HasPrefix(ct, "multipart/form-data") {
 			writeProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be multipart/form-data.", false, nil)
 			return false
@@ -117,6 +117,9 @@ func (s *Server) enforceAPIBodyLimits(w http.ResponseWriter, r *http.Request, pa
 		if pattern == "POST /api/v1/workspaces/{workspaceID}/import" {
 			limit = maxImportArchiveBytes + 256*1024
 			msg = "Uploaded workspace archive exceeds 50 MiB limit."
+		} else if pattern == "POST /api/v1/workspaces/{workspaceID}/pages/import" {
+			limit = maxSubtreeBundleBytes + (1 << 20)
+			msg = "Uploaded page bundle exceeds 250 MiB limit."
 		}
 		if r.ContentLength > limit {
 			writeProblem(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "Payload Too Large", msg, false, nil)
@@ -381,6 +384,7 @@ func (s *Server) registerRoutes() error {
 		{"DELETE /api/v1/pages/{pageID}", CapPageEdit, s.handleAPIPageDelete},
 		{"POST /api/v1/pages/{pageID}/restore", CapPageEdit, s.handleAPIPageRestore},
 		{"POST /api/v1/pages/{pageID}/duplicate", CapPageView, s.handleAPIPageDuplicate},
+		{"GET /api/v1/pages/{pageID}/bundle", CapPageView, s.handleAPIPageBundle},
 		{"GET /api/v1/pages/{pageID}/snapshot", CapPageView, s.handleAPIPageSnapshot},
 		{"GET /api/v1/pages/{pageID}/history", CapPageEdit, s.handleAPIPageHistoryList},
 		{"GET /api/v1/pages/{pageID}/history/{version}", CapPageEdit, s.handleAPIPageHistoryVersionGet},
@@ -428,6 +432,8 @@ func (s *Server) registerRoutes() error {
 		{"GET /api/v1/ws", CapPublic, s.handleAPIWSConnect},
 		{"POST /api/v1/workspaces/{workspaceID}/export", CapWorkspaceAdmin, s.handleAPIWorkspaceExportCreate},
 		{"POST /api/v1/workspaces/{workspaceID}/import", CapWorkspaceAdmin, s.handleAPIWorkspaceImport},
+		{"POST /api/v1/workspaces/{workspaceID}/pages/import", CapMember, s.handleAPIPageSubtreeImport},
+		{"POST /api/v1/transfer", CapSession, s.handleAPIPageTransfer},
 		{"GET /api/v1/exports/{exportID}", CapWorkspaceAdmin, s.handleAPIWorkspaceExportDownload},
 		{"GET /pub/{ws}/{slug}", CapPublic, s.handlePublicPageGet},
 		{"GET /pub/{slug}", CapPublic, s.handlePublicPageGet},

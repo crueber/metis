@@ -355,7 +355,8 @@ function initRealtimeChrome() {
 }
 
 function initPageMenu() {
-  const btnEl = $('#page-menu-btn'), menu = $('#page-menu'), moveModal = $('#move-page-modal'), moveForm = $('#move-page-form');
+  const btnEl = $('#page-menu-btn'), menu = $('#page-menu');
+  const openMove = (pid = bootstrap.page_id) => pid && fed().then((m) => m.default.openTransferModal({ pid }, { bootstrap, get, post, fail, showToast, enc })).catch(fail);
   if (btnEl && menu) {
     const setOpen = bindMenuToggle(btnEl, menu);
     on(menu, 'click', '[data-paction]', async (_e, it) => {
@@ -367,13 +368,7 @@ function initPageMenu() {
       if (act === 'export-png') return import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
       if (act === 'toggle-edit-protect' || act === 'toggle-protect-managers') return fed().then((m) => m.default.togglePageProtection(act, it, { patch, fail, showToast, pageId: pid })).catch(fail);
       if (act === 'copy-link') return copyMsg($('#copy-share-link')?.dataset?.canonicalUrl || location.href);
-      if (act === 'move') {
-        const ms = $('#move-page-search', moveModal);
-        if (ms) { ms.value = ''; ms.dispatchEvent(new Event('input')); }
-        moveModal?.showModal?.();
-        focusElement(ms || $('#move-page-dest', moveModal));
-        return;
-      }
+      if (act === 'move') return openMove();
       if (act === 'duplicate' && pid) goPage(post(pg(pid, '/duplicate'), {}));
       else if (act === 'subpage' && pid) mkPage({ parent_page_id: pid });
       else if (act === 'delete' && pid && await ask('Move this page to trash?')) del(pg(pid)).then(() => goHome(slug)).catch(fail);
@@ -388,32 +383,19 @@ function initPageMenu() {
     }
     if (!pid) return;
     e.preventDefault();
-    fed().then((m) => m.default.openPageContextMenu(e, { pid, href }, { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken })).catch(fail);
+    fed().then((m) => m.default.openPageContextMenu(e, { pid, href }, { bootstrap, get, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove })).catch(fail);
   });
   if (bootstrap.page_id && new URLSearchParams(location.search).get('export') === 'png') {
     history.replaceState(null, '', location.pathname + location.hash);
     setTimeout(() => import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail), 450);
   }
   const movePage = (pid, payload) => patch(pg(pid), payload).then((res) => {
-    moveModal?.close?.();
     if (res?.workspace_id && res.workspace_id !== bootstrap.workspace_id && res.workspace_slug) {
       location.assign(pageHref(res.workspace_slug, pid));
       return;
     }
     location.reload();
   }).catch(fail);
-  if (moveModal) on(moveModal, 'click', '#close-move-page,#cancel-move-page', () => moveModal.close());
-  moveForm?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const pid = bootstrap.page_id, raw = $('#move-page-dest', moveForm)?.value || '';
-    if (!pid) return;
-    if (raw.startsWith('p:')) {
-      movePage(pid, { parent_page_id: raw.slice(2) });
-      return;
-    }
-    const targetWS = raw.startsWith('ws:') ? raw.slice(3) : '';
-    movePage(pid, targetWS && targetWS !== bootstrap.workspace_id ? { workspace_id: targetWS, parent_page_id: null } : { parent_page_id: null });
-  });
   const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker');
   if (iconBtn && iconPop) {
     const setIconOpen = bindMenuToggle(iconBtn, iconPop);

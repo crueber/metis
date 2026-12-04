@@ -828,20 +828,26 @@ func (s *Server) handleAPIWorkspaceList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	type wsItem struct {
-		ID   string `json:"id"`
-		Slug string `json:"slug"`
-		Name string `json:"name"`
-		Plan string `json:"plan"`
-		Kind string `json:"kind"`
+		ID       string `json:"id"`
+		Slug     string `json:"slug"`
+		Name     string `json:"name"`
+		Plan     string `json:"plan"`
+		Kind     string `json:"kind"`
+		CanWrite bool   `json:"can_write"`
 	}
 	out := make([]wsItem, 0, len(workspaces))
 	for _, ws := range workspaces {
+		canWrite := false
+		if mem, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), ws.ID, p.UserID); merr == nil {
+			canWrite = s.canCreatePageInContainer(r.Context(), w, r, ws, mem, nil)
+		}
 		out = append(out, wsItem{
-			ID:   ws.ID,
-			Slug: ws.Slug,
-			Name: ws.Name,
-			Plan: ws.Plan,
-			Kind: ws.Kind,
+			ID:       ws.ID,
+			Slug:     ws.Slug,
+			Name:     ws.Name,
+			Plan:     ws.Plan,
+			Kind:     ws.Kind,
+			CanWrite: canWrite,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"workspaces": out})

@@ -4875,10 +4875,6 @@ dialog.modal-picker .form-field:last-child {
   opacity: 0;
 }
 
-.nav-quick-add.nav-ts-fav {
-  right: 28px;
-}
-
 .nav-row-wrap:hover .nav-quick-add,
 .nav-row-wrap:focus-within .nav-quick-add {
   opacity: 1;
@@ -5208,7 +5204,11 @@ dialog.modal-picker .form-field:last-child {
 }
 .doc-img-wrap:hover .img-resize-handle,
 .img-resize-handle:focus-visible { opacity: 1; }
-.nav-ts-fav.is-fav { color: var(--accent); opacity: 1; }
+.xfer-seg { display: flex; gap: 6px; }
+.xfer-seg .btn { flex: 1; justify-content: center; }
+.xfer-scope { border: 0; padding: 0; margin: 0; }
+.xfer-scope legend { font-size: var(--fs-meta); font-weight: 500; color: var(--ink-secondary); margin-bottom: 0.25rem; }
+.xfer-check { display: flex; align-items: center; gap: 0.375rem; font-size: var(--fs-chrome); cursor: pointer; }
 .thread-reply-count { color: var(--ink-secondary); }
 .skeleton-stack { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; }
 .skeleton-line {

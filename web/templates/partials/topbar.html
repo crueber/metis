@@ -56,7 +56,7 @@
       <div class="page-menu-wrap">
         <button class="btn btn-ghost btn-xs icon-btn" id="page-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="page-menu" aria-label="Page actions" title="Page actions">⋯</button>
         <div class="ws-menu page-actions-menu" id="page-menu" role="menu" aria-label="Page actions" hidden>
-          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="move">Move page…</button>{{end}}
+          <button class="ws-menu-item" role="menuitem" type="button" data-paction="move">Move / Copy…</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="width">{{if eq .Width "fluid"}}Fixed width{{else}}Full width{{end}}</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="history">Version history</button>
           <button class="ws-menu-item" role="menuitem" type="button" data-paction="print">Print / Save PDF</button>
@@ -80,11 +80,11 @@
     {{end}}
   </div>
 </header>
-{{if and .ShowPageControls .CanEdit}}
-<dialog class="modal modal-picker" id="move-page-modal" aria-label="Move page">
+{{if .Workspace.ID}}
+<dialog class="modal modal-picker" id="move-page-modal" aria-label="Move or copy page">
   <div class="modal-head modal-head-simple">
     <div class="modal-head-top">
-      <span class="modal-title">Move page</span>
+      <span class="modal-title" id="move-page-title">Move / Copy page</span>
       <button class="btn btn-ghost btn-xs icon-btn" id="close-move-page" aria-label="Close dialog" type="button">
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
       </button>
@@ -92,11 +92,18 @@
   </div>
   <form id="move-page-form">
     <div class="modal-content">
+      <div class="form-field">
+        <span class="fp-label">Action</span>
+        <div class="xfer-seg" role="group" aria-label="Transfer action">
+          <button class="btn btn-accent" id="move-mode-move" type="button" aria-pressed="true">Move</button>
+          <button class="btn" id="move-mode-copy" type="button" aria-pressed="false">Copy</button>
+        </div>
+      </div>
       <div class="form-field fuzzy-picker">
         <label for="move-page-search">Destination</label>
         <div class="fp-search-wrap">
           <svg class="fp-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
-          <input class="fp-input" id="move-page-search" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="move-page-results" data-fuzzy-select="move-page-dest" placeholder="Fuzzy find a workspace or page…" autocomplete="off" autofocus>
+          <input class="fp-input" id="move-page-search" type="search" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="move-page-results" data-fuzzy-select="move-page-dest" placeholder="Fuzzy find a workspace, server, or page…" autocomplete="off" autofocus>
         </div>
         <div class="fp-results hidden" id="move-page-results" role="listbox" aria-label="Matching destinations"></div>
         <label class="sr-only" for="move-page-dest">Choose destination from list</label>
@@ -115,12 +122,18 @@
           {{end}}
         </select>
       </div>
+      <fieldset class="form-field xfer-scope" id="move-copy-scope" hidden>
+        <legend>Subpages</legend>
+        <label class="xfer-check"><input type="radio" name="copy_scope" id="move-scope-subtree" value="subtree" checked> This page and all subpages</label>
+        <label class="xfer-check"><input type="radio" name="copy_scope" id="move-scope-single" value="single"> This page only</label>
+      </fieldset>
+      <p class="import-status" id="move-page-status" role="status" aria-live="polite" hidden></p>
     </div>
     <div class="modal-footer">
       <span class="fp-hint"><span class="kbd">↑↓</span> Navigate · <span class="kbd">↵</span> Select</span>
       <span class="modal-footer-actions">
         <button class="btn" id="cancel-move-page" type="button">Cancel</button>
-        <button class="btn btn-accent" type="submit">Move</button>
+        <button class="btn btn-accent" id="move-page-submit" type="submit">Move</button>
       </span>
     </div>
   </form>
