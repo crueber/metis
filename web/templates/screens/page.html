@@ -44,23 +44,10 @@
           <div class="page-title-row">
             {{if and .Page.CanEdit (not .Page.IsArchived) (not .Shell.IsOffline)}}
             <div class="page-icon-wrap">
-              <button class="page-icon page-icon-btn" id="page-icon-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="page-icon-picker" aria-label="Change page icon" title="Change page icon">
+              <button class="page-icon page-icon-btn" id="page-icon-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="page-icon-picker" aria-label="Change page icon" title="Change page icon">
                 {{if .Page.Icon}}<span>{{.Page.Icon}}</span>{{else}}<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><path d="M4 2.5h5.5L12.5 5.5v8h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>{{end}}
               </button>
-              <div class="icon-picker" id="page-icon-picker" role="menu" aria-label="Choose page icon" hidden>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="📄">📄</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="📝">📝</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="📐">📐</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="🚀">🚀</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="💡">💡</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="📚">📚</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="🗂️">🗂️</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="✅">✅</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="🔒">🔒</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="⚡">⚡</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="🎯">🎯</button>
-                <button class="icon-opt" type="button" role="menuitem" data-pick-icon="">Clear</button>
-              </div>
+              <div class="icon-picker emoji-picker" id="page-icon-picker" role="dialog" aria-label="Choose page icon" hidden></div>
             </div>
             {{else}}
             <span class="page-icon" aria-hidden="true">

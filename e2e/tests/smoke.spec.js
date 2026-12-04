@@ -843,4 +843,47 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await context.close();
     }
   });
+
+  test('S17: Full page icon emoji picker prioritizes Objects & Places, search, selection, and clear', async ({ browser }) => {
+    const { context, page, monitor } = await openAuthedPage(browser);
+    try {
+      const pgId = await page.evaluate(async () => {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        const wsId = JSON.parse(document.getElementById('page-bootstrap')?.textContent || '{}').workspace_id;
+        const r = await fetch('/api/v1/pages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ workspace_id: wsId, title: 'Emoji Picker Page' }),
+        });
+        return (await r.json()).page.id;
+      });
+
+      await page.goto(`${server.baseURL}/w/${wsSlug}/p/${pgId}`, { waitUntil: 'networkidle' });
+      await page.click('#page-icon-btn');
+
+      const picker = page.locator('#page-icon-picker');
+      await expect(picker).toBeVisible();
+      await expect(picker.locator('.emoji-tab.is-active')).toHaveAttribute('data-emoji-cat', 'objects');
+
+      await picker.locator('.emoji-search').fill('castle');
+      const castleBtn = picker.locator('button[data-pick-icon="🏰"]');
+      await expect(castleBtn).toBeVisible();
+      await castleBtn.click();
+
+      await expect(picker).toBeHidden();
+      await expect(page.locator('#page-icon-btn')).toContainText('🏰');
+      await expect(page.locator(`#sidebar [data-row-page-id="${pgId}"] .nav-icon`)).toContainText('🏰');
+
+      // Reopen, clear icon, and confirm default SVG icon returns.
+      await page.click('#page-icon-btn');
+      await expect(picker).toBeVisible();
+      await picker.locator('.emoji-clear').click();
+      await expect(page.locator('#page-icon-btn svg')).toBeVisible();
+      await expect(page.locator(`#sidebar [data-row-page-id="${pgId}"] .nav-icon svg`)).toBeVisible();
+
+      await monitor.assertClean('S17');
+    } finally {
+      await context.close();
+    }
+  });
 });

@@ -6,7 +6,7 @@ import { $, $$, aria, ask, btn, clearChildren, copyText, el, emit, enc, focusEle
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
-const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m)), fed = () => import('/static/blocks/federation/index.js'), cov = (fn, ...a) => import('/static/blocks/cover/index.js').then((m) => m.default[fn](...a)).catch(fail);
+const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m)), fed = () => import('/static/blocks/federation/index.js'), cov = (fn, ...a) => import('/static/blocks/cover/index.js').then((m) => m.default[fn](...a)).catch(fail), ico = (fn, ...a) => import('/static/blocks/emoji/index.js').then((m) => m.default[fn](...a)).catch(fail);
 const pageHref = (slug, id) => scopeUrl(`/w/${enc(slug)}/p/${enc(id)}`), goHome = (s) => location.assign(scopeUrl(`/w/${enc(s || '')}/home`)), pg = (id, s = '') => `/api/v1/pages/${enc(id)}${s}`, pageSel = (id) => `.nav-item[data-page-id="${CSS.escape(id)}"]`, isOn = (b, a = 'aria-pressed') => b?.getAttribute(a) === 'true', patchPref = (p) => patch('/api/v1/me/preferences', p);
 const goPage = (p) => p.then((r) => { const id = r?.page?.id || r?.id; if (id && bootstrap.workspace_slug) location.assign(pageHref(bootstrap.workspace_slug, id)); else showToast('Created'); }).catch(fail);
 const mkPage = (extra = {}, btnEl = null) => {
@@ -400,15 +400,9 @@ function initPageMenu() {
   const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker'), pageHdr = $('#page-header');
   if (pageHdr) on(pageHdr, 'click', '#btn-page-cover,#btn-cover-repos,#btn-cover-remove', (_e, b) => cov(b.id === 'btn-cover-repos' ? 'openReposition' : b.id === 'btn-cover-remove' ? 'removeCover' : 'openPicker'));
   if (iconBtn && iconPop) {
-    const setIconOpen = bindMenuToggle(iconBtn, iconPop);
-    on(iconPop, 'click', '[data-pick-icon]', (_e, it) => {
-      setIconOpen(false);
-      const pid = bootstrap.page_id, icon = it.dataset.pickIcon || '';
-      if (pid) patch(pg(pid), { icon }).then(() => {
-        iconBtn.textContent = icon || '📄';
-        $$(`#sidebar [data-row-page-id="${CSS.escape(pid)}"] .nav-icon,#nav-favorites ${pageSel(pid)} .nav-icon`).forEach((slot) => (icon ? (slot.textContent = icon) : slot.replaceChildren($('#tree-pages .nav-icon svg')?.cloneNode(true) || el('span', null, '📄'))));
-        showToast(icon ? 'Icon updated' : 'Icon cleared');
-      }).catch(fail);
+    iconBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      ico('togglePicker', { btn: iconBtn, pop: iconPop, bootstrap, pg, pageSel, patch, showToast, fail });
     });
   }
   const sb = $('#sidebar');

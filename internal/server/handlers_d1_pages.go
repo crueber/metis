@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
@@ -1086,6 +1087,12 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Title must be 255 characters or fewer.", false, []FieldError{{Field: "title", Code: "max_length"}})
 		return
 	}
+	if validatedIcon, okIcon := validatePageIconInput(body.Icon); !okIcon {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Icon must be 16 characters (64 bytes) or fewer.", false, []FieldError{{Field: "icon", Code: "too_long"}})
+		return
+	} else if body.Icon != nil {
+		body.Icon = validatedIcon
+	}
 	if body.Kind == "collection" {
 		if strings.TrimSpace(body.Title) == "" && strings.EqualFold(strings.TrimSpace(body.Template), "tasks") {
 			body.Title = "Task Tracker"
@@ -1500,7 +1507,12 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.Icon != nil {
-		page, err = s.deps.Store.UpdatePageIcon(r.Context(), ws.ID, page.ID, body.Icon, p.UserID, now)
+		validatedIcon, okIcon := validatePageIconInput(body.Icon)
+		if !okIcon {
+			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Icon must be 16 characters (64 bytes) or fewer.", false, []FieldError{{Field: "icon", Code: "too_long"}})
+			return
+		}
+		page, err = s.deps.Store.UpdatePageIcon(r.Context(), ws.ID, page.ID, validatedIcon, p.UserID, now)
 		if err != nil {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update page icon.", true, nil)
 			return
@@ -1535,6 +1547,17 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			"cover":   page.Cover,
 		},
 	})
+}
+
+func validatePageIconInput(raw *string) (*string, bool) {
+	if raw == nil {
+		return nil, true
+	}
+	trimmed := strings.TrimSpace(*raw)
+	if len(trimmed) > 64 || utf8.RuneCountInString(trimmed) > 16 {
+		return nil, false
+	}
+	return &trimmed, true
 }
 
 func (s *Server) buildPageCoverView(raw *string, wsID, pageID, shareLinkID string) view.PageCoverView {

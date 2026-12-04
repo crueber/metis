@@ -344,6 +344,29 @@ func TestSidebarPageIconSSR(t *testing.T) {
 	if !strings.Contains(htmlCleared, `<span class="nav-icon" aria-hidden="true"><svg`) {
 		t.Fatalf("expected cleared icon slot to fall back to default SVG icon")
 	}
+
+	// Verify multi-codepoint emojis (Objects/Places/ZWJ) succeed and overlong icons are rejected with 422.
+	for _, multi := range []string{"🗂️", "🏛️", "🧑‍💻"} {
+		patchJSON("/api/v1/pages/"+pg.ID, map[string]any{"icon": multi})
+		if gotHTML := fetchPage(); !strings.Contains(gotHTML, multi) {
+			t.Fatalf("expected page HTML to render multi-codepoint icon %q", multi)
+		}
+	}
+	for _, badIcon := range []string{strings.Repeat("x", 17), strings.Repeat("🏛️", 10)} {
+		raw, _ := json.Marshal(map[string]any{"icon": badIcon})
+		req := httptest.NewRequest(http.MethodPatch, base+"/api/v1/pages/"+pg.ID, bytes.NewReader(raw))
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		req.Header.Set("Origin", base)
+		req.Header.Set("X-CSRF-Token", csrf)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		env.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("expected 422 for overlong icon len=%d, got %d (%s)", len(badIcon), rec.Code, rec.Body.String())
+		}
+	}
 }
 
 func TestFourTierDensityPreferencesAndPicker(t *testing.T) {
