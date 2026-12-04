@@ -124,7 +124,7 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		t.Fatalf("GET home got %d", recHome.Code)
 	}
 	homeHTML := recHome.Body.String()
-	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `favicon-light.svg`, `media="(prefers-color-scheme: light)"`, `href="/favicon.ico"`, `apple-touch-icon.png`, `class="brand-mark"`, `stroke="currentColor"`, `id="btn-new-menu"`, `id="new-page-menu"`, `data-tpl="meeting"`, `data-kind="collection" data-tpl="tasks"`, `data-kind="collection" data-tpl="notes"`, `data-kind="collection" data-tpl="reading"`} {
+	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `favicon-light.svg`, `media="(prefers-color-scheme: light)"`, `href="/favicon.ico"`, `apple-touch-icon.png`, `class="brand-mark"`, `stroke="currentColor"`, `--brand-fill`, `--brand-accent`, `id="btn-new-menu"`, `id="new-page-menu"`, `data-tpl="meeting"`, `data-kind="collection" data-tpl="tasks"`, `data-kind="collection" data-tpl="notes"`, `data-kind="collection" data-tpl="reading"`} {
 		if !strings.Contains(homeHTML, want) {
 			t.Errorf("home HTML missing %s", want)
 		}
@@ -279,6 +279,19 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 			}
 			if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
 				t.Errorf("favicon.ico corner pixel alpha = %d, want 0 (transparent)", a)
+			}
+		}
+		if tc.path == "/static/apple-touch-icon.png" {
+			img, err := png.Decode(bytes.NewReader(rec.Body.Bytes()))
+			if err != nil {
+				t.Fatalf("decode apple-touch-icon.png: %v", err)
+			}
+			if b := img.Bounds(); b.Dx() != 180 || b.Dy() != 180 {
+				t.Errorf("apple-touch-icon.png bounds = %dx%d, want 180x180", b.Dx(), b.Dy())
+			}
+			r, g, b, _ := img.At(0, 0).RGBA()
+			if (r>>8) >= 60 || (g>>8) >= 60 || (b>>8) >= 60 {
+				t.Errorf("apple-touch-icon.png corner RGB=(%d,%d,%d) should be dark espresso (<60)", r>>8, g>>8, b>>8)
 			}
 		}
 	}

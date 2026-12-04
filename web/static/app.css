@@ -136,6 +136,9 @@
   --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.45), 0 1px 4px rgba(0, 0, 0, 0.3);
   --shadow-dialog: 0 20px 56px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.35);
   --backdrop: rgba(10, 9, 8, 0.58);
+  --brand-ink: #EAE3D6;
+  --brand-fill: #38536E75;
+  --brand-accent: #F0B44C;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -757,7 +760,7 @@ code {
   border-radius: var(--radius-control);
   background-color: var(--surface-elevated);
   border: 1px solid var(--border-strong);
-  color: var(--accent-primary);
+  color: var(--brand-ink, #272D38);
   display: grid;
   place-items: center;
   flex-shrink: 0;
