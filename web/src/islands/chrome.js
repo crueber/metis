@@ -1,7 +1,7 @@
 // D1 Chrome island: theme, density, sidebar collapse, workspace switcher,
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
-import { del, errMsg, get, getCSRFToken, patch, post, scopeUrl, withRetry } from '../js/api.js';
+import { del, errMsg, get, getCSRFToken, patch, post, remotePrefix, scopeUrl, withRetry } from '../js/api.js';
 import { $, $$, aria, ask, btn, clearChildren, copyText, el, emit, enc, focusElement, getFocusable, hit, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
@@ -170,10 +170,11 @@ function initWorkspaceSwitcher() {
   const connModal = $('#connect-remote-modal');
   let fedPromise = null;
   const loadFed = () => (fedPromise ??= fed()
-    .then((m) => m.default.initSwitcher({ get, post, del, fail, goHome, showToast, menu, wsModal, wsForm }))
+    .then((m) => m.default.initSwitcher({ get, post, del, fail, goHome, showToast, menu, wsModal, wsForm, bootstrap }))
     .catch((err) => { fedPromise = null; fail(err); }));
 
   trigger.addEventListener('click', loadFed);
+  if (remotePrefix) loadFed();
   on(menu, 'click', '[data-switch-ws-id]', (_e, btn) => {
     const { switchWsId: id, switchWsSlug: slug } = btn.dataset;
     if (!id || !slug) return;

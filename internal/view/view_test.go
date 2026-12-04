@@ -177,8 +177,8 @@ func TestNewRendererD1Screens(t *testing.T) {
 				CalloutLead: "Note:",
 				CalloutBody: "Local-first SQLite WAL.",
 			},
-			wantText:  []string{"Good morning, Maya", "Recently Visited", "Architecture Spec", "MET-101", `id="page-bootstrap"`},
-			avoidText: []string{`id="open-share"`, `id="toggle-drawer"`},
+			wantText:  []string{"Good morning, Maya", "Recently Visited", "Architecture Spec", "MET-101", `id="page-bootstrap"`, `id="ws-local-list"`, "ws-mini-av", "+ Connect server"},
+			avoidText: []string{`id="open-share"`, `id="toggle-drawer"`, `role="menuitem" href="/w/acme/settings/account"`},
 		},
 		{
 			name: "page",

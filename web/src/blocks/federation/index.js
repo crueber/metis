@@ -406,8 +406,97 @@ function closePageContextMenu() {
   if (ctxMenuEl) ctxMenuEl.hidden = true;
 }
 
+function wsInitials(name) {
+  const s = String(name || '').trim();
+  return s ? s[0].toUpperCase() : 'W';
+}
+
+function makeGearIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.4');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const c = document.createElementNS(ns, 'circle');
+  c.setAttribute('cx', '8');
+  c.setAttribute('cy', '8');
+  c.setAttribute('r', '2.1');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', 'M8 1.5v1.6M8 12.9v1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M1.5 8h1.6M12.9 8h1.6M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1');
+  svg.append(c, p);
+  return svg;
+}
+
+function makeWsGroupHead(label, dotCls, { title = '', gearHref = '', gearLabel = '' } = {}) {
+  const head = document.createElement('div');
+  head.className = 'ws-group-head';
+  const ttl = document.createElement('span');
+  ttl.className = 'new-menu-label ws-group-title';
+  if (title) ttl.title = title;
+  const dot = document.createElement('span');
+  dot.className = `ws-dot ${dotCls}`;
+  dot.setAttribute('aria-hidden', 'true');
+  const txt = document.createElement('span');
+  txt.textContent = label;
+  ttl.append(dot, txt);
+  head.appendChild(ttl);
+  if (gearHref) {
+    const gear = document.createElement('a');
+    gear.className = 'btn-ghost ws-group-gear';
+    gear.href = gearHref;
+    gear.title = 'Manage hosted servers';
+    gear.setAttribute('aria-label', gearLabel || 'Manage hosted servers');
+    gear.appendChild(makeGearIcon());
+    head.appendChild(gear);
+  }
+  return head;
+}
+
+function buildWsRow({ name, kindLabel, active, href, wsId, wsSlug }) {
+  const row = document.createElement(href ? 'a' : 'button');
+  row.className = `ws-menu-item${active ? ' active' : ''}`;
+  row.setAttribute('role', 'menuitem');
+  if (href) {
+    row.href = href;
+  } else {
+    row.type = 'button';
+    row.dataset.switchWsId = wsId;
+    row.dataset.switchWsSlug = wsSlug;
+  }
+  const info = document.createElement('span');
+  info.className = 'ws-info';
+  const av = document.createElement('span');
+  av.className = 'ws-avatar ws-mini-av';
+  av.setAttribute('aria-hidden', 'true');
+  av.textContent = wsInitials(name);
+  const lbl = document.createElement('span');
+  lbl.textContent = name;
+  info.append(av, lbl);
+  if (kindLabel) {
+    const badge = document.createElement('span');
+    badge.className = 'badge-neutral';
+    badge.textContent = kindLabel;
+    info.appendChild(badge);
+  }
+  row.appendChild(info);
+  if (active) {
+    const chk = document.createElement('span');
+    chk.setAttribute('aria-hidden', 'true');
+    chk.textContent = '✓';
+    row.appendChild(chk);
+  }
+  return row;
+}
+
 export default {
-  initSwitcher({ get, post, del, fail, goHome, showToast, menu, wsModal, wsForm }) {
+  initSwitcher({ get, post, fail, goHome, showToast, menu, wsModal, wsForm, bootstrap }) {
+    const localList = document.getElementById('ws-local-list');
     const remoteList = document.getElementById('remote-ws-list');
     const hostSelect = document.getElementById('new-ws-host');
     const hostField = document.getElementById('new-ws-host-field');
@@ -416,6 +505,13 @@ export default {
     const connModal = document.getElementById('connect-remote-modal');
     const connForm = document.getElementById('connect-remote-form');
     const isStandalone = wsForm?.dataset.standalone === '1';
+    const curBoot = bootstrap || readBootstrap() || {};
+    const ssrLocalWorkspaces = [...(localList?.querySelectorAll('[data-switch-ws-id]') || [])].map((b) => ({
+      id: b.dataset.switchWsId || '',
+      slug: b.dataset.switchWsSlug || '',
+      name: b.querySelector('.ws-info > span:nth-child(2)')?.textContent || '',
+      kind: b.dataset.wsKind || '',
+    }));
 
     const sync = (cnt = null) => syncWSFormState(hostSelect, hostField, kindField, kindSelect, isStandalone, cnt);
     sync(0);
@@ -424,30 +520,60 @@ export default {
 
     const loadRemotes = async () => {
       try {
-        const res = await get('/api/v1/remotes?probe=1');
+        const [res, localRes] = await Promise.all([
+          get('/api/v1/remotes?probe=1'),
+          get('/api/v1/workspaces', { local: true }).catch(() => null),
+        ]);
         const remotes = res?.remotes || [];
         populateHostSelect(hostSelect, remotes, isStandalone);
         sync(remotes.length);
+
+        if (remotePrefix && (isDesktopWebview() || isStandalone)) {
+          menu?.querySelector('form[action$="/logout"]')?.remove();
+        }
+
+        const localWorkspaces = localRes?.workspaces?.length
+          ? localRes.workspaces
+          : (!remotePrefix ? ssrLocalWorkspaces : []);
+        const localSettingsSlug = localWorkspaces[0]?.slug || (!remotePrefix ? curBoot.workspace_slug : '') || 'local';
+        const localSettingsHref = `/w/${encodeURIComponent(localSettingsSlug)}/settings/servers`;
+        const deskLocal = isStandalone || isDesktopWebview();
+
+        if (localList) {
+          localList.replaceChildren();
+          if (remotes.length > 0 || remotePrefix) {
+            localList.appendChild(makeWsGroupHead('This device', 'dot-amber'));
+          }
+          for (const ws of localWorkspaces) {
+            const k = ws.kind === 'private' && deskLocal ? 'local' : (ws.kind || 'local');
+            const isAct = !remotePrefix && ws.id === curBoot.workspace_id;
+            localList.appendChild(buildWsRow({
+              name: ws.name,
+              kindLabel: k,
+              active: isAct,
+              ...(remotePrefix
+                ? { href: `/w/${encodeURIComponent(ws.slug)}/home` }
+                : { wsId: ws.id, wsSlug: ws.slug }),
+            }));
+          }
+        }
+
+        let activeRemote = null;
+        let activeRemoteWs = null;
         if (remoteList) {
           remoteList.replaceChildren();
-          if (remotePrefix) {
-            const sepLocal = document.createElement('div');
-            sepLocal.className = 'ws-menu-sep';
-            remoteList.appendChild(sepLocal);
-            const backLocal = document.createElement('a');
-            backLocal.className = 'ws-menu-item';
-            backLocal.href = '/';
-            backLocal.textContent = '← Local workspace (This device)';
-            remoteList.appendChild(backLocal);
-          }
           for (const rm of remotes) {
             const sep = document.createElement('div');
             sep.className = 'ws-menu-sep';
+            sep.setAttribute('role', 'separator');
             remoteList.appendChild(sep);
-            const hdr = document.createElement('div');
-            hdr.className = 'new-menu-label';
-            hdr.textContent = `${rm.name} · ${rm.server_url}`;
-            remoteList.appendChild(hdr);
+            remoteList.appendChild(makeWsGroupHead(rm.name, rm.error ? 'dot-slate' : 'dot-sage', {
+              title: rm.server_url || '',
+              gearHref: localSettingsHref,
+              gearLabel: `Manage ${rm.name}`,
+            }));
+            const rmPref = `/r/${encodeURIComponent(rm.id)}`;
+            const isThisRemote = remotePrefix === rmPref || remotePrefix === `/r/${rm.id}`;
             if (rm.error) {
               const errEl = document.createElement('div');
               errEl.className = 'ws-menu-item';
@@ -455,25 +581,25 @@ export default {
               remoteList.appendChild(errEl);
             } else {
               for (const ws of rm.workspaces || []) {
-                const a = document.createElement('a');
-                a.className = 'ws-menu-item';
-                a.href = `/r/${encodeURIComponent(rm.id)}/w/${encodeURIComponent(ws.slug)}/home`;
-                a.textContent = `${ws.name} (${ws.kind || 'remote'})`;
-                remoteList.appendChild(a);
+                const isAct = isThisRemote && (ws.id === curBoot.workspace_id || ws.slug === curBoot.workspace_slug);
+                if (isAct) {
+                  activeRemote = rm;
+                  activeRemoteWs = ws;
+                }
+                remoteList.appendChild(buildWsRow({
+                  name: ws.name,
+                  kindLabel: ws.kind || 'remote',
+                  active: isAct,
+                  href: `/r/${encodeURIComponent(rm.id)}/w/${encodeURIComponent(ws.slug)}/home`,
+                }));
               }
             }
-            const rmBtn = document.createElement('button');
-            rmBtn.className = 'ws-menu-item danger';
-            rmBtn.type = 'button';
-            rmBtn.textContent = `Disconnect ${rm.name}`;
-            rmBtn.addEventListener('click', () => {
-              del(`/api/v1/remotes/${encodeURIComponent(rm.id)}`).then(() => {
-                showToast(`Disconnected ${rm.name}`);
-                loadRemotes();
-              }).catch(fail);
-            });
-            remoteList.appendChild(rmBtn);
           }
+        }
+
+        const planEl = document.querySelector('#ws-switcher .ws-plan');
+        if (planEl && activeRemote) {
+          planEl.textContent = `${activeRemote.name} · ${activeRemoteWs?.kind || 'remote'}`;
         }
       } catch (e) { fail(e); }
     };

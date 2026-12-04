@@ -976,4 +976,53 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await context.close();
     }
   });
+
+  test('S18: Unified grouped workspace switcher lists local workspaces directly, omits URL row, and uses gear icon', async ({ browser }) => {
+    const { context, page, monitor } = await openAuthedPage(browser);
+    try {
+      await page.route('**/api/v1/remotes?probe=1', async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            remotes: [
+              {
+                id: 'rm_packden',
+                name: 'Packden',
+                server_url: 'https://metis.packden.us',
+                workspaces: [
+                  { id: 'rws_priv', slug: 'personal', name: 'Personal', kind: 'private', can_write: true },
+                  { id: 'rws_shr', slug: 'shared', name: 'Shared', kind: 'shared', can_write: true },
+                ],
+              },
+            ],
+          }),
+        });
+      });
+
+      await page.click('#ws-switcher');
+      const menu = page.locator('#ws-menu');
+      await expect(menu).toBeVisible();
+      await expect(menu.locator('#remote-ws-list .ws-group-head')).toBeVisible();
+
+      await expect(menu.locator('#ws-local-list .ws-group-title')).toHaveText('This device');
+      await expect(menu.locator('#ws-local-list .ws-menu-item')).not.toHaveCount(0);
+      await expect(menu.locator('#ws-local-list .ws-mini-av').first()).toBeVisible();
+
+      await expect(menu.locator('#remote-ws-list .ws-group-title')).toHaveText('Packden');
+      await expect(menu.locator('#remote-ws-list .ws-group-gear')).toHaveAttribute('href', /\/settings\/servers$/);
+      await expect(menu.locator('#remote-ws-list .ws-group-gear svg')).toBeVisible();
+      await expect(menu.locator('#remote-ws-list a.ws-menu-item')).toHaveCount(2);
+
+      const menuText = await menu.innerText();
+      expect(menuText).not.toContain('metis.packden.us');
+      expect(menuText).not.toContain('Local workspace');
+      expect(menuText).not.toContain('Disconnect');
+
+      await expectNoA11yViolations(page, '#sidebar');
+      await monitor.assertClean('S18');
+    } finally {
+      await context.close();
+    }
+  });
 });
