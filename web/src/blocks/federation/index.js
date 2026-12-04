@@ -1019,49 +1019,122 @@ export default {
     const wsId = bootstrap?.workspace_id || '';
     const wsSlug = bootstrap?.workspace_slug || '';
     if (!tree || !wsId || !wsSlug || document.querySelector('.nav-item.is-dragging')) return;
-    const prevScroll = sc ? sc.scrollTop : 0;
     const seq = ++treeSyncSeq;
     const windowed = tree.dataset.windowed === '1' || !!tree.querySelector('[data-lazy-more-root]');
-    const url = windowed
-      ? `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=root&limit=100&offset=0`
-      : `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}`;
-    let res;
-    try {
-      res = await get(url);
-    } catch {
-      return;
-    }
-    if (seq !== treeSyncSeq || !res) return;
-    const pages = res.pages || [];
+    const enc = encodeURIComponent;
+
+    const fetchPaged = async (parentId, minCount) => {
+      const pages = [];
+      let offset = 0;
+      let hasMore = false;
+      let nextOffset = 0;
+      for (let pageNo = 0; pageNo < 20; pageNo += 1) {
+        const res = await get(`/api/v1/pages?workspace_id=${enc(wsId)}&parent_id=${enc(parentId)}&limit=100&offset=${offset}`);
+        if (seq !== treeSyncSeq || !res) return null;
+        pages.push(...(res.pages || []));
+        hasMore = Boolean(res.has_more);
+        nextOffset = Number(res.next_offset || 0);
+        if (!hasMore || nextOffset <= offset || pages.length >= minCount) break;
+        offset = nextOffset;
+      }
+      return { pages, hasMore, nextOffset };
+    };
+
     const byId = new Map();
     const childrenMap = new Map();
-    for (const pg of pages) byId.set(pg.id, pg);
-    const roots = [];
-    for (const pg of pages) {
-      if (!windowed && pg.parent_page_id && byId.has(pg.parent_page_id)) {
-        let list = childrenMap.get(pg.parent_page_id);
-        if (!list) { list = []; childrenMap.set(pg.parent_page_id, list); }
-        list.push(pg);
-      } else {
-        roots.push(pg);
+    let roots = [];
+    let rootHasMore = false;
+    let rootNextOffset = 0;
+
+    if (windowed) {
+      const rootCount = [...tree.children].filter((ch) => ch.dataset?.rowPageId).length;
+      const rootTarget = Math.max(100, rootCount);
+      const expandedBranches = [];
+      for (const exp of tree.querySelectorAll('[data-lazy-expand][aria-expanded="true"]')) {
+        const pid = exp.dataset.lazyExpand;
+        const box = exp.closest('.nav-row-wrap')?.nextElementSibling;
+        if (!pid || !box || box.dataset.lazyChildren !== pid) continue;
+        const childCount = [...box.children].filter((ch) => ch.dataset?.rowPageId).length;
+        expandedBranches.push({ pid, minCount: Math.max(100, childCount) });
+      }
+      let rootRes;
+      let branchResults;
+      try {
+        [rootRes, ...branchResults] = await Promise.all([
+          fetchPaged('root', rootTarget),
+          ...expandedBranches.map((b) => fetchPaged(b.pid, b.minCount).catch(() => null)),
+        ]);
+      } catch {
+        return;
+      }
+      if (seq !== treeSyncSeq || !rootRes) return;
+      roots = rootRes.pages;
+      rootHasMore = rootRes.hasMore;
+      rootNextOffset = rootRes.nextOffset;
+      for (const pg of roots) byId.set(pg.id, pg);
+      expandedBranches.forEach(({ pid }, idx) => {
+        const br = branchResults[idx];
+        if (!br) return;
+        for (const pg of br.pages) byId.set(pg.id, pg);
+        if (br.pages.length) childrenMap.set(pid, br.pages);
+        const parentPg = byId.get(pid);
+        if (parentPg) {
+          parentPg.has_more_children = br.hasMore;
+          parentPg.next_children_offset = br.nextOffset;
+        }
+      });
+    } else {
+      let res;
+      try {
+        res = await get(`/api/v1/pages?workspace_id=${enc(wsId)}`);
+      } catch {
+        return;
+      }
+      if (seq !== treeSyncSeq || !res) return;
+      const pages = res.pages || [];
+      for (const pg of pages) byId.set(pg.id, pg);
+      for (const pg of pages) {
+        if (pg.parent_page_id && byId.has(pg.parent_page_id)) {
+          let list = childrenMap.get(pg.parent_page_id);
+          if (!list) { list = []; childrenMap.set(pg.parent_page_id, list); }
+          list.push(pg);
+        } else {
+          roots.push(pg);
+        }
       }
     }
+
+    if (document.querySelector('.nav-item.is-dragging')) return;
     const frag = document.createDocumentFragment();
     if (!roots.length) {
       frag.append(el('div', { className: 'nav-empty' }, 'No pages yet'));
     } else {
       for (const pg of roots) frag.append(renderSidebarBranch(pg, { bootstrap, el, pageHref, childrenMap }));
-      if (windowed && res.has_more && res.next_offset > 0) {
+      if (windowed && rootHasMore && rootNextOffset > 0) {
         frag.append(el('button', {
           className: 'nav-load-more',
           type: 'button',
-          dataset: { lazyMoreRoot: String(res.next_offset) },
+          dataset: { lazyMoreRoot: String(rootNextOffset) },
         }, 'Load more pages…'));
       }
     }
+
+    const liveScroll = sc ? sc.scrollTop : 0;
+    const ae = document.activeElement;
+    const focusedWrap = ae && tree.contains(ae) ? ae.closest('.nav-row-wrap') : null;
+    const focusedPid = focusedWrap?.dataset?.rowPageId || '';
+    const focusedSel = ae?.matches?.('[data-lazy-expand]') ? '[data-lazy-expand]' : 'a.nav-item';
+
     tree.replaceChildren(frag);
     applyCollapsedState(tree, wsId);
-    if (sc && prevScroll > 0) sc.scrollTop = prevScroll;
+    if (focusedPid) {
+      const targetRow = [...tree.querySelectorAll('.nav-row-wrap')].find((r) => r.dataset.rowPageId === focusedPid);
+      targetRow?.querySelector(focusedSel)?.focus({ preventScroll: true });
+    }
+    if (sc) {
+      sc.scrollTop = liveScroll;
+      saveSidebarScroll(sb, wsId);
+    }
 
     const favs = document.getElementById('nav-favorites');
     if (favs) {

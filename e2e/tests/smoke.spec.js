@@ -667,6 +667,49 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       const restoredTop = await page.evaluate(() => document.querySelector('#sidebar .sidebar-scroll')?.scrollTop || 0);
       expect(restoredTop).toBeGreaterThan(20);
 
+      // Live remote/other-page rename while sidebar is windowed (>200-page mode) and scrolled
+      // must keep expanded parent branches open, update child titles, and preserve scrollTop.
+      await page.click(`#tree-pages [data-lazy-expand="${setup.parentId}"]`);
+      await expect(page.locator(`#tree-pages [data-lazy-expand="${setup.parentId}"]`)).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.locator(`#tree-pages a.nav-item[data-page-id="${setup.childId}"]`)).toBeVisible();
+
+      const preSyncScroll = await page.evaluate(() => {
+        document.getElementById('tree-pages').dataset.windowed = '1';
+        const sc = document.querySelector('#sidebar .sidebar-scroll');
+        sc.scrollTop = sc.scrollHeight;
+        return sc.scrollTop;
+      });
+      expect(preSyncScroll).toBeGreaterThan(20);
+
+      await page.evaluate(async ({ targetId }) => {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        await fetch(`/api/v1/pages/${encodeURIComponent(targetId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ title: 'Appendix 1 Live Rename' }),
+        });
+      }, { targetId: setup.app1Id });
+
+      await expect(page.locator(`#tree-pages a.nav-item[data-page-id="${setup.app1Id}"]`)).toContainText('Appendix 1 Live Rename');
+      await expect(page.locator(`#tree-pages [data-lazy-expand="${setup.parentId}"]`)).toHaveAttribute('aria-expanded', 'true');
+      await expect(page.locator(`#tree-pages a.nav-item[data-page-id="${setup.childId}"]`)).toBeVisible();
+      const postRootSyncScroll = await page.evaluate(() => document.querySelector('#sidebar .sidebar-scroll')?.scrollTop || 0);
+      expect(Math.abs(postRootSyncScroll - preSyncScroll)).toBeLessThanOrEqual(4);
+
+      await page.evaluate(async ({ childId }) => {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        await fetch(`/api/v1/pages/${encodeURIComponent(childId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ title: 'Chapter 1.1 Live Rename' }),
+        });
+      }, { childId: setup.childId });
+
+      await expect(page.locator(`#tree-pages a.nav-item[data-page-id="${setup.childId}"]`)).toContainText('Chapter 1.1 Live Rename');
+      await expect(page.locator(`#tree-pages [data-lazy-expand="${setup.parentId}"]`)).toHaveAttribute('aria-expanded', 'true');
+      const postChildSyncScroll = await page.evaluate(() => document.querySelector('#sidebar .sidebar-scroll')?.scrollTop || 0);
+      expect(Math.abs(postChildSyncScroll - preSyncScroll)).toBeLessThanOrEqual(4);
+
       await monitor.assertClean('S14');
     } finally {
       await context.close();
