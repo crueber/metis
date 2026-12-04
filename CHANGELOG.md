@@ -7,6 +7,10 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 ### Changed
+- **User Marketing README, Documentation Reorganization & Repository Metadata Cleanup (`README.md`, `docs/`)**:
+  - Rewrote [`README.md`](README.md) as a product-focused showcase featuring the Metis emblem, Atelier Press SVG badges ([`docs/badges/*.svg`](docs/badges/)), live light/dark app screenshots captured via Obscura CDP ([`docs/screenshots/*.png`](docs/screenshots/)), *Why Metis* product highlights, quickstarts, and a documentation index.
+  - Relocated 100% of detailed technical, operational, CLI, OIDC, desktop, federation, and development reference material cleanly into [`docs/SELF-HOSTING.md`](docs/SELF-HOSTING.md), [`docs/DESKTOP-AND-FEDERATION.md`](docs/DESKTOP-AND-FEDERATION.md), [`docs/MCP-AND-CLI.md`](docs/MCP-AND-CLI.md), and [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) without dropping any configuration details.
+  - Removed all remaining external product references from Forgejo (`git.packden.us/crueber/metis`) and GitHub (`github.com/crueber/metis`) repository descriptions and topics while verifying zero occurrences across the codebase.
 - **Sidebar Context Menu Target Selection (`web/src`, `e2e`)**:
   - Highlighted the right-clicked sidebar row (`.nav-drop-over` + `data-ctx-target="1"`) while `#page-ctx-menu` is open (cleared automatically on close) and displayed the targeted page's title at the top of `#page-ctx-menu` (`.new-menu-label`), making right-click target selection unmistakable while keeping the current page open.
 - **Unified Grouped Workspace Switcher (`web/templates`, `web/src`, `web/static/app.css`, `internal/view`, `e2e`)**:

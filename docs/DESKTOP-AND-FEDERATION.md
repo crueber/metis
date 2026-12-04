@@ -1,0 +1,68 @@
+# Desktop App, Cross-Host Federation & Workspace Archives
+
+The standalone `Metis` desktop application embeds the full Metis UI in a native Wails v3 window for **Linux, macOS, and Windows** with **zero listening TCP ports** and **zero OIDC requirement** for offline local workspaces.
+
+---
+
+## Desktop App (Linux, macOS, Windows)
+
+### Default data directories
+
+- **Linux:** `~/.config/Metis`
+- **macOS:** `~/Library/Application Support/Metis`
+- **Windows:** `%AppData%\Metis`
+
+*(Override anywhere via `METIS_DATA_DIR`.)*
+
+On first launch, Metis initializes your local SQLite WAL database and creates a `0600` key file at `<DataDir>/secret.key` to seal any remote host credentials you add.
+
+### Installing Desktop Builds
+
+Priority platforms supported: **Linux**, **macOS**, and **Windows**.
+*(Desktop bundles in pre-1.0 releases are unsigned / unnotarized.)*
+
+**Linux** (requires GTK 4 and WebKitGTK 6.0 runtime libraries):
+
+```sh
+tar -xzf metis-desktop-*-linux-*.tar.gz
+./metis-desktop-*/metis-desktop
+```
+
+**macOS** (11 or later):
+
+```sh
+tar -xzf metis-desktop-*-darwin-*.tar.gz
+open metis-desktop-*/Metis.app
+# Drag Metis.app into /Applications (use Open Anyway if Gatekeeper prompts)
+```
+
+**Windows:** Extract the `.tar.gz`/zip archive and run `metis-desktop.exe`.
+
+To build locally from source:
+
+```sh
+make build-desktop    # writes dist/metis-desktop (and dist/Metis.app on macOS)
+make dev              # launches desktop app directly in dev mode
+```
+
+---
+
+## Connecting Desktop & Hosted Web UI to Hosted Workspaces
+
+You can link any remote Metis server from **either** the Desktop app or the Hosted Web UI:
+
+1. Open the **Workspace Switcher** (bottom-left of the sidebar) and click **+ Connect remote server**, or open **Settings → Hosted Servers** (also accessible from the gear button in the switcher).
+2. Enter the server URL (e.g., `https://notes.example.com`) and an optional friendly label (e.g., `Team Host`).
+3. Leave the OAuth token blank for **OIDC sign-in (Recommended)** — Metis performs RFC 8414 discovery + Dynamic Client Registration, redirects through your server's OIDC login with PKCE `S256`, and seals an auto-refreshing `mts_at_` / `mts_rt_` token pair with XChaCha20-Poly1305 — or paste an `mts_at_...` OAuth Bearer token directly.
+4. Connected remote servers and all shared/private workspaces you can access on them appear directly inside your switcher and **Settings → Hosted Servers**, and open seamlessly via `/r/<connID>/...`.
+
+> **Self-hosted LAN/Docker testing:** Outbound federation in hosted `ModeServer` blocks loopback/RFC1918/link-local targets by default to prevent SSRF (set `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=1` only if you intentionally link private/LAN hosts). Standalone desktop (`metis-desktop`) and `metis mcp` default `--allow-private-network` to `true` so local/split-DNS servers work out of the box (opt out with `--allow-private-network=false` or `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=0`).
+
+---
+
+## Workspace Archive Export & Import
+
+From **Settings → Workspace → Data export & import**, workspace owners/managers can:
+
+- **Export workspace (.zip):** Download a portable archive of all pages, Markdown files, and uploaded blobs (`Metis.app` opens a native OS Save dialog; web browsers download directly). Passwords, sessions, and secrets are excluded.
+- **Import workspace (.zip):** Upload a Metis export archive (`.zip`) to restore pages (preserving parent/child hierarchy), validated blocks, and uploaded attachments into the current workspace.
