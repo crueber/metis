@@ -444,6 +444,26 @@ type ExportPageSubtreeInput struct {
 	MaxPages        int
 }
 
+const exportInClauseChunkSize = 500
+
+func chunkStrings(vals []string, size int) [][]string {
+	if len(vals) == 0 {
+		return nil
+	}
+	if size <= 0 || len(vals) <= size {
+		return [][]string{vals}
+	}
+	chunks := make([][]string, 0, (len(vals)+size-1)/size)
+	for i := 0; i < len(vals); i += size {
+		end := i + size
+		if end > len(vals) {
+			end = len(vals)
+		}
+		chunks = append(chunks, vals[i:end])
+	}
+	return chunks
+}
+
 // ExportPageSubtreeSnapshot builds a secret-free snapshot covering RootPageID and either
 // only its own hosted collections/rows (IncludeSubpages=false) or its full live descendant
 // subtree (IncludeSubpages=true). Soft-deleted descendants are excluded.
@@ -470,103 +490,125 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 
 	pageSet := map[string]struct{}{root.ID: {}}
 	collSet := map[string]struct{}{}
+	frontier := []string{root.ID}
+	checkedCollPages := map[string]struct{}{}
 
 	for {
 		beforePages, beforeColls := len(pageSet), len(collSet)
 
 		if in.IncludeSubpages {
-			for {
-				added := false
-				inPH, inArgs := inClauseArgs(sortedKeys(pageSet))
-				args := append([]any{in.WorkspaceID}, inArgs...)
-				// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
-				rows, qerr := s.reader.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND deleted_at IS NULL AND parent_page_id IN (`+inPH+`);`, args...)
-				if qerr != nil {
-					return WorkspaceExport{}, qerr
-				}
-				var found []string
-				for rows.Next() {
-					var id string
-					if serr := rows.Scan(&id); serr != nil {
-						_ = rows.Close()
-						return WorkspaceExport{}, serr
+			for len(frontier) > 0 {
+				var nextFrontier []string
+				for _, chunk := range chunkStrings(frontier, exportInClauseChunkSize) {
+					inPH, inArgs := inClauseArgs(chunk)
+					args := append([]any{in.WorkspaceID}, inArgs...)
+					// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
+					rows, qerr := s.reader.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND deleted_at IS NULL AND parent_page_id IN (`+inPH+`);`, args...)
+					if qerr != nil {
+						return WorkspaceExport{}, qerr
 					}
-					found = append(found, id)
+					var found []string
+					for rows.Next() {
+						var id string
+						if serr := rows.Scan(&id); serr != nil {
+							_ = rows.Close()
+							return WorkspaceExport{}, serr
+						}
+						found = append(found, id)
+					}
+					if cerr := rows.Close(); cerr != nil {
+						return WorkspaceExport{}, cerr
+					}
+					if rerr := rows.Err(); rerr != nil {
+						return WorkspaceExport{}, rerr
+					}
+					for _, id := range found {
+						if _, ok := pageSet[id]; !ok {
+							pageSet[id] = struct{}{}
+							nextFrontier = append(nextFrontier, id)
+							if len(pageSet) > maxPages {
+								return WorkspaceExport{}, ErrExportTooLarge
+							}
+						}
+					}
 				}
-				if cerr := rows.Close(); cerr != nil {
-					return WorkspaceExport{}, cerr
+				frontier = nextFrontier
+			}
+		}
+
+		var uncheckedPages []string
+		for pid := range pageSet {
+			if _, ok := checkedCollPages[pid]; !ok {
+				uncheckedPages = append(uncheckedPages, pid)
+			}
+		}
+		sort.Strings(uncheckedPages)
+		var newColls []string
+		for _, chunk := range chunkStrings(uncheckedPages, exportInClauseChunkSize) {
+			pPH, pArgs := inClauseArgs(chunk)
+			cArgs := append([]any{in.WorkspaceID}, pArgs...)
+			// #nosec G202 -- pPH only expands fixed "?,?" placeholders for parameterized IDs
+			cRows, cerr := s.reader.QueryContext(ctx, `SELECT id FROM collection WHERE workspace_id = ? AND deleted_at IS NULL AND page_id IN (`+pPH+`);`, cArgs...)
+			if cerr != nil {
+				return WorkspaceExport{}, cerr
+			}
+			for cRows.Next() {
+				var cid string
+				if serr := cRows.Scan(&cid); serr != nil {
+					_ = cRows.Close()
+					return WorkspaceExport{}, serr
 				}
-				if rerr := rows.Err(); rerr != nil {
+				if _, seen := collSet[cid]; !seen {
+					collSet[cid] = struct{}{}
+					newColls = append(newColls, cid)
+				}
+			}
+			if cerr := cRows.Close(); cerr != nil {
+				return WorkspaceExport{}, cerr
+			}
+			if err := cRows.Err(); err != nil {
+				return WorkspaceExport{}, err
+			}
+			for _, pid := range chunk {
+				checkedCollPages[pid] = struct{}{}
+			}
+		}
+
+		if len(newColls) > 0 {
+			sort.Strings(newColls)
+			for _, chunk := range chunkStrings(newColls, exportInClauseChunkSize) {
+				cPH, collArgs := inClauseArgs(chunk)
+				rpArgs := append([]any{in.WorkspaceID}, collArgs...)
+				// #nosec G202 -- cPH only expands fixed "?,?" placeholders for parameterized IDs
+				rpRows, rerr := s.reader.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND deleted_at IS NULL AND kind = 'row' AND collection_id IN (`+cPH+`);`, rpArgs...)
+				if rerr != nil {
 					return WorkspaceExport{}, rerr
 				}
-				for _, id := range found {
-					if _, ok := pageSet[id]; !ok {
-						pageSet[id] = struct{}{}
-						added = true
+				for rpRows.Next() {
+					var pid string
+					if serr := rpRows.Scan(&pid); serr != nil {
+						_ = rpRows.Close()
+						return WorkspaceExport{}, serr
+					}
+					if _, ok := pageSet[pid]; !ok {
+						pageSet[pid] = struct{}{}
+						frontier = append(frontier, pid)
 						if len(pageSet) > maxPages {
+							_ = rpRows.Close()
 							return WorkspaceExport{}, ErrExportTooLarge
 						}
 					}
 				}
-				if !added {
-					break
+				if cerr := rpRows.Close(); cerr != nil {
+					return WorkspaceExport{}, cerr
+				}
+				if err := rpRows.Err(); err != nil {
+					return WorkspaceExport{}, err
 				}
 			}
 		}
 
-		pPH, pArgs := inClauseArgs(sortedKeys(pageSet))
-		cArgs := append([]any{in.WorkspaceID}, pArgs...)
-		// #nosec G202 -- pPH only expands fixed "?,?" placeholders for parameterized IDs
-		cRows, cerr := s.reader.QueryContext(ctx, `SELECT id FROM collection WHERE workspace_id = ? AND deleted_at IS NULL AND page_id IN (`+pPH+`);`, cArgs...)
-		if cerr != nil {
-			return WorkspaceExport{}, cerr
-		}
-		for cRows.Next() {
-			var cid string
-			if serr := cRows.Scan(&cid); serr != nil {
-				_ = cRows.Close()
-				return WorkspaceExport{}, serr
-			}
-			collSet[cid] = struct{}{}
-		}
-		if cerr := cRows.Close(); cerr != nil {
-			return WorkspaceExport{}, cerr
-		}
-		if err := cRows.Err(); err != nil {
-			return WorkspaceExport{}, err
-		}
-
-		if len(collSet) > 0 {
-			cPH, collArgs := inClauseArgs(sortedKeys(collSet))
-			rpArgs := append([]any{in.WorkspaceID}, collArgs...)
-			// #nosec G202 -- cPH only expands fixed "?,?" placeholders for parameterized IDs
-			rpRows, rerr := s.reader.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND deleted_at IS NULL AND kind = 'row' AND collection_id IN (`+cPH+`);`, rpArgs...)
-			if rerr != nil {
-				return WorkspaceExport{}, rerr
-			}
-			for rpRows.Next() {
-				var pid string
-				if serr := rpRows.Scan(&pid); serr != nil {
-					_ = rpRows.Close()
-					return WorkspaceExport{}, serr
-				}
-				if _, ok := pageSet[pid]; !ok {
-					pageSet[pid] = struct{}{}
-					if len(pageSet) > maxPages {
-						_ = rpRows.Close()
-						return WorkspaceExport{}, ErrExportTooLarge
-					}
-				}
-			}
-			if cerr := rpRows.Close(); cerr != nil {
-				return WorkspaceExport{}, cerr
-			}
-			if err := rpRows.Err(); err != nil {
-				return WorkspaceExport{}, err
-			}
-		}
-
-		if !in.IncludeSubpages || (len(pageSet) == beforePages && len(collSet) == beforeColls) {
+		if !in.IncludeSubpages || (len(pageSet) == beforePages && len(collSet) == beforeColls && len(frontier) == 0) {
 			break
 		}
 	}
@@ -602,112 +644,152 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 		})
 	}
 
-	pagePH, pageArgs := inClauseArgs(sortedKeys(pageSet))
-	pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
-	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
-	pRows, err := s.reader.QueryContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (`+pagePH+`) ORDER BY depth ASC, order_key ASC, id ASC;`, pQueryArgs...)
-	if err != nil {
-		return WorkspaceExport{}, err
-	}
+	allPageIDs := sortedKeys(pageSet)
+	pageChunks := chunkStrings(allPageIDs, exportInClauseChunkSize)
+
 	var nonRootPages []ExportPage
 	var rootExport *ExportPage
-	for pRows.Next() {
-		p, err := scanPage(pRows)
+	for _, chunk := range pageChunks {
+		pagePH, pageArgs := inClauseArgs(chunk)
+		pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
+		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+		pRows, err := s.reader.QueryContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (`+pagePH+`);`, pQueryArgs...)
 		if err != nil {
-			_ = pRows.Close()
 			return WorkspaceExport{}, err
 		}
-		ep := buildExportPage(p, memberUserByMemID)
-		if ep.Kind != "row" {
-			if ep.Depth >= root.Depth {
-				ep.Depth -= root.Depth
-			} else {
-				ep.Depth = 0
+		for pRows.Next() {
+			p, err := scanPage(pRows)
+			if err != nil {
+				_ = pRows.Close()
+				return WorkspaceExport{}, err
 			}
-		}
-		if ep.ID == root.ID {
-			ep.ParentPageID = nil
-			cp := ep
-			rootExport = &cp
-			continue
-		}
-		if ep.ParentPageID != nil {
-			if _, ok := pageSet[*ep.ParentPageID]; !ok {
+			ep := buildExportPage(p, memberUserByMemID)
+			if ep.Kind != "row" {
+				if ep.Depth >= root.Depth {
+					ep.Depth -= root.Depth
+				} else {
+					ep.Depth = 0
+				}
+			}
+			if ep.ID == root.ID {
 				ep.ParentPageID = nil
+				cp := ep
+				rootExport = &cp
+				continue
 			}
+			if ep.ParentPageID != nil {
+				if _, ok := pageSet[*ep.ParentPageID]; !ok {
+					ep.ParentPageID = nil
+				}
+			}
+			nonRootPages = append(nonRootPages, ep)
 		}
-		nonRootPages = append(nonRootPages, ep)
+		if err := pRows.Close(); err != nil {
+			return WorkspaceExport{}, err
+		}
+		if err := pRows.Err(); err != nil {
+			return WorkspaceExport{}, err
+		}
 	}
-	if err := pRows.Close(); err != nil {
-		return WorkspaceExport{}, err
-	}
-	if err := pRows.Err(); err != nil {
-		return WorkspaceExport{}, err
-	}
+	sort.Slice(nonRootPages, func(i, j int) bool {
+		if nonRootPages[i].Depth != nonRootPages[j].Depth {
+			return nonRootPages[i].Depth < nonRootPages[j].Depth
+		}
+		if nonRootPages[i].OrderKey != nonRootPages[j].OrderKey {
+			return nonRootPages[i].OrderKey < nonRootPages[j].OrderKey
+		}
+		return nonRootPages[i].ID < nonRootPages[j].ID
+	})
 	if rootExport != nil {
 		out.Pages = append(out.Pages, *rootExport)
 	}
 	out.Pages = append(out.Pages, nonRootPages...)
 
-	// Blocks scoped to subtree pages.
-	// #nosec G202 -- blockSelectColsWithAlias and pagePH are constant column list and fixed placeholders
-	bRows, err := s.reader.QueryContext(ctx, `
-		SELECT `+blockSelectColsWithAlias("b")+`
-		FROM block b
-		WHERE b.workspace_id = ? AND b.deleted_at IS NULL AND b.page_id IN (`+pagePH+`)
-		ORDER BY b.page_id ASC, b.depth ASC, b.order_key ASC, b.id ASC;`, pQueryArgs...)
-	if err != nil {
-		return WorkspaceExport{}, err
-	}
-	for bRows.Next() {
-		b, err := scanBlock(bRows)
+	// Blocks scoped to subtree pages (chunked IN queries).
+	for _, chunk := range pageChunks {
+		pagePH, pageArgs := inClauseArgs(chunk)
+		pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
+		// #nosec G202 -- blockSelectColsWithAlias and pagePH are constant column list and fixed placeholders
+		bRows, err := s.reader.QueryContext(ctx, `
+			SELECT `+blockSelectColsWithAlias("b")+`
+			FROM block b
+			WHERE b.workspace_id = ? AND b.deleted_at IS NULL AND b.page_id IN (`+pagePH+`);`, pQueryArgs...)
 		if err != nil {
-			_ = bRows.Close()
 			return WorkspaceExport{}, err
 		}
-		out.Blocks = append(out.Blocks, ExportBlock{
-			ID:            b.ID,
-			PageID:        b.PageID,
-			ParentBlockID: b.ParentBlockID,
-			Depth:         b.Depth,
-			OrderKey:      b.OrderKey,
-			Type:          b.Type,
-			Props:         b.Props,
-			PlainText:     b.PlainText,
-			Version:       b.Version,
-			CreatedBy:     b.CreatedBy,
-			CreatedAt:     b.CreatedAt,
-			UpdatedAt:     b.UpdatedAt,
-		})
+		for bRows.Next() {
+			b, err := scanBlock(bRows)
+			if err != nil {
+				_ = bRows.Close()
+				return WorkspaceExport{}, err
+			}
+			out.Blocks = append(out.Blocks, ExportBlock{
+				ID:            b.ID,
+				PageID:        b.PageID,
+				ParentBlockID: b.ParentBlockID,
+				Depth:         b.Depth,
+				OrderKey:      b.OrderKey,
+				Type:          b.Type,
+				Props:         b.Props,
+				PlainText:     b.PlainText,
+				Version:       b.Version,
+				CreatedBy:     b.CreatedBy,
+				CreatedAt:     b.CreatedAt,
+				UpdatedAt:     b.UpdatedAt,
+			})
+		}
+		if err := bRows.Close(); err != nil {
+			return WorkspaceExport{}, err
+		}
+		if err := bRows.Err(); err != nil {
+			return WorkspaceExport{}, err
+		}
 	}
-	if err := bRows.Close(); err != nil {
-		return WorkspaceExport{}, err
-	}
-	if err := bRows.Err(); err != nil {
-		return WorkspaceExport{}, err
-	}
+	sort.Slice(out.Blocks, func(i, j int) bool {
+		if out.Blocks[i].PageID != out.Blocks[j].PageID {
+			return out.Blocks[i].PageID < out.Blocks[j].PageID
+		}
+		if out.Blocks[i].Depth != out.Blocks[j].Depth {
+			return out.Blocks[i].Depth < out.Blocks[j].Depth
+		}
+		if out.Blocks[i].OrderKey != out.Blocks[j].OrderKey {
+			return out.Blocks[i].OrderKey < out.Blocks[j].OrderKey
+		}
+		return out.Blocks[i].ID < out.Blocks[j].ID
+	})
 
 	// Collections hosted on subtree pages.
 	if len(collSet) > 0 {
-		collPH, collArgs := inClauseArgs(sortedKeys(collSet))
-		cQueryArgs := append([]any{in.WorkspaceID}, collArgs...)
-		// #nosec G202 -- collPH only expands fixed "?,?" placeholders
-		cRows, err := s.reader.QueryContext(ctx, `SELECT id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at, deleted_at
-			FROM collection WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (`+collPH+`) ORDER BY created_at ASC;`, cQueryArgs...)
-		if err != nil {
-			return WorkspaceExport{}, err
-		}
-		for cRows.Next() {
-			c, err := scanCollection(cRows)
+		for _, chunk := range chunkStrings(sortedKeys(collSet), exportInClauseChunkSize) {
+			collPH, collArgs := inClauseArgs(chunk)
+			cQueryArgs := append([]any{in.WorkspaceID}, collArgs...)
+			// #nosec G202 -- collPH only expands fixed "?,?" placeholders
+			cRows, err := s.reader.QueryContext(ctx, `SELECT id, workspace_id, page_id, name, schema_version, row_id_prefix, row_seq, created_at, updated_at, deleted_at
+				FROM collection WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (`+collPH+`);`, cQueryArgs...)
 			if err != nil {
-				_ = cRows.Close()
 				return WorkspaceExport{}, err
 			}
-			out.Collections = append(out.Collections, c)
+			for cRows.Next() {
+				c, err := scanCollection(cRows)
+				if err != nil {
+					_ = cRows.Close()
+					return WorkspaceExport{}, err
+				}
+				out.Collections = append(out.Collections, c)
+			}
+			if err := cRows.Close(); err != nil {
+				return WorkspaceExport{}, err
+			}
+			if err := cRows.Err(); err != nil {
+				return WorkspaceExport{}, err
+			}
 		}
-		if err := cRows.Close(); err != nil {
-			return WorkspaceExport{}, err
-		}
+		sort.Slice(out.Collections, func(i, j int) bool {
+			if !out.Collections[i].CreatedAt.Equal(out.Collections[j].CreatedAt) {
+				return out.Collections[i].CreatedAt.Before(out.Collections[j].CreatedAt)
+			}
+			return out.Collections[i].ID < out.Collections[j].ID
+		})
 		for _, c := range out.Collections {
 			props, err := s.ListProperties(ctx, in.WorkspaceID, c.ID)
 			if err != nil {
@@ -721,134 +803,189 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 			out.Views = append(out.Views, views...)
 		}
 
-		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
-		rvRows, err := s.reader.QueryContext(ctx, `
-			SELECT rv.row_page_id, rv.property_id, rv.value, rv.version, rv.updated_at
-			FROM row_values rv
-			WHERE rv.workspace_id = ? AND rv.row_page_id IN (`+pagePH+`)
-			ORDER BY rv.row_page_id ASC, rv.property_id ASC;`, pQueryArgs...)
-		if err != nil {
-			return WorkspaceExport{}, err
-		}
-		for rvRows.Next() {
-			var rv ExportRowValue
-			var updatedAt SQLTime
-			if err := rvRows.Scan(&rv.RowPageID, &rv.PropertyID, &rv.Value, &rv.Version, &updatedAt); err != nil {
-				_ = rvRows.Close()
+		for _, chunk := range pageChunks {
+			pagePH, pageArgs := inClauseArgs(chunk)
+			pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
+			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
+			rvRows, err := s.reader.QueryContext(ctx, `
+				SELECT rv.row_page_id, rv.property_id, rv.value, rv.version, rv.updated_at
+				FROM row_values rv
+				WHERE rv.workspace_id = ? AND rv.row_page_id IN (`+pagePH+`);`, pQueryArgs...)
+			if err != nil {
 				return WorkspaceExport{}, err
 			}
-			rv.UpdatedAt = updatedAt.Time()
-			out.RowValues = append(out.RowValues, rv)
+			for rvRows.Next() {
+				var rv ExportRowValue
+				var updatedAt SQLTime
+				if err := rvRows.Scan(&rv.RowPageID, &rv.PropertyID, &rv.Value, &rv.Version, &updatedAt); err != nil {
+					_ = rvRows.Close()
+					return WorkspaceExport{}, err
+				}
+				rv.UpdatedAt = updatedAt.Time()
+				out.RowValues = append(out.RowValues, rv)
+			}
+			if err := rvRows.Close(); err != nil {
+				return WorkspaceExport{}, err
+			}
+			if err := rvRows.Err(); err != nil {
+				return WorkspaceExport{}, err
+			}
 		}
-		if err := rvRows.Close(); err != nil {
-			return WorkspaceExport{}, err
-		}
+		sort.Slice(out.RowValues, func(i, j int) bool {
+			if out.RowValues[i].RowPageID != out.RowValues[j].RowPageID {
+				return out.RowValues[i].RowPageID < out.RowValues[j].RowPageID
+			}
+			return out.RowValues[i].PropertyID < out.RowValues[j].PropertyID
+		})
 	}
 
 	// Threads & comments scoped to subtree pages.
-	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
-	thRows, err := s.reader.QueryContext(ctx, `
-		SELECT t.id, t.workspace_id, t.page_id, t.block_id, t.anchor, t.status, t.resolved_by, t.resolved_at, t.created_by, t.created_at, t.updated_at, t.deleted_at
-		FROM thread t
-		WHERE t.workspace_id = ? AND t.deleted_at IS NULL AND t.page_id IN (`+pagePH+`)
-		ORDER BY t.created_at ASC, t.id ASC;`, pQueryArgs...)
-	if err != nil {
-		return WorkspaceExport{}, err
-	}
-	threadIdx := make(map[string]int)
-	for thRows.Next() {
-		th, err := scanThread(thRows)
-		if err != nil {
-			_ = thRows.Close()
-			return WorkspaceExport{}, err
-		}
-		threadIdx[th.ID] = len(out.Threads)
-		out.Threads = append(out.Threads, ExportThread{
-			ID:         th.ID,
-			PageID:     th.PageID,
-			BlockID:    th.BlockID,
-			Anchor:     th.Anchor,
-			Status:     th.Status,
-			ResolvedBy: th.ResolvedBy,
-			ResolvedAt: th.ResolvedAt,
-			CreatedBy:  th.CreatedBy,
-			CreatedAt:  th.CreatedAt,
-		})
-	}
-	if err := thRows.Close(); err != nil {
-		return WorkspaceExport{}, err
-	}
-
-	if len(threadIdx) > 0 {
+	for _, chunk := range pageChunks {
+		pagePH, pageArgs := inClauseArgs(chunk)
+		pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
 		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
-		cmRows, err := s.reader.QueryContext(ctx, `
-			SELECT c.id, c.workspace_id, c.thread_id, c.page_id, c.author_id, u.display_name, u.avatar_color,
-				c.body, c.body_text, c.client_op_id, c.created_at, c.edited_at, c.deleted_at
-			FROM comment c
-			JOIN app_user u ON u.id = c.author_id
-			JOIN thread t ON t.id = c.thread_id
-			WHERE c.workspace_id = ? AND c.deleted_at IS NULL AND t.deleted_at IS NULL AND c.page_id IN (`+pagePH+`)
-			ORDER BY c.created_at ASC, c.id ASC;`, pQueryArgs...)
+		thRows, err := s.reader.QueryContext(ctx, `
+			SELECT t.id, t.workspace_id, t.page_id, t.block_id, t.anchor, t.status, t.resolved_by, t.resolved_at, t.created_by, t.created_at, t.updated_at, t.deleted_at
+			FROM thread t
+			WHERE t.workspace_id = ? AND t.deleted_at IS NULL AND t.page_id IN (`+pagePH+`);`, pQueryArgs...)
 		if err != nil {
 			return WorkspaceExport{}, err
 		}
-		for cmRows.Next() {
-			cm, err := scanComment(cmRows)
+		for thRows.Next() {
+			th, err := scanThread(thRows)
 			if err != nil {
-				_ = cmRows.Close()
+				_ = thRows.Close()
 				return WorkspaceExport{}, err
 			}
-			if idx, ok := threadIdx[cm.ThreadID]; ok {
-				out.Threads[idx].Comments = append(out.Threads[idx].Comments, ExportComment{
-					ID:         cm.ID,
-					ThreadID:   cm.ThreadID,
-					PageID:     cm.PageID,
-					AuthorID:   cm.AuthorID,
-					AuthorName: cm.AuthorName,
-					Body:       cm.Body,
-					BodyText:   cm.BodyText,
-					CreatedAt:  cm.CreatedAt,
-					EditedAt:   cm.EditedAt,
-				})
+			out.Threads = append(out.Threads, ExportThread{
+				ID:         th.ID,
+				PageID:     th.PageID,
+				BlockID:    th.BlockID,
+				Anchor:     th.Anchor,
+				Status:     th.Status,
+				ResolvedBy: th.ResolvedBy,
+				ResolvedAt: th.ResolvedAt,
+				CreatedBy:  th.CreatedBy,
+				CreatedAt:  th.CreatedAt,
+			})
+		}
+		if err := thRows.Close(); err != nil {
+			return WorkspaceExport{}, err
+		}
+		if err := thRows.Err(); err != nil {
+			return WorkspaceExport{}, err
+		}
+	}
+	sort.Slice(out.Threads, func(i, j int) bool {
+		if !out.Threads[i].CreatedAt.Equal(out.Threads[j].CreatedAt) {
+			return out.Threads[i].CreatedAt.Before(out.Threads[j].CreatedAt)
+		}
+		return out.Threads[i].ID < out.Threads[j].ID
+	})
+
+	if len(out.Threads) > 0 {
+		threadIdx := make(map[string]int, len(out.Threads))
+		for i, th := range out.Threads {
+			threadIdx[th.ID] = i
+		}
+		for _, chunk := range pageChunks {
+			pagePH, pageArgs := inClauseArgs(chunk)
+			pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
+			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
+			cmRows, err := s.reader.QueryContext(ctx, `
+				SELECT c.id, c.workspace_id, c.thread_id, c.page_id, c.author_id, u.display_name, u.avatar_color,
+					c.body, c.body_text, c.client_op_id, c.created_at, c.edited_at, c.deleted_at
+				FROM comment c
+				JOIN app_user u ON u.id = c.author_id
+				JOIN thread t ON t.id = c.thread_id
+				WHERE c.workspace_id = ? AND c.deleted_at IS NULL AND t.deleted_at IS NULL AND c.page_id IN (`+pagePH+`);`, pQueryArgs...)
+			if err != nil {
+				return WorkspaceExport{}, err
+			}
+			for cmRows.Next() {
+				cm, err := scanComment(cmRows)
+				if err != nil {
+					_ = cmRows.Close()
+					return WorkspaceExport{}, err
+				}
+				if idx, ok := threadIdx[cm.ThreadID]; ok {
+					out.Threads[idx].Comments = append(out.Threads[idx].Comments, ExportComment{
+						ID:         cm.ID,
+						ThreadID:   cm.ThreadID,
+						PageID:     cm.PageID,
+						AuthorID:   cm.AuthorID,
+						AuthorName: cm.AuthorName,
+						Body:       cm.Body,
+						BodyText:   cm.BodyText,
+						CreatedAt:  cm.CreatedAt,
+						EditedAt:   cm.EditedAt,
+					})
+				}
+			}
+			if err := cmRows.Close(); err != nil {
+				return WorkspaceExport{}, err
+			}
+			if err := cmRows.Err(); err != nil {
+				return WorkspaceExport{}, err
 			}
 		}
-		if err := cmRows.Close(); err != nil {
-			return WorkspaceExport{}, err
+		for i := range out.Threads {
+			if len(out.Threads[i].Comments) > 1 {
+				sort.Slice(out.Threads[i].Comments, func(a, b int) bool {
+					if !out.Threads[i].Comments[a].CreatedAt.Equal(out.Threads[i].Comments[b].CreatedAt) {
+						return out.Threads[i].Comments[a].CreatedAt.Before(out.Threads[i].Comments[b].CreatedAt)
+					}
+					return out.Threads[i].Comments[a].ID < out.Threads[i].Comments[b].ID
+				})
+			}
 		}
 	}
 
 	// File references scoped to subtree pages (ready / non-deleted).
-	// #nosec G202 -- selectFileCols and pagePH are constant column list and fixed placeholders
-	fRows, err := s.reader.QueryContext(ctx, selectFileCols+` WHERE workspace_id = ? AND deleted_at IS NULL AND status = 'ready' AND page_id IN (`+pagePH+`) ORDER BY created_at ASC;`, pQueryArgs...)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return WorkspaceExport{}, err
-	}
-	if fRows != nil {
-		for fRows.Next() {
-			f, err := scanFileRecord(fRows)
-			if err != nil {
-				_ = fRows.Close()
-				return WorkspaceExport{}, err
-			}
-			out.Files = append(out.Files, ExportFileRef{
-				ID:         f.ID,
-				PageID:     f.PageID,
-				BlockID:    f.BlockID,
-				UploaderID: f.UploaderID,
-				Name:       f.Name,
-				MIME:       f.MIME,
-				SizeBytes:  f.SizeBytes,
-				SHA256:     f.SHA256,
-				StorageKey: f.StorageKey,
-				Width:      f.Width,
-				Height:     f.Height,
-				CreatedAt:  f.CreatedAt,
-			})
-		}
-		if err := fRows.Close(); err != nil {
+	for _, chunk := range pageChunks {
+		pagePH, pageArgs := inClauseArgs(chunk)
+		pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
+		// #nosec G202 -- selectFileCols and pagePH are constant column list and fixed placeholders
+		fRows, err := s.reader.QueryContext(ctx, selectFileCols+` WHERE workspace_id = ? AND deleted_at IS NULL AND status = 'ready' AND page_id IN (`+pagePH+`);`, pQueryArgs...)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return WorkspaceExport{}, err
 		}
+		if fRows != nil {
+			for fRows.Next() {
+				f, err := scanFileRecord(fRows)
+				if err != nil {
+					_ = fRows.Close()
+					return WorkspaceExport{}, err
+				}
+				out.Files = append(out.Files, ExportFileRef{
+					ID:         f.ID,
+					PageID:     f.PageID,
+					BlockID:    f.BlockID,
+					UploaderID: f.UploaderID,
+					Name:       f.Name,
+					MIME:       f.MIME,
+					SizeBytes:  f.SizeBytes,
+					SHA256:     f.SHA256,
+					StorageKey: f.StorageKey,
+					Width:      f.Width,
+					Height:     f.Height,
+					CreatedAt:  f.CreatedAt,
+				})
+			}
+			if err := fRows.Close(); err != nil {
+				return WorkspaceExport{}, err
+			}
+			if err := fRows.Err(); err != nil {
+				return WorkspaceExport{}, err
+			}
+		}
 	}
+	sort.Slice(out.Files, func(i, j int) bool {
+		if !out.Files[i].CreatedAt.Equal(out.Files[j].CreatedAt) {
+			return out.Files[i].CreatedAt.Before(out.Files[j].CreatedAt)
+		}
+		return out.Files[i].ID < out.Files[j].ID
+	})
 
 	return out, nil
 }
@@ -1801,6 +1938,62 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			return nil, restricted, generalRole
 		}
 
+		// Pre-compute page plain-text bodies in memory from blocks so FTS can be populated in batches
+		// during import without per-page SELECTs or O(N^2) FTS5 DELETE scans.
+		pageBodyParts := make(map[string][]string, len(in.PageIDMap))
+		for _, b := range in.Blocks {
+			if b.NewPageID == "" || strings.TrimSpace(b.PlainText) == "" {
+				continue
+			}
+			pageBodyParts[b.NewPageID] = append(pageBodyParts[b.NewPageID], b.PlainText)
+		}
+		pageBodyByNewID := make(map[string]string, len(pageBodyParts))
+		for pid, parts := range pageBodyParts {
+			pageBodyByNewID[pid] = strings.Join(parts, "\n")
+		}
+
+		// Preload non-deleted slugs once for O(1) conflict-free slug allocation inside the tx.
+		usedSlugs := make(map[string]bool)
+		slugRows, err := tx.QueryContext(ctx, `SELECT slug FROM page WHERE workspace_id = ? AND deleted_at IS NULL;`, in.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		for slugRows.Next() {
+			var sl string
+			if serr := slugRows.Scan(&sl); serr != nil {
+				_ = slugRows.Close()
+				return serr
+			}
+			usedSlugs[sl] = true
+		}
+		if err := slugRows.Close(); err != nil {
+			return err
+		}
+		if err := slugRows.Err(); err != nil {
+			return err
+		}
+		allocSlug := func(base string) string {
+			candidate := base
+			if !usedSlugs[candidate] {
+				usedSlugs[candidate] = true
+				return candidate
+			}
+			for i := 2; i < 1000; i++ {
+				candidate = fmt.Sprintf("%s-%d", truncateSlugBase(base, 54), i)
+				if !usedSlugs[candidate] {
+					usedSlugs[candidate] = true
+					return candidate
+				}
+			}
+			for {
+				candidate = fmt.Sprintf("%s-%s", truncateSlugBase(base, 48), ids.New()[:8])
+				if !usedSlugs[candidate] {
+					usedSlugs[candidate] = true
+					return candidate
+				}
+			}
+		}
+
 		var targetParentID string
 		var targetParentDepth int
 		var hasTargetParent bool
@@ -1819,12 +2012,114 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			hasTargetParent = true
 		}
 
-		// 1. Insert non-row pages (doc + collection) in topological parent-before-child order.
+		// 1. Insert non-row pages (doc + collection) in topological parent-before-child order using batched INSERTs.
 		nonRowPages := sortNonRowExportPages(in.Export.Pages)
 		importedPageDepth := make(map[string]int, len(in.Export.Pages))
 		importedPageArchived := make(map[string]bool, len(in.Export.Pages))
 		importedPageByNewID := make(map[string]ExportPage, len(in.Export.Pages))
 		validTargetPages := make(map[string]bool, len(in.Export.Pages))
+		pageSiblingLastOrder := make(map[string]string)
+
+		nextPageOrderKey := func(parentPtr *string, srcOrderKey string) (string, error) {
+			pKey := ""
+			if parentPtr != nil {
+				pKey = *parentPtr
+			}
+			last, loaded := pageSiblingLastOrder[pKey]
+			if !loaded {
+				if pKey != "" && validTargetPages[pKey] {
+					last = ""
+				} else if pKey == "" {
+					if qerr := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(order_key), '') FROM page WHERE workspace_id = ? AND parent_page_id IS NULL AND deleted_at IS NULL;`, in.WorkspaceID).Scan(&last); qerr != nil {
+						return "", qerr
+					}
+				} else {
+					if qerr := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(order_key), '') FROM page WHERE workspace_id = ? AND parent_page_id = ? AND deleted_at IS NULL;`, in.WorkspaceID, pKey).Scan(&last); qerr != nil {
+						return "", qerr
+					}
+				}
+				pageSiblingLastOrder[pKey] = last
+			}
+			trimmedOK := strings.TrimSpace(srcOrderKey)
+			var okKey string
+			if pKey != "" && validTargetPages[pKey] && trimmedOK != "" && trimmedOK > last {
+				okKey = trimmedOK
+			} else {
+				okKey = keyBetween(last, "")
+			}
+			pageSiblingLastOrder[pKey] = okKey
+			return okKey, nil
+		}
+
+		type pendingPageFTSEntry struct {
+			pageID string
+			title  string
+			body   string
+		}
+		var pendingPageFTS []pendingPageFTSEntry
+		isPG := s.isPostgres()
+
+		const pageBatchLimit = 50
+		type pageInsertRow struct {
+			id              string
+			parentPtr       *string
+			ownerMemID      *string
+			kind            string
+			title           string
+			icon            *string
+			cover           *string
+			slug            string
+			depth           int
+			restricted      bool
+			generalRole     *string
+			orderKey        string
+			createdBy       string
+			createdAt       time.Time
+			updatedAt       time.Time
+			archivedVal     any
+			editProtected   bool
+			protectManagers bool
+			body            string
+		}
+		nonRowBatch := make([]pageInsertRow, 0, pageBatchLimit)
+		nonRowBatchIDs := make(map[string]bool, pageBatchLimit)
+
+		flushNonRowBatch := func() error {
+			if len(nonRowBatch) == 0 {
+				return nil
+			}
+			rowTuple := `(?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`
+			cols := `id, workspace_id, parent_page_id, collection_id, owner_member_id, kind, title, icon, cover, slug, depth, restricted, general_role, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at, archived_at, edit_protected, protect_managers`
+			argsPerRow := 20
+			if isPG {
+				cols += `, search`
+				rowTuple = `(?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, setweight(to_tsvector('english', coalesce(?, '')), 'A') || setweight(to_tsvector('english', coalesce(?, '')), 'B'))`
+				argsPerRow = 22
+			}
+			args := make([]any, 0, len(nonRowBatch)*argsPerRow)
+			for _, pr := range nonRowBatch {
+				cStr := formatTime(pr.createdAt)
+				uStr := formatTime(pr.updatedAt)
+				args = append(args,
+					pr.id, in.WorkspaceID, nullStringPtr(pr.parentPtr), nullStringPtr(pr.ownerMemID),
+					pr.kind, pr.title, nullStringPtr(pr.icon), nullStringPtr(pr.cover), pr.slug, pr.depth,
+					s.boolParam(pr.restricted), nullStringPtr(pr.generalRole), pr.orderKey,
+					pr.createdBy, pr.createdBy, cStr, uStr, pr.archivedVal,
+					s.boolParam(pr.editProtected), s.boolParam(pr.protectManagers),
+				)
+				if isPG {
+					args = append(args, pr.title, pr.body)
+				}
+			}
+			// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
+			q := `INSERT INTO page (` + cols + `) VALUES ` + repeatValuesPlaceholders(rowTuple, len(nonRowBatch)) + `;`
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+				return err
+			}
+			nonRowBatch = nonRowBatch[:0]
+			clear(nonRowBatchIDs)
+			return nil
+		}
 
 		for _, src := range nonRowPages {
 			newPageID, ok := in.PageIDMap[src.ID]
@@ -1863,12 +2158,16 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				depth = targetParentDepth + 1
 			}
 
-			baseSlug := normalizeSlug(src.Slug, normalizeSlug(title, "untitled"))
-			slug, serr := uniquePageSlugTx(ctx, tx, in.WorkspaceID, baseSlug, "")
-			if serr != nil {
-				return serr
+			// Flush buffered parents before inserting any child referencing a buffered parent_page_id.
+			if (parentPtr != nil && nonRowBatchIDs[*parentPtr]) || len(nonRowBatch) >= pageBatchLimit {
+				if err := flushNonRowBatch(); err != nil {
+					return err
+				}
 			}
-			orderKey, oerr := nextSiblingPageOrderKeyTx(ctx, tx, in.WorkspaceID, parentPtr, nil, "")
+
+			baseSlug := normalizeSlug(src.Slug, normalizeSlug(title, "untitled"))
+			slug := allocSlug(baseSlug)
+			orderKey, oerr := nextPageOrderKey(parentPtr, src.OrderKey)
 			if oerr != nil {
 				return oerr
 			}
@@ -1905,26 +2204,46 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				}
 			}
 
-			if _, err := tx.ExecContext(ctx, `INSERT INTO page (
-					id, workspace_id, parent_page_id, collection_id, owner_member_id,
-					kind, title, icon, cover, slug, depth, restricted, general_role, order_key, version, acl_epoch,
-					created_by, updated_by, created_at, updated_at, archived_at, edit_protected, protect_managers
-				) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?);`,
-				newPageID, in.WorkspaceID, nullStringPtr(parentPtr), nullStringPtr(ownerMemID),
-				kind, title, nullStringPtr(src.Icon), nullStringPtr(impCover), slug, depth,
-				s.boolParam(restricted), nullStringPtr(generalRole), orderKey,
-				createdBy, createdBy, formatTime(createdAt), formatTime(updatedAt), archivedVal,
-				s.boolParam(editProtected), s.boolParam(protectManagers)); err != nil {
-				return err
-			}
+			nonRowBatch = append(nonRowBatch, pageInsertRow{
+				id:              newPageID,
+				parentPtr:       parentPtr,
+				ownerMemID:      ownerMemID,
+				kind:            kind,
+				title:           title,
+				icon:            src.Icon,
+				cover:           impCover,
+				slug:            slug,
+				depth:           depth,
+				restricted:      restricted,
+				generalRole:     generalRole,
+				orderKey:        orderKey,
+				createdBy:       createdBy,
+				createdAt:       createdAt,
+				updatedAt:       updatedAt,
+				archivedVal:     archivedVal,
+				editProtected:   editProtected,
+				protectManagers: protectManagers,
+				body:            pageBodyByNewID[newPageID],
+			})
+			nonRowBatchIDs[newPageID] = true
 
 			importedPageDepth[newPageID] = depth
 			importedPageByNewID[newPageID] = src
 			validTargetPages[newPageID] = true
+			if !isPG && !importedPageArchived[newPageID] {
+				pendingPageFTS = append(pendingPageFTS, pendingPageFTSEntry{
+					pageID: newPageID,
+					title:  title,
+					body:   pageBodyByNewID[newPageID],
+				})
+			}
 			if res.FirstPageID == "" {
 				res.FirstPageID = newPageID
 			}
 			res.ImportedPages++
+		}
+		if err := flushNonRowBatch(); err != nil {
+			return err
 		}
 
 		// 2. Insert collections, properties, views, view_configs.
@@ -2126,9 +2445,65 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			}
 		}
 
-		// 3. Insert collection row pages & row_values.
+		// 3. Insert collection row pages & row_values using batched INSERTs.
 		usedRowNum := make(map[string]map[int]bool)
 		nextRowOrder := make(map[string]string)
+		type rowPageInsertRow struct {
+			id              string
+			collID          string
+			ownerMemID      *string
+			title           string
+			icon            *string
+			slug            string
+			restricted      bool
+			generalRole     *string
+			rowNum          int
+			orderKey        string
+			createdBy       string
+			createdAt       time.Time
+			updatedAt       time.Time
+			archivedVal     any
+			editProtected   bool
+			protectManagers bool
+			body            string
+		}
+		rowPageBatch := make([]rowPageInsertRow, 0, pageBatchLimit)
+		flushRowPageBatch := func() error {
+			if len(rowPageBatch) == 0 {
+				return nil
+			}
+			rowTuple := `(?, ?, NULL, ?, ?, 'row', ?, ?, ?, 0, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?)`
+			cols := `id, workspace_id, parent_page_id, collection_id, owner_member_id, kind, title, icon, slug, depth, restricted, general_role, row_number, order_key, version, acl_epoch, created_by, updated_by, created_at, updated_at, archived_at, edit_protected, protect_managers`
+			argsPerRow := 18
+			if isPG {
+				cols += `, search`
+				rowTuple = `(?, ?, NULL, ?, ?, 'row', ?, ?, ?, 0, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, setweight(to_tsvector('english', coalesce(?, '')), 'A') || setweight(to_tsvector('english', coalesce(?, '')), 'B'))`
+				argsPerRow = 20
+			}
+			args := make([]any, 0, len(rowPageBatch)*argsPerRow)
+			for _, rr := range rowPageBatch {
+				cStr := formatTime(rr.createdAt)
+				uStr := formatTime(rr.updatedAt)
+				args = append(args,
+					rr.id, in.WorkspaceID, rr.collID, nullStringPtr(rr.ownerMemID),
+					rr.title, nullStringPtr(rr.icon), rr.slug,
+					s.boolParam(rr.restricted), nullStringPtr(rr.generalRole), rr.rowNum, rr.orderKey,
+					rr.createdBy, rr.createdBy, cStr, uStr, rr.archivedVal,
+					s.boolParam(rr.editProtected), s.boolParam(rr.protectManagers),
+				)
+				if isPG {
+					args = append(args, rr.title, rr.body)
+				}
+			}
+			// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
+			q := `INSERT INTO page (` + cols + `) VALUES ` + repeatValuesPlaceholders(rowTuple, len(rowPageBatch)) + `;`
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+				return err
+			}
+			rowPageBatch = rowPageBatch[:0]
+			return nil
+		}
+
 		for _, src := range in.Export.Pages {
 			if src.Kind != "row" || src.CollectionID == nil {
 				continue
@@ -2167,10 +2542,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				title = "Untitled"
 			}
 			baseSlug := normalizeSlug(src.Slug, strings.ToLower(fmt.Sprintf("%s-%03d", prefix, rowNum)))
-			slug, serr := uniquePageSlugTx(ctx, tx, in.WorkspaceID, baseSlug, "")
-			if serr != nil {
-				return serr
-			}
+			slug := allocSlug(baseSlug)
 			orderKey := strings.TrimSpace(src.OrderKey)
 			if orderKey == "" || orderKey <= nextRowOrder[newCID] {
 				orderKey = keyBetween(nextRowOrder[newCID], "")
@@ -2193,21 +2565,44 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				importedPageArchived[newRowID] = true
 			}
 
-			if _, err := tx.ExecContext(ctx, `INSERT INTO page (
-					id, workspace_id, parent_page_id, collection_id, owner_member_id,
-					kind, title, icon, slug, depth, restricted, general_role, row_number, order_key, version, acl_epoch,
-					created_by, updated_by, created_at, updated_at, archived_at, edit_protected, protect_managers
-				) VALUES (?, ?, NULL, ?, ?, 'row', ?, ?, ?, 0, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?);`,
-				newRowID, in.WorkspaceID, newCID, nullStringPtr(ownerMemID),
-				title, nullStringPtr(src.Icon), slug,
-				s.boolParam(restricted), nullStringPtr(generalRole), rowNum, orderKey,
-				createdBy, createdBy, formatTime(createdAt), formatTime(updatedAt), archivedVal,
-				s.boolParam(src.EditProtected), s.boolParam(src.ProtectManagers)); err != nil {
-				return err
+			rowPageBatch = append(rowPageBatch, rowPageInsertRow{
+				id:              newRowID,
+				collID:          newCID,
+				ownerMemID:      ownerMemID,
+				title:           title,
+				icon:            src.Icon,
+				slug:            slug,
+				restricted:      restricted,
+				generalRole:     generalRole,
+				rowNum:          rowNum,
+				orderKey:        orderKey,
+				createdBy:       createdBy,
+				createdAt:       createdAt,
+				updatedAt:       updatedAt,
+				archivedVal:     archivedVal,
+				editProtected:   src.EditProtected,
+				protectManagers: src.ProtectManagers,
+				body:            pageBodyByNewID[newRowID],
+			})
+			if len(rowPageBatch) >= pageBatchLimit {
+				if err := flushRowPageBatch(); err != nil {
+					return err
+				}
 			}
+
 			importedPageByNewID[newRowID] = src
 			validTargetPages[newRowID] = true
+			if !isPG && !importedPageArchived[newRowID] {
+				pendingPageFTS = append(pendingPageFTS, pendingPageFTSEntry{
+					pageID: newRowID,
+					title:  title,
+					body:   pageBodyByNewID[newRowID],
+				})
+			}
 			res.ImportedRows++
+		}
+		if err := flushRowPageBatch(); err != nil {
+			return err
 		}
 
 		for newCID, maxSeq := range collMaxRowNum {
@@ -2219,6 +2614,18 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			}
 		}
 
+		type rowValInsertRow struct {
+			newRowID  string
+			newPropID string
+			val       string
+			st        any
+			sn        any
+			sts       any
+			ver       int64
+			updStr    string
+		}
+		dedupRowVals := make([]rowValInsertRow, 0, len(in.Export.RowValues))
+		rowValIdx := make(map[string]int, len(in.Export.RowValues))
 		for _, rv := range in.Export.RowValues {
 			newRowID, ok1 := in.PageIDMap[rv.RowPageID]
 			newPropID, ok2 := in.PropertyIDMap[rv.PropertyID]
@@ -2238,13 +2645,43 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			if upd.IsZero() {
 				upd = now
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO row_values (
+			rec := rowValInsertRow{
+				newRowID:  newRowID,
+				newPropID: newPropID,
+				val:       val,
+				st:        st,
+				sn:        sn,
+				sts:       sts,
+				ver:       ver,
+				updStr:    formatTime(upd),
+			}
+			k := newRowID + ":" + newPropID
+			if idx, exists := rowValIdx[k]; exists {
+				dedupRowVals[idx] = rec
+			} else {
+				rowValIdx[k] = len(dedupRowVals)
+				dedupRowVals = append(dedupRowVals, rec)
+			}
+		}
+		const rowValBatchLimit = 100
+		for start := 0; start < len(dedupRowVals); start += rowValBatchLimit {
+			end := start + rowValBatchLimit
+			if end > len(dedupRowVals) {
+				end = len(dedupRowVals)
+			}
+			chunk := dedupRowVals[start:end]
+			args := make([]any, 0, len(chunk)*9)
+			for _, rv := range chunk {
+				args = append(args, in.WorkspaceID, rv.newRowID, rv.newPropID, rv.val, rv.st, rv.sn, rv.sts, rv.ver, rv.updStr)
+			}
+			// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
+			q := `INSERT INTO row_values (
 					workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				) VALUES ` + repeatValuesPlaceholders(`(?, ?, ?, ?, ?, ?, ?, ?, ?)`, len(chunk)) + `
 				ON CONFLICT (row_page_id, property_id) DO UPDATE SET
 					value = excluded.value, sort_text = excluded.sort_text, sort_num = excluded.sort_num,
-					sort_ts = excluded.sort_ts, version = excluded.version, updated_at = excluded.updated_at;`,
-				in.WorkspaceID, newRowID, newPropID, val, st, sn, sts, ver, formatTime(upd)); err != nil {
+					sort_ts = excluded.sort_ts, version = excluded.version, updated_at = excluded.updated_at;`
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return err
 			}
 		}
@@ -2324,7 +2761,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			res.ImportedFiles++
 		}
 
-		// 6. Insert blocks, block_revisions, page_links, and FTS entries.
+		// 6. Insert blocks, block_revisions, page_links, and FTS entries using batched INSERTs.
 		batchID := ids.New()
 		siblingLastOrder := make(map[string]string)
 		usedSiblingOrder := make(map[string]bool)
@@ -2335,6 +2772,85 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				t = "Untitled"
 			}
 			pageTitleByNewID[npID] = t
+		}
+
+		const blockBatchLimit = 50
+		type rawPageLink struct {
+			sourcePageID string
+			blockID      string
+			targetPageID string
+		}
+		var rawPageLinks []rawPageLink
+		unknownLinkTargets := make(map[string]struct{})
+
+		type pendingBlockFTSEntry struct {
+			blockID   string
+			pageID    string
+			pageTitle string
+			plainText string
+		}
+		var pendingBlockFTS []pendingBlockFTSEntry
+
+		blockBatch := make([]Block, 0, blockBatchLimit)
+		blockBatchIDs := make(map[string]bool, blockBatchLimit)
+		revBatch := make([]BlockRevision, 0, blockBatchLimit)
+
+		flushBlockAndRevBatches := func() error {
+			if len(blockBatch) > 0 {
+				rowTuple := `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+				cols := `id, workspace_id, page_id, parent_block_id, depth, order_key, type, props, plain_text, version, created_by, updated_by, created_at, updated_at`
+				argsPerRow := 14
+				if isPG {
+					cols += `, search`
+					rowTuple = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, to_tsvector('english', coalesce(?, '')))`
+					argsPerRow = 15
+				}
+				args := make([]any, 0, len(blockBatch)*argsPerRow)
+				for _, blk := range blockBatch {
+					args = append(args,
+						blk.ID, blk.WorkspaceID, blk.PageID, nullStringPtr(blk.ParentBlockID), blk.Depth, blk.OrderKey,
+						blk.Type, blk.Props, blk.PlainText, blk.Version, blk.CreatedBy, blk.UpdatedBy,
+						formatTime(blk.CreatedAt), formatTime(blk.UpdatedAt),
+					)
+					if isPG {
+						args = append(args, blk.PlainText)
+					}
+				}
+				// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
+				q := `INSERT INTO block (` + cols + `) VALUES ` + repeatValuesPlaceholders(rowTuple, len(blockBatch)) + `;`
+				if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+					if isUniqueViolation(err) {
+						return fmt.Errorf("%w: duplicate sibling order_key or id", ErrConflict)
+					}
+					return err
+				}
+				blockBatch = blockBatch[:0]
+				clear(blockBatchIDs)
+			}
+
+			if len(revBatch) > 0 {
+				args := make([]any, 0, len(revBatch)*13)
+				for _, rev := range revBatch {
+					args = append(args,
+						rev.ID, rev.WorkspaceID, rev.PageID, rev.BlockID, rev.PageVersion, rev.BlockVersion,
+						rev.Op, nullString(rev.OpID), rev.BatchID, rev.ActorID,
+						nullStringPtr(rev.Before), nullStringPtr(rev.After), formatTime(rev.CreatedAt),
+					)
+				}
+				// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
+				q := `INSERT INTO block_revision (
+						id, workspace_id, page_id, block_id, page_version, block_version,
+						op, op_id, batch_id, actor_id, before, after, created_at
+					) VALUES ` + repeatValuesPlaceholders(`(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, len(revBatch)) + `;`
+				if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+					if isUniqueViolation(err) {
+						return fmt.Errorf("%w: duplicate block revision", ErrConflict)
+					}
+					return err
+				}
+				revBatch = revBatch[:0]
+			}
+			return nil
 		}
 
 		for _, b := range in.Blocks {
@@ -2355,6 +2871,14 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				siblingLastOrder[sibKey] = okKey
 			}
 
+			blockID := b.NewID
+			if blockID == "" {
+				blockID = ids.New()
+			}
+			props := b.Props
+			if props == "" {
+				props = "{}"
+			}
 			depth := b.Depth
 			if depth < 0 {
 				depth = 0
@@ -2374,29 +2898,36 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			if bUpdated.IsZero() {
 				bUpdated = now
 			}
-			inserted, err := s.InsertBlockTx(ctx, tx, Block{
-				ID:            b.NewID,
+
+			if (b.ParentBlockID != nil && blockBatchIDs[*b.ParentBlockID]) || len(blockBatch) >= blockBatchLimit {
+				if err := flushBlockAndRevBatches(); err != nil {
+					return err
+				}
+			}
+
+			inserted := Block{
+				ID:            blockID,
 				WorkspaceID:   in.WorkspaceID,
 				PageID:        b.NewPageID,
 				ParentBlockID: b.ParentBlockID,
 				Depth:         depth,
 				OrderKey:      okKey,
 				Type:          b.Type,
-				Props:         b.Props,
+				Props:         props,
 				PlainText:     b.PlainText,
 				Version:       ver,
 				CreatedBy:     createdBy,
 				UpdatedBy:     createdBy,
 				CreatedAt:     bCreated,
 				UpdatedAt:     bUpdated,
-			})
-			if err != nil {
-				return err
 			}
-
 			rawAfter, _ := json.Marshal(inserted)
 			afterStr := string(rawAfter)
-			if _, err := s.AppendBlockRevisionTx(ctx, tx, BlockRevision{
+
+			blockBatch = append(blockBatch, inserted)
+			blockBatchIDs[inserted.ID] = true
+			revBatch = append(revBatch, BlockRevision{
+				ID:           ids.New(),
 				WorkspaceID:  in.WorkspaceID,
 				PageID:       b.NewPageID,
 				BlockID:      inserted.ID,
@@ -2408,46 +2939,132 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				ActorID:      in.ActorID,
 				After:        &afterStr,
 				CreatedAt:    now,
-			}); err != nil {
-				return err
+			})
+
+			for _, targetID := range b.PageLinks {
+				if targetID == "" {
+					continue
+				}
+				if !validTargetPages[targetID] {
+					unknownLinkTargets[targetID] = struct{}{}
+				}
+				rawPageLinks = append(rawPageLinks, rawPageLink{
+					sourcePageID: b.NewPageID,
+					blockID:      inserted.ID,
+					targetPageID: targetID,
+				})
 			}
 
-			if len(b.PageLinks) > 0 {
-				var validLinks []string
-				for _, targetID := range b.PageLinks {
-					if validTargetPages[targetID] {
-						validLinks = append(validLinks, targetID)
-					} else {
-						var exists int
-						if qerr := tx.QueryRowContext(ctx, `SELECT 1 FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL LIMIT 1;`,
-							in.WorkspaceID, targetID).Scan(&exists); qerr == nil {
-							validTargetPages[targetID] = true
-							validLinks = append(validLinks, targetID)
-						}
-					}
-				}
-				if len(validLinks) > 0 {
-					if err := s.ReplaceBlockPageLinksTx(ctx, tx, in.WorkspaceID, b.NewPageID, inserted.ID, validLinks); err != nil {
-						return err
-					}
-				}
-			}
-
-			if !importedPageArchived[b.NewPageID] || s.isPostgres() {
-				if err := s.UpsertBlockFTSTx(ctx, tx, in.WorkspaceID, b.NewPageID, inserted.ID, pageTitleByNewID[b.NewPageID], inserted.PlainText); err != nil {
-					return err
-				}
+			if !isPG && !importedPageArchived[b.NewPageID] {
+				pendingBlockFTS = append(pendingBlockFTS, pendingBlockFTSEntry{
+					blockID:   inserted.ID,
+					pageID:    b.NewPageID,
+					pageTitle: pageTitleByNewID[b.NewPageID],
+					plainText: inserted.PlainText,
+				})
 			}
 			res.ImportedBlocks++
 		}
+		if err := flushBlockAndRevBatches(); err != nil {
+			return err
+		}
 
-		// Rebuild page_fts / Postgres tsvector for all imported non-archived pages (and PG archived rows).
-		for newPageID := range importedPageByNewID {
-			if importedPageArchived[newPageID] && !s.isPostgres() {
-				continue
+		// Verify unknown page_link targets in chunked queries, then batch-insert page_link rows.
+		if len(unknownLinkTargets) > 0 {
+			for _, chunk := range chunkStrings(sortedKeys(unknownLinkTargets), exportInClauseChunkSize) {
+				ph, inArgs := inClauseArgs(chunk)
+				qArgs := append([]any{in.WorkspaceID}, inArgs...)
+				// #nosec G202 -- ph only expands fixed "?,?" placeholders for parameterized IDs
+				lRows, qerr := tx.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (`+ph+`);`, qArgs...)
+				if qerr != nil {
+					return qerr
+				}
+				for lRows.Next() {
+					var id string
+					if serr := lRows.Scan(&id); serr != nil {
+						_ = lRows.Close()
+						return serr
+					}
+					validTargetPages[id] = true
+				}
+				if cerr := lRows.Close(); cerr != nil {
+					return cerr
+				}
+				if rerr := lRows.Err(); rerr != nil {
+					return rerr
+				}
 			}
-			if err := s.RebuildPageFTSBodyTx(ctx, tx, in.WorkspaceID, newPageID); err != nil {
-				return err
+		}
+		if len(rawPageLinks) > 0 {
+			seenLinks := make(map[string]bool, len(rawPageLinks))
+			validLinks := make([]rawPageLink, 0, len(rawPageLinks))
+			for _, pl := range rawPageLinks {
+				if !validTargetPages[pl.targetPageID] {
+					continue
+				}
+				k := pl.blockID + ":" + pl.targetPageID
+				if seenLinks[k] {
+					continue
+				}
+				seenLinks[k] = true
+				validLinks = append(validLinks, pl)
+			}
+			const linkBatchLimit = 100
+			for start := 0; start < len(validLinks); start += linkBatchLimit {
+				end := start + linkBatchLimit
+				if end > len(validLinks) {
+					end = len(validLinks)
+				}
+				chunk := validLinks[start:end]
+				args := make([]any, 0, len(chunk)*6)
+				for _, pl := range chunk {
+					args = append(args, ids.New(), in.WorkspaceID, pl.sourcePageID, pl.targetPageID, pl.blockID, nowStr)
+				}
+				// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
+				q := `INSERT INTO page_link (id, workspace_id, source_page_id, target_page_id, block_id, created_at) VALUES ` +
+					repeatValuesPlaceholders(`(?, ?, ?, ?, ?, ?)`, len(chunk)) + `;`
+				if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+					return err
+				}
+			}
+		}
+
+		// Batch-insert SQLite FTS5 rows directly (PostgreSQL tsvector columns were written inline above).
+		if !isPG {
+			const ftsBatchLimit = 100
+			for start := 0; start < len(pendingBlockFTS); start += ftsBatchLimit {
+				end := start + ftsBatchLimit
+				if end > len(pendingBlockFTS) {
+					end = len(pendingBlockFTS)
+				}
+				chunk := pendingBlockFTS[start:end]
+				args := make([]any, 0, len(chunk)*5)
+				for _, fe := range chunk {
+					args = append(args, fe.blockID, fe.pageID, in.WorkspaceID, fe.pageTitle, fe.plainText)
+				}
+				// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
+				q := `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES ` +
+					repeatValuesPlaceholders(`(?, ?, ?, ?, ?)`, len(chunk)) + `;`
+				if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+					return err
+				}
+			}
+			for start := 0; start < len(pendingPageFTS); start += ftsBatchLimit {
+				end := start + ftsBatchLimit
+				if end > len(pendingPageFTS) {
+					end = len(pendingPageFTS)
+				}
+				chunk := pendingPageFTS[start:end]
+				args := make([]any, 0, len(chunk)*4)
+				for _, pe := range chunk {
+					args = append(args, pe.pageID, in.WorkspaceID, pe.title, pe.body)
+				}
+				// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
+				q := `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES ` +
+					repeatValuesPlaceholders(`(?, ?, ?, ?)`, len(chunk)) + `;`
+				if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -2588,21 +3205,41 @@ func loadExistingAppUsersTx(
 	if len(candidates) == 0 {
 		return existing, nil
 	}
-	ph, args := inClauseArgs(sortedKeys(candidates))
-	// #nosec G202 -- ph only expands fixed "?,?" placeholders for parameterized UUIDs
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM app_user WHERE id IN (`+ph+`);`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var uid string
-		if err := rows.Scan(&uid); err != nil {
+	for _, chunk := range chunkStrings(sortedKeys(candidates), exportInClauseChunkSize) {
+		ph, args := inClauseArgs(chunk)
+		// #nosec G202 -- ph only expands fixed "?,?" placeholders for parameterized UUIDs
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM app_user WHERE id IN (`+ph+`);`, args...)
+		if err != nil {
 			return nil, err
 		}
-		existing[uid] = true
+		for rows.Next() {
+			var uid string
+			if err := rows.Scan(&uid); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			existing[uid] = true
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 	}
-	return existing, rows.Err()
+	return existing, nil
+}
+
+func repeatValuesPlaceholders(rowTuple string, count int) string {
+	var b strings.Builder
+	b.Grow(count * (len(rowTuple) + 2))
+	for i := 0; i < count; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(rowTuple)
+	}
+	return b.String()
 }
 
 func sortNonRowExportPages(pages []ExportPage) []ExportPage {

@@ -1252,8 +1252,10 @@ export default {
       ? Boolean(bootstrap?.can_edit)
       : Boolean(bootstrap?.can_create_pages ?? bootstrap?.can_edit);
 
-    const setStatus = (msg) => {
+    const setStatus = (msg, isError = false) => {
       if (!statusEl) return;
+      statusEl.classList.toggle('form-error', Boolean(isError && msg));
+      statusEl.setAttribute('role', isError ? 'alert' : 'status');
       if (msg) {
         statusEl.textContent = msg;
         statusEl.hidden = false;
@@ -1380,7 +1382,7 @@ export default {
           }
         } catch (err) {
           if (slowTimer) clearTimeout(slowTimer);
-          setStatus('');
+          setStatus(err?.message || 'Transfer failed', true);
           st.fail?.(err, 'Transfer failed');
         } finally {
           st.busy = false;

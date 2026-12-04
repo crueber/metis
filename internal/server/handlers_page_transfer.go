@@ -9,13 +9,16 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
@@ -26,7 +29,26 @@ const (
 	maxSubtreeImportUncompressedByte = int64(500 << 20)
 	maxSubtreeImportJSONBytes        = int64(64 << 20)
 	maxSubtreeZipEntries             = 50000
+	transferHTTPTimeout              = 5 * time.Minute
 )
+
+func extendTransferDeadlines(w http.ResponseWriter, d time.Duration) {
+	if w == nil || d <= 0 {
+		return
+	}
+	rc := http.NewResponseController(w)
+	deadline := time.Now().Add(d)
+	_ = rc.SetReadDeadline(deadline)
+	_ = rc.SetWriteDeadline(deadline)
+}
+
+func isTransferTimeoutErr(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
 
 type transferResponse struct {
 	Mode                string                `json:"mode"`
@@ -115,6 +137,12 @@ func (s *Server) writeSubtreeZipToTempFile(ctx context.Context, exp store.Worksp
 			rc, _, oerr := s.blobSvc.OpenStream(blobCtx, fl.SHA256)
 			if oerr != nil {
 				cancel()
+				if errors.Is(oerr, blob.ErrBlobNotFound) || errors.Is(oerr, os.ErrNotExist) {
+					if s.logger != nil {
+						s.logger.Warn("page bundle skipping missing blob", "sha256", fl.SHA256, "err", oerr)
+					}
+					continue
+				}
 				return "", fmt.Errorf("read export blob %s: %w", fl.SHA256, oerr)
 			}
 			bw, cerr := zw.CreateHeader(&zip.FileHeader{
@@ -147,6 +175,7 @@ func (s *Server) writeSubtreeZipToTempFile(ctx context.Context, exp store.Worksp
 
 // GET /api/v1/pages/{pageID}/bundle?include_subpages=1|0
 func (s *Server) handleAPIPageBundle(w http.ResponseWriter, r *http.Request) {
+	extendTransferDeadlines(w, transferHTTPTimeout)
 	p, _ := auth.PrincipalFromContext(r.Context())
 	pageID := strings.TrimSpace(r.PathValue("pageID"))
 	ws, mem, page, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
@@ -155,6 +184,7 @@ func (s *Server) handleAPIPageBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		s.logger.Error("page bundle load failed", "request_id", RequestIDFromContext(r.Context()), "page_id", pageID, "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
 		return
 	}
@@ -187,6 +217,7 @@ func (s *Server) handleAPIPageBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		s.logger.Error("page bundle snapshot failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "page_id", page.ID, "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to export page subtree.", true, nil)
 		return
 	}
@@ -200,6 +231,7 @@ func (s *Server) handleAPIPageBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		s.logger.Error("page bundle archive failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "page_id", page.ID, "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to build page bundle archive.", true, nil)
 		return
 	}
@@ -208,6 +240,7 @@ func (s *Server) handleAPIPageBundle(w http.ResponseWriter, r *http.Request) {
 	// #nosec G304 -- tmpPath is created by os.CreateTemp in writeSubtreeZipToTempFile
 	f, err := os.Open(tmpPath)
 	if err != nil {
+		s.logger.Error("page bundle open failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "page_id", page.ID, "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to read page bundle archive.", true, nil)
 		return
 	}
@@ -215,6 +248,7 @@ func (s *Server) handleAPIPageBundle(w http.ResponseWriter, r *http.Request) {
 
 	info, err := f.Stat()
 	if err != nil {
+		s.logger.Error("page bundle stat failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "page_id", page.ID, "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to stat page bundle archive.", true, nil)
 		return
 	}
@@ -230,6 +264,7 @@ func (s *Server) handleAPIPageBundle(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/v1/workspaces/{workspaceID}/pages/import
 func (s *Server) handleAPIPageSubtreeImport(w http.ResponseWriter, r *http.Request) {
+	extendTransferDeadlines(w, transferHTTPTimeout)
 	if !s.requireCSRF(w, r) {
 		return
 	}
@@ -241,6 +276,7 @@ func (s *Server) handleAPIPageSubtreeImport(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err != nil {
+		s.logger.Error("page subtree import workspace load failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", wsID, "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load workspace.", true, nil)
 		return
 	}
@@ -267,6 +303,7 @@ func (s *Server) handleAPIPageSubtreeImport(w http.ResponseWriter, r *http.Reque
 			writeProblem(w, r, http.StatusRequestEntityTooLarge, "file_too_large", "Payload Too Large", "Page bundle exceeds 250 MiB limit.", false, nil)
 			return
 		}
+		s.logger.Error("page subtree import multipart parse failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "err", err)
 		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid multipart page bundle upload.", false, nil)
 		return
 	}
@@ -300,6 +337,7 @@ func (s *Server) handleAPIPageSubtreeImport(w http.ResponseWriter, r *http.Reque
 
 	tmpFile, err := os.CreateTemp("", "metis-page-import-*.zip")
 	if err != nil {
+		s.logger.Error("page subtree import temp file failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to stage uploaded archive.", true, nil)
 		return
 	}
@@ -311,6 +349,7 @@ func (s *Server) handleAPIPageSubtreeImport(w http.ResponseWriter, r *http.Reque
 
 	written, err := io.Copy(tmpFile, io.LimitReader(fh, maxSubtreeBundleBytes+1))
 	if err != nil {
+		s.logger.Error("page subtree import upload read failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "err", err)
 		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Unable to read uploaded page bundle.", false, nil)
 		return
 	}
@@ -319,6 +358,7 @@ func (s *Server) handleAPIPageSubtreeImport(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := tmpFile.Close(); err != nil {
+		s.logger.Error("page subtree import temp close failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to finalize uploaded page bundle.", true, nil)
 		return
 	}
@@ -366,6 +406,7 @@ func (s *Server) handleAPIPageSubtreeImport(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err != nil {
+		s.logger.Error("page subtree import commit failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "pages", len(exp.Pages), "blocks", len(exp.Blocks), "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to import page bundle.", true, nil)
 		return
 	}
@@ -409,6 +450,7 @@ type transferRequest struct {
 
 // POST /api/v1/transfer
 func (s *Server) handleAPIPageTransfer(w http.ResponseWriter, r *http.Request) {
+	extendTransferDeadlines(w, transferHTTPTimeout)
 	if !s.requireCSRF(w, r) {
 		return
 	}
@@ -518,6 +560,7 @@ func (s *Server) handleAPIPageTransfer(w http.ResponseWriter, r *http.Request) {
 	if req.Mode == "move" {
 		status = http.StatusOK
 		if derr := s.softDeleteTransferSource(r.Context(), p.UserID, req.SourceConnID, req.SourcePageID); derr != nil {
+			s.logger.Warn("transfer source cleanup failed after delivery", "request_id", RequestIDFromContext(r.Context()), "source_conn_id", req.SourceConnID, "source_page_id", req.SourcePageID, "err", derr)
 			out.SourceDeleted = false
 			out.SourceDeleteWarning = "Transferred to destination, but failed to move source page to trash: " + derr.Error()
 		} else {
@@ -890,17 +933,24 @@ func (s *Server) obtainTransferBundle(ctx context.Context, w http.ResponseWriter
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		writeProblem(w, r, http.StatusBadGateway, "remote_unreachable", "Bad Gateway", "Unable to download page bundle from source server.", true, nil)
+		s.logger.Error("transfer source bundle fetch failed", "request_id", RequestIDFromContext(r.Context()), "source_conn_id", connID, "source_page_id", pageID, "err", err)
+		if isTransferTimeoutErr(err) {
+			writeProblem(w, r, http.StatusGatewayTimeout, "remote_timeout", "Gateway Timeout", "Transfer timed out while communicating with the remote server.", true, nil)
+		} else {
+			writeProblem(w, r, http.StatusBadGateway, "remote_unreachable", "Bad Gateway", "Unable to download page bundle from source server.", true, nil)
+		}
 		return "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
+		s.logger.Error("transfer source bundle rejected", "request_id", RequestIDFromContext(r.Context()), "source_conn_id", connID, "source_page_id", pageID, "status", resp.StatusCode)
 		s.forwardRemoteProblem(w, r, resp)
 		return "", errors.New("remote bundle fetch failed")
 	}
 
 	tmp, err := os.CreateTemp("", "metis-remote-bundle-*.zip")
 	if err != nil {
+		s.logger.Error("transfer source bundle stage failed", "request_id", RequestIDFromContext(r.Context()), "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to stage remote bundle.", true, nil)
 		return "", err
 	}
@@ -915,6 +965,7 @@ func (s *Server) obtainTransferBundle(ctx context.Context, w http.ResponseWriter
 
 	written, err := io.Copy(tmp, io.LimitReader(resp.Body, maxSubtreeBundleBytes+1))
 	if err != nil {
+		s.logger.Error("transfer source bundle stream failed", "request_id", RequestIDFromContext(r.Context()), "source_conn_id", connID, "source_page_id", pageID, "err", err)
 		writeProblem(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Interrupted reading page bundle from source server.", true, nil)
 		return "", err
 	}
@@ -970,6 +1021,7 @@ func (s *Server) deliverTransferBundle(ctx context.Context, w http.ResponseWrite
 			case errors.Is(err, store.ErrNotFound):
 				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target parent page not found.", false, nil)
 			default:
+				s.logger.Error("transfer local delivery import failed", "request_id", RequestIDFromContext(r.Context()), "target_workspace_id", targetWSID, "pages", len(exp.Pages), "blocks", len(exp.Blocks), "err", err)
 				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to import page bundle locally.", true, nil)
 			}
 			return out, err
@@ -998,40 +1050,43 @@ func (s *Server) deliverTransferBundle(ctx context.Context, w http.ResponseWrite
 	// #nosec G304 -- zipPath is created by our own os.CreateTemp helper
 	f, err := os.Open(zipPath)
 	if err != nil {
+		s.logger.Error("transfer staged bundle open failed", "request_id", RequestIDFromContext(r.Context()), "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to open staged page bundle.", true, nil)
 		return out, err
 	}
 	defer f.Close()
 
-	pr, pw := io.Pipe()
-	mw := multipart.NewWriter(pw)
-	go func() {
-		defer pw.Close()
-		defer mw.Close()
-		if targetParentPtr != nil && *targetParentPtr != "" {
-			if err := mw.WriteField("target_parent_page_id", *targetParentPtr); err != nil {
-				_ = pw.CloseWithError(err)
-				return
-			}
+	info, err := f.Stat()
+	if err != nil {
+		s.logger.Error("transfer staged bundle stat failed", "request_id", RequestIDFromContext(r.Context()), "err", err)
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to stat staged page bundle.", true, nil)
+		return out, err
+	}
+
+	var prefix bytes.Buffer
+	mw := multipart.NewWriter(&prefix)
+	if targetParentPtr != nil && *targetParentPtr != "" {
+		if err := mw.WriteField("target_parent_page_id", *targetParentPtr); err != nil {
+			s.logger.Error("transfer multipart field failed", "request_id", RequestIDFromContext(r.Context()), "err", err)
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to encode transfer destination.", true, nil)
+			return out, err
 		}
-		part, err := mw.CreateFormFile("file", "page-bundle.zip")
-		if err != nil {
-			_ = pw.CloseWithError(err)
-			return
-		}
-		if _, err := io.Copy(part, f); err != nil {
-			_ = pw.CloseWithError(err)
-			return
-		}
-	}()
+	}
+	if _, err := mw.CreateFormFile("file", "page-bundle.zip"); err != nil {
+		s.logger.Error("transfer multipart header failed", "request_id", RequestIDFromContext(r.Context()), "err", err)
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to encode transfer archive header.", true, nil)
+		return out, err
+	}
+	suffix := []byte("\r\n--" + mw.Boundary() + "--\r\n")
+	bodyReader := io.MultiReader(bytes.NewReader(prefix.Bytes()), f, bytes.NewReader(suffix))
 
 	endpoint := target.NormURL + "/api/v1/workspaces/" + url.PathEscape(targetWSID) + "/pages/import"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, pr)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bodyReader)
 	if err != nil {
-		_ = pr.Close()
 		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Unable to build remote import request.", false, nil)
 		return out, err
 	}
+	httpReq.ContentLength = int64(prefix.Len()) + info.Size() + int64(len(suffix))
 	httpReq.Header.Set("Authorization", "Bearer "+tok)
 	httpReq.Header.Set("Content-Type", mw.FormDataContentType())
 	httpReq.Header.Set("Accept", "application/json")
@@ -1040,17 +1095,24 @@ func (s *Server) deliverTransferBundle(ctx context.Context, w http.ResponseWrite
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		writeProblem(w, r, http.StatusBadGateway, "remote_unreachable", "Bad Gateway", "Unable to upload page bundle to target server.", true, nil)
+		s.logger.Error("transfer remote upload failed", "request_id", RequestIDFromContext(r.Context()), "target_conn_id", targetConnID, "target_workspace_id", targetWSID, "content_length", httpReq.ContentLength, "err", err)
+		if isTransferTimeoutErr(err) {
+			writeProblem(w, r, http.StatusGatewayTimeout, "remote_timeout", "Gateway Timeout", "Transfer timed out while communicating with the remote server.", true, nil)
+		} else {
+			writeProblem(w, r, http.StatusBadGateway, "remote_unreachable", "Bad Gateway", "Unable to upload page bundle to target server.", true, nil)
+		}
 		return out, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
+		s.logger.Error("transfer remote import rejected", "request_id", RequestIDFromContext(r.Context()), "target_conn_id", targetConnID, "target_workspace_id", targetWSID, "status", resp.StatusCode)
 		s.forwardRemoteProblem(w, r, resp)
 		return out, errors.New("remote import rejected")
 	}
 
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		s.logger.Error("transfer remote response decode failed", "request_id", RequestIDFromContext(r.Context()), "target_conn_id", targetConnID, "err", err)
 		writeProblem(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Invalid response from destination server.", true, nil)
 		return out, err
 	}

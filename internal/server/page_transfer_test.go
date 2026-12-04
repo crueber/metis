@@ -1,16 +1,27 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
@@ -399,4 +410,369 @@ func TestPageTransferCrossHostLocalAndRemote(t *testing.T) {
 
 func errorsIsNotFound(err error) bool {
 	return err != nil && err.Error() == store.ErrNotFound.Error()
+}
+
+type slowChunkReader struct {
+	data  []byte
+	off   int
+	split int
+	delay time.Duration
+	slept bool
+}
+
+func (s *slowChunkReader) Read(p []byte) (int, error) {
+	if s.off >= len(s.data) {
+		return 0, io.EOF
+	}
+	if !s.slept && s.off >= s.split {
+		s.slept = true
+		time.Sleep(s.delay)
+	}
+	end := len(s.data)
+	if !s.slept && end > s.split {
+		end = s.split
+	}
+	n := copy(p, s.data[s.off:end])
+	s.off += n
+	return n, nil
+}
+
+func TestPageTransferExtendsServerReadWriteDeadlines(t *testing.T) {
+	ctx := context.Background()
+	remoteEnv := newTestEnv(t, false, false)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	base := "http://" + ln.Addr().String()
+	remoteEnv.server.deps.Config.BaseURL = base
+	remoteEnv.server.deps.Config.OIDCIssuer = base
+	remoteEnv.server.deps.Config.FederationAllowPrivateNetwork = true
+	remoteEnv.auth = auth.NewService(remoteEnv.store, auth.Config{
+		SecretKey: []byte(remoteEnv.server.deps.Config.SecretKey),
+		BaseURL:   base,
+		Now:       func() time.Time { return remoteEnv.now },
+	})
+
+	srv := &http.Server{
+		Handler:           remoteEnv.server.Handler(),
+		ReadHeaderTimeout: time.Second,
+		ReadTimeout:       150 * time.Millisecond,
+		WriteTimeout:      150 * time.Millisecond,
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	})
+
+	remCookies, _ := createSessionAndCSRF(t, remoteEnv, base, "deadline-owner@example.com", "Deadline Owner", []string{"metis_admin"})
+	remOwner, err := remoteEnv.store.GetUserByEmail(ctx, "deadline-owner@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remWS, err := remoteEnv.store.CreateWorkspaceWithKind(ctx, "deadline-ws", "Deadline WS", remOwner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remToks := issueOAuthTokensForUser(t, remoteEnv, base, remCookies[0], "http://127.0.0.1/cb")
+
+	// Build minimal valid page-bundle.zip in memory.
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	wj, err := zw.Create("workspace.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcPageID := ids.New()
+	if err := json.NewEncoder(wj).Encode(store.WorkspaceExport{
+		ExportedAt: remoteEnv.now,
+		Workspace: store.ExportWorkspace{
+			ID:        ids.New(),
+			Slug:      "src-ws",
+			Name:      "Src",
+			CreatedAt: remoteEnv.now,
+			UpdatedAt: remoteEnv.now,
+		},
+		Pages: []store.ExportPage{{
+			ID:        srcPageID,
+			Kind:      "doc",
+			Title:     "Slow Transfer Page",
+			Slug:      "slow-transfer-page",
+			OrderKey:  "V",
+			CreatedBy: remOwner.ID,
+			CreatedAt: remoteEnv.now,
+			UpdatedAt: remoteEnv.now,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, err := mw.CreateFormFile("file", "page-bundle.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write(zipBuf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	bodyBytes := mpBuf.Bytes()
+	slow := &slowChunkReader{
+		data:  bodyBytes,
+		split: len(bodyBytes) / 2,
+		delay: 250 * time.Millisecond, // > server 150ms ReadTimeout & WriteTimeout
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/workspaces/"+remWS.ID+"/pages/import", slow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = int64(len(bodyBytes))
+	req.Header.Set("Authorization", "Bearer "+remToks.AccessToken)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Accept", "application/json")
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("slow import upload across 150ms server deadlines failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 201 Created, got %d (%s)", resp.StatusCode, string(raw))
+	}
+}
+
+func TestPageTransferCrossHostLargeSubtreeDedupAndMissingBlob(t *testing.T) {
+	ctx := context.Background()
+
+	remoteEnv := newTestEnv(t, false, false)
+
+	var mu sync.Mutex
+	var gotImportContentLength int64
+	var gotChunked bool
+
+	spyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pages/import") {
+			mu.Lock()
+			gotImportContentLength = r.ContentLength
+			for _, te := range r.TransferEncoding {
+				if strings.EqualFold(te, "chunked") {
+					gotChunked = true
+				}
+			}
+			mu.Unlock()
+		}
+		remoteEnv.server.Handler().ServeHTTP(w, r)
+	})
+
+	remoteSrv := httptest.NewServer(spyHandler)
+	defer remoteSrv.Close()
+	remoteEnv.server.deps.Config.BaseURL = remoteSrv.URL
+	remoteEnv.server.deps.Config.OIDCIssuer = remoteSrv.URL
+	remoteEnv.server.deps.Config.FederationAllowPrivateNetwork = true
+	remoteEnv.auth = auth.NewService(remoteEnv.store, auth.Config{
+		SecretKey: []byte(remoteEnv.server.deps.Config.SecretKey),
+		BaseURL:   remoteSrv.URL,
+		Now:       func() time.Time { return remoteEnv.now },
+	})
+
+	remCookies, _ := createSessionAndCSRF(t, remoteEnv, remoteSrv.URL, "bulk-rem@example.com", "Bulk Rem", []string{"metis_admin"})
+	remOwner, err := remoteEnv.store.GetUserByEmail(ctx, "bulk-rem@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remWS, err := remoteEnv.store.CreateWorkspaceWithKind(ctx, "bulk-rem-ws", "Bulk Rem WS", remOwner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remToks := issueOAuthTokensForUser(t, remoteEnv, remoteSrv.URL, remCookies[0], "http://127.0.0.1/cb")
+
+	localEnv := newTestEnv(t, false, true)
+	localEnv.server.deps.Config.FederationAllowPrivateNetwork = true
+	localOwnerID := localEnv.server.deps.StandaloneOwner.UserID
+	localWS, err := localEnv.store.GetWorkspaceByID(ctx, localEnv.server.deps.StandaloneOwner.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accEnc, err := sealRemoteToken(localEnv.server.secretKey, remToks.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := localEnv.store.CreateRemoteConnection(ctx, store.RemoteConnection{
+		UserID:         localOwnerID,
+		Name:           "Remote Bulk Server",
+		ServerURL:      remoteSrv.URL,
+		AccessTokenEnc: accEnc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 250-page subtree locally (1 root + 10 sections + 239 leaves).
+	const totalPages = 250
+	localRoot, err := localEnv.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: localWS.ID,
+		Title:       "Large Book Root",
+		CreatedBy:   localOwnerID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sections := make([]string, 0, 10)
+	allPages := make([]string, 0, totalPages)
+	allPages = append(allPages, localRoot.ID)
+	for i := 0; i < 10; i++ {
+		sec, serr := localEnv.store.CreatePage(ctx, store.CreatePageInput{
+			WorkspaceID:  localWS.ID,
+			ParentPageID: &localRoot.ID,
+			Title:        fmt.Sprintf("Part %02d", i+1),
+			CreatedBy:    localOwnerID,
+		})
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		sections = append(sections, sec.ID)
+		allPages = append(allPages, sec.ID)
+	}
+	for i := 0; i < totalPages-11; i++ {
+		parentID := sections[i%len(sections)]
+		leaf, lerr := localEnv.store.CreatePage(ctx, store.CreatePageInput{
+			WorkspaceID:  localWS.ID,
+			ParentPageID: &parentID,
+			Title:        "Repeated Entry",
+			CreatedBy:    localOwnerID,
+		})
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		allPages = append(allPages, leaf.ID)
+	}
+
+	// Seed 250 blocks + ingest one shared PNG referenced 10 times + 1 missing blob ref.
+	var pngBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: 29, G: 78, B: 120, A: 255})
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := localEnv.server.blobSvc.Store().Ingest(bytes.NewReader(pngBuf.Bytes()), "image/png", 0)
+	if err != nil {
+		t.Fatalf("Ingest PNG: %v", err)
+	}
+
+	if err := localEnv.store.WithTx(ctx, func(tx *sql.Tx) error {
+		for idx, pid := range allPages {
+			txt := fmt.Sprintf("Page text #%d", idx)
+			if _, berr := localEnv.store.InsertBlockTx(ctx, tx, store.Block{
+				ID:          ids.New(),
+				WorkspaceID: localWS.ID,
+				PageID:      pid,
+				OrderKey:    "V",
+				Type:        "paragraph",
+				Props:       `{"spans":[{"text":"` + txt + `"}]}`,
+				PlainText:   txt,
+				Version:     1,
+				CreatedBy:   localOwnerID,
+				UpdatedBy:   localOwnerID,
+				CreatedAt:   localEnv.now,
+				UpdatedAt:   localEnv.now,
+			}); berr != nil {
+				return berr
+			}
+			if idx < 10 {
+				pCopy := pid
+				if _, ferr := localEnv.store.CreateFileRecordTx(ctx, tx, store.FileRecord{
+					ID:          ids.New(),
+					WorkspaceID: localWS.ID,
+					PageID:      &pCopy,
+					UploaderID:  localOwnerID,
+					Name:        fmt.Sprintf("shared-%d.png", idx),
+					MIME:        stored.MIME,
+					SizeBytes:   stored.SizeBytes,
+					SHA256:      stored.SHA256,
+					StorageKey:  blob.StorageKey(stored.SHA256),
+					Width:       stored.Width,
+					Height:      stored.Height,
+					Status:      "ready",
+					CreatedAt:   localEnv.now,
+				}); ferr != nil {
+					return ferr
+				}
+			}
+		}
+		// Add one dangling missing blob reference that should emit a warning instead of 500.
+		missSHA := strings.Repeat("a", 64)
+		pCopy := localRoot.ID
+		_, ferr := localEnv.store.CreateFileRecordTx(ctx, tx, store.FileRecord{
+			ID:          ids.New(),
+			WorkspaceID: localWS.ID,
+			PageID:      &pCopy,
+			UploaderID:  localOwnerID,
+			Name:        "dangling.png",
+			MIME:        "image/png",
+			SizeBytes:   123,
+			SHA256:      missSHA,
+			StorageKey:  blob.StorageKey(missSHA),
+			Status:      "ready",
+			CreatedAt:   localEnv.now,
+		})
+		return ferr
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := doTransferJSON(t, localEnv, "wails://", nil, localEnv.server.deps.StandaloneOwner.SessionID, map[string]any{
+		"mode":                "copy",
+		"include_subpages":    true,
+		"source_workspace_id": localWS.ID,
+		"source_page_id":      localRoot.ID,
+		"target_conn_id":      rc.ID,
+		"target_workspace_id": remWS.ID,
+	})
+	if resp.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created for 250-page cross-host copy, got %d (%s)", resp.Code, resp.Body.String())
+	}
+
+	var out transferResponse
+	if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.ImportedPages != totalPages {
+		t.Fatalf("expected %d imported pages, got %+v", totalPages, out)
+	}
+	if out.ImportedFiles != 10 {
+		t.Fatalf("expected 10 imported files (1 missing skipped), got %+v", out)
+	}
+	foundMissingWarn := false
+	for _, w := range out.Warnings {
+		if w.Code == "missing_blob_skipped" {
+			foundMissingWarn = true
+			break
+		}
+	}
+	if !foundMissingWarn {
+		t.Fatalf("expected missing_blob_skipped warning, got %+v", out.Warnings)
+	}
+
+	mu.Lock()
+	cl := gotImportContentLength
+	chunked := gotChunked
+	mu.Unlock()
+	if cl <= 0 || chunked {
+		t.Fatalf("expected positive explicit Content-Length without chunked encoding, got ContentLength=%d chunked=%v", cl, chunked)
+	}
 }

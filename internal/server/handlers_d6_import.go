@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
@@ -30,6 +31,7 @@ var errImportTooLarge = errors.New("workspace import exceeds uncompressed size l
 
 // POST /api/v1/workspaces/{workspaceID}/import
 func (s *Server) handleAPIWorkspaceImport(w http.ResponseWriter, r *http.Request) {
+	extendTransferDeadlines(w, transferHTTPTimeout)
 	if !s.requireCSRF(w, r) {
 		return
 	}
@@ -134,6 +136,7 @@ func (s *Server) handleAPIWorkspaceImport(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err != nil {
+		s.logger.Error("workspace import commit failed", "request_id", RequestIDFromContext(r.Context()), "workspace_id", ws.ID, "pages", len(exp.Pages), "blocks", len(exp.Blocks), "err", err)
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to import workspace archive.", true, nil)
 		return
 	}
@@ -363,6 +366,7 @@ func (s *Server) importWorkspaceExportWithOptions(
 		if err != nil {
 			return summary, err
 		}
+		ingestedBySrcSHA := make(map[string]blob.StoredBlob)
 		for _, fl := range exp.Files {
 			if fl.PageID == nil || *fl.PageID == "" {
 				warnings = append(warnings, store.ImportWarning{
@@ -392,54 +396,60 @@ func (s *Server) importWorkspaceExportWithOptions(
 				})
 				continue
 			}
-			if openBlob == nil {
-				warnings = append(warnings, store.ImportWarning{
-					Code:         "missing_blob_skipped",
-					Message:      "Skipped media file missing from archive blobs/.",
-					PageID:       newPID,
-					SourcePageID: *fl.PageID,
-					FileID:       fl.ID,
-				})
-				continue
-			}
-			if remainingBudget <= 0 {
-				return summary, errImportTooLarge
-			}
-			rc, oerr := openBlob(fl.SHA256)
-			if oerr != nil {
-				code := "missing_blob_skipped"
-				msg := "Skipped media file missing from archive blobs/."
-				if !errors.Is(oerr, os.ErrNotExist) {
-					msg = "Skipped unreadable media entry in archive."
+
+			ingested, alreadyIngested := ingestedBySrcSHA[fl.SHA256]
+			if !alreadyIngested {
+				if openBlob == nil {
+					warnings = append(warnings, store.ImportWarning{
+						Code:         "missing_blob_skipped",
+						Message:      "Skipped media file missing from archive blobs/.",
+						PageID:       newPID,
+						SourcePageID: *fl.PageID,
+						FileID:       fl.ID,
+					})
+					continue
 				}
-				warnings = append(warnings, store.ImportWarning{
-					Code:         code,
-					Message:      msg,
-					PageID:       newPID,
-					SourcePageID: *fl.PageID,
-					FileID:       fl.ID,
-				})
-				continue
+				if remainingBudget <= 0 {
+					return summary, errImportTooLarge
+				}
+				rc, oerr := openBlob(fl.SHA256)
+				if oerr != nil {
+					code := "missing_blob_skipped"
+					msg := "Skipped media file missing from archive blobs/."
+					if !errors.Is(oerr, os.ErrNotExist) {
+						msg = "Skipped unreadable media entry in archive."
+					}
+					warnings = append(warnings, store.ImportWarning{
+						Code:         code,
+						Message:      msg,
+						PageID:       newPID,
+						SourcePageID: *fl.PageID,
+						FileID:       fl.ID,
+					})
+					continue
+				}
+				cr := &countingReader{r: io.LimitReader(rc, remainingBudget+1)}
+				var ierr error
+				ingested, ierr = s.blobSvc.Store().Ingest(cr, fl.MIME, usedBytes)
+				_ = rc.Close()
+				if cr.n > remainingBudget {
+					return summary, errImportTooLarge
+				}
+				remainingBudget -= cr.n
+				if ierr != nil {
+					warnings = append(warnings, store.ImportWarning{
+						Code:         "media_ingest_skipped",
+						Message:      "Skipped unsupported or over-quota media file.",
+						PageID:       newPID,
+						SourcePageID: *fl.PageID,
+						FileID:       fl.ID,
+					})
+					continue
+				}
+				usedBytes += ingested.SizeBytes
+				ingestedSHAs = append(ingestedSHAs, ingested.SHA256)
+				ingestedBySrcSHA[fl.SHA256] = ingested
 			}
-			cr := &countingReader{r: io.LimitReader(rc, remainingBudget+1)}
-			ingested, ierr := s.blobSvc.Store().Ingest(cr, fl.MIME, usedBytes)
-			_ = rc.Close()
-			if cr.n > remainingBudget {
-				return summary, errImportTooLarge
-			}
-			remainingBudget -= cr.n
-			if ierr != nil {
-				warnings = append(warnings, store.ImportWarning{
-					Code:         "media_ingest_skipped",
-					Message:      "Skipped unsupported or over-quota media file.",
-					PageID:       newPID,
-					SourcePageID: *fl.PageID,
-					FileID:       fl.ID,
-				})
-				continue
-			}
-			usedBytes += ingested.SizeBytes
-			ingestedSHAs = append(ingestedSHAs, ingested.SHA256)
 
 			newFID := ids.New()
 			fileIDMap[fl.ID] = newFID

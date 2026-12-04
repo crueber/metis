@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -331,5 +332,217 @@ func TestImportWorkspaceSnapshotStripPrivacyNestingAndRepeatTrashSlugs(t *testin
 		Now: now,
 	}); !errors.Is(err, ErrInvalidMove) {
 		t.Fatalf("expected ErrInvalidMove when nesting exceeds MaxPageDepth, got %v", err)
+	}
+}
+
+func TestExportAndImportLargeSubtreePerformanceAndIntegrity(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	st, err := Open(ctx, tmpDir, filepath.Join(tmpDir, "metis.db"), Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	owner, err := st.CreateUser(ctx, "large-xfer@example.com", "h", "Large Xfer", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcWS, err := st.CreateWorkspaceWithKind(ctx, "large-src", "Large Src", owner.ID, "private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstWS, err := st.CreateWorkspaceWithKind(ctx, "large-dst", "Large Dst", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	existingDst, err := st.CreatePage(ctx, CreatePageInput{
+		WorkspaceID: dstWS.ID,
+		Title:       "Existing Destination Page",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed 600-page subtree (1 root + 25 sections + 574 leaves = 600 pages > 500 chunk boundary)
+	// and 6 blocks per page = 3,600 blocks total.
+	const totalPages = 600
+	const blocksPerPage = 6
+	const sectionCount = 25
+
+	rootPg, err := st.CreatePage(ctx, CreatePageInput{
+		WorkspaceID: srcWS.ID,
+		Title:       "Atlas Root PhoenixAnchorToken",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sectionIDs := make([]string, 0, sectionCount)
+	allPageIDs := make([]string, 0, totalPages)
+	allPageIDs = append(allPageIDs, rootPg.ID)
+
+	for i := 0; i < sectionCount; i++ {
+		sec, serr := st.CreatePage(ctx, CreatePageInput{
+			WorkspaceID:  srcWS.ID,
+			ParentPageID: &rootPg.ID,
+			Title:        fmt.Sprintf("Section %02d", i+1),
+			CreatedBy:    owner.ID,
+		})
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		sectionIDs = append(sectionIDs, sec.ID)
+		allPageIDs = append(allPageIDs, sec.ID)
+	}
+
+	leafCount := totalPages - 1 - sectionCount
+	var deepLeafID string
+	for i := 0; i < leafCount; i++ {
+		parentID := sectionIDs[i%sectionCount]
+		title := "Shared Topic Note"
+		if i == leafCount-1 {
+			title = "Final Leaf DeepLeafNebulaToken"
+		}
+		leaf, lerr := st.CreatePage(ctx, CreatePageInput{
+			WorkspaceID:  srcWS.ID,
+			ParentPageID: &parentID,
+			Title:        title,
+			CreatedBy:    owner.ID,
+		})
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		allPageIDs = append(allPageIDs, leaf.ID)
+		deepLeafID = leaf.ID
+	}
+
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		for pIdx, pid := range allPageIDs {
+			orderKey := ""
+			for bIdx := 0; bIdx < blocksPerPage; bIdx++ {
+				orderKey = keyBetween(orderKey, "")
+				txt := fmt.Sprintf("Body paragraph %d-%d", pIdx, bIdx)
+				if pid == deepLeafID && bIdx == blocksPerPage-1 {
+					txt = "Unique tail marker DeepBodyQuartzToken"
+				}
+				if _, berr := st.InsertBlockTx(ctx, tx, Block{
+					ID:          ids.New(),
+					WorkspaceID: srcWS.ID,
+					PageID:      pid,
+					OrderKey:    orderKey,
+					Type:        "paragraph",
+					Props:       `{"spans":[{"text":"` + txt + `"}]}`,
+					PlainText:   txt,
+					Version:     1,
+					CreatedBy:   owner.ID,
+					UpdatedBy:   owner.ID,
+					CreatedAt:   now,
+					UpdatedAt:   now,
+				}); berr != nil {
+					return berr
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	expStart := time.Now()
+	exp, err := st.ExportPageSubtreeSnapshot(ctx, ExportPageSubtreeInput{
+		WorkspaceID:     srcWS.ID,
+		RootPageID:      rootPg.ID,
+		IncludeSubpages: true,
+		MaxPages:        5000,
+	})
+	if err != nil {
+		t.Fatalf("ExportPageSubtreeSnapshot: %v", err)
+	}
+	expDur := time.Since(expStart)
+	if len(exp.Pages) != totalPages {
+		t.Fatalf("expected %d exported pages, got %d", totalPages, len(exp.Pages))
+	}
+	if len(exp.Blocks) != totalPages*blocksPerPage {
+		t.Fatalf("expected %d exported blocks, got %d", totalPages*blocksPerPage, len(exp.Blocks))
+	}
+
+	pageIDMap := make(map[string]string, len(exp.Pages))
+	for _, p := range exp.Pages {
+		pageIDMap[p.ID] = ids.New()
+	}
+	prepBlocks := make([]PreparedImportBlock, 0, len(exp.Blocks))
+	for _, b := range exp.Blocks {
+		newPID := pageIDMap[b.PageID]
+		var links []string
+		if b.PageID == deepLeafID && b.OrderKey == "V" {
+			links = []string{pageIDMap[rootPg.ID], existingDst.ID}
+		}
+		prepBlocks = append(prepBlocks, PreparedImportBlock{
+			SourceID:  b.ID,
+			NewID:     ids.New(),
+			NewPageID: newPID,
+			Depth:     b.Depth,
+			OrderKey:  b.OrderKey,
+			Type:      b.Type,
+			Props:     b.Props,
+			PlainText: b.PlainText,
+			Version:   b.Version,
+			CreatedBy: b.CreatedBy,
+			CreatedAt: b.CreatedAt,
+			UpdatedAt: b.UpdatedAt,
+			PageLinks: links,
+		})
+	}
+
+	st.ResetQueryCount()
+	impStart := time.Now()
+	impRes, err := st.ImportWorkspaceSnapshotTx(ctx, ImportWorkspaceInput{
+		WorkspaceID:  dstWS.ID,
+		ActorID:      owner.ID,
+		StripPrivacy: true,
+		Export:       &exp,
+		PageIDMap:    pageIDMap,
+		Blocks:       prepBlocks,
+		Now:          now,
+	})
+	impDur := time.Since(impStart)
+	qCount := st.QueryCount()
+	if err != nil {
+		t.Fatalf("ImportWorkspaceSnapshotTx(600 pages / 3600 blocks): %v", err)
+	}
+	t.Logf("600-page / 3600-block export=%s import=%s queries=%d", expDur.Round(time.Millisecond), impDur.Round(time.Millisecond), qCount)
+
+	if impRes.ImportedPages != totalPages {
+		t.Fatalf("expected %d imported pages, got %d", totalPages, impRes.ImportedPages)
+	}
+	if impRes.ImportedBlocks != totalPages*blocksPerPage {
+		t.Fatalf("expected %d imported blocks, got %d", totalPages*blocksPerPage, impRes.ImportedBlocks)
+	}
+	if impDur >= 10*time.Second {
+		t.Fatalf("expected 600-page import well under 10s, took %s", impDur)
+	}
+
+	// Verify unique non-empty slugs and working FTS search on both title & deep body tokens.
+	titleSearch, err := st.SearchWorkspaceFTS(ctx, SearchQuery{WorkspaceID: dstWS.ID, Query: "PhoenixAnchorToken", Limit: 10})
+	if err != nil || len(titleSearch.Hits) != 1 || titleSearch.Hits[0].PageID != pageIDMap[rootPg.ID] {
+		t.Fatalf("expected FTS hit for imported root title, got %+v err=%v", titleSearch, err)
+	}
+	leafSearch, err := st.SearchWorkspaceFTS(ctx, SearchQuery{WorkspaceID: dstWS.ID, Query: "DeepBodyQuartzToken", Limit: 10})
+	if err != nil || len(leafSearch.Hits) != 1 || leafSearch.Hits[0].PageID != pageIDMap[deepLeafID] {
+		t.Fatalf("expected FTS hit for imported deep leaf block body, got %+v err=%v", leafSearch, err)
+	}
+
+	// Verify batched page_link entries point cleanly from imported leaf to both mapped root and pre-existing page.
+	blRoot, err := st.ListBacklinks(ctx, dstWS.ID, pageIDMap[rootPg.ID])
+	if err != nil || len(blRoot) != 1 || blRoot[0].SourcePageID != pageIDMap[deepLeafID] {
+		t.Fatalf("expected backlink to mapped root, got %+v err=%v", blRoot, err)
+	}
+	blExisting, err := st.ListBacklinks(ctx, dstWS.ID, existingDst.ID)
+	if err != nil || len(blExisting) != 1 || blExisting[0].SourcePageID != pageIDMap[deepLeafID] {
+		t.Fatalf("expected backlink to existing dst page, got %+v err=%v", blExisting, err)
 	}
 }

@@ -213,6 +213,10 @@ func (g *gzipResponseWriter) Close() {
 	}
 }
 
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter {
+	return g.w
+}
+
 func (g *gzipResponseWriter) Flush() {
 	if !g.decided {
 		g.decide(false)
