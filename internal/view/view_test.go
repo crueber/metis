@@ -822,6 +822,11 @@ func TestD5ScreensAndPublicIsolation(t *testing.T) {
 	if !strings.Contains(pubBody, `content="noindex, nofollow"`) || !strings.Contains(pubBody, "Read-only content") {
 		t.Error("public_page missing noindex or content")
 	}
+	for _, want := range []string{`id="public-theme-light"`, `id="public-theme-dark"`, `blocks/public/theme.js`} {
+		if !strings.Contains(pubBody, want) {
+			t.Errorf("public_page missing theme switcher element %q", want)
+		}
+	}
 
 	// Public share link with AllowIndex + AllowComment + PasswordRequired branch
 	pubIdxRec := httptest.NewRecorder()

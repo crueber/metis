@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light" data-density="compact">
+<html lang="en" data-skin="atelier-press" data-theme="system" data-density="compact">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,9 +9,16 @@
   <link rel="icon" sizes="any" href="/favicon.ico">
   <link rel="apple-touch-icon" href="{{asset "apple-touch-icon.png"}}">
   <link rel="stylesheet" href="{{asset "app.css"}}">
+  <script type="module" defer src="{{asset "blocks/public/theme.js"}}"></script>
 </head>
 <body>
   <main class="public-shell">
+    <div class="public-topbar">
+      <div class="public-theme-switch" role="group" aria-label="Color theme">
+        <button class="public-theme-btn" id="public-theme-light" type="button" data-public-theme="light" aria-pressed="false">Light</button>
+        <button class="public-theme-btn" id="public-theme-dark" type="button" data-public-theme="dark" aria-pressed="false">Dark</button>
+      </div>
+    </div>
     {{block "content" .}}{{end}}
   </main>
 </body>

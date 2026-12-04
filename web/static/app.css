@@ -4405,8 +4405,47 @@ dialog.modal-picker .form-field:last-child {
 /* Public Renderer (ADR-006) & Access Denied */
 .public-shell {
   min-height: 100vh;
-  padding: 32px 20px 64px;
+  padding: 16px 20px 64px;
   background-color: var(--bg-canvas);
+}
+
+.public-topbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 16px;
+}
+
+.public-theme-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background-color: var(--bg-sidebar);
+}
+
+.public-theme-btn {
+  min-height: var(--hit-min);
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--fs-chrome);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+}
+
+.public-theme-btn:hover {
+  color: var(--ink-primary);
+}
+
+.public-theme-btn.active {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
 }
 
 .public-canvas {

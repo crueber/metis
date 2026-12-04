@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+- **Public Page Light/Dark Theme Selector (`web/templates/layouts/public.html`, `web/src/blocks/public/theme.js`, `web/static/app.css`)**:
+  - Added an upper-right Light / Dark theme toggle on published/shared public pages (`/pub/...`, `/s/...`) that defaults to OS `prefers-color-scheme` and persists explicit browser choices in `localStorage` (`metis:pub-theme`) without adding app chrome, session cookies, inline scripts, or app JS islands.
 - **Live Active-Page Header, Breadcrumb & Icon Sync (`web/src`, `e2e`)**:
   - Added `syncPageHeader` in `web/src/blocks/federation/index.js` and wired `metis:page-meta` (`editor.js`) + `tree:<wsID>` (`chrome.js`) so active page `<h1>`, `data-initial-title`, `#breadcrumbs .crumb-current` (and ancestor breadcrumb links), `document.title`, and page icon sync live on remote renames/icon updates even when `#page-title-h1` retains focus in a background window without unsaved edits.
   - Extended `S13` in `e2e/tests/smoke.spec.js` to verify live cross-tab page title, `data-initial-title`, breadcrumb, document title, and icon updates (set + clear) while `#page-title-h1` is focused.

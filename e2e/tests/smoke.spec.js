@@ -340,6 +340,42 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await expect(anonPage.locator('h1')).toContainText('Smoke Architecture Spec');
       expect(await anonPage.locator('#sidebar').count()).toBe(0);
       expect(await anonPage.locator('script[src*="islands/"]').count()).toBe(0);
+
+      const lightBtn = anonPage.locator('#public-theme-light');
+      const darkBtn = anonPage.locator('#public-theme-dark');
+      await expect(lightBtn).toBeVisible();
+      await expect(darkBtn).toBeVisible();
+      const switchBox = await anonPage.locator('.public-theme-switch').boundingBox();
+      expect(switchBox).not.toBeNull();
+      expect(switchBox.x + switchBox.width).toBeGreaterThan(1280 / 2);
+      expect(switchBox.y).toBeLessThan(80);
+
+      await darkBtn.click();
+      await expect(anonPage.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await expect(darkBtn).toHaveAttribute('aria-pressed', 'true');
+      await expect(lightBtn).toHaveAttribute('aria-pressed', 'false');
+      expect(await anonPage.evaluate(() => localStorage.getItem('metis:pub-theme'))).toBe('dark');
+      await expectNoA11yViolations(anonPage, 'S10-Public-Dark');
+
+      await anonPage.reload({ waitUntil: 'networkidle' });
+      await expect(anonPage.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await expect(darkBtn).toHaveAttribute('aria-pressed', 'true');
+
+      await lightBtn.focus();
+      await anonPage.keyboard.press('Enter');
+      await expect(anonPage.locator('html')).toHaveAttribute('data-theme', 'light');
+      await expect(lightBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(await anonPage.evaluate(() => localStorage.getItem('metis:pub-theme'))).toBe('light');
+      await expectNoA11yViolations(anonPage, 'S10-Public-Light');
+
+      await anonPage.reload({ waitUntil: 'networkidle' });
+      await expect(anonPage.locator('html')).toHaveAttribute('data-theme', 'light');
+
+      await anonPage.setViewportSize({ width: 360, height: 640 });
+      await expect(lightBtn).toBeVisible();
+      await expect(darkBtn).toBeVisible();
+      const pubOverflow = await anonPage.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+      expect(pubOverflow).toBe(true);
       await anonCtx.close();
       await monitor.assertClean('S10');
     } finally {
