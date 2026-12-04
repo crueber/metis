@@ -5,6 +5,7 @@ on:
     inputs:
       ref:
         description: "Ref to mirror to GitHub"
+        type: string
         required: false
         default: "main"
 
@@ -14,14 +15,16 @@ permissions:
 jobs:
   publish:
     runs-on: docker
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       GOFLAGS: "-tags=gtk3"
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ inputs.ref || github.event.inputs.ref || 'main' }}
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Set up Go
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.3.0
@@ -30,25 +33,51 @@ jobs:
 
       - name: Install Linux desktop build dependencies and PyYAML
         run: |
+          set -euo pipefail
           SUDO=""
           if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
           $SUDO apt-get update -qq
           $SUDO apt-get install -y -qq --no-install-recommends \
-            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config python3-yaml
+            libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config python3-yaml python3-pip
+          python3 -c 'import yaml' >/dev/null 2>&1 \
+            || python3 -m pip install --quiet pyyaml \
+            || python3 -m pip install --quiet --break-system-packages pyyaml
+
+      - name: Install staticcheck
+        run: |
+          set -euo pipefail
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          if [ -n "${GITHUB_PATH:-}" ]; then
+            echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Run full release gate
+        env:
+          REQUIRE_STATICCHECK: "1"
         run: make check
 
       - name: Push public mirror to GitHub
         env:
-          # GITHUB_MIRROR_TOKEN must be a GitHub fine-grained PAT scoped to the public mirror
-          # (github.com/crueber/metis) with Repository permissions -> Contents: Read and write.
-          # It must not be a personal OAuth/classic token: those grant account-wide repository
-          # access, while the fine-grained PAT can only touch the one mirror repository.
-          GITHUB_MIRROR_TOKEN: ${{ secrets.GITHUB_MIRROR_TOKEN }}
+          # GITHUB_MIRROR_TOKEN (or account/repo-level PUBLISH_GITHUB_TOKEN) must be a GitHub fine-grained PAT
+          # scoped to the public mirror (github.com/crueber/metis) with Repository permissions:
+          #   - Contents: Read and write
+          #   - Workflows: Read and write (required when commits update .github/workflows/*.yml)
+          # Avoid classic/personal tokens that grant broad account-wide repository access.
+          GITHUB_MIRROR_TOKEN: ${{ secrets.GITHUB_MIRROR_TOKEN || secrets.PUBLISH_GITHUB_TOKEN }}
+          TARGET_REF: ${{ inputs.ref || github.event.inputs.ref || 'main' }}
         run: |
-          if [ -z "$GITHUB_MIRROR_TOKEN" ]; then
-            echo "ERROR: secrets.GITHUB_MIRROR_TOKEN is not configured" >&2
+          set -euo pipefail
+          if [ -z "${GITHUB_MIRROR_TOKEN:-}" ]; then
+            echo "ERROR: Configure secrets.GITHUB_MIRROR_TOKEN (or PUBLISH_GITHUB_TOKEN) on Forgejo with Contents + Workflows Read and write access to github.com/crueber/metis." >&2
             exit 1
           fi
-          git push "https://x-access-token:${GITHUB_MIRROR_TOKEN}@github.com/crueber/metis.git" "HEAD:refs/heads/${{ inputs.ref || 'main' }}" --tags
+          TARGET_REF="${TARGET_REF:-main}"
+          if [[ ! "$TARGET_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$TARGET_REF" == *".."* ]] || [[ "$TARGET_REF" == -* ]]; then
+            echo "ERROR: Invalid target ref: ${TARGET_REF}" >&2
+            exit 1
+          fi
+          AUTH_B64="$(printf 'x-access-token:%s' "$GITHUB_MIRROR_TOKEN" | base64 | tr -d '\n')"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0="http.https://github.com/.extraHeader" \
+          GIT_CONFIG_VALUE_0="Authorization: Basic ${AUTH_B64}" \
+            git push "https://github.com/crueber/metis.git" "HEAD:refs/heads/${TARGET_REF}" --tags
