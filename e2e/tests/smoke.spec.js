@@ -456,6 +456,30 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await expect(page2.locator('#comment-thread-list')).toContainText('Shared WS live comment');
       await expect(page2.locator('#topbar-comment-count')).toHaveText('1');
       await expect(page2.locator('#drawer-open-count')).toHaveText('1');
+
+      // Focus Tab 2's title without typing unsaved edits, rename & set icon from Tab 1 -> Tab 2 header must sync live.
+      await page2.locator('#page-title-h1').focus();
+      const patchMeta = async (payload) => {
+        const res = await page.evaluate(async ({ id, body }) => {
+          const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+          const r = await fetch(`/api/v1/pages/${id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+            body: JSON.stringify(body),
+          });
+          return r.ok;
+        }, { id: sharedNewPageId, body: payload });
+        expect(res).toBe(true);
+      };
+      await patchMeta({ title: 'Renamed Shared Live', icon: '🚀' });
+      await expect(page2.locator(`#tree-pages a.nav-item[data-page-id="${sharedNewPageId}"]`)).toContainText('Renamed Shared Live');
+      await expect(page2.locator('#page-title-h1')).toHaveText('Renamed Shared Live');
+      await expect(page2.locator('#page-title-h1')).toHaveAttribute('data-initial-title', 'Renamed Shared Live');
+      await expect(page2.locator('#breadcrumbs .crumb-current')).toHaveText('Renamed Shared Live');
+      await expect(page2).toHaveTitle('Renamed Shared Live — Metis');
+      await expect(page2.locator('#page-icon-btn')).toContainText('🚀');
+      await patchMeta({ icon: '' });
+      await expect(page2.locator('#page-icon-btn svg')).toBeVisible();
       await monitor.assertClean('S13');
     } finally {
       await page2.close();

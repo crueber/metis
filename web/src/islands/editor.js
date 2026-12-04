@@ -196,8 +196,7 @@ function initEditor() {
     const savedId = act && blocksContainer.contains(act) ? (act.closest('[data-block-id]')?.dataset.blockId || '') : '';
     const savedCaret = savedId ? getCaretOffset(act) : null;
     if (typeof snap.page_version === 'number') pageVersion = snap.page_version;
-    const h1 = snap.page?.title ? $('#page-title-h1') : null;
-    if (h1 && document.activeElement !== h1) h1.textContent = snap.page.title;
+    if (snap.page) emit('metis:page-meta', snap.page);
     reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit, bootstrap.user_id, renderRemoteLease, mountPluginEl);
     applyEditableControls(isEditableNow());
     setVersionPill(pendingOps.length > 0 ? 'saving' : (navigator.onLine ? 'synced' : 'offline'));

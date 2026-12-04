@@ -660,6 +660,35 @@ export default {
     };
   },
 
+  syncPageHeader(pg, bootstrap) {
+    if (!pg || (bootstrap?.page_id && pg.id && pg.id !== bootstrap.page_id)) return;
+    const title = (pg.title || '').trim();
+    if (title) {
+      const h1 = document.getElementById('page-title-h1');
+      if (h1) {
+        const prevInitial = (h1.dataset.initialTitle || '').trim();
+        const curText = (h1.textContent || '').trim();
+        const activelyEditing = document.activeElement === h1 && document.hasFocus() && curText !== prevInitial;
+        if (!activelyEditing) h1.textContent = title;
+        h1.dataset.initialTitle = title;
+      }
+      const crumb = document.querySelector('#breadcrumbs .crumb-current');
+      if (crumb) crumb.textContent = title;
+      document.title = `${title} — Metis`;
+    }
+    const iconSlot = document.getElementById('page-icon-btn') || document.querySelector('.page-title-row .page-icon');
+    if (iconSlot) {
+      const icon = (pg.icon || '').trim();
+      if (icon) {
+        const span = document.createElement('span');
+        span.textContent = icon;
+        iconSlot.replaceChildren(span);
+      } else {
+        iconSlot.replaceChildren(makePageIcon());
+      }
+    }
+  },
+
   async syncSidebarTree({ bootstrap, get, el, pageHref }) {
     const tree = document.getElementById('tree-pages');
     const wsId = bootstrap?.workspace_id || '';
@@ -720,6 +749,15 @@ export default {
           item.remove();
         }
       }
+    }
+    for (const link of document.querySelectorAll('#breadcrumbs a[href*="/p/"]')) {
+      const m = /\/p\/([^/?#]+)/.exec(link.getAttribute('href') || '');
+      const pid = m ? decodeURIComponent(m[1]) : '';
+      const pg = pid ? byId.get(pid) : null;
+      if (pg) link.textContent = pg.title || 'Untitled';
+    }
+    if (bootstrap?.page_id && byId.has(bootstrap.page_id)) {
+      this.syncPageHeader(byId.get(bootstrap.page_id), bootstrap);
     }
   },
 

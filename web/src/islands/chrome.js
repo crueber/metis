@@ -217,28 +217,29 @@ function initInlineTitleRename() {
   const h1 = $('#page-title-h1[data-editable-title]');
   if (!h1) return;
   setCE(h1, true);
-  let committedTitle = (h1.dataset.initialTitle || h1.textContent || 'Untitled').trim() || 'Untitled', saving = false;
-  if (committedTitle === 'Untitled' && !$('#page-blocks .block[data-block-id]')) selectAllText(h1);
+  h1.dataset.initialTitle = (h1.dataset.initialTitle || h1.textContent || 'Untitled').trim() || 'Untitled';
+  let saving = false;
+  if (h1.dataset.initialTitle === 'Untitled' && !$('#page-blocks .block[data-block-id]')) selectAllText(h1);
   h1.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' || e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); emit('metis:focus-first-block'); }
-    else if (e.key === 'Escape') { e.preventDefault(); h1.textContent = committedTitle; h1.blur(); }
+    else if (e.key === 'Escape') { e.preventDefault(); h1.textContent = h1.dataset.initialTitle || 'Untitled'; h1.blur(); }
   });
   h1.addEventListener('blur', async () => {
     if (saving) return;
     const nextTitle = (h1.textContent || '').replace(/\s+/g, ' ').trim() || 'Untitled';
     h1.textContent = nextTitle;
-    if (nextTitle === committedTitle) return;
+    const prevTitle = h1.dataset.initialTitle || 'Untitled';
+    if (nextTitle === prevTitle) return;
     const pageId = h1.dataset.pageId || bootstrap.page_id;
     if (!pageId) return;
     saving = true;
-    const prevTitle = committedTitle;
     const req = patch(pg(pageId), { title: nextTitle });
     emit('metis:title-saving', { pageId, promise: req });
     try {
       const res = await req;
       const saved = (res?.page?.title || nextTitle).trim() || 'Untitled';
-      committedTitle = h1.dataset.initialTitle = h1.textContent = saved;
+      h1.dataset.initialTitle = h1.textContent = saved;
       const crumb = $('#breadcrumbs .crumb-current');
       if (crumb) crumb.textContent = saved;
       for (const lbl of $$(`.sidebar ${pageSel(pageId)} .nav-label`)) lbl.textContent = saved;
@@ -356,6 +357,7 @@ function initRealtimeChrome() {
       if (f.revoked) showToast('Permissions changed — reload');
     }
   });
+  document.addEventListener('metis:page-meta', (e) => { if (e.detail) fed().then((m) => m.default.syncPageHeader(e.detail, bootstrap)).catch(() => {}); });
   if (pageTopic) setInterval(() => { if (!document.hidden) sendPresence(pageTopic); }, 4000);
 }
 
