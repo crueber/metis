@@ -385,7 +385,8 @@ function initPageMenu() {
     }
     if (!pid) return;
     e.preventDefault();
-    fed().then((m) => m.default.openPageContextMenu(e, { pid, href }, { bootstrap, get, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove })).catch(fail);
+    const rowEl = link?.closest('.nav-row-wrap') || link || null;
+    fed().then((m) => m.default.openPageContextMenu(e, { pid, href, rowEl }, { bootstrap, get, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove })).catch(fail);
   });
   if (bootstrap.page_id && new URLSearchParams(location.search).get('export') === 'png') {
     history.replaceState(null, '', location.pathname + location.hash);

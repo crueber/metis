@@ -397,11 +397,17 @@ async function submitWorkspaceCreate(target, name, kind, { post, fail }, onBefor
 let ctxMenuEl = null;
 let ctxCloseCleanup = null;
 let ctxPinnedSet = null;
+let ctxTargetEl = null;
 
 function closePageContextMenu() {
   if (ctxCloseCleanup) {
     ctxCloseCleanup();
     ctxCloseCleanup = null;
+  }
+  if (ctxTargetEl) {
+    ctxTargetEl.classList.remove('nav-drop-over');
+    delete ctxTargetEl.dataset.ctxTarget;
+    ctxTargetEl = null;
   }
   if (ctxMenuEl) ctxMenuEl.hidden = true;
 }
@@ -853,12 +859,27 @@ export default {
   },
 
   openPageContextMenu(event, target, h) {
-    const { pid, href } = target || {};
+    const { pid, href, rowEl } = target || {};
     const { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove } = h || {};
     const slug = bootstrap?.workspace_slug || '';
     if (!pid || !slug) return;
 
     closePageContextMenu();
+    const row = rowEl
+      || document.querySelector(`#sidebar .nav-row-wrap[data-row-page-id="${CSS.escape(pid)}"]`)
+      || document.querySelector(`#sidebar a[data-page-id="${CSS.escape(pid)}"]`);
+    if (row) {
+      row.classList.add('nav-drop-over');
+      row.dataset.ctxTarget = '1';
+      ctxTargetEl = row;
+    }
+    const rawTitle = (
+      row?.querySelector('.nav-label')?.textContent
+      || row?.textContent
+      || (pid === bootstrap?.page_id ? document.getElementById('page-title-h1')?.textContent : '')
+      || ''
+    ).trim();
+
     if (!ctxPinnedSet) ctxPinnedSet = new Set(bootstrap?.pinned_page_ids || []);
     const topbarPinInput = pid === bootstrap?.page_id ? document.querySelector('#page-menu input[name="action"]') : null;
     if (topbarPinInput) {
@@ -883,6 +904,17 @@ export default {
     const isPinned = ctxPinnedSet.has(pid);
 
     ctxMenuEl.replaceChildren();
+    if (rawTitle) {
+      const hdr = document.createElement('div');
+      hdr.className = 'new-menu-label';
+      hdr.setAttribute('role', 'presentation');
+      hdr.title = rawTitle;
+      hdr.textContent = rawTitle.length > 28 ? `${rawTitle.slice(0, 27)}…` : rawTitle;
+      const sepTop = document.createElement('div');
+      sepTop.className = 'ws-menu-sep';
+      sepTop.setAttribute('role', 'separator');
+      ctxMenuEl.append(hdr, sepTop);
+    }
     const addItem = (label, onClick, cls = '') => {
       const b = document.createElement('button');
       b.type = 'button';

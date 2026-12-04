@@ -774,8 +774,22 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       expect(treeCopyId).not.toBe(singleCopyId);
       await expect(page.locator(`#tree-pages [data-row-page-id="${treeCopyId}"] button.nav-expand`)).toHaveCount(1);
 
-      // 3. Right-click sidebar "Move / Copy…" in Move mode moves entire subtree into Dest WS.
+      // 3. Right-click sidebar highlights targeted row, shows its title, keeps current page,
+      // and "Move / Copy…" in Move mode moves entire subtree into Dest WS.
       await page.goto(`${server.baseURL}/w/${setup.ws1Slug}/p/${setup.bookId}`, { waitUntil: 'networkidle' });
+      const chapRow = page.locator(`#tree-pages [data-row-page-id="${setup.chapId}"]`);
+      await page.locator(`#tree-pages a.nav-item[data-page-id="${setup.chapId}"]`).click({ button: 'right' });
+      await expect(page.locator('#page-ctx-menu')).toBeVisible();
+      expect(page.url()).toContain(`/p/${setup.bookId}`);
+      await expect(chapRow).toHaveAttribute('data-ctx-target', '1');
+      await expect(chapRow).toHaveClass(/nav-drop-over/);
+      await expect(page.locator('#page-ctx-menu .new-menu-label')).toContainText('Chapter Alpha');
+      await expectNoA11yViolations(page, '#page-ctx-menu');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#page-ctx-menu')).toBeHidden();
+      await expect(chapRow).not.toHaveAttribute('data-ctx-target', '1');
+      await expect(chapRow).not.toHaveClass(/nav-drop-over/);
+
       await page.locator(`#tree-pages a.nav-item[data-page-id="${setup.bookId}"]`).click({ button: 'right' });
       await page.locator('#page-ctx-menu button.ws-menu-item', { hasText: 'Move / Copy…' }).click();
       await expect(page.locator('#move-page-modal')).toBeVisible();

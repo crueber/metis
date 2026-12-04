@@ -7,6 +7,8 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 ### Changed
+- **Sidebar Context Menu Target Selection (`web/src`, `e2e`)**:
+  - Highlighted the right-clicked sidebar row (`.nav-drop-over` + `data-ctx-target="1"`) while `#page-ctx-menu` is open (cleared automatically on close) and displayed the targeted page's title at the top of `#page-ctx-menu` (`.new-menu-label`), making right-click target selection unmistakable while keeping the current page open.
 - **Unified Grouped Workspace Switcher (`web/templates`, `web/src`, `web/static/app.css`, `internal/view`, `e2e`)**:
   - Revamped `#ws-switcher` and `#ws-menu` to Option 1 (*Unified Grouped Popover*): fetches local (`{ local: true }`) and connected remote workspaces in parallel, lists local workspaces directly under **This device** for 1-click switching (removing the two-step `← Local workspace` link), renders each connected remote once cleanly under its server name with a compact gear icon linking to Hosted Servers settings, drops noisy URL subtitle rows, removes inline `Disconnect` and duplicate `Settings`, strips proxied remote logout buttons in standalone desktop views, and updates `.ws-plan` to show real host context (`Packden · shared` / `This device · local`).
 - **Transparent Dark-Theme Browser Favicon & Launcher Branding (`web/static`, `web/templates`, `build`, `cmd/metis-desktop`, `internal/server`)**:
