@@ -104,13 +104,6 @@ function boot() {
     for (const g of $$('[data-collapsible]')) if (g.dataset.collapsible) state[g.dataset.collapsible] = g.classList.contains('collapsed');
     patchPref({ sidebar_collapsed: state }).catch(() => {});
   });
-  on(document, 'click', '[data-tree-toggle]', (_e, btn) => {
-    const list = btn.dataset.treeToggle && document.getElementById(btn.dataset.treeToggle);
-    if (!list) return;
-    const collapsed = list.classList.toggle('collapsed');
-    btn.classList.toggle('is-collapsed', collapsed);
-    aria(btn, 'expanded', !collapsed);
-  });
 
   // New page / template / database split button
   const ctxExtra = () => (bootstrap.active_parent_page_id ? { parent_page_id: bootstrap.active_parent_page_id } : {});
@@ -131,7 +124,7 @@ function boot() {
       aria(favBtn, 'pressed', v);
       favBtn.classList.toggle('is-favorited', v);
       const list = $('#nav-favorites'), item = $(sel, list);
-      if (v && !item) list?.append(el('a', { className: 'nav-item active', href: pageHref(bootstrap.workspace_slug, id), dataset: { pageId: id } }, $(`.sidebar ${sel} .nav-item-left`)?.cloneNode(true) || el('span', 'nav-label', $('#page-title-h1')?.textContent.trim() || 'Untitled')));
+      if (v && !item) list?.append(el('a', { className: 'nav-item active', href: pageHref(bootstrap.workspace_slug, id), dataset: { pageId: id } }, el('span', 'nav-item-left', $(`#sidebar [data-row-page-id="${CSS.escape(id)}"] .nav-icon`)?.cloneNode(true), el('span', 'nav-label', $('#page-title-h1')?.textContent.trim() || 'Untitled'))));
       else if (!v) item?.remove();
     };
     setFav(next);
@@ -429,14 +422,15 @@ function initPageMenu() {
       const pid = bootstrap.page_id, icon = it.dataset.pickIcon || '';
       if (pid) patch(pg(pid), { icon }).then(() => {
         iconBtn.textContent = icon || '📄';
-        $$(`#sidebar ${pageSel(pid)} .nav-icon`).forEach((slot) => (icon ? (slot.textContent = icon) : slot.replaceChildren($('#tree-pages .nav-icon svg')?.cloneNode(true) || el('span', null, '📄'))));
+        $$(`#sidebar [data-row-page-id="${CSS.escape(pid)}"] .nav-icon,#nav-favorites ${pageSel(pid)} .nav-icon`).forEach((slot) => (icon ? (slot.textContent = icon) : slot.replaceChildren($('#tree-pages .nav-icon svg')?.cloneNode(true) || el('span', null, '📄'))));
         showToast(icon ? 'Icon updated' : 'Icon cleared');
       }).catch(fail);
     });
   }
   const sb = $('#sidebar');
   if (sb) {
-    on(sb, 'click', '[data-lazy-expand],[data-lazy-more-root]', (e, b) => {
+    fed().then((m) => m.default.initSidebarTree({ sb, bootstrap, get, el, fail, pageHref })).catch(() => {});
+    on(sb, 'click', '[data-lazy-expand],[data-lazy-more-root],[data-lazy-more-parent],[data-tree-collapse-all]', (e, b) => {
       e.preventDefault(); e.stopPropagation();
       fed().then((m) => m.default.handleSidebarLazy(b, { bootstrap, get, el, fail, pageHref })).catch(fail);
     });

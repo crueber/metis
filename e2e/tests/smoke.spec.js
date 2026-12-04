@@ -522,4 +522,154 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await context.close();
     }
   });
+
+  test('S14: Sidebar subpage collapse, count pill, keyboard fold, a11y, and scroll persistence', async ({ browser }) => {
+    const { context, page, monitor } = await openAuthedPage(browser, `/w/${wsSlug}/home`, { width: 1280, height: 520 });
+    try {
+      const setup = await page.evaluate(async () => {
+        const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
+        const wsRes = await fetch('/api/v1/workspaces', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+          body: JSON.stringify({ name: 'Book Sidebar WS', kind: 'private' }),
+        });
+        const wsJson = await wsRes.json();
+        const wsId = wsJson.workspace.id;
+        const wsSlugNew = wsJson.workspace.slug;
+        const mk = async (title, parentId = null) => {
+          const r = await fetch('/api/v1/pages', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+            body: JSON.stringify({ workspace_id: wsId, title, ...(parentId ? { parent_page_id: parentId } : {}) }),
+          });
+          return (await r.json()).page;
+        };
+        const parent = await mk('Book Root');
+        const c1 = await mk('Chapter 1', parent.id);
+        const c2 = await mk('Chapter 2', parent.id);
+        let firstApp = null;
+        let lower = c2;
+        for (let i = 1; i <= 18; i++) {
+          lower = await mk(`Appendix ${i}`);
+          if (i === 1) firstApp = lower;
+        }
+        return { wsSlugNew, parentId: parent.id, childId: c1.id, app1Id: firstApp.id, lowerId: lower.id };
+      });
+
+      await page.goto(`${server.baseURL}/w/${setup.wsSlugNew}/p/${setup.childId}`, { waitUntil: 'networkidle' });
+      const toggle = page.locator(`#tree-pages button.nav-expand[data-lazy-expand="${setup.parentId}"]`);
+      const childLink = page.locator(`#tree-pages a.nav-item[data-page-id="${setup.childId}"]`);
+      const countPill = page.locator(`#tree-pages [data-row-page-id="${setup.parentId}"] .nav-sub-count`);
+
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(childLink).toBeVisible();
+      await expect(countPill).toBeHidden();
+
+      // Verify WCAG 2.5.8 24x24px hit target size
+      const box = await toggle.boundingBox();
+      expect(box.width).toBeGreaterThanOrEqual(24);
+      expect(box.height).toBeGreaterThanOrEqual(24);
+
+      // Collapse via sibling toggle -> children hide, count pill shows "2", and active-descendant indicator marks parent
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(childLink).toBeHidden();
+      await expect(countPill).toBeVisible();
+      await expect(countPill).toHaveText('2');
+      await expect(page.locator(`#tree-pages [data-row-page-id="${setup.parentId}"]`)).toHaveClass(/has-active-descendant/);
+
+      // Blur focus before axe audit so the count pill sits at full opacity
+      await toggle.evaluate((el) => el.blur());
+      await expectNoA11yViolations(page, '#sidebar');
+
+      // Reload -> persisted collapsed state stays collapsed
+      await page.reload({ waitUntil: 'networkidle' });
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(childLink).toBeHidden();
+      await expect(countPill).toHaveText('2');
+
+      // Keyboard ArrowRight expands & enters child; ArrowLeft returns to parent & collapses; ArrowDown/Up crawl without loading
+      const parentLink = page.locator(`#tree-pages a.nav-item[data-page-id="${setup.parentId}"]`);
+      const urlBeforeCrawl = page.url();
+      await parentLink.focus();
+      await page.keyboard.press('ArrowRight');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(childLink).toBeVisible();
+      await expect(countPill).toBeHidden();
+
+      await page.keyboard.press('ArrowRight');
+      await expect(childLink).toBeFocused();
+      await page.keyboard.press('ArrowLeft');
+      await expect(parentLink).toBeFocused();
+      await page.keyboard.press('ArrowLeft');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(childLink).toBeHidden();
+
+      // ArrowDown onto Appendix 1 without navigating, ArrowUp back, ArrowDown back to Appendix 1, then Enter to open & focus content
+      const app1Link = page.locator(`#tree-pages a.nav-item[data-page-id="${setup.app1Id}"]`);
+      await page.keyboard.press('ArrowDown');
+      await expect(app1Link).toBeFocused();
+      expect(page.url()).toBe(urlBeforeCrawl);
+      await page.keyboard.press('ArrowUp');
+      await expect(parentLink).toBeFocused();
+      await page.keyboard.press('ArrowDown');
+      await expect(app1Link).toBeFocused();
+
+      await Promise.all([
+        page.waitForURL(new RegExp(`/w/${setup.wsSlugNew}/p/${setup.app1Id}`)),
+        page.keyboard.press('Enter'),
+      ]);
+      await page.waitForLoadState('networkidle');
+      const focusedInsideContent = await page.evaluate(() => {
+        const ae = document.activeElement;
+        return Boolean(ae && document.getElementById('main-content')?.contains(ae));
+      });
+      expect(focusedInsideContent).toBe(true);
+
+      // Re-open childId via ArrowRight/ArrowLeft + Collapse All + Enter-on-active-page focuses content without reload
+      await app1Link.focus();
+      await page.keyboard.press('Enter');
+      await expect.poll(() => page.evaluate(() => Boolean(document.getElementById('main-content')?.contains(document.activeElement)))).toBe(true);
+
+      await parentLink.focus();
+      await page.keyboard.press('ArrowRight');
+      await expect(childLink).toBeVisible();
+      await page.click('#sidebar [data-tree-collapse-all="1"]');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(childLink).toBeHidden();
+
+      // Clicking a collapsed parent page opens it AND automatically expands its child nodes
+      await Promise.all([
+        page.waitForURL(new RegExp(`/w/${setup.wsSlugNew}/p/${setup.parentId}`)),
+        parentLink.click(),
+      ]);
+      await page.waitForLoadState('networkidle');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(childLink).toBeVisible();
+      await page.click('#sidebar [data-tree-collapse-all="1"]');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect(childLink).toBeHidden();
+
+      // Scroll sidebar down and click a lower page -> scroll position must survive full-page navigation
+      const scrolledTop = await page.evaluate(async (lowerId) => {
+        const sc = document.querySelector('#sidebar .sidebar-scroll');
+        sc.scrollTop = sc.scrollHeight;
+        await new Promise((r) => setTimeout(r, 150));
+        return { top: sc.scrollTop, targetSel: `#tree-pages a.nav-item[data-page-id="${lowerId}"]` };
+      }, setup.lowerId);
+      expect(scrolledTop.top).toBeGreaterThan(20);
+
+      await Promise.all([
+        page.waitForURL(new RegExp(`/w/${setup.wsSlugNew}/p/${setup.lowerId}`)),
+        page.click(scrolledTop.targetSel),
+      ]);
+      await page.waitForLoadState('networkidle');
+      const restoredTop = await page.evaluate(() => document.querySelector('#sidebar .sidebar-scroll')?.scrollTop || 0);
+      expect(restoredTop).toBeGreaterThan(20);
+
+      await monitor.assertClean('S14');
+    } finally {
+      await context.close();
+    }
+  });
 });

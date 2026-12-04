@@ -17,20 +17,23 @@ import (
 )
 
 type workspaceContext struct {
-	ws                     store.Workspace
-	workspaces             []store.Workspace
-	wsRoles                map[string]string
-	mem                    store.Membership
-	prefs                  store.UserPreferences
-	principal              auth.Principal
-	sidebarPages           []store.Page
-	sidebarTruncated       bool
-	sidebarHasChildren     map[string]bool
-	sidebarHasMoreRoots    bool
-	sidebarNextRootsOffset int
-	aclSnap                *store.UserWorkspaceACLSnapshot
-	emailVerified          bool
-	unreadCount            *int
+	ws                        store.Workspace
+	workspaces                []store.Workspace
+	wsRoles                   map[string]string
+	mem                       store.Membership
+	prefs                     store.UserPreferences
+	principal                 auth.Principal
+	sidebarPages              []store.Page
+	sidebarTruncated          bool
+	sidebarHasChildren        map[string]bool
+	sidebarChildCounts        map[string]int
+	sidebarHasMoreByParent    map[string]bool
+	sidebarNextOffsetByParent map[string]int
+	sidebarHasMoreRoots       bool
+	sidebarNextRootsOffset    int
+	aclSnap                   *store.UserWorkspaceACLSnapshot
+	emailVerified             bool
+	unreadCount               *int
 }
 
 type preloadedWSBundleKey struct{}
@@ -115,6 +118,9 @@ func (s *Server) ensureSidebarWindow(ctx context.Context, wctx *workspaceContext
 	}
 	wctx.sidebarPages = win.Pages
 	wctx.sidebarHasChildren = win.HasChildren
+	wctx.sidebarChildCounts = win.ChildCounts
+	wctx.sidebarHasMoreByParent = win.HasMoreByParent
+	wctx.sidebarNextOffsetByParent = win.NextOffsetByParent
 	wctx.sidebarHasMoreRoots = win.HasMoreRoots
 	wctx.sidebarNextRootsOffset = win.NextRootsOffset
 	return nil
@@ -301,7 +307,8 @@ func (s *Server) buildShellData(
 		NewPageParentPageID:      newPageParentPageID,
 		Breadcrumbs:              crumbs,
 		Favorites:                favNav,
-		Pages:                    buildWorkspacePageTree(visibleSidebar, favSet, activePageID, wctx.sidebarHasChildren),
+		Pages:                    buildWorkspacePageTree(visibleSidebar, favSet, activePageID, wctx.sidebarHasChildren, wctx.sidebarChildCounts, wctx.sidebarHasMoreByParent, wctx.sidebarNextOffsetByParent),
+		SidebarWindowed:          wctx.sidebarTruncated,
 		HasMorePages:             wctx.sidebarHasMoreRoots,
 		NextPagesOffset:          wctx.sidebarNextRootsOffset,
 		SidebarCollapsed:         collapsed,
@@ -335,7 +342,15 @@ func (s *Server) buildShellData(
 	}
 }
 
-func buildWorkspacePageTree(pages []store.Page, favSet map[string]bool, activePageID string, hasChildren map[string]bool) []view.NavPage {
+func buildWorkspacePageTree(
+	pages []store.Page,
+	favSet map[string]bool,
+	activePageID string,
+	hasChildren map[string]bool,
+	childCounts map[string]int,
+	hasMoreByParent map[string]bool,
+	nextOffsetByParent map[string]int,
+) []view.NavPage {
 	byParent := make(map[string][]store.Page)
 	pageExists := make(map[string]bool, len(pages))
 	for _, p := range pages {
@@ -363,7 +378,13 @@ func buildWorkspacePageTree(pages []store.Page, favSet map[string]bool, activePa
 		for _, child := range byParent[p.ID] {
 			np.Children = append(np.Children, buildBranch(child))
 		}
-		np.HasChildren = len(np.Children) > 0 || hasChildren[p.ID]
+		np.ChildCount = childCounts[p.ID]
+		if len(np.Children) > np.ChildCount {
+			np.ChildCount = len(np.Children)
+		}
+		np.HasChildren = np.ChildCount > 0 || hasChildren[p.ID]
+		np.HasMoreChildren = hasMoreByParent[p.ID]
+		np.NextChildrenOffset = nextOffsetByParent[p.ID]
 		return np
 	}
 	out := make([]view.NavPage, 0, len(roots))

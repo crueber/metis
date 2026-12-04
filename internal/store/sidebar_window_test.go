@@ -271,3 +271,99 @@ func TestResolveWorkspaceBundleTruncationAndWindow(t *testing.T) {
 		t.Fatalf("did not expect deep Branch A leaf %s in window", branchASiblingUnderChild.ID)
 	}
 }
+
+func TestListSidebarWindowActiveBranchPaginationAndCounts(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	owner, err := st.CreateUser(ctx, "psalms@example.com", "Psalms Owner", "hash", true)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	ws, err := st.CreateWorkspace(ctx, "psalms-ws", "Psalms WS", owner.ID)
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+
+	psalmsBook, err := st.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Psalms",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreatePage Psalms: %v", err)
+	}
+	otherBook, err := st.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Proverbs",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreatePage Proverbs: %v", err)
+	}
+	for i := 1; i <= 3; i++ {
+		if _, err := st.CreatePage(ctx, store.CreatePageInput{
+			WorkspaceID:  ws.ID,
+			ParentPageID: &otherBook.ID,
+			Title:        fmt.Sprintf("Proverbs %d", i),
+			CreatedBy:    owner.ID,
+		}); err != nil {
+			t.Fatalf("CreatePage Proverbs %d: %v", i, err)
+		}
+	}
+
+	var psalm150 store.Page
+	for i := 1; i <= 150; i++ {
+		pg, err := st.CreatePage(ctx, store.CreatePageInput{
+			WorkspaceID:  ws.ID,
+			ParentPageID: &psalmsBook.ID,
+			Title:        fmt.Sprintf("Psalm %03d", i),
+			CreatedBy:    owner.ID,
+		})
+		if err != nil {
+			t.Fatalf("CreatePage Psalm %d: %v", i, err)
+		}
+		if i == 150 {
+			psalm150 = pg
+		}
+	}
+
+	// Opening the parent Psalms book caps its first window at 100 children with HasMoreByParent=true.
+	winParent, err := st.ListSidebarWindow(ctx, ws.ID, owner.ID, psalmsBook.ID, store.DefaultSidebarWindowPerParent)
+	if err != nil {
+		t.Fatalf("ListSidebarWindow parent: %v", err)
+	}
+	if winParent.ChildCounts[psalmsBook.ID] != 150 {
+		t.Fatalf("expected Psalms direct child count 150, got %d", winParent.ChildCounts[psalmsBook.ID])
+	}
+	if winParent.ChildCounts[otherBook.ID] != 3 {
+		t.Fatalf("expected Proverbs direct child count 3, got %d", winParent.ChildCounts[otherBook.ID])
+	}
+	if !winParent.HasMoreByParent[psalmsBook.ID] {
+		t.Fatalf("expected HasMoreByParent[psalmsBook]=true when 150 children exceed window of 100")
+	}
+	if winParent.NextOffsetByParent[psalmsBook.ID] != 100 {
+		t.Fatalf("expected NextOffsetByParent[psalmsBook]=100, got %d", winParent.NextOffsetByParent[psalmsBook.ID])
+	}
+
+	// Opening Psalm 150 (past offset 100) auto-pages through it so all 150 children load with no lingering Load more.
+	winLeaf, err := st.ListSidebarWindow(ctx, ws.ID, owner.ID, psalm150.ID, store.DefaultSidebarWindowPerParent)
+	if err != nil {
+		t.Fatalf("ListSidebarWindow leaf 150: %v", err)
+	}
+	if winLeaf.ChildCounts[psalmsBook.ID] != 150 {
+		t.Fatalf("expected leaf window Psalms count 150, got %d", winLeaf.ChildCounts[psalmsBook.ID])
+	}
+	if winLeaf.HasMoreByParent[psalmsBook.ID] {
+		t.Fatalf("did not expect HasMoreByParent[psalmsBook]=true once Psalm 150 auto-paged all 150 children")
+	}
+	psalmCount := 0
+	for _, pg := range winLeaf.Pages {
+		if pg.ParentPageID != nil && *pg.ParentPageID == psalmsBook.ID {
+			psalmCount++
+		}
+	}
+	if psalmCount != 150 {
+		t.Fatalf("expected all 150 Psalms in leaf window, got %d", psalmCount)
+	}
+}

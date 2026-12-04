@@ -893,10 +893,12 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 		Version      int       `json:"version"`
 		UpdatedAt    time.Time `json:"updated_at"`
 		HasChildren  bool      `json:"has_children,omitempty"`
+		ChildCount   int       `json:"child_count,omitempty"`
 	}
 
 	var pages []store.Page
 	var hasChildren map[string]bool
+	var childCounts map[string]int
 	hasMore := false
 	nextOffset := 0
 
@@ -935,6 +937,7 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 		}
 		pages = res.Pages
 		hasChildren = res.HasChildren
+		childCounts = res.ChildCounts
 		hasMore = res.HasMore
 		nextOffset = res.NextOffset
 	} else {
@@ -949,8 +952,20 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 		}
 		pages = res.Pages
 		hasChildren = res.HasChildren
+		childCounts = res.ChildCounts
 		hasMore = res.HasMore
 		nextOffset = res.NextOffset
+		if !hasPagination {
+			childCounts = make(map[string]int)
+			hasChildren = make(map[string]bool)
+			for _, pg := range pages {
+				if pg.ParentPageID != nil && *pg.ParentPageID != "" {
+					pid := *pg.ParentPageID
+					childCounts[pid]++
+					hasChildren[pid] = true
+				}
+			}
+		}
 	}
 
 	out := make([]pageOut, 0, len(pages))
@@ -965,7 +980,8 @@ func (s *Server) handleAPIPagesList(w http.ResponseWriter, r *http.Request) {
 			Depth:        pg.Depth,
 			Version:      pg.Version,
 			UpdatedAt:    pg.UpdatedAt,
-			HasChildren:  hasChildren[pg.ID],
+			HasChildren:  hasChildren[pg.ID] || childCounts[pg.ID] > 0,
+			ChildCount:   childCounts[pg.ID],
 		})
 	}
 	resp := map[string]any{
@@ -2017,6 +2033,9 @@ func (s *Server) computePageRenderETag(
 		writePart(ptrString(sp.Icon))
 		writePart(sp.OrderKey)
 		writeBool(wctx.sidebarHasChildren[sp.ID])
+		writeInt(int64(wctx.sidebarChildCounts[sp.ID]))
+		writeBool(wctx.sidebarHasMoreByParent[sp.ID])
+		writeInt(int64(wctx.sidebarNextOffsetByParent[sp.ID]))
 	}
 
 	writeInt(int64(bundle.TotalBlocks))

@@ -1,26 +1,32 @@
 {{define "nav_page_branch"}}
 {{- $p := .Page -}}
 {{- $ws := .WorkspaceSlug -}}
-<div class="nav-row-wrap">
-  {{- if and $p.HasChildren (not $p.Children)}}
-  <button class="nav-expand" type="button" data-lazy-expand="{{$p.ID}}" aria-expanded="false" aria-label="Expand {{$p.Title}}">▸</button>
+<div class="nav-row-wrap{{if $p.IsActive}} is-active{{end}}" data-row-page-id="{{$p.ID}}">
+  {{- if $p.HasChildren}}
+  <button class="nav-expand" type="button" data-lazy-expand="{{$p.ID}}" data-loaded="{{if $p.Children}}1{{else}}0{{end}}" aria-expanded="{{if $p.Children}}true{{else}}false{{end}}" aria-controls="nav-branch-{{$p.ID}}" aria-label="{{if $p.Children}}Collapse{{else}}Expand{{end}} {{$p.Title}}{{if gt $p.ChildCount 0}}, {{$p.ChildCount}} subpages{{end}}" title="{{if $p.Children}}Collapse subpages{{else}}Expand subpages{{end}}">
+    <span class="nav-icon" aria-hidden="true">{{if $p.Icon}}{{$p.Icon}}{{else}}<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>{{end}}</span>
+    <span class="nav-swap-caret" aria-hidden="true"><svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4.25 2.5 3.5 3.5-3.5 3.5"/></svg></span>
+  </button>
+  {{- else}}
+  <span class="nav-icon-leaf" aria-hidden="true"><span class="nav-icon" aria-hidden="true">{{if $p.Icon}}{{$p.Icon}}{{else}}<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>{{end}}</span></span>
   {{- end}}
-  <a class="nav-item{{if $p.IsActive}} active{{end}}" href="/w/{{$ws}}/p/{{$p.ID}}" data-page-id="{{$p.ID}}" data-drop-parent="{{$p.ID}}" draggable="true">
+  <a class="nav-item{{if $p.IsActive}} active{{end}}" href="/w/{{$ws}}/p/{{$p.ID}}" data-page-id="{{$p.ID}}" data-drop-parent="{{$p.ID}}" draggable="true"{{if $p.IsActive}} aria-current="page"{{end}}>
     <span class="nav-item-left">
-      <span class="nav-icon" aria-hidden="true">{{if $p.Icon}}{{$p.Icon}}{{else}}<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M4 2.5h6l2.5 2.5v8.5h-8.5z"/><path d="M9.5 2.5v3h3"/></svg>{{end}}</span>
       <span class="nav-label">{{$p.Title}}</span>
     </span>
+    {{- if and $p.HasChildren (gt $p.ChildCount 0)}}<span class="nav-sub-count" aria-hidden="true"{{if $p.Children}} hidden{{end}}>{{$p.ChildCount}}</span>{{- end}}
   </a>
   <button class="nav-quick-add" type="button" data-quick-new-parent="{{$p.ID}}" aria-label="New subpage in {{$p.Title}}" title="New subpage">+</button>
 </div>
-{{- if $p.Children}}
-<div class="nav-nested">
+{{- if $p.HasChildren}}
+<div class="nav-nested" id="nav-branch-{{$p.ID}}" data-lazy-children="{{$p.ID}}"{{if not $p.Children}} hidden{{end}}>
   {{- range $p.Children}}
     {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $ws)}}
   {{- end}}
+  {{- if $p.HasMoreChildren}}
+    <button class="nav-load-more" type="button" data-lazy-more-parent="{{$p.ID}}" data-offset="{{$p.NextChildrenOffset}}">Load more pages…</button>
+  {{- end}}
 </div>
-{{- else if $p.HasChildren}}
-<div class="nav-nested" data-lazy-children="{{$p.ID}}" hidden></div>
 {{- end}}
 {{end}}
 
@@ -122,9 +128,12 @@
           <svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m3 4.5 3 3 3-3"/></svg>
           <span>Pages</span>
         </button>
-        <button class="nav-quick-add" type="button" data-quick-new-root="1" aria-label="New page" title="New page">+</button>
+        <div class="nav-section-actions">
+          <button class="nav-quick-add" type="button" data-tree-collapse-all="1" aria-label="Collapse all subpages" title="Collapse all subpages">⊟</button>
+          <button class="nav-quick-add" type="button" data-quick-new-root="1" aria-label="New page" title="New page">+</button>
+        </div>
       </div>
-      <div class="nav-list" id="tree-pages" data-drop-root="1">
+      <div class="nav-list" id="tree-pages" data-drop-root="1" data-windowed="{{if .SidebarWindowed}}1{{else}}0{{end}}">
         {{range .Pages}}
           {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Workspace.Slug)}}
         {{else}}

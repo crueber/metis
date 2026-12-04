@@ -43,15 +43,18 @@ type Breadcrumb struct {
 
 // NavPage represents a page entry in the sidebar navigation tree.
 type NavPage struct {
-	ID           string    `json:"id"`
-	Title        string    `json:"title"`
-	Slug         string    `json:"slug"`
-	Icon         string    `json:"icon"`
-	ParentPageID string    `json:"parent_page_id,omitempty"`
-	IsFavorited  bool      `json:"is_favorited"`
-	IsActive     bool      `json:"is_active"`
-	HasChildren  bool      `json:"has_children,omitempty"`
-	Children     []NavPage `json:"children,omitempty"`
+	ID                 string    `json:"id"`
+	Title              string    `json:"title"`
+	Slug               string    `json:"slug"`
+	Icon               string    `json:"icon"`
+	ParentPageID       string    `json:"parent_page_id,omitempty"`
+	IsFavorited        bool      `json:"is_favorited"`
+	IsActive           bool      `json:"is_active"`
+	HasChildren        bool      `json:"has_children,omitempty"`
+	ChildCount         int       `json:"child_count,omitempty"`
+	HasMoreChildren    bool      `json:"has_more_children,omitempty"`
+	NextChildrenOffset int       `json:"next_children_offset,omitempty"`
+	Children           []NavPage `json:"children,omitempty"`
 }
 
 // SidebarCollapseState tracks collapsed state for sidebar top-level sections.
@@ -109,6 +112,7 @@ type ShellData struct {
 	Breadcrumbs              []Breadcrumb
 	Favorites                []NavPage
 	Pages                    []NavPage
+	SidebarWindowed          bool
 	HasMorePages             bool
 	NextPagesOffset          int
 	SidebarCollapsed         SidebarCollapseState

@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+- **Collapsible Sidebar Subpages, Direct Child Counts & Windowed Fixes (`internal/store`, `internal/server`, `internal/view`, `web/templates`, `web/src`, `web/static/app.css`, `e2e`)**:
+  - Replaced tiny 3px Unicode `▸` lazy dots and ragged sidebar alignment with WCAG 2.2 AA `24×24px` sibling `<button class="nav-expand">` icon-swap controls (SVG chevron on hover/focus, always visible on `@media (hover: none), (pointer: coarse)` touch devices, full keyboard tree navigation `ArrowUp`/`ArrowDown`/`Home`/`End` crawl + `ArrowLeft`/`ArrowRight` fold/step + `Enter` to open & focus content, Collapse All button `⊟`, active-descendant indicator, and `localStorage` per-workspace collapsed persistence across eager & lazy trees).
+  - Extended `populateHasChildren` (`internal/store/page_repo.go`) with zero extra SQL queries to expose direct `child_count` pills in both windowed SSR and `/api/v1/pages`.
+  - Fixed active-branch 100-child truncation in windowed mode (`HasMoreByParent`/`NextOffsetByParent` + auto-paging past offset 100 up to the active child in `ListSidebarWindow` so leaf pages like Psalm 150 don't leave a stale `Load more pages…` button + SSR `data-lazy-more-parent` + globally delegated pagination & ancestor deduplication).
+  - Preserved `.sidebar-scroll` `scrollTop` per workspace across full-page navigations and realtime `syncSidebarTree` refreshes via `sessionStorage`.
 - **Public Page Light/Dark Theme Selector (`web/templates/layouts/public.html`, `web/src/blocks/public/theme.js`, `web/static/app.css`)**:
   - Added an upper-right Light / Dark theme toggle on published/shared public pages (`/pub/...`, `/s/...`) that defaults to OS `prefers-color-scheme` and persists explicit browser choices in `localStorage` (`metis:pub-theme`) without adding app chrome, session cookies, inline scripts, or app JS islands.
 - **Live Active-Page Header, Breadcrumb & Icon Sync (`web/src`, `e2e`)**:

@@ -420,6 +420,7 @@ func (s *Store) ListSidebarPages(ctx context.Context, workspaceID, viewerUserID 
 type SidebarPageList struct {
 	Pages       []Page
 	HasChildren map[string]bool
+	ChildCounts map[string]int
 	HasMore     bool
 	NextOffset  int
 }
@@ -427,10 +428,13 @@ type SidebarPageList struct {
 // SidebarWindow holds a bounded sidebar tree window containing top-level roots plus
 // the active page's ancestor chain and immediate siblings.
 type SidebarWindow struct {
-	Pages           []Page
-	HasChildren     map[string]bool
-	HasMoreRoots    bool
-	NextRootsOffset int
+	Pages              []Page
+	HasChildren        map[string]bool
+	ChildCounts        map[string]int
+	HasMoreByParent    map[string]bool
+	NextOffsetByParent map[string]int
+	HasMoreRoots       bool
+	NextRootsOffset    int
 }
 
 // ListSidebarChildPages lists a bounded page of live, non-archived child pages (or root pages
@@ -509,6 +513,7 @@ func (s *Store) ListSidebarChildPagesACL(
 	}
 	out := SidebarPageList{
 		HasChildren: make(map[string]bool),
+		ChildCounts: make(map[string]int),
 	}
 	if !isMember {
 		return out, nil
@@ -588,7 +593,7 @@ func (s *Store) ListSidebarChildPagesACL(
 		sqlOffset += scanned
 	}
 
-	if err := s.populateHasChildren(ctx, workspaceID, viewerUserID, isAdmin, out.Pages, out.HasChildren, canView); err != nil {
+	if err := s.populateHasChildren(ctx, workspaceID, viewerUserID, isAdmin, out.Pages, out.HasChildren, out.ChildCounts, canView); err != nil {
 		return SidebarPageList{}, err
 	}
 	return out, nil
@@ -618,6 +623,7 @@ func (s *Store) ListWorkspacePagesPaginated(
 	}
 	out := SidebarPageList{
 		HasChildren: make(map[string]bool),
+		ChildCounts: make(map[string]int),
 	}
 	if !isMember {
 		return out, nil
@@ -697,7 +703,7 @@ func (s *Store) ListWorkspacePagesPaginated(
 	}
 
 	if needHasChildren {
-		if err := s.populateHasChildren(ctx, workspaceID, viewerUserID, isAdmin, out.Pages, out.HasChildren, canView); err != nil {
+		if err := s.populateHasChildren(ctx, workspaceID, viewerUserID, isAdmin, out.Pages, out.HasChildren, out.ChildCounts, canView); err != nil {
 			return SidebarPageList{}, err
 		}
 	}
@@ -710,6 +716,7 @@ func (s *Store) populateHasChildren(
 	isAdmin bool,
 	pages []Page,
 	hasChildren map[string]bool,
+	childCounts map[string]int,
 	canView func(Page) bool,
 ) error {
 	if len(pages) == 0 {
@@ -744,11 +751,15 @@ func (s *Store) populateHasChildren(
 		if err != nil {
 			return err
 		}
-		if child.ParentPageID == nil || *child.ParentPageID == "" || hasChildren[*child.ParentPageID] {
+		if child.ParentPageID == nil || *child.ParentPageID == "" {
 			continue
 		}
 		if canView == nil || canView(child) {
-			hasChildren[*child.ParentPageID] = true
+			pid := *child.ParentPageID
+			hasChildren[pid] = true
+			if childCounts != nil {
+				childCounts[pid]++
+			}
 		}
 	}
 	return rows.Err()
@@ -766,13 +777,21 @@ func (s *Store) ListSidebarWindow(ctx context.Context, workspaceID, viewerUserID
 	}
 
 	win := SidebarWindow{
-		HasChildren:     make(map[string]bool, len(roots.HasChildren)),
-		HasMoreRoots:    roots.HasMore,
-		NextRootsOffset: roots.NextOffset,
+		HasChildren:        make(map[string]bool, len(roots.HasChildren)),
+		ChildCounts:        make(map[string]int, len(roots.ChildCounts)),
+		HasMoreByParent:    make(map[string]bool),
+		NextOffsetByParent: make(map[string]int),
+		HasMoreRoots:       roots.HasMore,
+		NextRootsOffset:    roots.NextOffset,
 	}
 	for k, v := range roots.HasChildren {
 		if v {
 			win.HasChildren[k] = true
+		}
+	}
+	for k, v := range roots.ChildCounts {
+		if v > 0 {
+			win.ChildCounts[k] = v
 		}
 	}
 
@@ -795,7 +814,9 @@ func (s *Store) ListSidebarWindow(ctx context.Context, workspaceID, viewerUserID
 		}
 		var viewerMemberID string
 		checkedMem := false
-		for _, anc := range chain {
+		var checkedAdmin, isMember, isAdmin bool
+		maxAutoWindow := perParentLimit * 5
+		for idx, anc := range chain {
 			if anc.DeletedAt != nil || anc.ArchivedAt != nil || anc.Kind == "row" {
 				continue
 			}
@@ -811,19 +832,53 @@ func (s *Store) ListSidebarWindow(ctx context.Context, workspaceID, viewerUserID
 				}
 			}
 			addPage(anc)
-			children, lerr := s.ListSidebarChildPages(ctx, workspaceID, viewerUserID, &anc.ID, perParentLimit, 0)
-			if lerr != nil {
-				return SidebarWindow{}, lerr
+			targetChildID := ""
+			if idx+1 < len(chain) {
+				targetChildID = chain[idx+1].ID
 			}
-			if len(children.Pages) > 0 {
-				win.HasChildren[anc.ID] = true
+			var children SidebarPageList
+			loadedCount := 0
+			for off := 0; ; {
+				var lerr error
+				children, lerr = s.ListSidebarChildPages(ctx, workspaceID, viewerUserID, &anc.ID, perParentLimit, off)
+				if lerr != nil {
+					return SidebarWindow{}, lerr
+				}
+				if len(children.Pages) > 0 {
+					win.HasChildren[anc.ID] = true
+				}
+				for _, cp := range children.Pages {
+					addPage(cp)
+				}
+				loadedCount += len(children.Pages)
+				for k, v := range children.HasChildren {
+					if v {
+						win.HasChildren[k] = true
+					}
+				}
+				for k, v := range children.ChildCounts {
+					if v > 0 {
+						win.ChildCounts[k] = v
+					}
+				}
+				if !children.HasMore || targetChildID == "" || seen[targetChildID] || children.NextOffset <= off || children.NextOffset >= maxAutoWindow {
+					break
+				}
+				off = children.NextOffset
 			}
-			for _, cp := range children.Pages {
-				addPage(cp)
+			if children.HasMore {
+				win.HasMoreByParent[anc.ID] = true
+				win.NextOffsetByParent[anc.ID] = children.NextOffset
 			}
-			for k, v := range children.HasChildren {
-				if v {
-					win.HasChildren[k] = true
+			if !children.HasMore && win.ChildCounts[anc.ID] < loadedCount {
+				win.ChildCounts[anc.ID] = loadedCount
+			} else if children.HasMore && win.ChildCounts[anc.ID] == 0 {
+				if !checkedAdmin {
+					checkedAdmin = true
+					isMember, isAdmin, _ = s.viewerIsWorkspaceAdmin(ctx, workspaceID, viewerUserID)
+				}
+				if isMember {
+					_ = s.populateHasChildren(ctx, workspaceID, viewerUserID, isAdmin, []Page{anc}, win.HasChildren, win.ChildCounts, nil)
 				}
 			}
 		}

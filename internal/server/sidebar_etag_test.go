@@ -118,6 +118,7 @@ func TestAPIPagesListParentPaginationAndACL(t *testing.T) {
 				ID          string `json:"id"`
 				Title       string `json:"title"`
 				HasChildren bool   `json:"has_children"`
+				ChildCount  int    `json:"child_count"`
 			} `json:"pages"`
 			HasMore    bool `json:"has_more"`
 			NextOffset int  `json:"next_offset"`
@@ -131,8 +132,8 @@ func TestAPIPagesListParentPaginationAndACL(t *testing.T) {
 			}
 			if pg.ID == parentOpen.ID {
 				foundOpen = true
-				if !pg.HasChildren {
-					t.Fatalf("expected Open Parent has_children=true")
+				if !pg.HasChildren || pg.ChildCount != 3 {
+					t.Fatalf("expected Open Parent has_children=true child_count=3 (excluding restricted child), got has=%v count=%d", pg.HasChildren, pg.ChildCount)
 				}
 			}
 		}
@@ -350,5 +351,128 @@ func TestLargeWorkspaceWindowedSidebarAndNarrowETag(t *testing.T) {
 	recY200 := getPage(grandchildY.ID, etagY1)
 	if recY200.Code != http.StatusOK || !strings.Contains(recY200.Body.String(), "Renamed Branch X") {
 		t.Fatalf("expected 200 and updated visible sidebar title after root rename, got %d", recY200.Code)
+	}
+}
+
+func TestWindowedSidebarActiveBranchLoadMoreAndDisclosureDOM(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+
+	owner, cookies, _ := loginTestUser(t, env, "psalms-ssr@example.com", "Psalms SSR", "StrongPass!1234")
+	ws, err := env.store.CreateWorkspace(ctx, "bible-ws", "Bible WS", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	psalms, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Psalms",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var psalm150 store.Page
+	for i := 1; i <= 150; i++ {
+		pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+			WorkspaceID:  ws.ID,
+			ParentPageID: &psalms.ID,
+			Title:        fmt.Sprintf("Psalm %03d", i),
+			CreatedBy:    owner.ID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 150 {
+			psalm150 = pg
+		}
+	}
+	// Push workspace cleanly over DefaultSidebarInlineLimit (200) via an unrelated collapsed branch.
+	notesRoot, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Field Notes",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		if _, err := env.store.CreatePage(ctx, store.CreatePageInput{
+			WorkspaceID:  ws.ID,
+			ParentPageID: &notesRoot.ID,
+			Title:        fmt.Sprintf("Note %03d", i),
+			CreatedBy:    owner.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	base := "https://metis.example.com"
+
+	// 1. Opening Psalms parent renders capped 100-child window + Load more button (offset=100).
+	reqParent := httptest.NewRequest(http.MethodGet, base+"/w/"+ws.Slug+"/p/"+psalms.ID, nil)
+	for _, c := range cookies {
+		reqParent.AddCookie(c)
+	}
+	recParent := env.serve(reqParent)
+	if recParent.Code != http.StatusOK {
+		t.Fatalf("GET active psalms parent: got %d", recParent.Code)
+	}
+	htmlParent := recParent.Body.String()
+	for _, want := range []string{
+		`data-windowed="1"`,
+		`data-lazy-expand="` + psalms.ID + `"`,
+		`aria-controls="nav-branch-` + psalms.ID + `"`,
+		`data-lazy-more-parent="` + psalms.ID + `"`,
+		`data-offset="100"`,
+		`>150</span>`,
+		`data-lazy-expand="` + notesRoot.ID + `"`,
+	} {
+		if !strings.Contains(htmlParent, want) {
+			t.Fatalf("expected %q in parent SSR HTML", want)
+		}
+	}
+
+	// 2. Opening Psalm 150 (past offset 100) auto-pages through all 150 chapters with no lingering Load more button.
+	reqLeaf := httptest.NewRequest(http.MethodGet, base+"/w/"+ws.Slug+"/p/"+psalm150.ID, nil)
+	for _, c := range cookies {
+		reqLeaf.AddCookie(c)
+	}
+	recLeaf := env.serve(reqLeaf)
+	if recLeaf.Code != http.StatusOK {
+		t.Fatalf("GET active psalm 150 page: got %d", recLeaf.Code)
+	}
+	htmlLeaf := recLeaf.Body.String()
+	if !strings.Contains(htmlLeaf, "Psalm 150") {
+		t.Fatalf("expected Psalm 150 in leaf SSR HTML")
+	}
+	if strings.Contains(htmlLeaf, `data-lazy-more-parent="`+psalms.ID+`"`) {
+		t.Fatalf("did not expect lingering data-lazy-more-parent for Psalms when Psalm 150 already loaded all 150 children")
+	}
+
+	// 3. Verify offset=100 API returns the remaining 50 children (Psalm 101..150, has_more=false).
+	apiReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s/api/v1/pages?workspace_id=%s&parent_id=%s&limit=100&offset=100", base, ws.ID, psalms.ID), nil)
+	for _, c := range cookies {
+		apiReq.AddCookie(c)
+	}
+	apiRec := env.serve(apiReq)
+	if apiRec.Code != http.StatusOK {
+		t.Fatalf("GET remaining psalms offset=100: got %d body=%s", apiRec.Code, apiRec.Body.String())
+	}
+	var remResp struct {
+		Pages []struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		} `json:"pages"`
+		HasMore bool `json:"has_more"`
+	}
+	if err := json.Unmarshal(apiRec.Body.Bytes(), &remResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(remResp.Pages) != 50 || remResp.HasMore {
+		t.Fatalf("expected 50 remaining pages and has_more=false, got len=%d hasMore=%v", len(remResp.Pages), remResp.HasMore)
+	}
+	if remResp.Pages[0].Title != "Psalm 101" || remResp.Pages[49].Title != "Psalm 150" {
+		t.Fatalf("unexpected slice bounds: first=%q last=%q", remResp.Pages[0].Title, remResp.Pages[49].Title)
 	}
 }

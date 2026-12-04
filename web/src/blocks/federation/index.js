@@ -3,6 +3,76 @@ import { readBootstrap } from '../../js/dom.js';
 
 let treeSyncSeq = 0;
 
+const collapsedKey = (wsId) => `metis:tree-collapsed:${wsId || 'default'}`;
+const scrollKey = (wsId) => `metis:sb-scroll:${wsId || 'default'}`;
+const FOCUS_CONTENT_KEY = 'metis:focus-content';
+const SB_FOCUS_KEY = 'metis:sb-focus';
+const LAST_PAGE_KEY = 'metis:last-page';
+
+function uncollapsePage(wsId, pageId) {
+  if (!pageId) return;
+  const set = readCollapsedSet(wsId);
+  if (set.delete(pageId)) writeCollapsedSet(wsId, set);
+}
+
+function visibleTreeItems(tree) {
+  if (!tree) return [];
+  return [...tree.querySelectorAll('a.nav-item, button.nav-load-more')].filter((n) => !n.closest('.nav-nested[hidden]'));
+}
+
+function focusPageContent(attempt = 0) {
+  const ed = document.querySelector('#page-blocks .block-editable[contenteditable="true"], #page-blocks [contenteditable="true"]');
+  if (ed) {
+    ed.focus();
+    if (ed.isContentEditable && window.getSelection) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(ed);
+        range.collapse(true);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      } catch {}
+    }
+    return;
+  }
+  if (attempt < 5 && document.querySelector('#page-blocks .block-editable')) {
+    requestAnimationFrame(() => focusPageContent(attempt + 1));
+    return;
+  }
+  const h1 = document.querySelector('#page-title-h1[data-editable-title]');
+  if (h1) {
+    h1.focus();
+    return;
+  }
+  const main = document.getElementById('main-content');
+  if (main) {
+    if (!main.hasAttribute('tabindex')) main.tabIndex = -1;
+    main.focus();
+  }
+}
+
+function readCollapsedSet(wsId) {
+  try {
+    const raw = localStorage.getItem(collapsedKey(wsId));
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((x) => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeCollapsedSet(wsId, set) {
+  try {
+    if (!set.size) {
+      localStorage.removeItem(collapsedKey(wsId));
+      return;
+    }
+    localStorage.setItem(collapsedKey(wsId), JSON.stringify([...set].slice(-500)));
+  } catch {}
+}
+
 function makePageIcon() {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
@@ -21,27 +91,125 @@ function makePageIcon() {
   return svg;
 }
 
+function makeCaretIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '11');
+  svg.setAttribute('height', '11');
+  svg.setAttribute('viewBox', '0 0 12 12');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.8');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  const p = document.createElementNS(ns, 'path');
+  p.setAttribute('d', 'm4.25 2.5 3.5 3.5-3.5 3.5');
+  svg.append(p);
+  return svg;
+}
+
+function syncBranchUI(btn, box, open) {
+  if (!btn || !box) return;
+  box.hidden = !open;
+  btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  const wrap = btn.closest('.nav-row-wrap');
+  const title = wrap?.querySelector('.nav-label')?.textContent?.trim() || 'page';
+  const cntEl = wrap?.querySelector('.nav-sub-count');
+  const cnt = cntEl?.textContent?.trim() || '';
+  const suffix = cnt ? `, ${cnt} subpages` : '';
+  btn.setAttribute('aria-label', `${open ? 'Collapse' : 'Expand'} ${title}${suffix}`);
+  btn.title = open ? 'Collapse subpages' : 'Expand subpages';
+  if (cntEl) cntEl.hidden = open;
+  if (wrap) wrap.classList.toggle('has-active-descendant', !open && !!box.querySelector('.nav-item.active'));
+}
+
+function refreshActiveDescendants(tree) {
+  if (!tree) return;
+  for (const box of tree.querySelectorAll('.nav-nested[data-lazy-children]')) {
+    const wrap = box.previousElementSibling;
+    if (!wrap?.classList?.contains('nav-row-wrap')) continue;
+    wrap.classList.toggle('has-active-descendant', box.hidden && !!box.querySelector('.nav-item.active'));
+  }
+}
+
+function applyCollapsedState(tree, wsId) {
+  if (!tree) return;
+  const collapsed = readCollapsedSet(wsId);
+  for (const btn of tree.querySelectorAll('[data-lazy-expand][data-loaded="1"]')) {
+    const pid = btn.dataset.lazyExpand;
+    const box = btn.closest('.nav-row-wrap')?.nextElementSibling;
+    if (!pid || !box || box.dataset.lazyChildren !== pid) continue;
+    syncBranchUI(btn, box, !collapsed.has(pid));
+  }
+  refreshActiveDescendants(tree);
+}
+
+function saveSidebarScroll(sb, wsId) {
+  const sc = sb?.querySelector('.sidebar-scroll');
+  if (!sc) return;
+  try {
+    sessionStorage.setItem(scrollKey(wsId), String(Math.round(sc.scrollTop)));
+  } catch {}
+}
+
+function restoreSidebarScroll(sb, wsId) {
+  const sc = sb?.querySelector('.sidebar-scroll');
+  if (!sc) return;
+  let saved = null;
+  try {
+    const raw = sessionStorage.getItem(scrollKey(wsId));
+    if (raw !== null && raw !== '') {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0) saved = n;
+    }
+  } catch {}
+  if (saved !== null) {
+    sc.scrollTop = saved;
+  }
+  const active = sc.querySelector('#tree-pages .nav-item.active');
+  if (!active) return;
+  const sr = sc.getBoundingClientRect();
+  const ar = active.getBoundingClientRect();
+  if (ar.height > 0 && sr.height > 0 && (ar.top < sr.top || ar.bottom > sr.bottom)) {
+    active.scrollIntoView({ block: 'nearest' });
+  }
+}
+
 function renderSidebarBranch(pg, { bootstrap, el, pageHref, childrenMap }) {
   const kids = childrenMap?.get(pg.id) || [];
+  const hasKids = Boolean(pg.has_children || kids.length);
+  const count = Number(pg.child_count || kids.length || 0);
+  const isActive = pg.id === bootstrap?.page_id;
   const title = pg.title || 'Untitled';
-  const wrap = el('div', { className: 'nav-row-wrap' });
-  if (pg.has_children && !kids.length) {
+  const wrap = el('div', {
+    className: `nav-row-wrap${isActive ? ' is-active' : ''}`,
+    dataset: { rowPageId: pg.id },
+  });
+  const iconSlot = el('span', { className: 'nav-icon', 'aria-hidden': 'true' }, pg.icon || makePageIcon());
+  if (hasKids) {
+    const loaded = kids.length > 0;
+    const suffix = count > 0 ? `, ${count} subpages` : '';
     wrap.append(el('button', {
       className: 'nav-expand',
       type: 'button',
-      dataset: { lazyExpand: pg.id },
-      'aria-expanded': 'false',
-      'aria-label': `Expand ${title}`,
-    }, '▸'));
+      dataset: { lazyExpand: pg.id, loaded: loaded ? '1' : '0' },
+      'aria-expanded': loaded ? 'true' : 'false',
+      'aria-controls': `nav-branch-${pg.id}`,
+      'aria-label': `${loaded ? 'Collapse' : 'Expand'} ${title}${suffix}`,
+      title: loaded ? 'Collapse subpages' : 'Expand subpages',
+    }, iconSlot, el('span', { className: 'nav-swap-caret', 'aria-hidden': 'true' }, makeCaretIcon())));
+  } else {
+    wrap.append(el('span', { className: 'nav-icon-leaf', 'aria-hidden': 'true' }, iconSlot));
   }
   const link = el('a', {
-    className: `nav-item${pg.id === bootstrap?.page_id ? ' active' : ''}`,
+    className: `nav-item${isActive ? ' active' : ''}`,
     href: pageHref(bootstrap?.workspace_slug || '', pg.id),
     dataset: { pageId: pg.id, dropParent: pg.id },
     draggable: true,
-  }, el('span', { className: 'nav-item-left' },
-    el('span', { className: 'nav-icon', 'aria-hidden': 'true' }, pg.icon || makePageIcon()),
-    el('span', { className: 'nav-label' }, title)));
+    ...(isActive ? { 'aria-current': 'page' } : {}),
+  },
+  el('span', { className: 'nav-item-left' }, el('span', { className: 'nav-label' }, title)),
+  ...(hasKids && count > 0 ? [el('span', { className: 'nav-sub-count', 'aria-hidden': 'true', hidden: kids.length > 0 }, String(count))] : []));
   wrap.append(
     link,
     el('button', {
@@ -54,12 +222,38 @@ function renderSidebarBranch(pg, { bootstrap, el, pageHref, childrenMap }) {
   );
   const frag = document.createDocumentFragment();
   frag.append(wrap);
-  if (kids.length) {
-    const nested = el('div', { className: 'nav-nested' });
+  if (hasKids) {
+    const nested = el('div', {
+      className: 'nav-nested',
+      id: `nav-branch-${pg.id}`,
+      dataset: { lazyChildren: pg.id },
+      hidden: !kids.length,
+    });
     for (const kid of kids) nested.append(renderSidebarBranch(kid, { bootstrap, el, pageHref, childrenMap }));
+    if (pg.has_more_children && pg.next_children_offset > 0) {
+      nested.append(el('button', {
+        className: 'nav-load-more',
+        type: 'button',
+        dataset: { lazyMoreParent: pg.id, offset: String(pg.next_children_offset) },
+      }, 'Load more pages…'));
+    }
     frag.append(nested);
-  } else if (pg.has_children) {
-    frag.append(el('div', { className: 'nav-nested', dataset: { lazyChildren: pg.id }, hidden: true }));
+  }
+  return frag;
+}
+
+function buildDedupedBranchFrag(container, pages, { bootstrap, el, pageHref }) {
+  const frag = document.createDocumentFragment();
+  for (const pg of pages || []) {
+    const existingWrap = [...(container?.children || [])].find((ch) => ch.dataset?.rowPageId === pg.id);
+    if (existingWrap) {
+      const next = existingWrap.nextElementSibling;
+      const existingNested = next?.dataset?.lazyChildren === pg.id ? next : null;
+      frag.append(existingWrap);
+      if (existingNested) frag.append(existingNested);
+    } else {
+      frag.append(renderSidebarBranch(pg, { bootstrap, el, pageHref }));
+    }
   }
   return frag;
 }
@@ -689,13 +883,140 @@ export default {
     }
   },
 
+  initSidebarTree({ sb, bootstrap, get, el, fail, pageHref }) {
+    if (!sb || sb.dataset.treeInit === '1') return;
+    sb.dataset.treeInit = '1';
+    const wsId = bootstrap?.workspace_id || '';
+    const tree = document.getElementById('tree-pages');
+    const curPageId = bootstrap?.page_id || '';
+    try {
+      const prevPageId = sessionStorage.getItem(LAST_PAGE_KEY) || '';
+      if (curPageId && curPageId !== prevPageId) uncollapsePage(wsId, curPageId);
+      sessionStorage.setItem(LAST_PAGE_KEY, curPageId);
+    } catch {}
+    applyCollapsedState(tree, wsId);
+    restoreSidebarScroll(sb, wsId);
+
+    try {
+      if (sessionStorage.getItem(FOCUS_CONTENT_KEY) === '1') {
+        sessionStorage.removeItem(FOCUS_CONTENT_KEY);
+        sessionStorage.removeItem(SB_FOCUS_KEY);
+        focusPageContent();
+      } else if (sessionStorage.getItem(SB_FOCUS_KEY) === 'tree') {
+        sessionStorage.removeItem(SB_FOCUS_KEY);
+        tree?.querySelector('a.nav-item.active')?.focus({ preventScroll: true });
+      }
+    } catch {}
+
+    const sc = sb.querySelector('.sidebar-scroll');
+    let scrollTimer = null;
+    sc?.addEventListener('scroll', () => {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(() => saveSidebarScroll(sb, wsId), 80);
+    }, { passive: true });
+    sb.addEventListener('click', (e) => {
+      const link = e.target.closest?.('a[href]');
+      if (!link) return;
+      saveSidebarScroll(sb, wsId);
+      if (tree?.contains(link)) {
+        const pid = link.dataset.pageId || '';
+        uncollapsePage(wsId, pid);
+        const toggle = link.closest('.nav-row-wrap')?.querySelector('[data-lazy-expand]');
+        if (link.classList.contains('active') && toggle?.getAttribute('aria-expanded') === 'false') {
+          this.handleSidebarLazy(toggle, { bootstrap, get, el, fail, pageHref });
+        }
+        if (e.detail > 0) {
+          try {
+            sessionStorage.setItem(SB_FOCUS_KEY, 'tree');
+            sessionStorage.removeItem(FOCUS_CONTENT_KEY);
+          } catch {}
+        }
+      }
+    });
+    window.addEventListener('pagehide', () => saveSidebarScroll(sb, wsId));
+
+    tree?.addEventListener('keydown', (e) => {
+      const rowWrap = e.target.closest?.('.nav-row-wrap');
+      const rowLink = rowWrap?.querySelector('a.nav-item');
+      const moreBtn = e.target.closest?.('button.nav-load-more');
+      const current = moreBtn || rowLink;
+      if (!current) return;
+
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+        const items = visibleTreeItems(tree);
+        const idx = items.indexOf(current);
+        if (!items.length || idx < 0) return;
+        e.preventDefault();
+        const nextIdx = e.key === 'Home' ? 0
+          : e.key === 'End' ? items.length - 1
+            : e.key === 'ArrowDown' ? Math.min(items.length - 1, idx + 1)
+              : Math.max(0, idx - 1);
+        const target = items[nextIdx];
+        if (target && target !== current) {
+          target.focus();
+          target.scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+
+      if (e.key === 'Enter' && rowLink && !e.target.closest('button')) {
+        saveSidebarScroll(sb, wsId);
+        uncollapsePage(wsId, rowLink.dataset.pageId || '');
+        if (rowLink.classList.contains('active')) {
+          e.preventDefault();
+          const actToggle = rowWrap?.querySelector('[data-lazy-expand]');
+          if (actToggle?.getAttribute('aria-expanded') === 'false') {
+            this.handleSidebarLazy(actToggle, { bootstrap, get, el, fail, pageHref });
+          }
+          focusPageContent();
+          return;
+        }
+        try {
+          sessionStorage.setItem(FOCUS_CONTENT_KEY, '1');
+          sessionStorage.removeItem(SB_FOCUS_KEY);
+        } catch {}
+        return;
+      }
+
+      const toggle = rowWrap?.querySelector('[data-lazy-expand]');
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (!toggle) return;
+        if (toggle.getAttribute('aria-expanded') === 'false') {
+          this.handleSidebarLazy(toggle, { bootstrap, get, el, fail, pageHref });
+        } else {
+          const firstKid = rowWrap.nextElementSibling?.querySelector('a.nav-item');
+          if (firstKid) {
+            firstKid.focus();
+            firstKid.scrollIntoView({ block: 'nearest' });
+          }
+        }
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (toggle && toggle.getAttribute('aria-expanded') === 'true') {
+          this.handleSidebarLazy(toggle, { bootstrap, get, el, fail, pageHref });
+        } else {
+          const parentBox = (rowWrap || moreBtn)?.closest('.nav-nested[data-lazy-children]');
+          const parentLink = parentBox?.previousElementSibling?.querySelector('a.nav-item');
+          if (parentLink) {
+            parentLink.focus();
+            parentLink.scrollIntoView({ block: 'nearest' });
+          }
+        }
+      }
+    });
+  },
+
   async syncSidebarTree({ bootstrap, get, el, pageHref }) {
+    const sb = document.getElementById('sidebar');
+    const sc = sb?.querySelector('.sidebar-scroll');
     const tree = document.getElementById('tree-pages');
     const wsId = bootstrap?.workspace_id || '';
     const wsSlug = bootstrap?.workspace_slug || '';
     if (!tree || !wsId || !wsSlug || document.querySelector('.nav-item.is-dragging')) return;
+    const prevScroll = sc ? sc.scrollTop : 0;
     const seq = ++treeSyncSeq;
-    const windowed = !!tree.querySelector('[data-lazy-more-root], [data-lazy-expand]');
+    const windowed = tree.dataset.windowed === '1' || !!tree.querySelector('[data-lazy-more-root]');
     const url = windowed
       ? `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=root&limit=100&offset=0`
       : `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}`;
@@ -734,6 +1055,8 @@ export default {
       }
     }
     tree.replaceChildren(frag);
+    applyCollapsedState(tree, wsId);
+    if (sc && prevScroll > 0) sc.scrollTop = prevScroll;
 
     const favs = document.getElementById('nav-favorites');
     if (favs) {
@@ -763,17 +1086,35 @@ export default {
 
   async handleSidebarLazy(btn, { bootstrap, get, el, fail, pageHref }) {
     const wsId = bootstrap?.workspace_id || '';
-    const renderNode = (pg) => renderSidebarBranch(pg, { bootstrap, el, pageHref });
+    const tree = document.getElementById('tree-pages');
+
+    if ('treeCollapseAll' in btn.dataset) {
+      if (!tree) return;
+      const collapsed = readCollapsedSet(wsId);
+      for (const exp of tree.querySelectorAll('[data-lazy-expand][aria-expanded="true"]')) {
+        const pid = exp.dataset.lazyExpand;
+        const box = exp.closest('.nav-row-wrap')?.nextElementSibling;
+        if (!pid || !box || box.dataset.lazyChildren !== pid) continue;
+        syncBranchUI(exp, box, false);
+        collapsed.add(pid);
+      }
+      writeCollapsedSet(wsId, collapsed);
+      refreshActiveDescendants(tree);
+      return;
+    }
 
     if ('lazyExpand' in btn.dataset) {
       const pid = btn.dataset.lazyExpand;
       const box = btn.closest('.nav-row-wrap')?.nextElementSibling;
       if (!box || box.dataset.lazyChildren !== pid) return;
+      const collapsed = readCollapsedSet(wsId);
       if (btn.dataset.loaded === '1') {
         const nextOpen = box.hidden;
-        box.hidden = !nextOpen;
-        btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
-        btn.textContent = nextOpen ? '▾' : '▸';
+        syncBranchUI(btn, box, nextOpen);
+        if (nextOpen) collapsed.delete(pid);
+        else collapsed.add(pid);
+        writeCollapsedSet(wsId, collapsed);
+        refreshActiveDescendants(tree);
         return;
       }
       if (btn.dataset.loading === '1') return;
@@ -781,8 +1122,7 @@ export default {
       try {
         const url = `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=${encodeURIComponent(pid)}&limit=100&offset=0`;
         const res = await get(url);
-        const frag = document.createDocumentFragment();
-        for (const pg of res?.pages || []) frag.append(renderNode(pg));
+        const frag = buildDedupedBranchFrag(box, res?.pages, { bootstrap, el, pageHref });
         if (res?.has_more && res?.next_offset > 0) {
           frag.append(el('button', {
             className: 'nav-load-more',
@@ -791,38 +1131,46 @@ export default {
           }, 'Load more pages…'));
         }
         box.replaceChildren(frag);
-        box.hidden = false;
         btn.dataset.loaded = '1';
-        btn.setAttribute('aria-expanded', 'true');
-        btn.textContent = '▾';
-        if (!box.dataset.boundMore) {
-          box.dataset.boundMore = '1';
-          box.addEventListener('click', (ev) => {
-            const moreBtn = ev.target.closest?.('[data-lazy-more-parent]');
-            if (moreBtn) {
-              ev.preventDefault(); ev.stopPropagation();
-              const off = Number(moreBtn.dataset.offset || 0);
-              const pUrl = `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=${encodeURIComponent(pid)}&limit=100&offset=${off}`;
-              moreBtn.disabled = true;
-              get(pUrl).then((r) => {
-                const f = document.createDocumentFragment();
-                for (const p of r?.pages || []) f.append(renderNode(p));
-                moreBtn.replaceWith(f);
-                if (r?.has_more && r?.next_offset > 0) {
-                  box.append(el('button', {
-                    className: 'nav-load-more',
-                    type: 'button',
-                    dataset: { lazyMoreParent: pid, offset: String(r.next_offset) },
-                  }, 'Load more pages…'));
-                }
-              }).catch((err) => { moreBtn.disabled = false; fail(err); });
-            }
-          });
-        }
+        syncBranchUI(btn, box, true);
+        collapsed.delete(pid);
+        writeCollapsedSet(wsId, collapsed);
+        refreshActiveDescendants(tree);
       } catch (err) {
         fail(err);
       } finally {
         delete btn.dataset.loading;
+      }
+      return;
+    }
+
+    if ('lazyMoreParent' in btn.dataset) {
+      if (btn.disabled) return;
+      const pid = btn.dataset.lazyMoreParent;
+      const box = btn.closest('.nav-nested[data-lazy-children]');
+      const off = Number(btn.dataset.offset || 0);
+      if (!pid || !box) return;
+      btn.disabled = true;
+      try {
+        const url = `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=${encodeURIComponent(pid)}&limit=100&offset=${off}`;
+        const res = await get(url);
+        const frag = buildDedupedBranchFrag(box, res?.pages, { bootstrap, el, pageHref });
+        const firstNew = document.activeElement === btn ? frag.querySelector('a.nav-item') : null;
+        btn.replaceWith(frag);
+        const renderedCount = [...box.children].filter((ch) => ch.dataset?.rowPageId).length;
+        const knownTotal = Number(box.previousElementSibling?.querySelector('.nav-sub-count')?.textContent || 0);
+        if (res?.has_more && res?.next_offset > 0 && (res?.pages?.length || 0) > 0 && (!knownTotal || renderedCount < knownTotal)) {
+          box.append(el('button', {
+            className: 'nav-load-more',
+            type: 'button',
+            dataset: { lazyMoreParent: pid, offset: String(res.next_offset) },
+          }, 'Load more pages…'));
+        }
+        applyCollapsedState(box, wsId);
+        if (firstNew) firstNew.focus();
+      } catch (err) {
+        btn.disabled = false;
+        fail(err);
       }
       return;
     }
@@ -834,17 +1182,18 @@ export default {
       try {
         const url = `/api/v1/pages?workspace_id=${encodeURIComponent(wsId)}&parent_id=root&limit=100&offset=${offset}`;
         const res = await get(url);
-        const tree = document.getElementById('tree-pages');
-        const frag = document.createDocumentFragment();
-        for (const pg of res?.pages || []) frag.append(renderNode(pg));
+        const frag = buildDedupedBranchFrag(tree, res?.pages, { bootstrap, el, pageHref });
+        const firstNew = document.activeElement === btn ? frag.querySelector('a.nav-item') : null;
         btn.replaceWith(frag);
-        if (tree && res?.has_more && res?.next_offset > 0) {
+        if (tree && res?.has_more && res?.next_offset > 0 && (res?.pages?.length || 0) > 0) {
           tree.append(el('button', {
             className: 'nav-load-more',
             type: 'button',
             dataset: { lazyMoreRoot: String(res.next_offset) },
           }, 'Load more pages…'));
         }
+        applyCollapsedState(tree, wsId);
+        if (firstNew) firstNew.focus();
       } catch (err) {
         btn.disabled = false;
         fail(err);
