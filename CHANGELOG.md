@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+- **Forgejo Container `:latest` Tagging (`.forgejo/workflows/docker-image.yml`)**:
+  - Updated `docker-image.yml` so container builds on `main`/`master` branch pushes also tag and push `:latest` alongside the commit-SHA tag, matching `v*` tag releases and `.github/workflows/docker-image.yml`.
 - **Bidirectional Wails Desktop & Multi-Workspace Realtime Sync (`web/templates`, `web/src`, `cmd/metis-desktop`, `internal/server`, `internal/realtime`, `e2e`)**:
   - Added `type="module"` to `/wails/runtime.js` script tags in `web/templates/layouts/app.html` and `internal/server/handlers_federation.go` (plus `wails:` dynamic-import guard in `web/src/js/realtime.js`) so WKWebView loads Wails v3's ESM runtime without falling back to nonexistent `ws://wails.localhost/...`.
   - Sent `{ workspace_id: bootstrap.workspace_id }` when requesting `POST /api/v1/ws-ticket` (validating matching `workspace_id` and warning on `subscribed.denied`) so hosted browser tabs viewing Shared/secondary workspaces subscribe to the open workspace instead of the session default workspace.

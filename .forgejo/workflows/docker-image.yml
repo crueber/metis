@@ -67,9 +67,13 @@ jobs:
             .
 
           case "${GITHUB_REF}" in
+            refs/heads/main|refs/heads/master|refs/tags/v*)
+              buildah --storage-driver vfs tag "${IMG}:${GITHUB_SHA}" "${IMG}:latest"
+              ;;
+          esac
+          case "${GITHUB_REF}" in
             refs/tags/v*)
               SEMVER="${VERSION#v}"
-              buildah --storage-driver vfs tag "${IMG}:${GITHUB_SHA}" "${IMG}:latest"
               buildah --storage-driver vfs tag "${IMG}:${GITHUB_SHA}" "${IMG}:${VERSION}"
               buildah --storage-driver vfs tag "${IMG}:${GITHUB_SHA}" "${IMG}:${SEMVER}"
               ;;
@@ -90,10 +94,14 @@ jobs:
           printf '%s' "${REGISTRY_TOKEN}" | buildah login -u "${REGISTRY_USER}" --password-stdin git.packden.us
           buildah --storage-driver vfs push "${IMG}:${GITHUB_SHA}"
           case "${GITHUB_REF}" in
+            refs/heads/main|refs/heads/master|refs/tags/v*)
+              buildah --storage-driver vfs push "${IMG}:latest"
+              ;;
+          esac
+          case "${GITHUB_REF}" in
             refs/tags/v*)
               VERSION="${GITHUB_REF#refs/tags/}"
               SEMVER="${VERSION#v}"
-              buildah --storage-driver vfs push "${IMG}:latest"
               buildah --storage-driver vfs push "${IMG}:${VERSION}"
               buildah --storage-driver vfs push "${IMG}:${SEMVER}"
               ;;
