@@ -6,8 +6,10 @@
   <meta name="robots" content="noindex, nofollow">
   {{if .Shell.CSRFToken}}<meta name="csrf-token" content="{{.Shell.CSRFToken}}">{{end}}
   <title>{{block "title" .}}{{if .Shell.Title}}{{.Shell.Title}} — Metis{{else}}Metis{{end}}{{end}}</title>
-  <link rel="icon" type="image/svg+xml" href="{{asset "favicon.svg"}}">
   <link rel="icon" sizes="any" href="/favicon.ico">
+  <link rel="icon" type="image/svg+xml" href="{{asset "favicon.svg"}}">
+  <link rel="icon" type="image/svg+xml" media="(prefers-color-scheme: dark)" href="{{asset "favicon.svg"}}">
+  <link rel="icon" type="image/svg+xml" media="(prefers-color-scheme: light)" href="{{asset "favicon-light.svg"}}">
   <link rel="apple-touch-icon" href="{{asset "apple-touch-icon.png"}}">
   <link rel="stylesheet" href="{{asset "app.css"}}">
   {{if .Shell.ShowPageControls}}<link rel="stylesheet" href="{{asset "cover.css"}}">{{end}}

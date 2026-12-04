@@ -780,6 +780,31 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await expect(hdr).toHaveAttribute('data-cover-value', 'prussian');
       await expectNoA11yViolations(page, '#page-header');
 
+      // 1b. Switch to Warm Ochre while picker stays open: earlier color swatches must retain
+      // distinct preview backgrounds (no header cascade bleed) and zero ::after scrim overlay.
+      await page.click('#cover-picker .cover-swatch[data-kind="color"][data-val="ochre"]');
+      await expect(hdr).toHaveAttribute('data-cover-value', 'ochre');
+      const swatchAudit = await page.evaluate(() => {
+        const bgOf = (val) => getComputedStyle(document.querySelector(`#cover-picker .cover-swatch[data-val="${val}"] > .masthead-bg`)).backgroundImage;
+        const afterOf = (sel) => getComputedStyle(document.querySelector(sel), '::after').content;
+        const headerBg = getComputedStyle(document.getElementById('page-cover-bg')).backgroundImage;
+        return {
+          ochreBg: bgOf('ochre'),
+          prussianBg: bgOf('prussian'),
+          terracottaBg: bgOf('terracotta'),
+          sageBg: bgOf('sage'),
+          swatchAfter: afterOf('#cover-picker .cover-swatch[data-val="prussian"] > .masthead-bg'),
+          headerAfter: afterOf('#page-cover-bg'),
+          headerBg,
+        };
+      });
+      expect(swatchAudit.headerBg).toBe(swatchAudit.ochreBg);
+      expect(swatchAudit.prussianBg).not.toBe(swatchAudit.ochreBg);
+      expect(swatchAudit.terracottaBg).not.toBe(swatchAudit.ochreBg);
+      expect(swatchAudit.sageBg).not.toBe(swatchAudit.ochreBg);
+      expect(swatchAudit.swatchAfter).toBe('none');
+      expect(swatchAudit.headerAfter).not.toBe('none');
+
       // 2. Switch to light paper pattern ("linen") and verify is-light class + contrast.
       await page.click('#cover-picker [data-tab="patterns"]');
       await page.click('#cover-picker .cover-swatch[data-kind="pattern"][data-val="linen"]');
@@ -864,6 +889,28 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       const picker = page.locator('#page-icon-picker');
       await expect(picker).toBeVisible();
       await expect(picker.locator('.emoji-tab.is-active')).toHaveAttribute('data-emoji-cat', 'objects');
+
+      const tabLayout = await page.evaluate(() => {
+        const tabs = document.querySelector('#page-icon-picker .emoji-tabs');
+        const activeTab = document.querySelector('#page-icon-picker .emoji-tab.is-active');
+        const tabsRect = tabs.getBoundingClientRect();
+        const tabRect = activeTab.getBoundingClientRect();
+        return {
+          tabsHeight: tabsRect.height,
+          tabHeight: tabRect.height,
+          scrollHeight: tabs.scrollHeight,
+          clientHeight: tabs.clientHeight,
+          tabTop: tabRect.top,
+          tabsTop: tabsRect.top,
+          tabBottom: tabRect.bottom,
+          tabsBottom: tabsRect.bottom,
+        };
+      });
+      expect(tabLayout.tabsHeight).toBeGreaterThanOrEqual(36);
+      expect(tabLayout.tabHeight).toBeGreaterThanOrEqual(30);
+      expect(tabLayout.scrollHeight).toBeLessThanOrEqual(tabLayout.clientHeight + 1);
+      expect(tabLayout.tabTop).toBeGreaterThanOrEqual(tabLayout.tabsTop);
+      expect(tabLayout.tabBottom).toBeLessThanOrEqual(tabLayout.tabsBottom + 1);
 
       await picker.locator('.emoji-search').fill('castle');
       const castleBtn = picker.locator('button[data-pick-icon="🏰"]');

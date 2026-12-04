@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Changed
+- **Transparent Dark-Theme Browser Favicon (`web/static`, `web/templates`, `internal/server`)**:
+  - Updated [`web/static/favicon.svg`](web/static/favicon.svg) and `web/static/icon.svg` to Option 2 (*Gilded Ivory & Brass Gold*: transparent background, `#EAE3D6` parchment ivory M-owl outline over `#38536E` 46% slate-blue fill, `#F0B44C` warm ochre eyes and beak) tuned for Atelier Press dark browser tabs.
+  - Added [`web/static/favicon-light.svg`](web/static/favicon-light.svg) (Ink Slate `#272D38` + Warm Ochre `#B86A14`) paired via `<link rel="icon" media="(prefers-color-scheme: ...)">` across `app.html`, `auth.html`, and `public.html` (preserving `style-src 'self'` CSP compliance without inline `<style>` tags in SVGs), switched auth card brand icons to `favicon-light.svg`, and regenerated `web/static/favicon.ico` as a transparent 6-size PNG-in-ICO.
+### Fixed
+- **Emoji Picker Category Tab Bar Layout (`web/static/cover.css`, `internal/view`, `e2e`)**:
+  - Added `flex: 0 0 auto;` on `.emoji-header`, `.emoji-tabs`, and `.emoji-footer`, reset inherited `.icon-picker { gap: 2px; }` via `gap: 0;` on `.icon-picker.emoji-picker`, set `overflow-y: hidden;` on `.emoji-tabs` with `height: 32px; padding: 0; line-height: 1;` on `.emoji-tab`, and switched `.emoji-body` to `min-height: 0;` so the category tab bar no longer squishes or clips vertically inside the popover flex column.
+- **Cover Picker Swatch Preview Isolation (`web/static/cover.css`, `internal/view`, `e2e`)**:
+  - Scoped active masthead preset background rules (`[data-cover-kind="..."][data-cover-value="..."] > .masthead-bg`) and directional scrim rules (`.page-masthead > .masthead-bg::after`) with direct-child combinators (`>`) so an active cover like Warm Ochre or Book Cloth on `#page-header` no longer bleeds into or darkens/washes out sibling swatch thumbnails inside `#cover-picker`, and added `[data-theme="dark"] .cover-swatch.is-light .cover-swatch-lbl` dark text-shadow contrast to remove the light halo around labels like Paper Wash in dark mode.
 - **Full-Powered Page Icon Emoji Picker (`web/src`, `web/templates`, `web/static/cover.css`, `internal/server`, `e2e`)**:
   - Replaced the hardcoded 11-icon page icon menu with a lazy-loaded, offline searchable emoji picker (`web/src/blocks/emoji/index.js`, styled in `web/static/cover.css`) cataloging 673 curated cross-platform Unicode emojis ordered by PKM utility: **Objects & Docs** (188, default tab) and **Places & Travel** (124) first, followed by Nature & Botanicals (69), Symbols & Status (106), Activities & Craft (56), Food & Drink (71), and People & Faces (59, last).
   - Supports instant multi-token keyword search (ranking Objects & Places first), direct custom/composite emoji paste, persistent Recently Used (`localStorage`), weighted Random (`🎲`) across Objects/Places/Nature/Symbols, hover/focus label preview footer, full arrow-key grid navigation, 360px viewport clamping, and backend `PATCH`/`POST` length validation (max 16 runes / 64 bytes).

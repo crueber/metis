@@ -555,6 +555,53 @@ func TestCSSAccessibilityRules(t *testing.T) {
 	}
 }
 
+func TestCoverCSSSwatchIsolation(t *testing.T) {
+	rawCSS, err := web.FS.ReadFile("static/cover.css")
+	if err != nil {
+		t.Fatalf("read cover.css: %v", err)
+	}
+	css := string(rawCSS)
+
+	for i, line := range strings.Split(css, "\n") {
+		if strings.Contains(line, "[data-cover-kind=") && strings.Contains(line, ".masthead-bg") && !strings.Contains(line, "> .masthead-bg") {
+			t.Errorf("cover.css line %d preset selector leaks into picker swatches without direct-child '>': %s", i+1, strings.TrimSpace(line))
+		}
+		if strings.Contains(line, ".page-masthead") && strings.Contains(line, ".masthead-bg::after") && !strings.Contains(line, "> .masthead-bg::after") {
+			t.Errorf("cover.css line %d masthead scrim leaks into picker swatches without direct-child '>': %s", i+1, strings.TrimSpace(line))
+		}
+	}
+
+	if !strings.Contains(css, `[data-theme="dark"] .cover-swatch.is-light .cover-swatch-lbl`) {
+		t.Error("cover.css missing dark-mode text-shadow override for .cover-swatch.is-light .cover-swatch-lbl")
+	}
+}
+
+func TestEmojiPickerFlexLayoutRules(t *testing.T) {
+	rawCSS, err := web.FS.ReadFile("static/cover.css")
+	if err != nil {
+		t.Fatalf("read cover.css: %v", err)
+	}
+	css := string(rawCSS)
+
+	for _, sel := range []string{".emoji-header {", ".emoji-tabs {", ".emoji-footer {"} {
+		idx := strings.Index(css, sel)
+		if idx == -1 {
+			t.Fatalf("cover.css missing selector %q", sel)
+		}
+		end := strings.Index(css[idx:], "}")
+		if end == -1 {
+			t.Fatalf("cover.css unclosed block for %q", sel)
+		}
+		block := css[idx : idx+end]
+		if !strings.Contains(block, "flex: 0 0 auto;") {
+			t.Errorf("cover.css %s must set flex: 0 0 auto; to prevent flexbox squishing", sel)
+		}
+		if sel == ".emoji-tabs {" && !strings.Contains(block, "overflow-y: hidden;") {
+			t.Errorf("cover.css .emoji-tabs must set overflow-y: hidden; to prevent vertical clipping")
+		}
+	}
+}
+
 func TestRendererErrorsAndEdgeStates(t *testing.T) {
 	renderer, err := NewRenderer("")
 	if err != nil {

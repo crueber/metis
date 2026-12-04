@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -122,7 +124,7 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		t.Fatalf("GET home got %d", recHome.Code)
 	}
 	homeHTML := recHome.Body.String()
-	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `href="/favicon.ico"`, `apple-touch-icon.png`, `class="brand-mark"`, `stroke="currentColor"`, `id="btn-new-menu"`, `id="new-page-menu"`, `data-tpl="meeting"`, `data-kind="collection" data-tpl="tasks"`, `data-kind="collection" data-tpl="notes"`, `data-kind="collection" data-tpl="reading"`} {
+	for _, want := range []string{`class="home-pin-form fuzzy-picker"`, `id="home-pin-search"`, `id="home-pin-results"`, `data-fuzzy-select="home-pin-select"`, `id="home-pin-select"`, `favicon.svg`, `favicon-light.svg`, `media="(prefers-color-scheme: light)"`, `href="/favicon.ico"`, `apple-touch-icon.png`, `class="brand-mark"`, `stroke="currentColor"`, `id="btn-new-menu"`, `id="new-page-menu"`, `data-tpl="meeting"`, `data-kind="collection" data-tpl="tasks"`, `data-kind="collection" data-tpl="notes"`, `data-kind="collection" data-tpl="reading"`} {
 		if !strings.Contains(homeHTML, want) {
 			t.Errorf("home HTML missing %s", want)
 		}
@@ -230,15 +232,17 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		t.Errorf("expected persisted data-width=fluid and #toggle-width in rendered page")
 	}
 
-	// Verify /favicon.ico and static icon assets serve cleanly with proper MIME types
+	// Verify /favicon.ico and static icon assets serve cleanly with proper MIME types and transparent backgrounds
 	for _, tc := range []struct {
-		path string
-		ct   string
+		path      string
+		ct        string
+		wantParts []string
 	}{
-		{"/favicon.ico", "image/x-icon"},
-		{"/static/favicon.svg", "image/svg+xml"},
-		{"/static/icon.svg", "image/svg+xml"},
-		{"/static/apple-touch-icon.png", "image/png"},
+		{"/favicon.ico", "image/x-icon", nil},
+		{"/static/favicon.svg", "image/svg+xml", []string{"#EAE3D6", "#F0B44C", "#38536E"}},
+		{"/static/favicon-light.svg", "image/svg+xml", []string{"#272D38", "#B86A14", "#1D4E78"}},
+		{"/static/icon.svg", "image/svg+xml", []string{"#EAE3D6", "#F0B44C", "#38536E"}},
+		{"/static/apple-touch-icon.png", "image/png", nil},
 	} {
 		rec := httptest.NewRecorder()
 		env.server.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+tc.path, nil))
@@ -247,6 +251,35 @@ func TestUIWave2DuplicateMoveIconAndSidebarQuickAdd(t *testing.T) {
 		}
 		if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, tc.ct) {
 			t.Errorf("GET %s Content-Type = %q, want prefix %q", tc.path, got, tc.ct)
+		}
+		if tc.ct == "image/svg+xml" {
+			svgBody := rec.Body.String()
+			if strings.Contains(svgBody, "<rect") || strings.Contains(svgBody, "<style") {
+				t.Errorf("GET %s must have transparent background (no <rect>) and no inline <style> for CSP", tc.path)
+			}
+			for _, part := range tc.wantParts {
+				if !strings.Contains(svgBody, part) {
+					t.Errorf("GET %s missing expected color token %q", tc.path, part)
+				}
+			}
+		}
+		if tc.path == "/favicon.ico" {
+			ico := rec.Body.Bytes()
+			if len(ico) < 22 || binary.LittleEndian.Uint16(ico[2:4]) != 1 || binary.LittleEndian.Uint16(ico[4:6]) < 1 {
+				t.Fatalf("GET /favicon.ico returned invalid ICO header (len=%d)", len(ico))
+			}
+			sz := int(binary.LittleEndian.Uint32(ico[14:18]))
+			off := int(binary.LittleEndian.Uint32(ico[18:22]))
+			if off+sz > len(ico) {
+				t.Fatalf("GET /favicon.ico out-of-range PNG payload off=%d sz=%d len=%d", off, sz, len(ico))
+			}
+			img, err := png.Decode(bytes.NewReader(ico[off : off+sz]))
+			if err != nil {
+				t.Fatalf("decode first favicon.ico PNG payload: %v", err)
+			}
+			if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+				t.Errorf("favicon.ico corner pixel alpha = %d, want 0 (transparent)", a)
+			}
 		}
 	}
 
