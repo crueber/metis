@@ -12,7 +12,7 @@ function appendMarkedText(box, text) {
 }
 
 function initQuickFind() {
-  const dialog = $('#quickfind-modal'), input = $('#qf-input'), resultsEl = $('#qf-results'), latencyEl = $('#qf-latency'), trigger = $('#open-quickfind');
+  const dialog = $('#quickfind-modal'), input = $('#qf-input'), resultsEl = $('#qf-results'), emptyEl = $('#qf-empty', dialog), latencyEl = $('#qf-latency'), trigger = $('#open-quickfind');
   if (!dialog || !input || !resultsEl) return;
   const bootstrap = readBootstrap(), wsSlug = dialog.dataset.wsSlug || bootstrap.workspace_slug || '';
   const initialRecent = [...resultsEl.children].map((n) => n.cloneNode(true));
@@ -21,7 +21,16 @@ function initQuickFind() {
   const syncFocus = () => {
     const items = $$('.qf-result', resultsEl);
     aria(input, 'expanded', dialog.open && items.length > 0);
-    if (!items.length) { input.removeAttribute('aria-activedescendant'); return; }
+    if (items.length) {
+      resultsEl.hidden = false;
+      resultsEl.setAttribute('role', 'listbox');
+      if (emptyEl) emptyEl.hidden = true;
+    } else {
+      resultsEl.removeAttribute('role');
+      resultsEl.hidden = !resultsEl.children.length;
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
     focusedIdx = ((focusedIdx % items.length) + items.length) % items.length;
     items.forEach((it, i) => {
       if (!it.id) it.id = `qf-opt-${i}`;
@@ -31,10 +40,17 @@ function initQuickFind() {
     aria(input, 'activedescendant', items[focusedIdx].id);
     items[focusedIdx]?.scrollIntoView({ block: 'nearest' });
   };
+  const showEmpty = (...nodes) => {
+    clearChildren(resultsEl);
+    if (emptyEl) { clearChildren(emptyEl); emptyEl.append(...nodes); emptyEl.hidden = false; }
+    else resultsEl.append(el('div', 'qf-empty', ...nodes));
+    focusedIdx = 0; syncFocus();
+  };
   const restoreRecent = () => {
+    if (latencyEl) latencyEl.textContent = 'SQLite FTS5 · —';
+    if (!initialRecent.length) return showEmpty('Type to search pages and blocks.');
     clearChildren(resultsEl);
     for (const n of initialRecent) resultsEl.append(n.cloneNode(true));
-    if (latencyEl) latencyEl.textContent = 'SQLite FTS5 · —';
     focusedIdx = 0; syncFocus();
   };
   const closeDialog = () => {
@@ -51,17 +67,17 @@ function initQuickFind() {
   };
 
   function renderResults(hits, ms) {
+    if (latencyEl) latencyEl.textContent = `SQLite FTS5 · ${ms}ms`;
+    if (!hits.length) return showEmpty('No matching blocks found.');
     clearChildren(resultsEl);
-    resultsEl.append(el('div', 'qf-group-label', `Results (${hits.length})`));
-    if (!hits.length) resultsEl.append(el('div', 'qf-empty', 'No matching blocks found.'));
-    else hits.forEach((h, idx) => {
+    resultsEl.append(el('div', { className: 'qf-group-label', role: 'presentation' }, `Results (${hits.length})`));
+    hits.forEach((h, idx) => {
       const snip = h.snippet ? el('div', 'qf-result-snippet') : null;
       if (snip) appendMarkedText(snip, h.snippet);
       resultsEl.append(el('a', { className: 'qf-result', id: `qf-opt-${idx}`, href: scopeUrl(h.href || `/w/${enc(wsSlug)}/p/${enc(h.page_id)}`), role: 'option' },
         el('div', 'qf-result-main', el('div', 'qf-result-title', h.title || 'Untitled'), el('div', 'qf-result-path', h.path || ''), snip),
         el('span', 'kbd', '↵')));
     });
-    if (latencyEl) latencyEl.textContent = `SQLite FTS5 · ${ms}ms`;
     focusedIdx = 0; syncFocus();
   }
 
@@ -78,6 +94,9 @@ function initQuickFind() {
       else if (k === 'recent') params.set('since', '30d');
     }
     const t0 = performance.now();
+    if (emptyEl) emptyEl.hidden = true;
+    resultsEl.removeAttribute('role');
+    resultsEl.hidden = false;
     clearChildren(resultsEl);
     resultsEl.append(skeletons(2));
     try {
@@ -86,8 +105,7 @@ function initQuickFind() {
     } catch (err) {
       if (err?.name !== 'AbortError') {
         if (latencyEl) latencyEl.textContent = 'SQLite FTS5 · —';
-        clearChildren(resultsEl);
-        resultsEl.append(el('div', 'qf-empty', el('span', null, 'Search unavailable. '), btn('btn-xs', 'Retry', { onClick: runSearch })));
+        showEmpty(el('span', null, 'Search unavailable. '), btn('btn-xs', 'Retry', { onClick: runSearch }));
       }
     }
   }

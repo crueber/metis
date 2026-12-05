@@ -853,17 +853,19 @@ function currentButtonGlyph(btn) {
   return (btn?.querySelector('span')?.textContent || '').trim();
 }
 
-function renderGridSection(container, title, items, activeGlyph) {
+function renderGridSection(container, title, items, activeGlyph, secKey = 'sec') {
   if (!items.length) return;
   const heading = el('div', 'emoji-section-label', title);
+  heading.id = `emoji-sec-${secKey}`;
   const grid = el('div', 'emoji-grid');
-  grid.setAttribute('role', 'grid');
+  grid.setAttribute('role', 'group');
+  grid.setAttribute('aria-labelledby', heading.id);
   for (const item of items) {
     const b = el('button', `emoji-cell${item.e === activeGlyph ? ' is-active' : ''}`, item.e);
     b.type = 'button';
     b.dataset.pickIcon = item.e;
     b.title = item.name;
-    b.setAttribute('aria-label', `${item.name} (${item.catLabel})`);
+    b.setAttribute('aria-label', `${item.e} ${item.name} (${item.catLabel})`);
     grid.append(b);
   }
   container.append(heading, grid);
@@ -879,10 +881,19 @@ function renderBody() {
 
   if (clearBtn) clearBtn.disabled = !activeGlyph;
 
+  let activeTabEl = null;
   for (const tabBtn of tabsWrap.querySelectorAll('[data-emoji-cat]')) {
     const sel = !q && tabBtn.dataset.emojiCat === activeCat;
     tabBtn.classList.toggle('is-active', sel);
     tabBtn.setAttribute('aria-selected', String(sel));
+    if (sel) activeTabEl = tabBtn;
+  }
+  if (q) {
+    body.removeAttribute('aria-labelledby');
+    body.setAttribute('aria-label', 'Icon search results');
+  } else if (activeTabEl?.id) {
+    body.removeAttribute('aria-label');
+    body.setAttribute('aria-labelledby', activeTabEl.id);
   }
 
   body.replaceChildren();
@@ -908,7 +919,7 @@ function renderBody() {
     }
 
     if (sliced.length) {
-      renderGridSection(body, `${hits.length} match${hits.length === 1 ? '' : 'es'}`, sliced, activeGlyph);
+      renderGridSection(body, `${hits.length} match${hits.length === 1 ? '' : 'es'}`, sliced, activeGlyph, 'search');
     } else if (!hasNonASCII(rawQuery)) {
       body.append(el('div', 'emoji-empty', `No icons matching "${rawQuery}". Try pasting any emoji directly.`));
     }
@@ -922,12 +933,12 @@ function renderBody() {
       const recentItems = recents.map((g) => emojiByGlyph.get(g) || {
         e: g, name: 'Recent icon', catId: 'recent', catLabel: 'Recent', catOrder: -1,
       });
-      renderGridSection(body, 'Recently used', recentItems, activeGlyph);
+      renderGridSection(body, 'Recently used', recentItems, activeGlyph, 'recent');
     }
   }
 
   const cat = cats.find((c) => c.id === activeCat) || cats[0];
-  renderGridSection(body, cat.label, cat.items, activeGlyph);
+  renderGridSection(body, cat.label, cat.items, activeGlyph, cat.id);
   body.scrollTop = 0;
   updatePreview(null, activeGlyph);
 }
@@ -1001,10 +1012,13 @@ function buildPickerDOM(pop) {
   searchInput.autocomplete = 'off';
   searchInput.spellcheck = false;
 
+  const popPrefix = pop.id || 'emoji-picker';
+  const panelId = `${popPrefix}-panel`;
+
   const randBtn = el('button', 'emoji-action', '🎲');
   randBtn.type = 'button';
   randBtn.title = 'Random object or place icon';
-  randBtn.setAttribute('aria-label', 'Pick random object or place icon');
+  randBtn.setAttribute('aria-label', '🎲 Pick random object or place icon');
 
   const clearBtn = el('button', 'emoji-action emoji-clear', 'Clear');
   clearBtn.type = 'button';
@@ -1018,14 +1032,19 @@ function buildPickerDOM(pop) {
   for (const cat of cats) {
     const tab = el('button', 'emoji-tab', cat.icon);
     tab.type = 'button';
-    tab.role = 'tab';
+    tab.setAttribute('role', 'tab');
+    tab.id = `${popPrefix}-tab-${cat.id}`;
+    tab.setAttribute('aria-controls', panelId);
     tab.dataset.emojiCat = cat.id;
     tab.title = cat.label;
-    tab.setAttribute('aria-label', cat.label);
+    tab.setAttribute('aria-label', `${cat.icon} ${cat.label}`);
     tabsWrap.append(tab);
   }
 
   const body = el('div', 'emoji-body');
+  body.id = panelId;
+  body.setAttribute('role', 'tabpanel');
+  body.setAttribute('aria-labelledby', `${popPrefix}-tab-${DEFAULT_CAT}`);
 
   const footer = el('div', 'emoji-footer');
   const previewIcon = el('span', 'emoji-preview-glyph', '🗂️');
@@ -1068,6 +1087,25 @@ function buildPickerDOM(pop) {
     state.activeCat = tab.dataset.emojiCat || DEFAULT_CAT;
     searchInput.value = '';
     renderBody();
+  });
+
+  tabsWrap.addEventListener('keydown', (e) => {
+    const tabBtns = [...tabsWrap.querySelectorAll('[role="tab"]')];
+    const idx = tabBtns.indexOf(document.activeElement);
+    if (idx < 0 || !state) return;
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (idx + 1) % tabBtns.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + tabBtns.length) % tabBtns.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabBtns.length - 1;
+    if (next >= 0) {
+      e.preventDefault();
+      const target = tabBtns[next];
+      target.focus();
+      state.activeCat = target.dataset.emojiCat || DEFAULT_CAT;
+      searchInput.value = '';
+      renderBody();
+    }
   });
 
   randBtn.addEventListener('click', () => {

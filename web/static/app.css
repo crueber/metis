@@ -237,7 +237,6 @@
   --measure-w: 760px;
 }
 
-/* Base reset & typography */
 *, *::before, *::after {
   box-sizing: border-box;
 }
@@ -307,7 +306,6 @@ code {
   display: none !important;
 }
 
-/* Scrollbars */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--border-strong) transparent;
@@ -327,7 +325,6 @@ code {
   background: var(--ink-muted);
 }
 
-/* Mandatory focus-visible rule (ADR-019, FE-A1) */
 :where(button, [role="tab"], [role="switch"], [role="menuitem"], a, input, select, textarea, [contenteditable]):focus-visible,
 :is(.page-h1, .block-editable, .table-cell-editable, .doc-figcaption-edit, .db-cell-input, [contenteditable]):focus-visible {
   outline: 2px solid var(--accent-ink);
@@ -335,7 +332,31 @@ code {
   border-radius: var(--r-sm);
 }
 
-/* Reduced motion */
+.skip-link {
+  position: fixed;
+  top: -100px;
+  left: 12px;
+  z-index: 200;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  background-color: var(--bg-elevated);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  font-size: var(--fs-chrome);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  top: 10px;
+}
+
+main#main-content:focus {
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     transition-duration: 0.01ms !important;
@@ -343,9 +364,6 @@ code {
   }
 }
 
-/* =========================================================================
-   SHARED CONTROLS (Buttons, Inputs, Pills, Badges)
-   ========================================================================= */
 .btn {
   position: relative;
   display: inline-flex;
@@ -436,8 +454,8 @@ code {
 }
 
 .btn-xs {
-  height: 22px;
-  min-height: 22px;
+  height: var(--hit-min);
+  min-height: var(--hit-min);
   padding: 0 7px;
   font-size: 0.75rem;
 }
@@ -447,14 +465,16 @@ code {
 .icon-btn::before {
   content: "";
   position: absolute;
-  inset: -2px;
+  inset: 0;
   min-width: var(--hit-min);
   min-height: var(--hit-min);
 }
 
 .icon-btn {
-  width: 24px;
+  width: var(--hit-min);
+  height: var(--hit-min);
   min-width: var(--hit-min);
+  min-height: var(--hit-min);
   padding: 0;
 }
 
@@ -574,9 +594,7 @@ code {
   color: var(--ink-secondary);
 }
 
-/* =========================================================================
-   AUTH SHELL & ERROR SHELL (D0)
-   ========================================================================= */
+
 .auth-shell {
   display: flex;
   min-height: 100vh;
@@ -685,9 +703,7 @@ code {
   margin-bottom: 24px;
 }
 
-/* =========================================================================
-   APP SHELL LAYOUT (D1)
-   ========================================================================= */
+
 .app-shell {
   display: flex;
   height: 100vh;
@@ -1051,7 +1067,6 @@ code {
 .dot-amber { background-color: var(--amber); }
 .dot-plum { background-color: var(--plum); }
 
-/* Sidebar Footer */
 .sidebar-footer {
   position: relative;
   border-top: 1px solid var(--border);
@@ -1196,8 +1211,8 @@ code {
 }
 
 .ws-group-gear {
-  width: 20px;
-  height: 20px;
+  width: var(--hit-min);
+  height: var(--hit-min);
   border-radius: var(--r-sm);
   display: grid;
   place-items: center;
@@ -1229,8 +1244,8 @@ code {
 .micro-toggle {
   position: relative;
   flex: 1;
-  height: 22px;
-  min-height: 22px;
+  height: var(--hit-min);
+  min-height: var(--hit-min);
   padding: 0 6px;
   border-radius: var(--r-sm);
   border: 1px solid var(--border);
@@ -1250,9 +1265,6 @@ code {
   color: var(--ink-primary);
 }
 
-/* =========================================================================
-   MAIN COLUMN & TOPBAR (44px)
-   ========================================================================= */
 .main-column {
   flex: 1;
   min-width: 0;
@@ -1278,11 +1290,13 @@ code {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
 .mobile-menu-btn {
   display: none;
+  flex-shrink: 0;
   width: var(--hit-min);
   height: var(--hit-min);
   min-width: var(--hit-min);
@@ -1291,6 +1305,10 @@ code {
   align-items: center;
   justify-content: center;
   color: var(--ink-secondary);
+}
+
+.sidebar-close-btn {
+  display: none;
 }
 
 .mobile-menu-btn:hover {
@@ -1302,6 +1320,8 @@ code {
   display: flex;
   align-items: center;
   gap: 5px;
+  flex: 1;
+  min-width: 0;
   font-size: var(--fs-chrome);
   line-height: var(--lh-chrome);
   color: var(--ink-secondary);
@@ -1361,9 +1381,6 @@ code {
   padding: 24px 36px 56px;
 }
 
-/* =========================================================================
-   HOME DASHBOARD (940px measure)
-   ========================================================================= */
 .home-inner {
   max-width: 940px;
   margin: 0 auto;
@@ -1520,45 +1537,59 @@ code {
 .todo-item {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 3px;
   min-height: var(--hit-min);
-  padding: 2px 4px;
+  padding: 0 4px 0 0;
   border-radius: var(--r-sm);
   font-size: var(--fs-body);
   line-height: 1.4;
 }
 
-.todo-item input[type="checkbox"] {
+.todo-checkbox,
+.todo-item input[type="checkbox"],
+.db-cell-check {
   position: relative;
   appearance: none;
   -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
+  width: var(--hit-min);
+  height: var(--hit-min);
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
   margin: 0;
-  border: 1.5px solid var(--ink-secondary);
-  border-radius: 3px;
-  background-color: var(--bg-elevated);
-  display: grid;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: inline-grid;
   place-items: center;
   cursor: pointer;
   flex-shrink: 0;
 }
 
-.todo-item input[type="checkbox"]::before {
+.todo-checkbox::before,
+.todo-item input[type="checkbox"]::before,
+.db-cell-check::before {
   content: "";
-  position: absolute;
-  inset: -5px;
-  min-width: var(--hit-min);
-  min-height: var(--hit-min);
+  grid-area: 1 / 1;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--ink-secondary);
+  border-radius: 3px;
+  background-color: var(--bg-elevated);
+  box-sizing: border-box;
 }
 
-.todo-item input[type="checkbox"]:checked {
+.todo-checkbox:checked::before,
+.todo-item input[type="checkbox"]:checked::before,
+.db-cell-check:checked::before {
   background-color: var(--accent-primary);
   border-color: var(--accent-primary);
 }
 
-.todo-item input[type="checkbox"]:checked::after {
+.todo-checkbox:checked::after,
+.todo-item input[type="checkbox"]:checked::after,
+.db-cell-check:checked::after {
   content: "";
+  grid-area: 1 / 1;
   width: 7px;
   height: 4px;
   border-left: 1.6px solid var(--on-accent);
@@ -1732,9 +1763,7 @@ code {
   margin-bottom: 16px;
 }
 
-/* =========================================================================
-   PAGE EDITOR SHELL (720px measure + 272px right drawer slot)
-   ========================================================================= */
+
 .page-split {
   flex: 1;
   min-width: 0;
@@ -1902,9 +1931,7 @@ html[data-width="fluid"] .home-inner {
   line-height: 1.4;
 }
 
-/* =========================================================================
-   SETTINGS SHELL (200px nav + 720px content)
-   ========================================================================= */
+
 .settings-shell {
   flex: 1;
   min-width: 0;
@@ -2366,9 +2393,7 @@ html[data-width="fluid"] .home-inner {
   text-decoration: underline;
 }
 
-/* =========================================================================
-   TOAST FEEDBACK
-   ========================================================================= */
+
 .toast {
   position: fixed;
   bottom: 14px;
@@ -2403,9 +2428,7 @@ body.drawer-open .toast {
   right: calc(var(--drawer-w) + 16px);
 }
 
-/* =========================================================================
-   RESPONSIVE BREAKPOINTS
-   ========================================================================= */
+
 @media (max-width: 1080px) {
   .right-drawer {
     position: absolute;
@@ -2424,7 +2447,8 @@ body.drawer-open .toast {
 }
 
 @media (max-width: 1024px) {
-  .mobile-menu-btn {
+  .mobile-menu-btn,
+  .sidebar-close-btn {
     display: inline-flex;
   }
   .sidebar {
@@ -2433,10 +2457,14 @@ body.drawer-open .toast {
     top: 0;
     bottom: 0;
     transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform 0.16s ease, visibility 0s linear 0.16s;
     box-shadow: var(--shadow-dialog);
   }
   .sidebar.mobile-open {
     transform: translateX(0);
+    visibility: visible;
+    transition: transform 0.16s ease, visibility 0s;
   }
   .sidebar-scrim.open {
     display: block;
@@ -2487,9 +2515,7 @@ body.drawer-open .toast {
   }
 }
 
-/* =========================================================================
-   D2 BLOCK EDITOR, BLOCK TYPES, TOOLBAR, SLASH MENU, LEASES
-   ========================================================================= */
+
 .sr-only {
   position: absolute;
   width: 1px;
@@ -2716,7 +2742,7 @@ body.drawer-open .toast {
 }
 
 .code-header {
-  height: 26px;
+  min-height: 28px;
   padding: 0 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -2837,7 +2863,9 @@ body.drawer-open .toast {
 
 .view-tab {
   position: relative;
-  height: 20px;
+  height: var(--hit-min);
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
   padding: 0 7px;
   border-radius: 3px;
   font-size: 0.75rem;
@@ -2845,12 +2873,13 @@ body.drawer-open .toast {
   color: var(--ink-secondary);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
 }
 
 .view-tab::before {
   content: "";
   position: absolute;
-  inset: -2px;
+  inset: 0;
   min-width: var(--hit-min);
   min-height: var(--hit-min);
 }
@@ -2874,7 +2903,6 @@ body.drawer-open .toast {
   color: var(--ink-secondary);
 }
 
-/* Inline spans & lease highlight (zero line-count shift) */
 :where(.doc-paragraph, .doc-h1, .doc-h2, .doc-h3, .todo-text, .callout-body, .doc-static-table) a {
   color: var(--accent-ink);
   text-decoration: underline;
@@ -2934,7 +2962,6 @@ body.drawer-open .toast {
   background-color: var(--on-accent);
 }
 
-/* Add-block trigger, slash menu, formatting toolbar, block menu */
 .add-block-wrap {
   position: relative;
   margin-top: 10px;
@@ -3066,6 +3093,16 @@ body.drawer-open .toast {
 
 .doc-image-meta {
   margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.doc-image-alt-hint {
+  flex-basis: 100%;
+  font-size: var(--fs-mono);
+  color: var(--ink-secondary);
 }
 
 .doc-image-alt {
@@ -3243,9 +3280,7 @@ body.drawer-open .toast {
   }
 }
 
-/* =========================================================================
-   D3 DATABASE VIEWS (Board / List / Priority / Row Detail)
-   ========================================================================= */
+
 .prio-tag {
   font-family: var(--font-mono);
   font-size: var(--fs-mono);
@@ -3422,9 +3457,6 @@ body.drawer-open .toast {
   color: var(--ink-secondary);
 }
 
-/* =========================================================================
-   D4 COMMENTS & BACKLINKS DRAWER + QUICK FIND DIALOG + SEARCH PAGE
-   ========================================================================= */
 .drawer-shell {
   display: flex;
   flex-direction: column;
@@ -3644,7 +3676,6 @@ body.drawer-open .toast {
   line-height: 1.35;
 }
 
-/* Quick Find Native Dialog */
 dialog.modal {
   padding: 0;
   border: 1px solid var(--border-strong);
@@ -3652,8 +3683,12 @@ dialog.modal {
   background-color: var(--bg-elevated);
   color: var(--ink-primary);
   box-shadow: var(--shadow-dialog);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
 }
 
 dialog.modal::backdrop {
@@ -3699,7 +3734,7 @@ dialog#quickfind-modal {
 
 .filter-chip {
   position: relative;
-  height: 21px;
+  min-height: var(--hit-min);
   padding: 0 7px;
   border-radius: var(--r-pill);
   border: 1px solid var(--border);
@@ -3714,7 +3749,7 @@ dialog#quickfind-modal {
 .filter-chip::before {
   content: "";
   position: absolute;
-  inset: -2px;
+  inset: 0;
   min-width: var(--hit-min);
   min-height: var(--hit-min);
 }
@@ -3845,9 +3880,7 @@ mark.kw {
   }
 }
 
-/* =========================================================================
-   D5 SHARE MODAL, INBOX TWO-PANE, PUBLIC RENDERER, ACCESS DENIED
-   ========================================================================= */
+
 dialog#share-modal {
   width: 440px;
   margin: 13vh auto auto;
@@ -3905,7 +3938,6 @@ dialog.modal-picker .form-field:last-child {
   gap: 8px;
 }
 
-/* Unified Fuzzy Page/Destination Picker (Move Page, Home Pin, Link Page) */
 .fuzzy-picker {
   display: flex;
   flex-direction: column;
@@ -4191,8 +4223,8 @@ dialog.modal-picker .form-field:last-child {
   align-items: center;
 }
 
-.pub-url-box.is-suppressed {
-  opacity: 0.45;
+.pub-url-box.is-suppressed .pub-url-field {
+  color: var(--ink-secondary);
 }
 
 .pub-url-field {
@@ -4213,7 +4245,6 @@ dialog.modal-picker .form-field:last-child {
   white-space: nowrap;
 }
 
-/* Inbox Two-Pane */
 .inbox-shell {
   flex: 1;
   min-width: 0;
@@ -4455,7 +4486,6 @@ dialog.modal-picker .form-field:last-child {
   padding: 12px 14px;
 }
 
-/* Public Renderer (ADR-006) & Access Denied */
 .public-shell {
   min-height: 100vh;
   padding: 16px 20px 64px;
@@ -4557,14 +4587,27 @@ dialog.modal-picker .form-field:last-child {
   }
 }
 
-/* =========================================================================
-   D6 Realtime Presence, Sync Pill States & Conflict Card
-   ========================================================================= */
+
 
 .avatar-stack {
   display: inline-flex;
   align-items: center;
-  margin-right: 4px;
+  list-style: none;
+  margin: 0 4px 0 0;
+  padding: 0;
+}
+
+.avatar-stack > li {
+  display: inline-flex;
+  margin-left: -6px;
+}
+
+.avatar-stack > li:first-child {
+  margin-left: 0;
+}
+
+.avatar-stack > li > .avatar-dot {
+  margin-left: 0;
 }
 
 .avatar-stack:empty {
@@ -4893,6 +4936,16 @@ dialog.modal-picker .form-field:last-child {
   color: var(--ink-primary);
 }
 
+.nav-row-wrap > .nav-item:focus-visible,
+.nav-expand:focus-visible,
+.nav-quick-add:focus-visible {
+  outline-offset: -2px;
+}
+
+.nav-row-wrap.is-active .nav-quick-add {
+  color: var(--accent-ink);
+}
+
 .nav-drop-over {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -4920,6 +4973,21 @@ dialog.modal-picker .form-field:last-child {
 
 .code-lang {
   cursor: pointer;
+}
+
+button.code-lang {
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+button.code-lang:hover {
+  background-color: var(--bg-hover);
+  color: var(--ink-primary);
 }
 
 .doc-callout.tone-info {
@@ -5050,8 +5118,7 @@ dialog.modal-picker .form-field:last-child {
   }
 }
 
-/* Wave 3 UI additions: sidebar actions, resend verify, Home checklist/pins, DB columns & Row Peek */
-.sidebar-brand-actions { position: relative; display: inline-flex; align-items: center; }
+.sidebar-brand-actions { position: relative; display: inline-flex; align-items: center; gap: 6px; }
 .new-split-btn {
   display: inline-flex;
   align-items: center;
@@ -5064,12 +5131,12 @@ dialog.modal-picker .form-field:last-child {
 .new-split-caret {
   border: 0;
   border-radius: 0;
-  height: 24px;
-  min-height: 24px;
+  height: var(--hit-min);
+  min-height: var(--hit-min);
 }
-.new-split-main { width: 24px; padding: 0; }
+.new-split-main { width: var(--hit-min); padding: 0; }
 .new-split-caret {
-  width: 18px;
+  width: var(--hit-min);
   padding: 0;
   border-left: 1px solid var(--border);
   color: var(--ink-secondary);
@@ -5093,9 +5160,10 @@ dialog.modal-picker .form-field:last-child {
   letter-spacing: 0.06em;
   color: var(--ink-secondary);
 }
-.home-todo-btn { width: 14px; height: 14px; border: 1.5px solid var(--ink-secondary); border-radius: 3px; background: var(--bg-elevated); padding: 0; cursor: pointer; flex-shrink: 0; position: relative; }
-.home-todo-btn.checked { background: var(--accent-primary); border-color: var(--accent-primary); }
-.home-todo-btn.checked::after { content: ""; position: absolute; left: 3px; top: 1px; width: 5px; height: 8px; border: solid var(--on-accent); border-width: 0 1.6px 1.6px 0; transform: rotate(45deg); }
+.home-todo-btn { width: var(--hit-min); height: var(--hit-min); min-width: var(--hit-min); min-height: var(--hit-min); border: 0; background: transparent; padding: 0; cursor: pointer; flex-shrink: 0; position: relative; display: inline-grid; place-items: center; }
+.home-todo-btn::before { content: ""; grid-area: 1 / 1; width: 14px; height: 14px; border: 1.5px solid var(--ink-secondary); border-radius: 3px; background: var(--bg-elevated); box-sizing: border-box; }
+.home-todo-btn.checked::before { background: var(--accent-primary); border-color: var(--accent-primary); }
+.home-todo-btn.checked::after { content: ""; grid-area: 1 / 1; width: 7px; height: 4px; border-left: 1.6px solid var(--on-accent); border-bottom: 1.6px solid var(--on-accent); transform: rotate(-45deg) translate(0.5px, -0.5px); }
 .home-todo-src {
   margin-left: auto;
   font-size: var(--fs-mono);
@@ -5137,7 +5205,6 @@ dialog.modal-picker .form-field:last-child {
 }
 .row-peek-p { margin: 0 0 8px; }
 
-/* Batch C: U7 multi-block selection, callout icon, code highlighting/caption, image resize, skeletons */
 .block.is-selected {
   background: var(--accent-tint);
   border-radius: var(--r-sm);
@@ -5176,7 +5243,7 @@ dialog.modal-picker .form-field:last-child {
 .tok-str { color: var(--syn-str); }
 .tok-num { color: var(--syn-type); }
 .tok-cmt { color: var(--syn-muted); font-style: italic; }
-.img-size-group { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+.img-size-group { display: inline-flex; align-items: center; gap: 4px; }
 .doc-img-wrap { position: relative; display: inline-block; max-width: 100%; }
 .img-resize-handle {
   position: absolute;
@@ -5229,3 +5296,44 @@ dialog.modal-picker .form-field:last-child {
 .doc-plugin-preview { display: block; max-width: 100%; height: auto; border-radius: var(--r-sm); }
 .doc-plugin-fallback { margin: 0; font-family: var(--font-mono); font-size: var(--fs-mono); white-space: pre-wrap; color: var(--ink-secondary); }
 .doc-plugin-placeholder { color: var(--ink-secondary); font-size: var(--fs-chrome); }
+
+@media (max-height: 640px) {
+  dialog#quickfind-modal,
+  dialog#share-modal,
+  dialog.modal-sm,
+  dialog.modal-picker {
+    margin: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .topbar {
+    padding: 0 8px;
+    gap: 4px;
+  }
+  .topbar-left {
+    gap: 4px;
+  }
+  .topbar-right {
+    gap: 2px;
+  }
+  #open-share,
+  #toggle-drawer {
+    padding: 0 6px;
+  }
+}
+
+@media (max-width: 380px) {
+  #open-share {
+    width: var(--hit-min);
+    padding: 0;
+  }
+  #open-share > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}

@@ -32,7 +32,7 @@
   </div>
 
   <div class="topbar-right">
-    <div class="avatar-stack" id="topbar-presence-stack" aria-label="Active workspace members"></div>
+    <ul class="avatar-stack topbar-presence" id="topbar-presence-stack" aria-label="Active workspace members"></ul>
     {{if .ShowPageControls}}
       <button class="btn btn-ghost btn-xs icon-btn" id="toggle-width" type="button" aria-pressed="{{if eq .Width "fluid"}}true{{else}}false{{end}}" aria-label="Toggle full width" title="Toggle full / fixed width">
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4v8M14 4v8M4.5 8h7M6.5 6 4.5 8l2 2M9.5 6l2 2-2 2"/></svg>
@@ -55,26 +55,26 @@
       <div class="page-menu-wrap">
         <button class="btn btn-ghost btn-xs icon-btn" id="page-menu-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="page-menu" aria-label="Page actions" title="Page actions">⋯</button>
         <div class="ws-menu page-actions-menu" id="page-menu" role="menu" aria-label="Page actions" hidden>
-          <button class="ws-menu-item" role="menuitem" type="button" data-paction="move">Move / Copy…</button>
-          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="cover">Change cover…</button>{{end}}
-          <button class="ws-menu-item" role="menuitem" type="button" data-paction="width">{{if eq .Width "fluid"}}Fixed width{{else}}Full width{{end}}</button>
-          <button class="ws-menu-item" role="menuitem" type="button" data-paction="history">Version history</button>
-          <button class="ws-menu-item" role="menuitem" type="button" data-paction="print">Print / Save PDF</button>
-          {{if .CanToggleProtection}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="toggle-edit-protect" data-protected="{{if .PageEditProtected}}true{{else}}false{{end}}">{{if .PageEditProtected}}Unlock user edits{{else}}Protect page from user edits{{end}}</button>{{end}}
-          {{if .CanToggleProtectManagers}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="toggle-protect-managers" data-protect-managers="{{if .PageProtectManagers}}true{{else}}false{{end}}">{{if .PageProtectManagers}}Allow manager edits{{else}}Also lock manager edits{{end}}</button>{{end}}
+          <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="move">Move / Copy…</button>
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="cover">Change cover…</button>{{end}}
+          <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="width">{{if eq .Width "fluid"}}Fixed width{{else}}Full width{{end}}</button>
+          <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="history">Version history</button>
+          <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="print">Print / Save PDF</button>
+          {{if .CanToggleProtection}}<button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="toggle-edit-protect" data-protected="{{if .PageEditProtected}}true{{else}}false{{end}}">{{if .PageEditProtected}}Unlock user edits{{else}}Protect page from user edits{{end}}</button>{{end}}
+          {{if .CanToggleProtectManagers}}<button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="toggle-protect-managers" data-protect-managers="{{if .PageProtectManagers}}true{{else}}false{{end}}">{{if .PageProtectManagers}}Allow manager edits{{else}}Also lock manager edits{{end}}</button>{{end}}
           <div class="ws-menu-sep" role="separator"></div>
-          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="subpage">New subpage</button>{{end}}
-          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="duplicate">Duplicate page</button>{{end}}
-          <form method="POST" action="/w/{{.Workspace.Slug}}/home/pin">
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="subpage">New subpage</button>{{end}}
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="duplicate">Duplicate page</button>{{end}}
+          <form method="POST" action="/w/{{.Workspace.Slug}}/home/pin" role="none">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             <input type="hidden" name="page_id" value="{{.PageID}}">
             <input type="hidden" name="action" value="{{if .IsPagePinned}}unpin{{else}}pin{{end}}">
             <input type="hidden" name="next" value="/w/{{.Workspace.Slug}}/p/{{.PageID}}">
-            <button class="ws-menu-item" role="menuitem" type="submit" data-paction-pin>{{if .IsPagePinned}}Unpin from Home{{else}}Pin to Home{{end}}</button>
+            <button class="ws-menu-item" role="menuitem" tabindex="-1" type="submit" data-paction-pin>{{if .IsPagePinned}}Unpin from Home{{else}}Pin to Home{{end}}</button>
           </form>
-          {{if not .User.IsStandalone}}<button class="ws-menu-item" role="menuitem" type="button" data-paction="copy-link">Copy page link</button>{{end}}
-          <button class="ws-menu-item" role="menuitem" type="button" data-paction="export-png">Export as PNG</button>
-          {{if .CanEdit}}<div class="ws-menu-sep" role="separator"></div><button class="ws-menu-item danger" role="menuitem" type="button" data-paction="delete">Delete page</button>{{end}}
+          {{if not .User.IsStandalone}}<button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="copy-link">Copy page link</button>{{end}}
+          <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="export-png">Export as PNG</button>
+          {{if .CanEdit}}<div class="ws-menu-sep" role="separator"></div><button class="ws-menu-item danger" role="menuitem" tabindex="-1" type="button" data-paction="delete">Delete page</button>{{end}}
         </div>
       </div>
     {{end}}

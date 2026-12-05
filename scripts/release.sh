@@ -9,6 +9,9 @@ VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo v
 COMMIT="${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 CLEAN_VERSION="${VERSION#v}"
 LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
+if [ -n "${RELEASE_SIGNING_PUBKEY:-}" ]; then
+  LDFLAGS="${LDFLAGS} -X git.packden.us/crueber/metis/internal/updater.DefaultReleasePubKey=${RELEASE_SIGNING_PUBKEY}"
+fi
 REQUIRE_NFPM="${REQUIRE_NFPM:-0}"
 
 echo "Building Metis release artifacts (${VERSION})..."

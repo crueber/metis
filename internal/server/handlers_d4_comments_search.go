@@ -235,7 +235,7 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 				AuthorID:       cm.AuthorID,
 				AuthorName:     authorName,
 				AuthorInitials: initialsOf(authorName),
-				AuthorColor:    cm.AuthorColor,
+				AuthorColor:    view.AvatarClass(cm.AuthorColor),
 				CreatedLabel:   formatRelativeTime(now, cm.CreatedAt),
 				RichHTML:       block.RenderSpansHTML(cm.Spans),
 				BodyText:       cm.BodyText,
@@ -342,7 +342,7 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 				AuthorID:       cm.AuthorID,
 				AuthorName:     authorName,
 				AuthorInitials: initialsOf(authorName),
-				AuthorColor:    cm.AuthorColor,
+				AuthorColor:    view.AvatarClass(cm.AuthorColor),
 				CreatedLabel:   formatRelativeTime(now, cm.CreatedAt),
 				RichHTML:       block.RenderSpansHTML(spans),
 				BodyText:       bodyText,
@@ -523,8 +523,27 @@ func (s *Server) handleAPIPageThreadsList(w http.ResponseWriter, r *http.Request
 	}
 	res.CurrentUserID = p.UserID
 	res.IsAdmin = isWorkspaceAdmin(mem.Role)
+	normalizeThreadListColors(&res)
 
 	writeJSON(w, http.StatusOK, res)
+}
+
+func normalizeThreadColors(th *comment.ThreadView) {
+	if th == nil {
+		return
+	}
+	for i := range th.Comments {
+		th.Comments[i].AuthorColor = view.AvatarClass(th.Comments[i].AuthorColor)
+	}
+}
+
+func normalizeThreadListColors(res *comment.ThreadListResult) {
+	if res == nil {
+		return
+	}
+	for i := range res.Threads {
+		normalizeThreadColors(&res.Threads[i])
+	}
 }
 
 // A10: POST /api/v1/pages/{pageID}/threads
@@ -613,6 +632,7 @@ func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	normalizeThreadColors(&th)
 	var firstComment *comment.CommentView
 	if len(th.Comments) > 0 {
 		firstComment = &th.Comments[0]
@@ -704,6 +724,7 @@ func (s *Server) handleAPIThreadCommentCreate(w http.ResponseWriter, r *http.Req
 			s.publishCommentInboxInvs(r.Context(), ws.ID, pg.ID, th.ID, p.UserID, pg.CreatedBy, spans, true)
 		}
 	}
+	cm.AuthorColor = view.AvatarClass(cm.AuthorColor)
 	writeJSON(w, status, map[string]any{
 		"comment":  cm,
 		"replayed": replayed,
@@ -755,6 +776,7 @@ func (s *Server) handleAPIThreadPatch(w http.ResponseWriter, r *http.Request) {
 	if s.hub != nil {
 		s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
 	}
+	normalizeThreadColors(&updated)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"thread": updated,
 	})
@@ -842,6 +864,7 @@ func (s *Server) handleAPICommentPatch(w http.ResponseWriter, r *http.Request) {
 	if s.hub != nil {
 		s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
 	}
+	updated.AuthorColor = view.AvatarClass(updated.AuthorColor)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"comment": updated,
 	})
@@ -1286,7 +1309,7 @@ func (s *Server) servePersonSearch(w http.ResponseWriter, r *http.Request, wsID,
 			ID:          m.UserID,
 			Name:        m.DisplayName,
 			Title:       m.DisplayName,
-			AvatarColor: m.AvatarColor,
+			AvatarColor: view.AvatarClass(m.AvatarColor),
 		})
 		if limit > 0 && len(out) >= limit {
 			break

@@ -36,7 +36,7 @@ func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext,
 		if n.ActorID != nil && *n.ActorID != "" {
 			if m, ok := memberByID[strings.ToLower(*n.ActorID)]; ok {
 				actorName = m.DisplayName
-				actorColor = m.AvatarColor
+				actorColor = view.AvatarClass(m.AvatarColor)
 			}
 		}
 

@@ -92,6 +92,7 @@ type BlockView struct {
 	TableRowVers  []int64
 	UnknownJSON   string
 	PreviewFileID string
+	PreviewAlt    string
 	FallbackText  string
 	IsPlugin      bool
 	Database      *DatabaseViewData
@@ -223,6 +224,7 @@ func BuildBlockView(in BlockInput, canEdit bool, lease *ActiveLease) (BlockView,
 		bv.AriaLabel = "Unsupported block"
 		bv.UnknownJSON = string(p.Raw)
 		bv.PreviewFileID = p.Envelope.PreviewFileID
+		bv.PreviewAlt = buildPluginPreviewAlt(p.Raw, p.Envelope)
 		if bv.PreviewFileID == "" && len(p.Envelope.FileIDs) > 0 {
 			bv.FileID = p.Envelope.FileIDs[0]
 		}
@@ -392,4 +394,51 @@ func formatByteSize(n int64) string {
 	default:
 		return fmt.Sprintf("%.1f GB", float64(n)/(1024.0*1024.0*1024.0))
 	}
+}
+
+func buildPluginPreviewAlt(raw json.RawMessage, env block.PluginEnvelope) string {
+	var meta struct {
+		Caption string `json:"caption"`
+	}
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &meta)
+	}
+	caption := strings.TrimSpace(meta.Caption)
+	search := strings.TrimSpace(env.SearchText)
+	if caption != "" && search != "" {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(search, caption))
+		if trimmed != "" && trimmed != caption {
+			return truncateAltText(caption+": "+trimmed, 240)
+		}
+		return truncateAltText(caption, 240)
+	}
+	if caption != "" {
+		return truncateAltText(caption, 240)
+	}
+	if search != "" {
+		return truncateAltText(search, 240)
+	}
+	md := strings.TrimSpace(env.Markdown)
+	if strings.HasPrefix(md, "![") {
+		if end := strings.Index(md, "]("); end > 2 {
+			if inner := strings.TrimSpace(md[2:end]); inner != "" {
+				return truncateAltText(inner, 240)
+			}
+		}
+	} else if md != "" && !strings.HasPrefix(md, "```") {
+		return truncateAltText(md, 240)
+	}
+	return ""
+}
+
+func truncateAltText(s string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(s), " ")
+	if maxRunes <= 0 {
+		return collapsed
+	}
+	runes := []rune(collapsed)
+	if len(runes) <= maxRunes {
+		return collapsed
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
 }

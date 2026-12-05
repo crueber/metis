@@ -1,11 +1,15 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"git.packden.us/crueber/metis/internal/store"
 )
 
 func headerContainsToken(vals []string, want string) bool {
@@ -276,5 +280,130 @@ func TestFederatedSoftNavigationPartialProxy(t *testing.T) {
 	}
 	if strings.Contains(body, `id="sidebar"`) || strings.Contains(body, `id="quickfind-modal"`) {
 		t.Errorf("federated partial response unexpectedly included full-shell sidebar/quickfind")
+	}
+}
+
+func TestWindowedSoftNavRestoresActiveAncestorChain(t *testing.T) {
+	t.Parallel()
+
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	base := "https://metis.example.com"
+
+	owner, cookies, _ := loginTestUser(t, env, "softnav-win@example.com", "SoftNav Window", "strong-softnav-pass-123")
+	ws, err := env.store.CreateWorkspace(ctx, "softnav-win-ws", "SoftNav Window WS", owner.ID)
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+
+	// Exceed DefaultSidebarInlineLimit (200) inside a collapsed branch so sidebarTruncated is true.
+	collapsedRoot, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Collapsed Root",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collapsedChild, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID:  ws.ID,
+		ParentPageID: &collapsedRoot.ID,
+		Title:        "Collapsed Child",
+		CreatedBy:    owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 205; i++ {
+		if _, err := env.store.CreatePage(ctx, store.CreatePageInput{
+			WorkspaceID:  ws.ID,
+			ParentPageID: &collapsedChild.ID,
+			Title:        fmt.Sprintf("Collapsed Leaf %03d", i),
+			CreatedBy:    owner.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Create a deep active chain: DeepRoot -> DeepChild -> DeepTarget (plus >100 siblings under DeepParent).
+	deepRoot, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Deep Active Root",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deepChild, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID:  ws.ID,
+		ParentPageID: &deepRoot.ID,
+		Title:        "Deep Active Child",
+		CreatedBy:    owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deepTarget store.Page
+	for i := 1; i <= 115; i++ {
+		pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+			WorkspaceID:  ws.ID,
+			ParentPageID: &deepChild.ID,
+			Title:        fmt.Sprintf("Target Sibling %03d", i),
+			CreatedBy:    owner.ID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 115 {
+			deepTarget = pg
+		}
+	}
+
+	doPartialGet := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, base+path, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		req.Header.Set("X-Metis-Partial", "1")
+		return env.serve(req)
+	}
+
+	// Home partial has no active page -> no soft-nav-ancestors template.
+	homeRec := doPartialGet("/w/" + ws.Slug + "/home")
+	if homeRec.Code != http.StatusOK {
+		t.Fatalf("partial home: %d", homeRec.Code)
+	}
+	if strings.Contains(homeRec.Body.String(), `id="soft-nav-ancestors"`) {
+		t.Fatalf("did not expect soft-nav-ancestors on home partial")
+	}
+
+	// Partial GET for deepTarget outside initial window includes soft-nav-ancestors with active branch only.
+	targetRec := doPartialGet("/w/" + ws.Slug + "/p/" + deepTarget.ID)
+	if targetRec.Code != http.StatusOK {
+		t.Fatalf("partial deepTarget: %d (%s)", targetRec.Code, targetRec.Body.String())
+	}
+	body := targetRec.Body.String()
+	for _, want := range []string{
+		`<template id="soft-nav-ancestors" data-windowed="1" data-active-page="` + deepTarget.ID + `" hidden>`,
+		`data-row-page-id="` + deepRoot.ID + `"`,
+		`data-row-page-id="` + deepChild.ID + `"`,
+		`data-row-page-id="` + deepTarget.ID + `"`,
+		`id="nav-branch-` + deepRoot.ID + `"`,
+		`id="nav-branch-` + deepChild.ID + `"`,
+		"Target Sibling 115",
+		`aria-current="page"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("windowed partial missing %q", want)
+		}
+	}
+	for _, avoid := range []string{
+		`id="sidebar"`,
+		`data-row-page-id="` + collapsedRoot.ID + `"`,
+		"Collapsed Leaf 000",
+	} {
+		if strings.Contains(body, avoid) {
+			t.Errorf("windowed partial unexpectedly contained %q", avoid)
+		}
 	}
 }

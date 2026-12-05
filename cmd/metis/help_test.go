@@ -61,6 +61,7 @@ func TestCLICommandHelpMatrix(t *testing.T) {
 		{name: "user", call: withStdin(runUser), helpWord: true},
 		{name: "user create", prefix: []string{"create"}, call: withStdin(runUser), helpWord: true},
 		{name: "doctor", call: runDoctor, helpWord: true},
+		{name: "update", call: runUpdate, helpWord: true},
 		{name: "auth", call: withStdin(runAuth), helpWord: true},
 		{name: "auth login", prefix: []string{"login"}, call: withStdin(runAuth), helpWord: true},
 		{name: "auth status", prefix: []string{"status"}, call: withStdin(runAuth), helpWord: true},

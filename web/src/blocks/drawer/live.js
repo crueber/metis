@@ -1,6 +1,6 @@
 // Lazy Comments Live Sync & Revision History Drawer Helpers
 import { errMsg, get } from '../../js/api.js';
-import { $, btn, clearChildren, el, enc, skeletons } from '../../js/dom.js';
+import { $, avatarClass, btn, clearChildren, el, enc, skeletons } from '../../js/dom.js';
 import { renderSpansToElement } from '../../js/spans.js';
 import { showToast } from '../../js/toast.js';
 
@@ -29,7 +29,7 @@ function buildLiveCommentCard(c, canComment, currentUserId, isAdmin) {
   return el('div', { className: `comment-card${isDeleted ? ' is-deleted' : ''}`, dataset: { commentId: c.id || '' } },
     el('div', 'comment-meta',
       el('span', 'comment-author',
-        el('span', { className: `owner-mini ${c.author_color || 'av-l'}`, 'aria-hidden': 'true', textContent: author.slice(0, 2).toUpperCase() }),
+        el('span', { className: `owner-mini ${avatarClass(c.author_color)}`, 'aria-hidden': 'true', textContent: author.slice(0, 2).toUpperCase() }),
         el('span', null, author)
       ),
       el('span', 'comment-time', `${formatRelTime(c.created_at)}${c.edited_at ? ' · edited' : ''}`)
@@ -69,7 +69,7 @@ export default {
           ),
           el('div', 'history-meta',
             el('span', 'comment-author',
-              el('span', { className: 'owner-mini av-l', 'aria-hidden': 'true', textContent: s.actor_initials || '?' }),
+              el('span', { className: `owner-mini ${avatarClass(s.actor_color)}`, 'aria-hidden': 'true', textContent: s.actor_initials || '?' }),
               el('span', null, s.actor_name || 'Member')
             ),
             el('span', 'history-summary', edits)

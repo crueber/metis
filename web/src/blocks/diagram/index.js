@@ -17,6 +17,7 @@ const DEFAULT_HEIGHT = 420;
 const MIN_HEIGHT = 200;
 const MAX_HEIGHT = 1200;
 const GRID_STEP = 12;
+let diaSeq = 0;
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const clampHeight = (h) => clamp(Math.round(Number(h) || DEFAULT_HEIGHT), MIN_HEIGHT, MAX_HEIGHT);
@@ -254,6 +255,7 @@ export default {
     }, true);
     wrap.addEventListener('dragstart', (e) => e.preventDefault());
     wrap._exportPNG = () => (layout ? renderLayoutToPNG(layout, readThemePalette()) : null);
+    const diaA11yId = `dia-${++diaSeq}`;
     let stageEl = null;
     let svgRoot = null;
     let viewportEl = null;
@@ -265,6 +267,72 @@ export default {
     let zoomLabelEl = null;
     let primaryFocusEl = null;
     let bodyEl = null;
+    let kbdHintEl = null;
+    let summaryEl = null;
+    let liveEl = null;
+
+    const announce = (msg) => {
+      if (liveEl) liveEl.textContent = msg || '';
+    };
+
+    const getSelectableItems = () => {
+      if (!model) return [];
+      if (model.kind === 'sequence') {
+        const items = [];
+        for (const a of model.actors || []) {
+          items.push({ kind: 'actor', id: a.id, label: `${a.actorType === 'actor' ? 'Actor' : 'Participant'} ${a.label || a.id}` });
+        }
+        for (const st of model.steps || []) {
+          if (st.kind === 'msg') items.push({ kind: 'step', id: st.id, label: `Message ${st.from} to ${st.to}${st.label ? `: ${st.label}` : ''}` });
+          else if (st.kind === 'note') items.push({ kind: 'step', id: st.id, label: `Note: ${st.text || ''}` });
+        }
+        return items;
+      }
+      const items = [];
+      const nodeNames = new Map((model.nodes || []).map((n) => [n.id, n.label || n.id]));
+      for (const n of model.nodes || []) {
+        items.push({ kind: 'node', id: n.id, label: `Node ${n.label || n.id} (${n.shape || 'rect'})` });
+      }
+      for (const e of model.edges || []) {
+        const f = nodeNames.get(e.from) || e.from;
+        const t = nodeNames.get(e.to) || e.to;
+        items.push({ kind: 'edge', id: e.id, label: `Connection ${f} to ${t}${e.label ? ` (${e.label})` : ''}` });
+      }
+      return items;
+    };
+
+    const buildDiagramAriaLabel = () => {
+      const cap = String(state.caption || '').trim();
+      const kind = model?.kind || state.kind || 'diagram';
+      if (cap) return cap;
+      if (!model) return 'Diagram';
+      if (model.kind === 'sequence') {
+        return `Sequence diagram with ${(model.actors || []).length} actors and ${(model.steps || []).filter((s) => s.kind === 'msg' || s.kind === 'note').length} steps`;
+      }
+      return `${kind} diagram with ${(model.nodes || []).length} nodes and ${(model.edges || []).length} connections`;
+    };
+
+    const syncAccessibleSummary = () => {
+      if (stageEl) {
+        stageEl.setAttribute('aria-label', state.caption ? `Diagram: ${state.caption}` : `${model?.kind || state.kind || 'Diagram'} canvas`);
+      }
+      if (svgRoot) {
+        svgRoot.setAttribute('aria-label', buildDiagramAriaLabel());
+      }
+      if (summaryEl) {
+        const items = getSelectableItems();
+        const parts = [];
+        if (state.caption) parts.push(node('p', null, `Caption: ${state.caption}`));
+        parts.push(node('p', null, buildDiagramAriaLabel()));
+        if (items.length) {
+          parts.push(node('ul', null, ...items.map((it) => {
+            const sel = selected?.kind === it.kind && selected.id === it.id;
+            return node('li', sel ? { 'aria-current': 'true' } : null, `${it.label}${sel ? ' (selected)' : ''}`);
+          })));
+        }
+        summaryEl.replaceChildren(...parts);
+      }
+    };
 
     const snapshotState = () => ({ source: state.source, pos: JSON.parse(JSON.stringify(state.pos || {})) });
 
@@ -419,8 +487,8 @@ export default {
       inp.style.width = `${Math.round(bw)}px`;
       inp.addEventListener('keydown', (e) => {
         e.stopPropagation();
-        if (e.key === 'Enter') { e.preventDefault(); closeInlineEditor(true); }
-        else if (e.key === 'Escape') { e.preventDefault(); closeInlineEditor(false); }
+        if (e.key === 'Enter') { e.preventDefault(); closeInlineEditor(true); stageEl?.focus(); }
+        else if (e.key === 'Escape') { e.preventDefault(); closeInlineEditor(false); stageEl?.focus(); }
       });
       inp.addEventListener('blur', () => closeInlineEditor(true));
       stageEl.append(inp);
@@ -767,6 +835,7 @@ export default {
       for (const g of svgRoot.querySelectorAll('.dia-seq-note')) {
         g.classList.toggle('is-selected', selected?.kind === 'step' && selected.id === g.dataset.stepId);
       }
+      syncAccessibleSummary();
     };
 
     const startStagePan = (e) => {
@@ -1021,6 +1090,7 @@ export default {
       }
 
       svgRoot.replaceChildren(defs, world);
+      syncAccessibleSummary();
     };
 
     const renderPalette = () => {
@@ -1290,7 +1360,7 @@ export default {
     };
 
     const render = () => {
-      stageEl = svgRoot = viewportEl = codeEl = errEl = handleEl = captionEl = paletteEl = zoomLabelEl = primaryFocusEl = bodyEl = null;
+      stageEl = svgRoot = viewportEl = codeEl = errEl = handleEl = captionEl = paletteEl = zoomLabelEl = primaryFocusEl = bodyEl = kbdHintEl = summaryEl = liveEl = null;
       closeInlineEditor(false);
 
       if (!state.source.trim()) {
@@ -1373,11 +1443,87 @@ export default {
 
       paletteEl = node('div', 'dia-palette');
 
-      svgRoot = svgEl('svg', { class: 'dia-svg', role: 'img', 'aria-label': state.caption || 'Interactive diagram' });
+      const cycleDiagramSelection = (dir = 1) => {
+        const items = getSelectableItems();
+        if (!items.length) { announce('Diagram is empty'); return; }
+        const curIdx = selected ? items.findIndex((it) => it.kind === selected.kind && it.id === selected.id) : -1;
+        const nextIdx = curIdx < 0
+          ? (dir > 0 ? 0 : items.length - 1)
+          : (curIdx + dir + items.length) % items.length;
+        const next = items[nextIdx];
+        selected = { kind: next.kind, id: next.id };
+        renderPalette();
+        syncSelectionClasses();
+        announce(`Selected ${next.label} (${nextIdx + 1} of ${items.length})`);
+      };
+
+      const editSelectedLabel = () => {
+        if (readOnly || !selected || !layout || !model) return false;
+        if (selected.kind === 'node') {
+          const ln = (layout.nodes || []).find((x) => x.id === selected.id);
+          if (!ln || ln.shape === 'start' || ln.shape === 'end') return false;
+          openInlineEditor(ln.x + ln.w / 2, ln.y + ln.h / 2, ln.w, ln.label, (val) => {
+            const t = val.trim();
+            if (!t || t === ln.label) return;
+            applyModelChange((m) => { const f = m.nodes.find((x) => x.id === ln.id); if (f) f.label = t; });
+          });
+          return true;
+        }
+        if (selected.kind === 'edge') {
+          const le = (layout.edges || []).find((x) => x.id === selected.id);
+          if (!le) return false;
+          openInlineEditor(le.lx, le.ly, 140, le.label, (val) => {
+            applyModelChange((m) => { const f = m.edges.find((x) => x.id === le.id); if (f) f.label = val.trim(); });
+          });
+          return true;
+        }
+        if (selected.kind === 'actor') {
+          const la = (layout.actors || []).find((x) => x.id === selected.id);
+          if (!la) return false;
+          openInlineEditor(la.cx, la.y + la.h / 2, la.w, la.label, (val) => {
+            const t = val.trim();
+            if (!t || t === la.label) return;
+            applyModelChange((m) => { const f = m.actors.find((x) => x.id === la.id); if (f) f.label = t; });
+          });
+          return true;
+        }
+        if (selected.kind === 'step') {
+          const st = (layout.steps || []).find((x) => x.id === selected.id);
+          if (!st) return false;
+          if (st.kind === 'note') {
+            openInlineEditor(st.x + st.w / 2, st.y + st.h / 2, st.w, st.text, (val) => {
+              const t = val.trim();
+              if (!t) return;
+              applyModelChange((m) => { const f = m.steps.find((x) => x.id === st.id); if (f) f.text = t; });
+            });
+            return true;
+          }
+          if (st.kind === 'msg') {
+            const lx = st.self ? st.x1 + 48 : (st.x1 + st.x2) / 2;
+            const ly = st.self ? st.y + 12 : st.y - 10;
+            openInlineEditor(lx, ly, 150, st.label, (val) => {
+              applyModelChange((m) => { const f = m.steps.find((x) => x.id === st.id); if (f) f.label = val.trim(); });
+            });
+            return true;
+          }
+        }
+        return false;
+      };
+
+      kbdHintEl = node('p', { id: `${diaA11yId}-hint`, className: 'sr-only dia-kbd-hint' }, readOnly
+        ? 'Diagram navigation: press brackets [ or ] to inspect elements, Arrow keys to pan, plus or minus to zoom, 0 to fit.'
+        : 'Diagram shortcuts: press brackets [ or ] to cycle elements, Arrow keys to pan or move selected node (Shift+Arrow for larger step), Enter or F2 to edit label, Delete to remove, plus or minus to zoom, 0 to fit, Escape to deselect.');
+      summaryEl = node('div', { id: `${diaA11yId}-summary`, className: 'sr-only dia-a11y-summary', role: 'region', 'aria-label': 'Diagram content summary' });
+      liveEl = node('div', { className: 'sr-only dia-live', 'aria-live': 'polite', 'aria-atomic': 'true' });
+
+      svgRoot = svgEl('svg', { class: 'dia-svg', role: 'img', 'aria-label': buildDiagramAriaLabel() });
       stageEl = node('div', {
         className: 'dia-stage',
+        role: readOnly ? 'region' : 'application',
+        'aria-roledescription': 'interactive diagram',
         tabindex: '0',
-        'aria-label': 'Diagram canvas',
+        'aria-label': state.caption ? `Diagram: ${state.caption}` : `${model?.kind || state.kind || 'Diagram'} canvas`,
+        'aria-describedby': `${diaA11yId}-hint ${diaA11yId}-summary`,
         onPointerdown: startStagePan,
         onWheel: (e) => {
           if (!e.ctrlKey && !e.metaKey) return;
@@ -1388,14 +1534,66 @@ export default {
         },
         onKeydown: (e) => {
           if (e.target !== stageEl) return;
+          if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+            if (e.key === '[' || e.key === ']') {
+              e.preventDefault();
+              cycleDiagramSelection(e.key === ']' ? 1 : -1);
+              return;
+            }
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              const step = e.shiftKey ? GRID_STEP * 3 : GRID_STEP;
+              const dx = e.key === 'ArrowLeft' ? -step : (e.key === 'ArrowRight' ? step : 0);
+              const dy = e.key === 'ArrowUp' ? -step : (e.key === 'ArrowDown' ? step : 0);
+              if (!readOnly && selected?.kind === 'node' && model && model.kind !== 'sequence') {
+                const laid = (layout?.nodes || []).find((n) => n.id === selected.id);
+                if (laid) {
+                  pushLocalUndo();
+                  const basePos = { ...state.pos };
+                  for (const n of layout.nodes || []) if (!basePos[n.id]) basePos[n.id] = [n.x, n.y];
+                  basePos[laid.id] = [snapVal(laid.x + dx, state.snap), snapVal(laid.y + dy, state.snap)];
+                  state.pos = basePos;
+                  layout = layoutDiagram(model, state.pos);
+                  renderSVG();
+                  commitPatch({ pos: state.pos }, { coalesce: true });
+                  announce(`Moved ${laid.label || laid.id}`);
+                  return;
+                }
+              }
+              panX -= dx * 2;
+              panY -= dy * 2;
+              applyCameraTransform();
+              return;
+            }
+            if (e.key === '+' || e.key === '=') {
+              e.preventDefault();
+              zoom = clamp(Math.round((zoom + 0.15) * 100) / 100, 0.35, 2.5);
+              applyCameraTransform();
+              return;
+            }
+            if (e.key === '-') {
+              e.preventDefault();
+              zoom = clamp(Math.round((zoom - 0.15) * 100) / 100, 0.35, 2.5);
+              applyCameraTransform();
+              return;
+            }
+            if (e.key === '0') {
+              e.preventDefault();
+              fitCanvas();
+              return;
+            }
+          }
+          if ((e.key === 'Enter' || e.key === 'F2') && selected && !readOnly) {
+            if (editSelectedLabel()) { e.preventDefault(); return; }
+          }
           if ((e.key === 'Delete' || e.key === 'Backspace') && selected && !readOnly) {
-            e.preventDefault(); deleteSelected();
-          } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+            e.preventDefault(); deleteSelected(); announce('Deleted selected item');
+          } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !readOnly) {
             e.preventDefault();
             if (e.shiftKey) doLocalRedo();
             else doLocalUndo();
           } else if (e.key === 'Escape') {
-            if (selected) { selected = null; renderPalette(); renderSVG(); }
+            if (selected) { selected = null; renderPalette(); renderSVG(); announce('Selection cleared'); }
             else ctx.exit('down');
           }
         },
@@ -1481,13 +1679,17 @@ export default {
           onBlur: () => {
             if ((captionEl?.value || '') !== (state.caption || '')) {
               commitPatch({ caption: captionEl.value || '' }, { preview: false });
+              syncAccessibleSummary();
             }
           },
           onKeydown: (e) => {
             e.stopPropagation();
             if (e.key === 'Enter') {
               e.preventDefault();
-              if ((captionEl?.value || '') !== (state.caption || '')) commitPatch({ caption: captionEl.value || '' }, { preview: false });
+              if ((captionEl?.value || '') !== (state.caption || '')) {
+                commitPatch({ caption: captionEl.value || '' }, { preview: false });
+                syncAccessibleSummary();
+              }
               ctx.exit('down');
             } else if (e.key === 'ArrowDown') {
               e.preventDefault(); ctx.exit('down');
@@ -1501,7 +1703,7 @@ export default {
         capWrap = node('div', 'dia-caption-wrap', node('p', 'dia-caption-text', state.caption));
       }
 
-      wrap.replaceChildren(head, paletteEl, viewportEl, handleEl, capWrap);
+      wrap.replaceChildren(head, paletteEl, kbdHintEl, viewportEl, summaryEl, liveEl, handleEl, capWrap);
       renderPalette();
       renderSVG();
       requestAnimationFrame(fitCanvas);
@@ -1534,6 +1736,7 @@ export default {
         if (captionEl && document.activeElement !== captionEl && captionEl.value !== state.caption) {
           captionEl.value = state.caption;
         }
+        syncAccessibleSummary();
       },
       focus(edge) {
         const target = edge === 'end' ? (captionEl || handleEl || primaryFocusEl) : (primaryFocusEl || stageEl || captionEl);

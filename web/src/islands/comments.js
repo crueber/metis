@@ -1,7 +1,7 @@
 // D4 Comments & Backlinks Drawer Island (<= 5 KiB gzip, zero innerHTML).
 
 import { errMsg, get, patch, post, uuidv7 } from '../js/api.js';
-import { $, $$, aria, ask, btn, el, enc, focusElement, hit, setCE, setTabActive } from '../js/dom.js';
+import { $, $$, aria, ask, avatarClass, btn, el, enc, focusElement, hit, setCE, setTabActive } from '../js/dom.js';
 import { subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
@@ -229,7 +229,7 @@ export function mountComments() {
     const author = c?.author_name || 'You', cid = c?.id || '';
     return el('div', { className: 'comment-card', dataset: { commentId: cid } },
       el('div', 'comment-meta',
-        el('span', 'comment-author', el('span', { className: `owner-mini ${c?.author_color || 'av-l'}`, 'aria-hidden': 'true', textContent: author.slice(0, 2).toUpperCase() }), el('span', null, author)),
+        el('span', 'comment-author', el('span', { className: `owner-mini ${avatarClass(c?.author_color)}`, 'aria-hidden': 'true', textContent: author.slice(0, 2).toUpperCase() }), el('span', null, author)),
         el('span', 'comment-time', 'Just now')
       ),
       el('div', 'comment-text', c?.body_text || fallbackText),

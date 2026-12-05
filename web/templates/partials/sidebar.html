@@ -31,7 +31,7 @@
 {{end}}
 
 {{define "sidebar"}}
-<aside class="sidebar" id="sidebar" aria-label="Workspace navigation">
+<aside class="sidebar" id="sidebar" role="navigation" aria-label="Workspace navigation">
   <div class="sidebar-brand">
     <a class="brand-lockup" href="/w/{{.Workspace.Slug}}/home">
       <span class="brand-mark" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 32 32" fill="none"><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27H4.5Z" fill="var(--brand-fill, rgba(29, 78, 120, 0.14))"/><path d="M4.5 27V5.5L16 14.5L27.5 5.5V27" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="10.5" cy="18.2" r="2.2" fill="var(--brand-accent, #B86A14)"/><circle cx="21.5" cy="18.2" r="2.2" fill="var(--brand-accent, #B86A14)"/><path d="M13.2 22.2L16 26.2L18.8 22.2H13.2Z" fill="var(--brand-accent, #B86A14)"/></svg></span>
@@ -53,17 +53,20 @@
       </div>
       <div class="ws-menu new-page-menu" id="new-page-menu" role="menu" aria-label="Create new" hidden>
         <div class="new-menu-label">Pages &amp; Templates</div>
-        <button class="ws-menu-item" role="menuitem" type="button" data-tpl="blank">Blank page</button>
-        <button class="ws-menu-item" role="menuitem" type="button" data-tpl="meeting">Meeting notes</button>
-        <button class="ws-menu-item" role="menuitem" type="button" data-tpl="brief">Project brief</button>
-        <button class="ws-menu-item" role="menuitem" type="button" data-tpl="daily">Daily note</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-tpl="blank">Blank page</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-tpl="meeting">Meeting notes</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-tpl="brief">Project brief</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-tpl="daily">Daily note</button>
         <div class="ws-menu-sep" role="separator"></div>
         <div class="new-menu-label">Databases</div>
-        <button class="ws-menu-item" role="menuitem" type="button" id="btn-new-db" data-kind="collection" data-tpl="blank">Blank database</button>
-        <button class="ws-menu-item" role="menuitem" type="button" data-kind="collection" data-tpl="tasks">Task tracker</button>
-        <button class="ws-menu-item" role="menuitem" type="button" data-kind="collection" data-tpl="notes">Notes</button>
-        <button class="ws-menu-item" role="menuitem" type="button" data-kind="collection" data-tpl="reading">Reading list</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" id="btn-new-db" data-kind="collection" data-tpl="blank">Blank database</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-kind="collection" data-tpl="tasks">Task tracker</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-kind="collection" data-tpl="notes">Notes</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-kind="collection" data-tpl="reading">Reading list</button>
       </div>
+      <button class="btn btn-ghost btn-xs icon-btn sidebar-close-btn" id="sidebar-close-btn" type="button" aria-label="Close navigation" title="Close navigation">
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+      </button>
     </div>
   </div>
 
@@ -159,10 +162,10 @@
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m5 6 3-3 3 3M5 10l3 3 3-3"/></svg>
       </button>
 
-      <div class="ws-menu" id="ws-menu" role="menu" hidden>
+      <div class="ws-menu" id="ws-menu" role="menu" aria-label="Switch workspace" hidden>
         <div id="ws-local-list" role="none">
         {{range .Workspaces}}
-          <button class="ws-menu-item{{if .IsActive}} active{{end}}" role="menuitem" type="button" data-switch-ws-id="{{.ID}}" data-switch-ws-slug="{{.Slug}}" data-ws-kind="{{.Kind}}">
+          <button class="ws-menu-item{{if .IsActive}} active{{end}}" role="menuitem" tabindex="-1" type="button" data-switch-ws-id="{{.ID}}" data-switch-ws-slug="{{.Slug}}" data-ws-kind="{{.Kind}}">
             <span class="ws-info">
               <span class="ws-avatar ws-mini-av" aria-hidden="true">{{if .Initials}}{{.Initials}}{{else}}W{{end}}</span>
               <span>{{.Name}}</span>
@@ -174,30 +177,30 @@
         </div>
         <div id="remote-ws-list" role="none"></div>
         <div class="ws-menu-sep" role="separator"></div>
-        <button class="ws-menu-item" role="menuitem" type="button" id="btn-new-workspace">+ New workspace</button>
-        <button class="ws-menu-item" role="menuitem" type="button" id="btn-connect-remote">+ Connect server</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" id="btn-new-workspace">+ New workspace</button>
+        <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" id="btn-connect-remote">+ Connect server</button>
         {{if not .User.IsStandalone}}
         <form method="POST" action="/logout" role="none">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-          <button class="ws-menu-item" role="menuitem" type="submit">Sign out</button>
+          <button class="ws-menu-item" role="menuitem" tabindex="-1" type="submit">Sign out</button>
         </form>
         {{end}}
       </div>
     </div>
 
     <div class="preview-controls">
-      <button class="micro-toggle" id="toggle-theme" type="button" aria-pressed="{{if eq .ResolvedTheme "dark"}}true{{else}}false{{end}}" title="Toggle Light / Warm Dark theme">
-        <span id="theme-label">{{if eq .ResolvedTheme "dark"}}Dark{{else}}Light{{end}}</span>
+      <button class="micro-toggle" id="toggle-theme" type="button" aria-label="Dark theme" aria-pressed="{{if eq .ResolvedTheme "dark"}}true{{else}}false{{end}}" title="Toggle Light / Warm Dark theme">
+        <span id="theme-label" aria-hidden="true">{{if eq .ResolvedTheme "dark"}}Dark{{else}}Light{{end}}</span>
       </button>
       {{if .TightDensityFlag}}
       <button class="micro-toggle" id="toggle-density" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="density-menu" title="Choose UI density">
         <span id="density-label">{{if eq .Density "tight"}}Tight{{else if eq .Density "comfortable"}}Comfortable{{else if eq .Density "spacious"}}Spacious{{else}}Compact{{end}}</span>
       </button>
       <div class="ws-menu" id="density-menu" role="menu" aria-label="UI density" hidden>
-        <button class="ws-menu-item{{if eq .Density "tight"}} active{{end}}" role="menuitemradio" aria-checked="{{if eq .Density "tight"}}true{{else}}false{{end}}" type="button" data-pick-density="tight"><span>Tight</span><span aria-hidden="true">{{if eq .Density "tight"}}✓{{end}}</span></button>
-        <button class="ws-menu-item{{if or (eq .Density "compact") (eq .Density "")}} active{{end}}" role="menuitemradio" aria-checked="{{if or (eq .Density "compact") (eq .Density "")}}true{{else}}false{{end}}" type="button" data-pick-density="compact"><span>Compact</span><span aria-hidden="true">{{if or (eq .Density "compact") (eq .Density "")}}✓{{end}}</span></button>
-        <button class="ws-menu-item{{if eq .Density "comfortable"}} active{{end}}" role="menuitemradio" aria-checked="{{if eq .Density "comfortable"}}true{{else}}false{{end}}" type="button" data-pick-density="comfortable"><span>Comfortable</span><span aria-hidden="true">{{if eq .Density "comfortable"}}✓{{end}}</span></button>
-        <button class="ws-menu-item{{if eq .Density "spacious"}} active{{end}}" role="menuitemradio" aria-checked="{{if eq .Density "spacious"}}true{{else}}false{{end}}" type="button" data-pick-density="spacious"><span>Spacious</span><span aria-hidden="true">{{if eq .Density "spacious"}}✓{{end}}</span></button>
+        <button class="ws-menu-item{{if eq .Density "tight"}} active{{end}}" role="menuitemradio" tabindex="-1" aria-checked="{{if eq .Density "tight"}}true{{else}}false{{end}}" type="button" data-pick-density="tight"><span>Tight</span><span aria-hidden="true">{{if eq .Density "tight"}}✓{{end}}</span></button>
+        <button class="ws-menu-item{{if or (eq .Density "compact") (eq .Density "")}} active{{end}}" role="menuitemradio" tabindex="-1" aria-checked="{{if or (eq .Density "compact") (eq .Density "")}}true{{else}}false{{end}}" type="button" data-pick-density="compact"><span>Compact</span><span aria-hidden="true">{{if or (eq .Density "compact") (eq .Density "")}}✓{{end}}</span></button>
+        <button class="ws-menu-item{{if eq .Density "comfortable"}} active{{end}}" role="menuitemradio" tabindex="-1" aria-checked="{{if eq .Density "comfortable"}}true{{else}}false{{end}}" type="button" data-pick-density="comfortable"><span>Comfortable</span><span aria-hidden="true">{{if eq .Density "comfortable"}}✓{{end}}</span></button>
+        <button class="ws-menu-item{{if eq .Density "spacious"}} active{{end}}" role="menuitemradio" tabindex="-1" aria-checked="{{if eq .Density "spacious"}}true{{else}}false{{end}}" type="button" data-pick-density="spacious"><span>Spacious</span><span aria-hidden="true">{{if eq .Density "spacious"}}✓{{end}}</span></button>
       </div>
       {{end}}
       <a class="micro-toggle" href="/w/{{.Workspace.Slug}}/settings/account">Settings</a>

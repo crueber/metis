@@ -45,6 +45,19 @@ make build-desktop    # writes dist/metis-desktop (and dist/Metis.app on macOS)
 make dev              # launches desktop app directly in dev mode
 ```
 
+### Updating Desktop & Local Installs
+
+Updates are **never** polled or downloaded automatically in the background. When you want to check for a new release:
+
+- **Desktop app (`Metis.app` / `metis-desktop`):** Open **Settings → Account → Updates** and click **Check for updates**. If a newer release is available and your install directory is writable, click **Install update** and then **Quit to finish update** (or close and reopen Metis).
+- **CLI / local binary (`metis`):** Run `metis update --check` to inspect the latest release, or `metis update` to install it in place.
+
+Every update download is verified fail-closed before touching your installed app or binary:
+
+1. Metis downloads `SHA256SUMS` and `SHA256SUMS.sig` from the pinned `crueber/metis` GitHub Releases over HTTPS.
+2. It verifies the Ed25519 `metis-release-v2` signature bound to the target release tag against the embedded release public key (overridable with `METIS_UPDATE_PUBKEY` or `metis update --pubkey`). Unsigned releases or builds without a configured public key fail closed.
+3. It verifies the downloaded archive/binary SHA-256 digest, rejects archive path traversal and symlinks during staging, and atomically swaps the replacement (preserving `.bak` rollback on failure and cleaning up Windows `.old` binaries on next launch).
+
 ---
 
 ## Connecting Desktop & Hosted Web UI to Hosted Workspaces

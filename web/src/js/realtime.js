@@ -22,8 +22,8 @@ function dispatchFrame(frame) {
   if (!frame || typeof frame !== 'object') return;
   if (typeof frame.seq === 'number' && frame.seq > maxSince && frame.type !== 'hello' && frame.type !== 'subscribed') maxSince = frame.seq;
   if (frame.type === 'hello') { if (!rdesk) { lastSubKey = ''; sendSub(true); } epoch = frame.epoch || epoch; }
-  else if (frame.type === 'subscribed') { clearTimeout(rt); if (frame.epoch) epoch = frame.epoch; if (frame.denied?.length) console.warn('ws denied', frame.denied); }
-  else if (frame.retryable) { lastSubKey = ''; clearTimeout(rt); rt = setTimeout(sendSub, 2100); }
+  else if (frame.type === 'subscribed') { clearTimeout(rt); rt = null; if (frame.epoch) epoch = frame.epoch; if (frame.denied?.length) console.warn('ws denied', frame.denied); }
+  else if (frame.retryable) { lastSubKey = ''; if (!rt) rt = setTimeout(sendSub, 2100); }
   for (const entry of handlers) {
     if (!entry.topics?.length || matchesEntry(entry.topics, frame)) { try { entry.fn(frame); } catch {} }
   }
@@ -37,7 +37,8 @@ function matchesEntry(topics, f) {
 
 const sendSub = (force = false) => {
   clearTimeout(subTimer);
-  subTimer = null;
+  clearTimeout(rt);
+  subTimer = rt = null;
   if (!activeTopics.size) return;
   const k = [...activeTopics].sort().join();
   if (!force && k === lastSubKey) return;
@@ -49,7 +50,7 @@ const refreshSub = (op) => {
   op();
   activeTopics.clear();
   for (const e of handlers) for (const t of e.topics) activeTopics.add(t);
-  if ([...activeTopics].sort().join() !== prev && (rdesk || ws?.readyState === WebSocket.OPEN)) { clearTimeout(subTimer); subTimer = setTimeout(sendSub, 120); }
+  if (!rt && [...activeTopics].sort().join() !== prev && (rdesk || ws?.readyState === WebSocket.OPEN)) { clearTimeout(subTimer); subTimer = setTimeout(sendSub, 120); }
 };
 
 function scheduleReconnect() {

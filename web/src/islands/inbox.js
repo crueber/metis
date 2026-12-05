@@ -1,6 +1,6 @@
 // D5 Inbox Two-Pane Island (<= 4 KiB gzip, zero innerHTML).
 import { errMsg, get, patch, post, scopeUrl } from '../js/api.js';
-import { $, $$, btn, clearChildren, el, enc, hit, readBootstrap, setTabActive, skeletons } from '../js/dom.js';
+import { $, $$, avatarClass, btn, clearChildren, el, enc, hit, readBootstrap, setTabActive, skeletons } from '../js/dom.js';
 import { subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
@@ -64,7 +64,7 @@ export function mountInbox() {
         el('div', 'section-kicker', 'Activity detail'),
         el('div', 'comment-card',
           el('div', 'comment-meta',
-            el('span', 'comment-author', el('span', { className: `owner-mini ${it.actor_color || 'av-l'}`, 'aria-hidden': 'true', textContent: it.actor_initials || 'U' }), el('span', null, it.actor_name || 'Member')),
+            el('span', 'comment-author', el('span', { className: `owner-mini ${avatarClass(it.actor_color)}`, 'aria-hidden': 'true', textContent: it.actor_initials || 'U' }), el('span', null, it.actor_name || 'Member')),
             el('span', 'comment-time', it.time_label || '')),
           el('div', 'comment-text', it.snippet || '')))
     );

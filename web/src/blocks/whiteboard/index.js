@@ -31,6 +31,7 @@ const MIN_HEIGHT = 240;
 const MAX_HEIGHT = 1200;
 const MAX_UNDO_SNAPSHOTS = 50;
 const MAX_UNDO_BYTES = 512 * 1024;
+let wbSeq = 0;
 
 const TOOLS = [
   ['select', 'Select', 'V'],
@@ -190,6 +191,7 @@ export default {
     let snapTarget = null;
     let showAnchors = false;
     let spacePan = false;
+    let spacePanned = false;
     let undoStack = [];
     let redoStack = [];
     let previewTimer = null;
@@ -223,6 +225,7 @@ export default {
     wrap.addEventListener('dragstart', (e) => e.preventDefault());
     wrap._exportPNG = () => exportWhiteboardPNG(elements, palette(), state.grid);
 
+    const a11yId = `wb-${++wbSeq}`;
     let headEl = null;
     let styleBarEl = null;
     let stageEl = null;
@@ -233,8 +236,66 @@ export default {
     let zoomLabelEl = null;
     let primaryFocusEl = null;
     let expandBtnEl = null;
+    let kbdHintEl = null;
+    let summaryEl = null;
+    let liveEl = null;
 
     const palette = () => resolvePalette(isDark);
+
+    const describeElement = (el, byId) => {
+      if (!el) return '';
+      const typeLabels = {
+        sticky: 'Sticky note', text: 'Text', rect: 'Rectangle', ellipse: 'Oval',
+        line: 'Line', arrow: 'Arrow', pen: 'Pen stroke', hi: 'Highlight stroke',
+      };
+      const kind = typeLabels[el.t] || el.t;
+      if (isConnector(el)) {
+        const fromEl = el.from?.id ? byId?.get(el.from.id) : null;
+        const toEl = el.to?.id ? byId?.get(el.to.id) : null;
+        const fromTxt = fromEl ? (fromEl.text?.trim() || typeLabels[fromEl.t] || fromEl.id) : `${Math.round(el.x)}, ${Math.round(el.y)}`;
+        const toTxt = toEl ? (toEl.text?.trim() || typeLabels[toEl.t] || toEl.id) : `${Math.round(el.x2)}, ${Math.round(el.y2)}`;
+        return `${kind} from ${fromTxt} to ${toTxt}`;
+      }
+      if (el.t === 'pen' || el.t === 'hi') return kind;
+      const txt = el.text != null && String(el.text).trim() ? `: "${String(el.text).trim()}"` : '';
+      return `${kind}${txt} (${el.c || 'ink'} at ${Math.round(el.x || 0)}, ${Math.round(el.y || 0)})`;
+    };
+
+    const buildCanvasAriaLabel = () => {
+      const cap = String(state.caption || '').trim();
+      if (cap && elements.length) return `${cap} (${elements.length} element${elements.length === 1 ? '' : 's'})`;
+      if (cap) return cap;
+      if (!elements.length) return 'Empty whiteboard canvas';
+      const texts = elements.map((el) => (el.text || '').trim()).filter(Boolean);
+      const base = `Whiteboard with ${elements.length} element${elements.length === 1 ? '' : 's'}`;
+      return texts.length ? `${base}: ${texts.slice(0, 5).join(', ')}` : base;
+    };
+
+    const announce = (msg) => {
+      if (liveEl) liveEl.textContent = msg || '';
+    };
+
+    const syncAccessibleSummary = () => {
+      if (stageEl) {
+        stageEl.setAttribute('aria-label', state.caption ? `Whiteboard: ${state.caption}` : 'Whiteboard canvas');
+      }
+      if (canvasEl) {
+        canvasEl.setAttribute('aria-label', buildCanvasAriaLabel());
+      }
+      if (summaryEl) {
+        const byId = new Map(elements.map((el) => [el.id, el]));
+        const parts = [];
+        if (state.caption) parts.push(node('p', null, `Caption: ${state.caption}`));
+        parts.push(node('p', null, elements.length ? `${elements.length} item${elements.length === 1 ? '' : 's'} on whiteboard.` : 'Whiteboard is empty.'));
+        if (elements.length) {
+          parts.push(node('ul', null, ...elements.map((el) => {
+            const sel = selectedIds.has(el.id);
+            return node('li', sel ? { 'aria-current': 'true' } : null, `${describeElement(el, byId)}${sel ? ' (selected)' : ''}`);
+          })));
+        }
+        summaryEl.replaceChildren(...parts);
+      }
+    };
 
     const draw = () => {
       if (!canvasEl || !stageEl) return;
@@ -258,6 +319,7 @@ export default {
         snapTarget,
       });
       if (zoomLabelEl) zoomLabelEl.textContent = `${Math.round((state.view.zoom || 1) * 100)}%`;
+      syncAccessibleSummary();
     };
 
     const sceneHash = () => hashScene(JSON.stringify(elements));
@@ -527,8 +589,8 @@ export default {
       };
       ta.addEventListener('keydown', (e) => {
         e.stopPropagation();
-        if (e.key === 'Escape') { e.preventDefault(); closeTextEditor(false); }
-        else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); closeTextEditor(true); }
+        if (e.key === 'Escape') { e.preventDefault(); closeTextEditor(false); stageEl?.focus(); }
+        else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); closeTextEditor(true); stageEl?.focus(); }
       });
       ta.addEventListener('blur', () => closeTextEditor(true));
       stageEl.append(ta);
@@ -589,6 +651,89 @@ export default {
       draw();
     };
 
+    const createKeyboardElement = (kind) => {
+      if (readOnly || !stageEl) return null;
+      if (elements.length >= MAX_ELEMENTS) { ctx.toast?.(`Max ${MAX_ELEMENTS} elements reached`); return null; }
+      const rect = stageEl.getBoundingClientRect();
+      const z = state.view.zoom || 1;
+      const cx = r1(((rect.width || 480) / 2 - state.view.x) / z);
+      const cy = r1(((rect.height || 320) / 2 - state.view.y) / z);
+      const off = (elements.length % 5) * 24;
+      const id = nextElId(elements);
+      let el = null;
+      if (kind === 'sticky') {
+        el = { id, t: 'sticky', x: r1(cx - 80 + off), y: r1(cy - 55 + off), w: 160, h: 110, c: color === 'ink' ? 'amber' : color, text: 'Sticky note' };
+      } else if (kind === 'text') {
+        el = { id, t: 'text', x: r1(cx - 70 + off), y: r1(cy - 18 + off), w: 140, h: 36, c: color, fs: 15, text: 'Text' };
+      } else if (kind === 'rect' || kind === 'ellipse') {
+        el = { id, t: kind, x: r1(cx - 60 + off), y: r1(cy - 40 + off), w: 120, h: 80, c: color, sw: strokeWidth, fill: fillOn };
+      } else if (kind === 'line' || kind === 'arrow') {
+        const boxes = elements.filter((x) => isBoxShape(x));
+        const selBox = boxes.find((x) => selectedIds.has(x.id));
+        const otherBox = selBox ? boxes.find((x) => x.id !== selBox.id) : (boxes.length >= 2 ? boxes[boxes.length - 1] : null);
+        const firstBox = selBox || (boxes.length >= 2 ? boxes[boxes.length - 2] : null);
+        if (firstBox && otherBox) {
+          const b1 = getElementBounds(firstBox);
+          const b2 = getElementBounds(otherBox);
+          el = {
+            id, t: kind, c: color, sw: strokeWidth,
+            x: r1(b1.x + b1.w), y: r1(b1.y + b1.h / 2),
+            x2: r1(b2.x), y2: r1(b2.y + b2.h / 2),
+            from: { id: firstBox.id, a: 'r' }, to: { id: otherBox.id, a: 'l' },
+          };
+        } else {
+          el = { id, t: kind, x: r1(cx - 70 + off), y: r1(cy + off), x2: r1(cx + 70 + off), y2: r1(cy + off), c: color, sw: strokeWidth };
+        }
+      } else {
+        const strokeT = kind === 'hi' ? 'hi' : 'pen';
+        el = { id, t: strokeT, c: strokeT === 'hi' && color === 'ink' ? 'amber' : color, sw: strokeWidth, pts: [[r1(cx - 50 + off), r1(cy + off)], [r1(cx + 50 + off), r1(cy + off)]] };
+      }
+      pushUndo();
+      elements.push(el);
+      selectedIds = new Set([el.id]);
+      commitScene();
+      syncToolbarStates();
+      draw();
+      announce(`Added ${describeElement(el, new Map(elements.map((x) => [x.id, x])))}`);
+      return el;
+    };
+
+    const cycleSelection = (dir = 1) => {
+      if (!elements.length) { announce('Whiteboard is empty'); return; }
+      const curId = selectedIds.size === 1 ? [...selectedIds][0] : '';
+      const curIdx = curId ? elements.findIndex((x) => x.id === curId) : -1;
+      const nextIdx = curIdx < 0
+        ? (dir > 0 ? 0 : elements.length - 1)
+        : (curIdx + dir + elements.length) % elements.length;
+      const nextEl = elements[nextIdx];
+      selectedIds = new Set([nextEl.id]);
+      draw();
+      announce(`Selected ${describeElement(nextEl, new Map(elements.map((x) => [x.id, x])))} (${nextIdx + 1} of ${elements.length})`);
+    };
+
+    const nudgeSelection = (dx, dy) => {
+      if (readOnly || !selectedIds.size) return;
+      const byId = new Map(elements.map((x) => [x.id, x]));
+      pushUndo();
+      for (const el of elements) {
+        if (!selectedIds.has(el.id)) continue;
+        if (el.pts) {
+          el.pts = el.pts.map(([px, py]) => [r1(px + dx), r1(py + dy)]);
+        } else if (isConnector(el)) {
+          const ep = resolveConnectorEndpoints(el, byId);
+          if (!el.from || !selectedIds.has(el.from.id)) { delete el.from; el.x = r1(ep.x1 + dx); el.y = r1(ep.y1 + dy); }
+          if (!el.to || !selectedIds.has(el.to.id)) { delete el.to; el.x2 = r1(ep.x2 + dx); el.y2 = r1(ep.y2 + dy); }
+        } else {
+          el.x = r1((el.x || 0) + dx);
+          el.y = r1((el.y || 0) + dy);
+        }
+      }
+      commitScene({ coalesce: true });
+      draw();
+      const firstSel = elements.find((x) => selectedIds.has(x.id));
+      if (firstSel) announce(`Moved ${describeElement(firstSel, byId)}`);
+    };
+
     const setTool = (nextTool) => {
       tool = readOnly ? 'pan' : nextTool;
       if (stageEl) stageEl.dataset.tool = tool;
@@ -636,6 +781,7 @@ export default {
       stageEl.focus({ preventScroll: true });
 
       const activeTool = (e.button === 1 || spacePan || readOnly) ? 'pan' : tool;
+      if (spacePan) spacePanned = true;
       const startW = clientToWorld(e.clientX, e.clientY);
 
       if (activeTool === 'pan') {
@@ -1124,7 +1270,7 @@ export default {
     const render = () => {
       if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
       closeTextEditor(false);
-      headEl = styleBarEl = stageEl = canvasEl = viewportEl = handleEl = captionEl = zoomLabelEl = primaryFocusEl = expandBtnEl = null;
+      headEl = styleBarEl = stageEl = canvasEl = viewportEl = handleEl = captionEl = zoomLabelEl = primaryFocusEl = expandBtnEl = kbdHintEl = summaryEl = liveEl = null;
 
       const toolGroup = !readOnly ? node('div', { className: 'wb-tool-group', role: 'toolbar', 'aria-label': 'Whiteboard tools' },
         ...TOOLS.map(([id, lbl, key]) => node('button', {
@@ -1241,12 +1387,21 @@ export default {
         styleBarEl = node('div', 'wb-stylebar', swatches, widths, toggles, history);
       }
 
-      canvasEl = node('canvas', { className: 'wb-canvas', role: 'img', 'aria-label': state.caption || 'Interactive whiteboard' });
+      kbdHintEl = node('p', { id: `${a11yId}-hint`, className: 'sr-only wb-kbd-hint' }, readOnly
+        ? 'Whiteboard navigation: press brackets [ or ] to cycle items, Arrow keys to pan, plus or minus to zoom, 0 to fit.'
+        : 'Whiteboard shortcuts: press N or S for sticky note, R for rectangle, O for oval, T for text, C or A for connector, Enter to add with current tool. Press [ or ] to cycle items, Arrow keys to move selected item (Shift+Arrow for larger step), Enter or F2 to edit text, Delete to remove, Escape to deselect.');
+      summaryEl = node('div', { id: `${a11yId}-summary`, className: 'sr-only wb-a11y-summary', role: 'region', 'aria-label': 'Whiteboard content summary' });
+      liveEl = node('div', { className: 'sr-only wb-live', 'aria-live': 'polite', 'aria-atomic': 'true' });
+
+      canvasEl = node('canvas', { className: 'wb-canvas', role: 'img', 'aria-label': buildCanvasAriaLabel() });
       stageEl = node('div', {
         className: 'wb-stage',
+        role: readOnly ? 'region' : 'application',
+        'aria-roledescription': 'interactive whiteboard',
         tabindex: '0',
         dataset: { tool },
-        'aria-label': 'Whiteboard canvas',
+        'aria-label': state.caption ? `Whiteboard: ${state.caption}` : 'Whiteboard canvas',
+        'aria-describedby': `${a11yId}-hint ${a11yId}-summary`,
         onPointerdown: onStagePointerDown,
         onDblclick: onStageDblClick,
         onPointermove: (e) => {
@@ -1268,25 +1423,91 @@ export default {
         },
         onKeydown: (e) => {
           if (e.target !== stageEl) return;
-          if (e.key === ' ') { e.preventDefault(); spacePan = true; stageEl.classList.add('is-panning'); return; }
+          if (e.key === ' ') {
+            e.preventDefault();
+            spacePan = true;
+            spacePanned = false;
+            stageEl.classList.add('is-panning');
+            return;
+          }
           if (e.key === 'Escape') {
             if (expanded) { e.preventDefault(); toggleExpand(); }
-            else if (selectedIds.size) { e.preventDefault(); selectedIds.clear(); draw(); }
+            else if (selectedIds.size) { e.preventDefault(); selectedIds.clear(); draw(); announce('Selection cleared'); }
             else ctx.exit('down');
             return;
           }
+          if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+            if (e.key === '[' || e.key === ']') {
+              e.preventDefault();
+              cycleSelection(e.key === ']' ? 1 : -1);
+              return;
+            }
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+              e.preventDefault();
+              const step = e.shiftKey ? 40 : 12;
+              const dx = e.key === 'ArrowLeft' ? -step : (e.key === 'ArrowRight' ? step : 0);
+              const dy = e.key === 'ArrowUp' ? -step : (e.key === 'ArrowDown' ? step : 0);
+              if (!readOnly && selectedIds.size) nudgeSelection(dx, dy);
+              else {
+                state.view.x = Math.round((state.view.x || 0) - dx * 2);
+                state.view.y = Math.round((state.view.y || 0) - dy * 2);
+                draw();
+              }
+              return;
+            }
+            if (e.key === '+' || e.key === '=') { e.preventDefault(); setZoom((state.view.zoom || 1) + 0.15); return; }
+            if (e.key === '-') { e.preventDefault(); setZoom((state.view.zoom || 1) - 0.15); return; }
+            if (e.key === '0') { e.preventDefault(); fitView(); return; }
+          }
           if (readOnly) return;
-          if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size) { e.preventDefault(); deleteSelection(); return; }
+          if ((e.key === 'Delete' || e.key === 'Backspace') && selectedIds.size) {
+            e.preventDefault();
+            deleteSelection();
+            announce('Deleted selection');
+            return;
+          }
+          if (e.key === 'F2' || e.key === 'Enter') {
+            if (selectedIds.size === 1) {
+              const selEl = elements.find((x) => selectedIds.has(x.id));
+              if (selEl && (isBoxShape(selEl) || selEl.t === 'text')) {
+                e.preventDefault();
+                openTextEditor(selEl, false);
+                return;
+              }
+            }
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              const createTool = ['sticky', 'rect', 'ellipse', 'text', 'line', 'arrow', 'pen', 'hi'].includes(tool) ? tool : 'sticky';
+              createKeyboardElement(createTool);
+              return;
+            }
+          }
           if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) doRedo(); else doUndo(); return; }
           if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && selectedIds.size) { e.preventDefault(); duplicateSelection(); return; }
           if (!e.metaKey && !e.ctrlKey && !e.altKey) {
-            const keyMap = { v: 'select', h: 'pan', p: 'pen', m: 'hi', r: 'rect', o: 'ellipse', l: 'line', a: 'arrow', s: 'sticky', t: 'text', e: 'eraser' };
-            const mapped = keyMap[e.key.toLowerCase()];
-            if (mapped) { e.preventDefault(); setTool(mapped); }
+            const k = e.key.toLowerCase();
+            const createMap = { n: 'sticky', s: 'sticky', r: 'rect', o: 'ellipse', t: 'text', c: 'arrow', a: 'arrow', l: 'line' };
+            if (createMap[k]) {
+              e.preventDefault();
+              setTool(createMap[k]);
+              createKeyboardElement(createMap[k]);
+              return;
+            }
+            const toolMap = { v: 'select', h: 'pan', p: 'pen', m: 'hi', e: 'eraser' };
+            if (toolMap[k]) { e.preventDefault(); setTool(toolMap[k]); }
           }
         },
         onKeyup: (e) => {
-          if (e.key === ' ') { spacePan = false; stageEl.classList.remove('is-panning'); }
+          if (e.key === ' ') {
+            const wasPan = spacePanned;
+            spacePan = false;
+            spacePanned = false;
+            stageEl.classList.remove('is-panning');
+            if (!wasPan && !readOnly) {
+              const createTool = ['sticky', 'rect', 'ellipse', 'text', 'line', 'arrow', 'pen', 'hi'].includes(tool) ? tool : 'sticky';
+              createKeyboardElement(createTool);
+            }
+          }
         },
       }, canvasEl);
 
@@ -1326,13 +1547,13 @@ export default {
           placeholder: 'Add a caption…',
           'aria-label': 'Whiteboard caption',
           onBlur: () => {
-            if ((captionEl?.value || '') !== (state.caption || '')) commitMeta({ caption: captionEl.value || '' });
+            if ((captionEl?.value || '') !== (state.caption || '')) { commitMeta({ caption: captionEl.value || '' }); syncAccessibleSummary(); }
           },
           onKeydown: (e) => {
             e.stopPropagation();
             if (e.key === 'Enter') {
               e.preventDefault();
-              if ((captionEl?.value || '') !== (state.caption || '')) commitMeta({ caption: captionEl.value || '' });
+              if ((captionEl?.value || '') !== (state.caption || '')) { commitMeta({ caption: captionEl.value || '' }); syncAccessibleSummary(); }
               ctx.exit('down');
             } else if (e.key === 'ArrowDown') { e.preventDefault(); ctx.exit('down'); }
             else if (e.key === 'ArrowUp') { e.preventDefault(); (handleEl || stageEl)?.focus(); }
@@ -1348,7 +1569,8 @@ export default {
         !readOnly ? node('button', { type: 'button', className: 'btn btn-ghost btn-xs', onClick: () => { sceneError = ''; render(); } }, 'Dismiss') : null
       ) : null;
 
-      wrap.replaceChildren(errBanner, headEl, styleBarEl, viewportEl, handleEl, capWrap);
+      wrap.replaceChildren(errBanner, headEl, styleBarEl, kbdHintEl, viewportEl, summaryEl, liveEl, handleEl, capWrap);
+      syncAccessibleSummary();
       if (typeof ResizeObserver !== 'undefined') {
         resizeObs = new ResizeObserver(() => draw());
         resizeObs.observe(stageEl);

@@ -21,6 +21,7 @@ import (
 
 	"git.packden.us/crueber/metis/internal/app"
 	"git.packden.us/crueber/metis/internal/config"
+	"git.packden.us/crueber/metis/internal/updater"
 )
 
 var (
@@ -58,10 +59,15 @@ func newDesktopStandaloneApp(ctx context.Context, dataDir, buildVersion, buildCo
 			cfg.FederationAllowPrivateNetwork = true
 		}
 	}
-	return app.NewStandaloneApp(ctx, cfg, app.Options{
+	standaloneApp, err := app.NewStandaloneApp(ctx, cfg, app.Options{
 		Build:  buildVersion,
 		Commit: buildCommit,
 	})
+	if err != nil {
+		return nil, err
+	}
+	configureDesktopUpdater(standaloneApp, buildVersion)
+	return standaloneApp, nil
 }
 
 func newDesktopHandler(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string)) http.Handler {
@@ -74,13 +80,18 @@ func newDesktopHandlerWithOAuth(standaloneApp *app.App, oauthCoord *desktopOAuth
 }
 
 func newDesktopHandlerWithBridges(standaloneApp *app.App, oauthCoord *desktopOAuthCoordinator, rtBridge *desktopRemoteRealtimeBridge, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string)) http.Handler {
+	return newDesktopHandlerWithBridgesAndQuit(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, onTempDir, nil)
+}
+
+func newDesktopHandlerWithBridgesAndQuit(standaloneApp *app.App, oauthCoord *desktopOAuthCoordinator, rtBridge *desktopRemoteRealtimeBridge, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string), quitApp func()) http.Handler {
 	var verifyCSRF func(string) bool
 	if standaloneApp != nil {
 		verifyCSRF = standaloneApp.VerifyStandaloneCSRFToken
 	}
 	base := desktopFileOpenHandlerWithCSRF(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, saveFile, onTempDir, verifyCSRF)
 	withOAuth := desktopOAuthMiddleware(base, oauthCoord, verifyCSRF)
-	return desktopRealtimeMiddleware(withOAuth, rtBridge, verifyCSRF)
+	withRT := desktopRealtimeMiddleware(withOAuth, rtBridge, verifyCSRF)
+	return desktopUpdaterMiddleware(withRT, quitApp, verifyCSRF)
 }
 
 func desktopOAuthMiddleware(next http.Handler, oauthCoord *desktopOAuthCoordinator, verifyCSRF func(string) bool) http.Handler {
@@ -631,6 +642,10 @@ func newWailsOptions(standaloneApp *app.App, openFile func(string) error, openUR
 }
 
 func newWailsOptionsWithEmit(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), emitEvent func(string, any)) application.Options {
+	return newWailsOptionsWithHooks(standaloneApp, openFile, openURL, printPage, saveFile, emitEvent, nil)
+}
+
+func newWailsOptionsWithHooks(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), emitEvent func(string, any), quitApp func()) application.Options {
 	var tempMu sync.Mutex
 	var tempDirs []string
 	trackTempDir := func(dir string) {
@@ -649,7 +664,7 @@ func newWailsOptionsWithEmit(standaloneApp *app.App, openFile func(string) error
 			ProgramName:   "metis-desktop",
 		},
 		Assets: application.AssetOptions{
-			Handler: newDesktopHandlerWithBridges(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, trackTempDir),
+			Handler: newDesktopHandlerWithBridgesAndQuit(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, trackTempDir, quitApp),
 		},
 		OnShutdown: func() {
 			rtBridge.Close()
@@ -684,6 +699,7 @@ func mainWindowOptions(initialURL string) application.WebviewWindowOptions {
 }
 
 func main() {
+	updater.CleanupStaleBackup("")
 	dataDir, err := resolveDataDir(os.Getenv, os.UserConfigDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "metis-desktop data dir error: %v\n", err)
@@ -751,7 +767,12 @@ func main() {
 			wailsApp.Event.Emit(ev, payload)
 		}
 	}
-	wailsApp = application.New(newWailsOptionsWithEmit(standaloneApp, openFile, openURL, printPage, saveFile, emitEvent))
+	quitApp := func() {
+		if wailsApp != nil {
+			wailsApp.Quit()
+		}
+	}
+	wailsApp = application.New(newWailsOptionsWithHooks(standaloneApp, openFile, openURL, printPage, saveFile, emitEvent, quitApp))
 	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		if len(appIcon) > 0 {
 			wailsApp.SetIcon(appIcon)

@@ -513,19 +513,22 @@ const mentionCache = new Map();
 export function stepPopoverKeydown(e, popover, activeIdx, onIdx, onSelect, onClose, ed) {
   if (!popover || popover.hidden || isIME(e)) return false;
   const items = $$('.slash-item', popover).filter((i) => !i.hidden);
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+  const inPop = popover.contains(document.activeElement), cur = inPop ? Math.max(0, items.indexOf(document.activeElement)) : activeIdx;
+  const k = e.key, isUD = k === 'ArrowDown' || k === 'ArrowUp', isHE = (!ed || inPop) && (k === 'Home' || k === 'End');
+  if (isUD || isHE) {
     e.preventDefault();
     if (items.length) {
-      const next = (activeIdx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      const next = isHE ? (k === 'Home' ? 0 : items.length - 1) : (cur + (k === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       onIdx(next);
       items.forEach((it, i) => { it.classList.toggle('active', i === next); aria(it, 'selected', i === next); });
       items[next].scrollIntoView({ block: 'nearest' });
-      if (ed && items[next].id) aria(ed, 'activedescendant', items[next].id);
+      if (!ed || inPop) focusElement(items[next]);
+      else if (items[next].id) aria(ed, 'activedescendant', items[next].id);
     }
     return true;
   }
-  if (e.key === 'Enter' && items[activeIdx]) { e.preventDefault(); onSelect(items[activeIdx]); return true; }
-  if (e.key === 'Escape') { e.preventDefault(); onClose(true); return true; }
+  if (k === 'Enter' && items[cur]) { e.preventDefault(); onSelect(items[cur]); return true; }
+  if (k === 'Escape') { e.preventDefault(); onClose(true); return true; }
   return false;
 }
 

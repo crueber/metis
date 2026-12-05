@@ -204,6 +204,33 @@ func (s *Server) handleRemoteWSProxy(w http.ResponseWriter, r *http.Request, p a
 	pumpCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	pingDone := make(chan struct{})
+	go func() {
+		defer close(pingDone)
+		ticker := time.NewTicker(realtime.DefaultHeartbeat)
+		defer ticker.Stop()
+		missed := 0
+		for {
+			select {
+			case <-pumpCtx.Done():
+				return
+			case <-ticker.C:
+				pctx, pcancel := context.WithTimeout(pumpCtx, realtime.DefaultWriteTimeout)
+				perr := downConn.Ping(pctx)
+				pcancel()
+				if perr != nil {
+					missed++
+					if missed >= 2 {
+						cancel()
+						return
+					}
+				} else {
+					missed = 0
+				}
+			}
+		}
+	}()
+
 	errCh := make(chan struct{}, 2)
 	pump := func(dst, src *websocket.Conn) {
 		defer func() {
@@ -232,4 +259,5 @@ func (s *Server) handleRemoteWSProxy(w http.ResponseWriter, r *http.Request, p a
 	_ = upConn.Close(websocket.StatusNormalClosure, "")
 	_ = downConn.Close(websocket.StatusNormalClosure, "")
 	<-errCh
+	<-pingDone
 }

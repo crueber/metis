@@ -5,6 +5,7 @@ import { $, $$, ask, btn as mkBtn, clearChildren, el, emit, enc, focusElement, h
 import { showToast } from '../js/toast.js';
 
 const FILTER_CYCLE = ['all', 'active', 'done'], PROP_TYPES = ['text', 'number', 'select', 'status', 'date', 'person', 'checkbox'];
+const avClass = (c) => { const k = (c || '').trim().toLowerCase(); return /^av-[lehm]$/.test(k) ? k : { slate: 'av-e', blue: 'av-e', '#5e6b8a': 'av-e', '#5b6068': 'av-e', sage: 'av-h', green: 'av-h', '#4b755f': 'av-h', plum: 'av-m', purple: 'av-m', '#8b5e73': 'av-m' }[k] || 'av-l'; };
 const statusClassFor = (s) => (/progress|doing|reference|medium/i.test(s || '') ? 'st-progress' : /^(done|archive|complete)$/i.test(s || '') ? 'st-done' : 'st-todo');
 const rowNumOf = (c) => Number(/(\d+)$/.exec(c || '')?.[1] || 0), fail = (err, msg = 'Action failed') => showToast(errMsg(err, msg));
 
@@ -43,7 +44,16 @@ function initDatabaseIsland(section) {
   const visProps = () => getProps().filter((p) => p.type === 'title' || !hiddenCols.has(p.id));
   const rowById = (id) => getRows().find((r) => r.page_id === id);
   const cellOf = (r, pid) => r?.cells?.find((c) => c.property_id === pid);
-  const peekBtnFor = (r, cls = 'btn-ghost btn-xs', lbl = r.title) => mkBtn(cls, '◧', { title: 'Peek row', 'aria-label': `Peek ${lbl}`, dataset: { dbPeek: r.page_id } });
+  const dbLabel = () => (model.title || titleEl?.textContent || section.getAttribute('aria-label') || '').trim() || 'Database items';
+  const rowLabels = (list) => {
+    const cnt = new Map(), seen = new Map(), raw = list.map((r, i) => {
+      const t = (r.title || '').trim(), c = (r.row_code || '').trim(), s = !t || /^untitled$/i.test(t) ? `untitled item ${i + 1}${c ? ` (${c})` : ''}` : c ? `${t} (${c})` : t;
+      cnt.set(s, (cnt.get(s) || 0) + 1);
+      return s;
+    });
+    return new Map(list.map((r, i) => { const s = raw[i], k = (seen.get(s) || 0) + 1; seen.set(s, k); return [r.page_id, cnt.get(s) > 1 ? `${s} #${k}` : s]; }));
+  };
+  const peekBtnFor = (r, lbl, cls = 'btn-ghost btn-xs') => mkBtn(cls, '◧', { title: 'Peek row', 'aria-label': `Peek ${lbl}`, dataset: { dbPeek: r.page_id } });
   const getStatusProp = () => getProps().find((p) => p.type === 'status');
   const getGroupables = () => getProps().filter((p) => p.type === 'status' || p.type === 'select');
   const getGroupProp = () => { const g = getGroupables(); return (groupById && g.find((p) => p.id === groupById)) || getStatusProp() || g[0] || null; };
@@ -63,7 +73,7 @@ function initDatabaseIsland(section) {
       const next = (titleEl.textContent || '').trim() || 'Untitled Database', prev = titleEl.dataset.initialTitle || '';
       titleEl.textContent = next;
       if (next === prev) return;
-      try { await patch(`/api/v1/pages/${enc(model.page_id)}`, { title: next }); titleEl.dataset.initialTitle = model.title = next; showToast('Renamed database'); }
+      try { await patch(`/api/v1/pages/${enc(model.page_id)}`, { title: next }); titleEl.dataset.initialTitle = model.title = next; const cap = $('.db-table caption', container); if (cap) cap.textContent = next; showToast('Renamed database'); }
       catch (err) { titleEl.textContent = prev; fail(err); }
     });
   }
@@ -152,7 +162,7 @@ function initDatabaseIsland(section) {
     if (prop.type === 'checkbox') return el('span', 'db-meta-pill', `✓ ${prop.name}`);
     if (prop.type === 'person') {
       const mem = memberOf(unwrap(cellOf(row, prop.id)?.raw_value || '') || row.owner_id || '');
-      return el('span', { className: `owner-mini ${mem?.color || row.owner_color || 'av-l'}`, title: val, textContent: mem?.initials || val[0].toUpperCase() });
+      return el('span', { className: `owner-mini ${avClass(mem?.color || row.owner_color)}`, title: val, textContent: mem?.initials || val[0].toUpperCase() });
     }
     return el('span', 'db-meta-pill', prop.type === 'date' ? dateOnly(val) : val);
   }
@@ -207,12 +217,12 @@ function initDatabaseIsland(section) {
     }
   }
 
-  function mkCellNode(r, p, isPeek = false) {
-    const cell = cellOf(r, p.id), raw = unwrap(cell?.raw_value || ''), lbl = isPeek ? p.name : `${p.name} for ${r.row_code}`, members = model.members || [];
+  function mkCellNode(r, p, isPeek = false, rowLbl = r.row_code) {
+    const cell = cellOf(r, p.id), raw = unwrap(cell?.raw_value || ''), lbl = isPeek ? p.name : `${p.name} for ${rowLbl}`, members = model.members || [];
     const mkSel = (data, opts, cur) => el('select', { className: 'select-compact', 'aria-label': lbl, dataset: data }, opts.map(([v, txt]) => mkOpt(v, txt, cur === v)));
     if (p.type === 'title') {
       return canEdit
-        ? el('span', { className: 'db-cell-editable', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-label': `Edit ${r.row_code} ${p.name}`, textContent: r.title, dataset: { rowPageId: r.page_id, propId: p.id, initialValue: r.title } })
+        ? el('span', { className: 'db-cell-editable', contenteditable: 'plaintext-only', spellcheck: 'false', role: 'textbox', 'aria-label': `Edit ${rowLbl} ${p.name}`, textContent: r.title, dataset: { rowPageId: r.page_id, propId: p.id, initialValue: r.title } })
         : el('a', { href: r.href, textContent: r.title });
     }
     if (p.type === 'status' || p.type === 'select') {
@@ -265,7 +275,7 @@ function initDatabaseIsland(section) {
     if (!container) return;
     clearChildren(container);
     syncToolbar();
-    const rows = filteredSortedRows(), props = visProps();
+    const rows = filteredSortedRows(), props = visProps(), lbls = rowLabels(rows);
 
     if (activeKind === 'board') {
       const gp = getGroupProp();
@@ -282,13 +292,14 @@ function initDatabaseIsland(section) {
         const colEl = el('div', { className: 'board-col', dataset: { boardStatus: key } }, el('div', 'board-col-header', renderPill(key), el('span', 'board-count', String(cnt))));
         if (!items.length) colEl.append(el('div', 'board-empty', 'No items'));
         else for (const r of items) {
+          const rl = lbls.get(r.page_id);
           const mv = canEdit ? el('span', 'board-card-move',
-            ci > 0 ? mkBtn('btn-ghost board-move-btn', '←', { 'aria-label': `Move ${r.title} to ${colKeys[ci - 1] || 'Uncategorized'}`, dataset: { boardMove: r.page_id, targetStatus: colKeys[ci - 1] } }) : null,
-            ci < colKeys.length - 1 ? mkBtn('btn-ghost board-move-btn', '→', { 'aria-label': `Move ${r.title} to ${colKeys[ci + 1] || 'Uncategorized'}`, dataset: { boardMove: r.page_id, targetStatus: colKeys[ci + 1] } }) : null
+            ci > 0 ? mkBtn('btn-ghost board-move-btn', '←', { 'aria-label': `Move ${rl} to ${colKeys[ci - 1] || 'Uncategorized'}`, dataset: { boardMove: r.page_id, targetStatus: colKeys[ci - 1] } }) : null,
+            ci < colKeys.length - 1 ? mkBtn('btn-ghost board-move-btn', '→', { 'aria-label': `Move ${rl} to ${colKeys[ci + 1] || 'Uncategorized'}`, dataset: { boardMove: r.page_id, targetStatus: colKeys[ci + 1] } }) : null
           ) : null;
           colEl.append(el('article', { className: 'board-card', draggable: canEdit ? 'true' : null, dataset: { rowPageId: r.page_id } },
             el('a', { className: 'board-card-title', href: r.href, textContent: r.title }),
-            el('div', 'board-card-foot', el('span', 'task-id', r.row_code), el('span', 'board-card-meta', peekBtnFor(r, 'btn-ghost board-move-btn'), mv, ...cardProps.map((p) => renderMetaNode(r, p)).filter(Boolean).slice(0, 3)))
+            el('div', 'board-card-foot', el('span', 'task-id', r.row_code), el('span', 'board-card-meta', peekBtnFor(r, rl, 'btn-ghost board-move-btn'), mv, ...cardProps.map((p) => renderMetaNode(r, p)).filter(Boolean).slice(0, 3)))
           ));
         }
         board.append(colEl);
@@ -303,7 +314,7 @@ function initDatabaseIsland(section) {
       const metaProps = props.filter((p) => p.type !== 'title');
       container.append(el('div', 'db-list', rows.map((r) => el('div', { className: 'db-list-row', dataset: { rowPageId: r.page_id } },
         el('div', 'db-list-left', el('span', 'task-id', r.row_code), el('a', { className: 'task-title-cell', href: r.href, textContent: r.title })),
-        el('div', 'db-list-right', peekBtnFor(r), ...metaProps.map((p) => renderMetaNode(r, p)).filter(Boolean))
+        el('div', 'db-list-right', peekBtnFor(r, lbls.get(r.page_id)), ...metaProps.map((p) => renderMetaNode(r, p)).filter(Boolean))
       ))));
       return;
     }
@@ -315,16 +326,18 @@ function initDatabaseIsland(section) {
 
     const tbody = el('tbody'), thBtn = (className, textContent, o) => el('button', { className, type: 'button', textContent, ...o });
     for (const r of rows) {
-      const cells = props.map((p) => el('td', p.type === 'title' ? 'task-title-cell' : null, mkCellNode(r, p)));
+      const rl = lbls.get(r.page_id);
+      const cells = props.map((p) => el('td', p.type === 'title' ? 'task-title-cell' : null, mkCellNode(r, p, false, rl)));
       const actCell = el('td', 'db-row-act',
-        peekBtnFor(r, 'btn-ghost btn-xs', r.row_code),
-        canEdit ? mkBtn('btn-ghost btn-xs', '×', { title: 'Delete row', 'aria-label': `Delete ${r.row_code}`, dataset: { dbDelRow: r.page_id } }) : null
+        peekBtnFor(r, rl),
+        canEdit ? mkBtn('btn-ghost btn-xs', '×', { title: 'Delete row', 'aria-label': `Delete ${rl}`, dataset: { dbDelRow: r.page_id } }) : null
       );
       tbody.append(el('tr', { dataset: { rowPageId: r.page_id } }, el('td', 'task-id', el('a', { href: r.href, textContent: r.row_code })), ...cells, actCell));
     }
 
     container.append(el('div', { className: 'db-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Database table' },
       el('table', 'db-table',
+        el('caption', 'sr-only', dbLabel()),
         el('thead', null, el('tr', null,
           el('th', null, thBtn('db-th-btn', 'ID', { dataset: { dbSortCol: 'id' } })),
           ...props.map((p) => el('th', null, el('span', 'db-th-inner',
@@ -529,7 +542,7 @@ function initDatabaseIsland(section) {
     sel.dataset.prevVal = sel.dataset.currentStatus = next;
     const apply = (v) => {
       if (!row) return;
-      if (pt === 'person') { const m = memberOf(v); Object.assign(row, { owner_id: v, owner_name: m?.name || '', owner_initials: m?.initials || '', owner_color: m?.color || '' }); }
+      if (pt === 'person') { const m = memberOf(v); Object.assign(row, { owner_id: v, owner_name: m?.name || '', owner_initials: m?.initials || '', owner_color: m ? avClass(m.color) : '' }); }
       else if (pt === 'status') Object.assign(row, { status: v, status_class: statusClassFor(v) });
     };
     apply(next);

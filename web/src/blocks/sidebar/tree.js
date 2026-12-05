@@ -568,17 +568,103 @@ function updateSidebarActiveState(sb, bootstrap, { scrollIntoView = false } = {}
   }
 }
 
+function collectBranchPairs(container) {
+  const pairs = [];
+  if (!container) return pairs;
+  const kids = [...container.children];
+  for (let i = 0; i < kids.length; i += 1) {
+    const ch = kids[i];
+    if (ch.classList?.contains('tree-branch')) {
+      pairs.push(...collectBranchPairs(ch));
+      continue;
+    }
+    const pid = ch.dataset?.rowPageId;
+    if (ch.classList?.contains('nav-row-wrap') && pid) {
+      const next = kids[i + 1];
+      const nested = next?.classList?.contains('nav-nested') && next.dataset?.lazyChildren === pid ? next : null;
+      if (nested) i += 1;
+      pairs.push({ pid, wrap: ch, nested });
+    }
+  }
+  return pairs;
+}
+
+function mergeBranchList(destContainer, pairs, wsId) {
+  if (!destContainer || !pairs.length) return;
+  const emptyEl = [...destContainer.children].find((c) => c.classList?.contains('nav-empty'));
+  if (emptyEl) emptyEl.remove();
+  const loadMore = [...destContainer.children].find((c) => c.classList?.contains('nav-load-more'));
+  const insertNode = (node) => {
+    if (loadMore && loadMore.parentNode === destContainer) destContainer.insertBefore(node, loadMore);
+    else destContainer.append(node);
+  };
+  for (const { pid, wrap: srcWrap, nested: srcNested } of pairs) {
+    const destWrap = [...destContainer.children].find((c) => c.classList?.contains('nav-row-wrap') && c.dataset?.rowPageId === pid);
+    if (!destWrap) {
+      insertNode(document.importNode(srcWrap, true));
+      if (srcNested) insertNode(document.importNode(srcNested, true));
+      continue;
+    }
+    if (!srcNested) continue;
+    let destNested = destWrap.nextElementSibling?.dataset?.lazyChildren === pid ? destWrap.nextElementSibling : null;
+    if (!destNested) {
+      destNested = document.importNode(srcNested, true);
+      destWrap.after(destNested);
+    } else {
+      const srcPairs = collectBranchPairs(srcNested);
+      if (srcPairs.length) mergeBranchList(destNested, srcPairs, wsId);
+      const srcMore = [...srcNested.children].find((c) => c.classList?.contains('nav-load-more'));
+      const destMore = [...destNested.children].find((c) => c.classList?.contains('nav-load-more'));
+      if (srcMore && !destMore) destNested.append(document.importNode(srcMore, true));
+    }
+    const srcBtn = srcWrap.querySelector('[data-lazy-expand]');
+    const destBtn = destWrap.querySelector('[data-lazy-expand]');
+    if (destBtn && srcBtn?.dataset.loaded === '1') destBtn.dataset.loaded = '1';
+    if (destBtn && !srcNested.hidden) {
+      uncollapsePage(wsId, pid);
+      syncBranchUI(destBtn, destNested, true);
+    }
+  }
+}
+
+function mergeSoftNavAncestors(sb, doc, bootstrap) {
+  const anc = doc?.getElementById('soft-nav-ancestors');
+  const tree = sb?.querySelector('#tree-pages, #sidebar-tree');
+  if (!anc || !tree) return;
+  const pairs = collectBranchPairs(anc.content || anc);
+  if (pairs.length) mergeBranchList(tree, pairs, bootstrap?.workspace_id || '');
+}
+
 function revealActiveSidebarBranch(sb, bootstrap, { get, el, fail, pageHref }) {
   const pid = bootstrap?.page_id || '';
-  const tree = sb?.querySelector('#tree-pages');
+  const wsId = bootstrap?.workspace_id || '';
+  const tree = sb?.querySelector('#tree-pages, #sidebar-tree');
   if (!pid || !tree) return;
-  uncollapsePage(bootstrap?.workspace_id || '', pid);
+  uncollapsePage(wsId, pid);
   const row = tree.querySelector(`.nav-row-wrap[data-row-page-id="${CSS.escape(pid)}"]`);
   if (!row) return;
+  let curBox = row.closest('.nav-nested[data-lazy-children]');
+  while (curBox) {
+    const ancPid = curBox.dataset.lazyChildren;
+    const ancWrap = curBox.previousElementSibling;
+    const ancBtn = ancWrap?.querySelector?.('button[data-lazy-expand]');
+    uncollapsePage(wsId, ancPid);
+    if (ancBtn) {
+      if (curBox.querySelector('.nav-row-wrap') && ancBtn.dataset.loaded !== '1') ancBtn.dataset.loaded = '1';
+      syncBranchUI(ancBtn, curBox, true);
+    } else {
+      curBox.hidden = false;
+    }
+    curBox = ancWrap?.closest?.('.nav-nested[data-lazy-children]') || null;
+  }
   const btn = row.querySelector('button[data-lazy-expand]');
   const box = row.nextElementSibling;
-  if (!btn || !box || box.dataset.lazyChildren !== pid) return;
-  if (btn.dataset.loaded === '1') {
+  if (!btn || !box || box.dataset.lazyChildren !== pid) {
+    refreshActiveDescendants(tree);
+    return;
+  }
+  if (btn.dataset.loaded === '1' || box.querySelector('.nav-row-wrap')) {
+    btn.dataset.loaded = '1';
     syncBranchUI(btn, box, true);
     refreshActiveDescendants(tree);
     return;
@@ -670,8 +756,11 @@ function initSoftNav({ sb, bootstrap, get, el, fail, pageHref }) {
 
     const qf = document.getElementById('quickfind-modal');
     if (qf?.open) qf.close();
-    sb.classList.remove('mobile-open');
-    document.getElementById('sidebar-scrim')?.classList.remove('open');
+    if (nav?.closeDrawer) nav.closeDrawer();
+    else {
+      sb.classList.remove('mobile-open');
+      document.getElementById('sidebar-scrim')?.classList.remove('open');
+    }
 
     const coverLink = doc.querySelector('link[rel="stylesheet"][href*="cover.css"]');
     if (coverLink) {
@@ -683,6 +772,9 @@ function initSoftNav({ sb, bootstrap, get, el, fail, pageHref }) {
         document.head.appendChild(linkEl);
       }
     }
+
+    const sc = sb.querySelector('.sidebar-scroll');
+    const prevScrollTop = sc ? sc.scrollTop : 0;
 
     curTopbar.replaceWith(document.importNode(newTopbar, true));
     curMain.replaceWith(document.importNode(newMain, true));
@@ -699,8 +791,11 @@ function initSoftNav({ sb, bootstrap, get, el, fail, pageHref }) {
       sessionStorage.removeItem(SB_FOCUS_KEY);
     } catch {}
 
+    mergeSoftNavAncestors(sb, doc, bootstrap);
+    if (sc) sc.scrollTop = prevScrollTop;
     revealActiveSidebarBranch(sb, bootstrap, { get, el, fail, pageHref });
     updateSidebarActiveState(sb, bootstrap, { scrollIntoView: !opts.fromSidebar });
+    if (sc) saveSidebarScroll(sb, bootstrap?.workspace_id || '');
     initFuzzyPickers();
 
     const islandMeta = doc.querySelector('meta[name="metis-islands"]')?.getAttribute('content') || '';
@@ -1072,10 +1167,58 @@ export async function syncSidebarTree({ bootstrap, get, el, pageHref }) {
   }
 }
 
+export function initInlineTitle({ h1, bootstrap, patch, pg, pageSel, emit, selectAllText, showToast, fail, opt }) {
+  if (!h1) return;
+  h1.setAttribute('contenteditable', 'plaintext-only');
+  h1.dataset.initialTitle = (h1.dataset.initialTitle || h1.textContent || 'Untitled').trim() || 'Untitled';
+  let saving = false;
+  if (h1.dataset.initialTitle === 'Untitled' && !document.querySelector('#page-blocks .block[data-block-id]')) selectAllText(h1);
+  h1.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' || e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); emit('metis:focus-first-block'); }
+    else if (e.key === 'Escape') { e.preventDefault(); h1.textContent = h1.dataset.initialTitle || 'Untitled'; h1.blur(); }
+  }, opt);
+  h1.addEventListener('blur', async () => {
+    if (saving) return;
+    const nextTitle = (h1.textContent || '').replace(/\s+/g, ' ').trim() || 'Untitled';
+    h1.textContent = nextTitle;
+    const prevTitle = h1.dataset.initialTitle || 'Untitled';
+    if (nextTitle === prevTitle) return;
+    const pageId = h1.dataset.pageId || bootstrap.page_id;
+    if (!pageId) return;
+    saving = true;
+    const req = patch(pg(pageId), { title: nextTitle });
+    emit('metis:title-saving', { pageId, promise: req });
+    try {
+      const res = await req;
+      const saved = (res?.page?.title || nextTitle).trim() || 'Untitled';
+      h1.dataset.initialTitle = h1.textContent = saved;
+      const crumb = document.querySelector('#breadcrumbs .crumb-current');
+      if (crumb) crumb.textContent = saved;
+      for (const lbl of document.querySelectorAll(`.sidebar ${pageSel(pageId)} .nav-label`)) lbl.textContent = saved;
+      document.title = `${saved} — Metis`;
+      const v = res?.page?.version;
+      if (v) {
+        const pill = document.getElementById('page-version-pill');
+        if (pill) {
+          pill.textContent = 'Saved';
+          pill.className = 'meta-pill sync-synced';
+          pill.dataset.pageVersion = v;
+          pill.dataset.syncState = 'synced';
+        }
+        emit('metis:page-version', { pageId, version: v });
+      }
+      showToast('Renamed page');
+    } catch (err) { h1.textContent = prevTitle; fail(err); }
+    finally { saving = false; }
+  }, opt);
+}
+
 export default {
   initSidebarTree,
   handleSidebarLazy,
   syncSidebarTree,
   syncPageHeader,
   initFuzzyPickers,
+  initInlineTitle,
 };

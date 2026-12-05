@@ -513,6 +513,7 @@ export function mountEditor() {
     aria(slashTrigger, 'expanded', true);
     filterSlashMenu('');
     positionPopover(slashPopover, blockId ? blockElById(blockId) : slashTrigger, !blockId);
+    if (!blockId) focusElement($('.slash-item.active', slashPopover));
   }
 
   function closeSlashMenu(restore = false) {

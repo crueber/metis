@@ -2,7 +2,7 @@
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
 import { del, errMsg, get, getCSRFToken, patch, post, remotePrefix, scopeUrl, withRetry } from '../js/api.js';
-import { $, $$, aria, ask, btn, clearChildren, copyText, el, emit, enc, focusElement, getFocusable, hit, on, readBootstrap, selectAllText, setCE, setTabActive } from '../js/dom.js';
+import { $, $$, aria, ask, avatarClass, clearChildren, copyText, el, emit, enc, focusElement, hit, on, readBootstrap, selectAllText, setCE } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
@@ -14,22 +14,47 @@ const mkPage = (extra = {}, btnEl = null) => {
   goPage(post('/api/v1/pages', { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled', ...extra })).finally(() => { if (btnEl) btnEl.disabled = false; });
 };
 const copyMsg = (u, msg = 'Link copied') => u && copyText(u).then((ok) => (showToast(ok ? msg : 'Copy failed'), ok));
-let lastMobileTrigger = null, pageAC = null;
+let pageAC = null, shellReady = Promise.resolve();
 
 function bindMenuToggle(trigger, menu, focusFirst = false, opt = undefined) {
-  const setOpen = (open, focusItem = focusFirst) => {
+  const items = () => $$('[role^="menuitem"]:not([disabled]):not([aria-disabled="true"])', menu).filter((n) => !n.hidden);
+  const syncTabs = (act = null) => { for (const m of $$('[role^="menuitem"]', menu)) m.tabIndex = m === act ? 0 : -1; };
+  const focusAt = (idx) => {
+    const list = items();
+    if (!list.length) return;
+    const t = list[((idx % list.length) + list.length) % list.length];
+    syncTabs(t);
+    focusElement(t);
+  };
+  const setOpen = (open, focusItem = focusFirst, idx = 0) => {
     menu.hidden = !open;
     aria(trigger, 'expanded', open);
-    if (open && focusItem) focusElement(getFocusable(menu)[0]);
+    if (open) { syncTabs(); if (focusItem) focusAt(idx); }
   };
-  trigger.addEventListener('click', (e) => { e.stopPropagation(); setOpen(menu.hidden, focusFirst && e.detail === 0); }, opt);
+  syncTabs();
+  trigger.addEventListener('click', (e) => { e.stopPropagation(); setOpen(menu.hidden, e.detail === 0); }, opt);
+  trigger.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const n = e.key === 'ArrowUp' ? -1 : 0;
+    if (menu.hidden) setOpen(true, true, n);
+    else focusAt(n);
+  }, opt);
+  menu.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') { setOpen(false); return; }
+    const d = { ArrowDown: 1, ArrowUp: -1, Home: -99, End: 99 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    const list = items(), i = list.indexOf(document.activeElement);
+    focusAt(d === -99 ? 0 : d === 99 ? list.length - 1 : i < 0 ? (d < 0 ? -1 : 0) : i + d);
+  }, opt);
   document.addEventListener('click', (e) => {
     if (menu.hidden || menu.contains(e.target) || trigger.contains(e.target)) return;
     const hadFocus = menu.contains(document.activeElement) && !hit(e, 'a,button,input,select,textarea,[tabindex],[contenteditable]');
     setOpen(false);
     if (hadFocus) focusElement(trigger);
   }, opt);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { setOpen(false); focusElement(trigger); } }, opt);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { e.preventDefault(); e.stopPropagation(); setOpen(false); focusElement(trigger); } }, opt);
   return setOpen;
 }
 
@@ -39,9 +64,13 @@ function applyTheme(pref) {
   htmlEl.dataset.theme = resolved;
   void htmlEl.offsetHeight;
   htmlEl.classList.remove('theme-switching');
-  aria($('#toggle-theme'), 'pressed', dark);
+  const tb = $('#toggle-theme');
+  if (tb) {
+    aria(tb, 'pressed', dark);
+    if (!tb.getAttribute('aria-label')) tb.setAttribute('aria-label', 'Dark theme');
+  }
   const label = $('#theme-label');
-  if (label) label.textContent = dark ? 'Dark' : 'Light';
+  if (label) { label.setAttribute('aria-hidden', 'true'); label.textContent = dark ? 'Dark' : 'Light'; }
 }
 
 const toggleWidth = () => {
@@ -127,23 +156,23 @@ function boot() {
   });
 
   // Desktop print / external links / file open
-  if (isDesk) {
-    window.print = () => post('/_desktop/print').catch(fail);
-    document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'p') { e.preventDefault(); window.print(); } });
-    on(document, 'click', 'a[href]', (e, link) => {
-      const raw = link.getAttribute('href') || '';
-      if (!raw || raw.startsWith('#')) return;
-      const u = new URL(link.href, location.href);
-      if (u.origin !== location.origin) {
-        if (/^(https?:|mailto:)$/.test(u.protocol)) { e.preventDefault(); post('/_desktop/open-url', { url: u.href }).catch(fail); }
-      } else if (link.hasAttribute('download') || link.classList.contains('doc-file-link')) {
-        e.preventDefault();
-        post('/_desktop/open-file', { path: u.pathname + u.search, filename: link.getAttribute('download') || '' }).then((r) => showToast(`Opened ${r?.name || 'file'}`)).catch(fail);
-      }
-    });
-  }
+  if (isDesk) fed().then((m) => m.default.initDesktop({ post, showToast, fail })).catch(fail);
 
-  initWorkspaceSwitcher(); initMobileDrawer(); initSettingsEnhancements(); initRealtimeShell(); initSidebarChrome();
+  on(document, 'click', 'a[href="#main-content"]', (e) => {
+    const m = $('#main-content');
+    if (!m) return;
+    e.preventDefault();
+    if (!m.hasAttribute('tabindex')) m.tabIndex = -1;
+    focusElement(m);
+    m.scrollIntoView?.({ block: 'start' });
+  });
+
+  initWorkspaceSwitcher(); initMobileDrawer();
+  if ($('#delete-workspace-confirm,[data-copy-target],[data-member-role-select],#btn-export-workspace,#form-import-workspace,#oidc-directory-panel,#settings-remotes-panel')) {
+    fed().then((m) => m.default.initSettings({ get, post, patch, del, fail, goHome, showToast, copyMsg, bootstrap, isDesk, enc, scopeUrl })).catch(fail);
+  }
+  if (bootstrap.user_id || bootstrap.workspace_id) shellReady = fed().then((m) => m.default.initRealtimeShell({ bootstrap, get, el, emit, enc, showToast, pageHref })).catch(() => {});
+  initSidebarChrome();
   rebindPageChrome();
   (window.__metisNav ??= {}).rebind = rebindPageChrome;
 }
@@ -152,127 +181,27 @@ function initWorkspaceSwitcher() {
   const trigger = $('#ws-switcher'), menu = $('#ws-menu');
   if (!trigger || !menu) return;
   const setOpen = bindMenuToggle(trigger, menu, true);
-  const wsModal = $('#new-ws-modal'), wsForm = $('#new-ws-form');
-  let fedPromise = null;
-  const loadFed = () => (fedPromise ??= fed()
-    .then((m) => m.default.initSwitcher({ get, post, del, fail, goHome, showToast, menu, wsModal, wsForm, bootstrap }))
-    .catch((err) => { fedPromise = null; fail(err); }));
-
-  trigger.addEventListener('click', loadFed);
-  if (remotePrefix && isDesk) $('form[action$="/logout"]', menu)?.remove();
-  on(menu, 'click', '[data-switch-ws-id]', (_e, btn) => {
-    const { switchWsId: id, switchWsSlug: slug } = btn.dataset;
-    if (!id || !slug) return;
-    if (id === bootstrap.workspace_id) return setOpen(false);
-    post('/api/v1/session/workspace', { workspace_id: id }).then(() => goHome(slug)).catch(fail);
-  });
-  for (const [id, m, f, s] of [['#btn-new-workspace', wsModal, '#new-ws-name', '#close-new-ws,#cancel-new-ws'], ['#btn-connect-remote', $('#connect-remote-modal'), '#remote-server-url', '#close-connect-remote,#cancel-connect-remote']]) {
-    $(id, menu)?.addEventListener('click', () => { setOpen(false); m?.showModal?.(); focusElement($(f, m)); loadFed(); });
-    if (m) on(m, 'click', s, () => m.close());
-  }
-  wsForm?.addEventListener('submit', (e) => {
-    if ($('#new-ws-host', wsForm)?.value) return;
-    e.preventDefault();
-    const name = ($('#new-ws-name', wsForm)?.value || '').trim();
-    const kind = wsForm.dataset.standalone === '1' ? 'private' : ($('#new-ws-kind', wsForm)?.value || 'private').trim();
-    if (name) post('/api/v1/workspaces', { name, kind }).then((r) => { if (r?.workspace?.slug) goHome(r.workspace.slug); }).catch(fail);
-  });
-  const dirPanel = $('#oidc-directory-panel');
-  if (dirPanel) fed().then((m) => m.default.initDirectory(dirPanel, { get, post, fail, showToast })).catch(fail);
-  if ($('#settings-remotes-panel')) fed().then((m) => m.default.initServersSettings({ get, post, del, fail, goHome, showToast })).catch(fail);
-}
-
-function initInlineTitleRename() {
-  const h1 = $('#page-title-h1[data-editable-title]');
-  if (!h1) return;
-  setCE(h1, true);
-  h1.dataset.initialTitle = (h1.dataset.initialTitle || h1.textContent || 'Untitled').trim() || 'Untitled';
-  let saving = false;
-  if (h1.dataset.initialTitle === 'Untitled' && !$('#page-blocks .block[data-block-id]')) selectAllText(h1);
-  h1.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter' || e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey)) { e.preventDefault(); emit('metis:focus-first-block'); }
-    else if (e.key === 'Escape') { e.preventDefault(); h1.textContent = h1.dataset.initialTitle || 'Untitled'; h1.blur(); }
-  });
-  h1.addEventListener('blur', async () => {
-    if (saving) return;
-    const nextTitle = (h1.textContent || '').replace(/\s+/g, ' ').trim() || 'Untitled';
-    h1.textContent = nextTitle;
-    const prevTitle = h1.dataset.initialTitle || 'Untitled';
-    if (nextTitle === prevTitle) return;
-    const pageId = h1.dataset.pageId || bootstrap.page_id;
-    if (!pageId) return;
-    saving = true;
-    const req = patch(pg(pageId), { title: nextTitle });
-    emit('metis:title-saving', { pageId, promise: req });
-    try {
-      const res = await req;
-      const saved = (res?.page?.title || nextTitle).trim() || 'Untitled';
-      h1.dataset.initialTitle = h1.textContent = saved;
-      const crumb = $('#breadcrumbs .crumb-current');
-      if (crumb) crumb.textContent = saved;
-      for (const lbl of $$(`.sidebar ${pageSel(pageId)} .nav-label`)) lbl.textContent = saved;
-      document.title = `${saved} — Metis`;
-      const v = res?.page?.version;
-      if (v) {
-        const pill = $('#page-version-pill');
-        if (pill) {
-          pill.textContent = 'Saved';
-          pill.className = 'meta-pill sync-synced';
-          pill.dataset.pageVersion = v;
-          pill.dataset.syncState = 'synced';
-        }
-        emit('metis:page-version', { pageId, version: v });
-      }
-      showToast('Renamed page');
-    } catch (err) { h1.textContent = prevTitle; fail(err); }
-    finally { saving = false; }
-  });
+  const loadFed = (skipProbe = false) => fed()
+    .then((m) => m.default.initSwitcher({ get, post, del, fail, goHome, showToast, trigger, menu, setOpen, wsModal: $('#new-ws-modal'), wsForm: $('#new-ws-form'), bootstrap, skipProbe }))
+    .catch(fail);
+  trigger.addEventListener('pointerenter', () => loadFed(true), { once: true });
+  trigger.addEventListener('focus', () => loadFed(true), { once: true });
+  trigger.addEventListener('click', () => loadFed(false));
+  trigger.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') loadFed(false); }, { once: true });
 }
 
 function initMobileDrawer() {
-  const sidebar = $('#sidebar'), scrim = $('#sidebar-scrim');
-  if (!sidebar || !scrim) return;
-  const setDrawerOpen = (open) => {
-    sidebar.classList.toggle('mobile-open', open);
-    scrim.classList.toggle('open', open);
-    aria($('#mobile-menu-btn'), 'expanded', open);
-    if (open) { lastMobileTrigger = document.activeElement; focusElement(getFocusable(sidebar)[0]); }
-    else if (lastMobileTrigger) { focusElement(lastMobileTrigger); lastMobileTrigger = null; }
-  };
-  on(document, 'click', '#mobile-menu-btn', () => setDrawerOpen(!sidebar.classList.contains('mobile-open')));
-  scrim.addEventListener('click', () => setDrawerOpen(false));
-  document.addEventListener('keydown', (e) => {
-    if (!sidebar.classList.contains('mobile-open')) return;
-    if (e.key === 'Escape') { setDrawerOpen(false); return; }
-    if (e.key !== 'Tab') return;
-    const fs = getFocusable(sidebar).filter((n) => n.getClientRects().length);
-    if (!fs.length) return;
-    const first = fs[0], last = fs[fs.length - 1];
-    if (e.shiftKey ? (document.activeElement === first || !sidebar.contains(document.activeElement)) : document.activeElement === last) {
-      e.preventDefault();
-      focusElement(e.shiftKey ? last : first);
+  const sb = $('#sidebar'), mq = window.matchMedia?.('(max-width: 1024px)');
+  if (!sb) return;
+  const syncMob = () => {
+    if ((mq ? mq.matches : window.innerWidth <= 1024) && !sb.classList.contains('mobile-open')) {
+      sb.inert = true; sb.setAttribute('aria-hidden', 'true'); sb.removeAttribute('role'); sb.removeAttribute('aria-label');
     }
-  });
-}
-
-function initSettingsEnhancements() {
-  const slugInput = $('#delete-workspace-confirm'), deleteBtn = $('#delete-workspace-btn');
-  if (slugInput && deleteBtn) {
-    const syncDeleteBtn = () => { deleteBtn.disabled = slugInput.value.trim() !== (slugInput.dataset.expectedSlug || ''); };
-    syncDeleteBtn();
-    slugInput.addEventListener('input', syncDeleteBtn);
-  }
-  on(document, 'click', '[data-copy-target]', (_e, b) => copyMsg(document.getElementById(b.dataset.copyTarget)?.textContent?.trim(), 'Copied to clipboard'));
-  on(document, 'change', '[data-member-role-select]', (_e, sel) => {
-    const id = sel.dataset.membershipId, prev = sel.dataset.currentRole || sel.value, next = sel.value;
-    if (!id || next === prev) return;
-    sel.disabled = true;
-    patch(`/api/v1/memberships/${enc(id)}`, { role: next }).then(() => { sel.dataset.currentRole = next; showToast('Role updated'); }).catch((err) => { sel.value = prev; fail(err); }).finally(() => { sel.disabled = false; });
-  });
-  $('#btn-export-workspace')?.addEventListener('click', (e) => exp().then((m) => m.exportWorkspace({ btn: e.currentTarget, bootstrap, isDesk, post, enc, scopeUrl, showToast, fail })).catch(fail));
-  const importForm = $('#form-import-workspace');
-  if (importForm) fed().then((m) => m.default.initWorkspaceImport(importForm, { post, fail, showToast })).catch(fail);
+  };
+  syncMob();
+  if (mq?.matches) fed().then((m) => m.default.initMobileDrawer(true)).catch(fail);
+  mq?.addEventListener?.('change', () => { syncMob(); fed().then((m) => m.default.initMobileDrawer(true)).catch(fail); });
+  on(document, 'click', '#mobile-menu-btn', () => fed().then((m) => m.default.toggleMobileDrawer()).catch(fail));
 }
 
 function initShareModal() {
@@ -286,74 +215,64 @@ function initShareModal() {
   openBtn.addEventListener('click', () => { lastTrigger = openBtn; if (!modal.open) modal.showModal(); load(); });
 }
 
-const openMove = (pid = bootstrap.page_id) => pid && fed().then((m) => m.default.openTransferModal({ pid }, { bootstrap, get, post, fail, showToast, enc })).catch(fail);
-
-function initRealtimeShell() {
-  const wsId = bootstrap.workspace_id, uid = bootstrap.user_id;
-  if (!uid && !wsId) return;
-  const treeTopic = wsId ? `tree:${wsId}` : '';
-  const topics = [treeTopic, wsId && `presence:${wsId}`, uid && `inbox:${uid}`].filter(Boolean);
-  let badgeTimer = null, treeTimer = null;
-
-  subscribeRealtime(topics, (f) => {
-    if (f.topic === `inbox:${uid}`) {
-      if (f.type === 'page_edited') showToast(`${f.updated_by || 'Someone'} edited ${f.changed?.[1] || 'a watched page'}`);
-      clearTimeout(badgeTimer);
-      badgeTimer = setTimeout(async () => {
-        try {
-          const r = await get(`/api/v1/notifications?limit=1&filter=all&workspace_id=${enc(wsId || '')}`);
-          if (typeof r?.unread === 'number') {
-            const n = Math.max(0, r.unread), b = $('#sidebar-inbox-badge'), t = $('#inbox-tab-unread-count');
-            if (b) { b.textContent = n; b.classList.toggle('hidden', !n); }
-            if (t) t.textContent = n;
-          }
-        } catch {}
-      }, 200);
-    } else if (treeTopic && ((f.type === 'inv' && f.topic === treeTopic) || f.type === 'resync')) {
-      clearTimeout(treeTimer);
-      treeTimer = setTimeout(() => tree('syncSidebarTree', { bootstrap, get, el, pageHref }).catch(() => {}), 200);
-    } else if (f.type === 'acl.changed') {
-      emit('metis:acl-changed', f);
-      if (f.revoked) showToast('Permissions changed — reload');
-    }
-  });
-  document.addEventListener('metis:page-meta', (e) => { if (e.detail) fed().then((m) => m.default.syncPageHeader(e.detail, bootstrap)).catch(() => {}); });
-}
+const openMove = (pid = bootstrap.page_id, opener = null) => pid && fed().then((m) => m.default.openTransferModal({ pid, opener }, { bootstrap, get, post, fail, showToast, enc })).catch(fail);
 
 function bindPagePresence(opt) {
   const stack = $('#topbar-presence-stack'), uid = bootstrap.user_id, pageTopic = bootstrap.page_id ? `page:${bootstrap.page_id}` : '';
   clearChildren(stack);
   if (!pageTopic) return;
   const avPalette = ['av-l', 'av-e', 'av-h', 'av-m'], ping = () => !document.hidden && sendPresence(pageTopic);
-  const unsub = subscribeRealtime([pageTopic], (f) => {
-    if (f.type === 'presence' && stack && Array.isArray(f.users) && f.topic === pageTopic) {
-      clearChildren(stack);
-      const peers = f.users.filter((u) => u?.id && u.id !== uid);
-      peers.slice(0, 4).forEach((u, i) => { const n = (u.name || 'Member').trim(); stack.append(el('span', { className: `avatar-dot ${avPalette.includes(u.color) ? u.color : avPalette[i % 4]}`, title: n, textContent: (n[0] || 'M').toUpperCase() })); });
-      if (peers.length > 4) stack.append(el('span', { className: 'avatar-dot av-overflow', title: `${peers.length - 4} more`, textContent: `+${peers.length - 4}` }));
-    } else if (f.type === 'subscribed') ping();
+  const isList = stack && (stack.tagName === 'UL' || stack.tagName === 'OL');
+  const itemTag = isList ? 'li' : 'span';
+  if (stack && !isList) stack.setAttribute('role', 'list');
+  shellReady.then(() => {
+    if (opt.signal.aborted) return;
+    const unsub = subscribeRealtime([pageTopic], (f) => {
+      if (f.type === 'presence' && stack && Array.isArray(f.users) && f.topic === pageTopic) {
+        clearChildren(stack);
+        const peers = f.users.filter((u) => u?.id && u.id !== uid);
+        peers.slice(0, 4).forEach((u, i) => {
+          const n = (u.name || 'Member').trim();
+          const cls = avPalette.includes(u.color) ? u.color : (u.color && !String(u.color).startsWith('#') ? avatarClass(u.color) : avPalette[i % 4]);
+          stack.append(el(itemTag, { className: `avatar-dot ${cls}`, ...(isList ? {} : { role: 'listitem' }), title: n },
+            el('span', { 'aria-hidden': 'true', textContent: (n[0] || 'M').toUpperCase() }),
+            el('span', 'sr-only', n)));
+        });
+        if (peers.length > 4) {
+          const m = peers.length - 4;
+          stack.append(el(itemTag, { className: 'avatar-dot av-overflow', ...(isList ? {} : { role: 'listitem' }), title: `${m} more` },
+            el('span', { 'aria-hidden': 'true', textContent: `+${m}` }),
+            el('span', 'sr-only', `${m} more active members`)));
+        }
+      } else if (f.type === 'subscribed') ping();
+    });
+    const iv = setInterval(ping, 25000);
+    document.addEventListener('visibilitychange', ping, opt);
+    opt.signal.addEventListener('abort', () => { unsub(); clearInterval(iv); });
+    ping();
   });
-  const iv = setInterval(ping, 25000);
-  document.addEventListener('visibilitychange', ping, opt);
-  opt.signal.addEventListener('abort', () => { unsub(); clearInterval(iv); });
-  ping();
 }
 
 function initSidebarChrome() {
-  document.addEventListener('contextmenu', (e) => {
-    const link = hit(e, 'a[data-page-id]') || $('a[data-page-id]', hit(e, '.nav-row-wrap'));
+  const openCtx = (e, link, keyboard = false) => {
     let pid = link?.dataset?.pageId || '';
     const href = link?.getAttribute('href') || '';
-    if (!pid && bootstrap.page_id && hit(e, '.page-canvas,.page-header,.breadcrumbs') && !hit(e, '[contenteditable="true"],input,textarea,select,pre,code,canvas,.block-plugin-body,a,button') && !String(window.getSelection?.() || '').trim()) {
+    if (!pid && !keyboard && bootstrap.page_id && hit(e, '.page-canvas,.page-header,.breadcrumbs') && !hit(e, '[contenteditable="true"],input,textarea,select,pre,code,canvas,.block-plugin-body,a,button') && !String(window.getSelection?.() || '').trim()) {
       pid = bootstrap.page_id;
     }
     if (!pid) return;
     e.preventDefault();
     const rowEl = link?.closest('.nav-row-wrap') || link || null;
-    fed().then((m) => m.default.openPageContextMenu(e, { pid, href, rowEl }, { bootstrap, get, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove })).catch(fail);
-  });
+    fed().then((m) => m.default.openPageContextMenu(e, { pid, href, rowEl, opener: link || document.activeElement, keyboard }, { bootstrap, get, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove })).catch(fail);
+  };
+  document.addEventListener('contextmenu', (e) => openCtx(e, hit(e, 'a[data-page-id]') || $('a[data-page-id]', hit(e, '.nav-row-wrap'))));
   const sb = $('#sidebar');
   if (!sb) return;
+  sb.addEventListener('keydown', (e) => {
+    if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
+    const link = hit(e, 'a[data-page-id]') || $('a[data-page-id]', hit(e, '.nav-row-wrap'));
+    if (link?.dataset?.pageId) openCtx(e, link, true);
+  });
   const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
   tree('initSidebarTree', { sb, bootstrap, get, patch, el, fail, pageHref, pg }).catch(() => {});
   on(sb, 'click', '[data-lazy-expand],[data-lazy-more-root],[data-lazy-more-parent],[data-tree-collapse-all]', (e, b) => {
@@ -374,6 +293,8 @@ function rebindPageChrome() {
   }
   pageAC = new AbortController();
   const opt = { signal: pageAC.signal };
+  const mc = $('#main-content');
+  if (mc && !mc.hasAttribute('tabindex')) mc.tabIndex = -1;
   bootstrap.theme = bootstrap.theme || htmlEl.dataset.theme || 'system';
 
   $('#toggle-width')?.addEventListener('click', toggleWidth, opt);
@@ -394,13 +315,15 @@ function rebindPageChrome() {
   }, opt);
 
   initShareModal();
-  initInlineTitleRename();
+  const h1 = $('#page-title-h1[data-editable-title]');
+  if (h1) { setCE(h1, true); tree('initInlineTitle', { h1, bootstrap, patch, pg, pageSel, emit, selectAllText, showToast, fail, opt }).catch(fail); }
   bindPagePresence(opt);
 
   const btnEl = $('#page-menu-btn'), menu = $('#page-menu'), expPng = () => exp().then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
   if (btnEl && menu) {
     const setOpen = bindMenuToggle(btnEl, menu, false, opt);
     on(menu, 'click', '[data-paction]', async (_e, it) => {
+      const ae = document.activeElement, opener = !ae || ae === document.body || menu.contains(ae) ? btnEl : ae;
       setOpen(false);
       const act = it.dataset.paction, pid = bootstrap.page_id, slug = bootstrap.workspace_slug;
       if (act === 'width') return toggleWidth();
@@ -409,11 +332,11 @@ function rebindPageChrome() {
       if (act === 'export-png') return expPng();
       if (act === 'toggle-edit-protect' || act === 'toggle-protect-managers') return fed().then((m) => m.default.togglePageProtection(act, it, { patch, fail, showToast, pageId: pid })).catch(fail);
       if (act === 'copy-link') return copyMsg($('#copy-share-link')?.dataset?.canonicalUrl || location.href);
-      if (act === 'move') return openMove();
+      if (act === 'move') return openMove(undefined, opener);
       if (act === 'cover') return cov('openPicker');
       if (act === 'duplicate' && pid) goPage(post(pg(pid, '/duplicate'), {}));
       else if (act === 'subpage' && pid) mkPage({ parent_page_id: pid });
-      else if (act === 'delete' && pid && await ask('Move this page to trash?')) del(pg(pid)).then(() => goHome(slug)).catch(fail);
+      else if (act === 'delete' && pid && await ask('Move this page to trash?', undefined, opener)) del(pg(pid)).then(() => goHome(slug)).catch(fail);
     });
   }
   if (bootstrap.page_id && new URLSearchParams(location.search).get('export') === 'png') {

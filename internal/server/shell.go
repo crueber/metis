@@ -298,6 +298,9 @@ func (s *Server) buildShellData(
 	canCreatePages := wctx.mem.Role == "owner" || wctx.mem.Role == "admin" || wctx.mem.Role == "member"
 	canPin := isWorkspaceAdmin(wctx.mem.Role)
 
+	pageTree := buildWorkspacePageTree(visibleSidebar, favSet, activePageID, wctx.sidebarHasChildren, wctx.sidebarChildCounts, wctx.sidebarHasMoreByParent, wctx.sidebarNextOffsetByParent)
+	softNavAncestors := extractActiveNavBranches(pageTree, activePageID)
+
 	return view.ShellData{
 		Title:                    title,
 		Screen:                   screen,
@@ -315,7 +318,8 @@ func (s *Server) buildShellData(
 		NewPageParentPageID:      newPageParentPageID,
 		Breadcrumbs:              crumbs,
 		Favorites:                favNav,
-		Pages:                    buildWorkspacePageTree(visibleSidebar, favSet, activePageID, wctx.sidebarHasChildren, wctx.sidebarChildCounts, wctx.sidebarHasMoreByParent, wctx.sidebarNextOffsetByParent),
+		Pages:                    pageTree,
+		SoftNavAncestors:         softNavAncestors,
 		SidebarWindowed:          wctx.sidebarTruncated,
 		HasMorePages:             wctx.sidebarHasMoreRoots,
 		NextPagesOffset:          wctx.sidebarNextRootsOffset,
@@ -398,6 +402,31 @@ func buildWorkspacePageTree(
 	out := make([]view.NavPage, 0, len(roots))
 	for _, r := range roots {
 		out = append(out, buildBranch(r))
+	}
+	return out
+}
+
+func extractActiveNavBranches(pages []view.NavPage, activePageID string) []view.NavPage {
+	if activePageID == "" || len(pages) == 0 {
+		return nil
+	}
+	var containsActive func(np view.NavPage) bool
+	containsActive = func(np view.NavPage) bool {
+		if np.ID == activePageID {
+			return true
+		}
+		for _, ch := range np.Children {
+			if containsActive(ch) {
+				return true
+			}
+		}
+		return false
+	}
+	var out []view.NavPage
+	for _, p := range pages {
+		if containsActive(p) {
+			out = append(out, p)
+		}
 	}
 	return out
 }

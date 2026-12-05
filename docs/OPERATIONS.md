@@ -27,7 +27,8 @@ Metis ships as a zero-port Wails v3 desktop application (`cmd/metis-desktop`) an
 
 ## Upgrade & Rollback
 
-- **Upgrade**: Verify a fresh backup (<20m), drain the reverse proxy (10s), run `metis migrate`, start the new binary, check `/readyz`, and run smoke checks.
+- **Local Binary / Desktop Self-Update (`metis update`)**: For local standalone installs, `metis update --check` queries `crueber/metis` GitHub Releases over HTTPS (user-triggered only; never polled in the background) and `metis update` verifies the Ed25519 `metis-release-v2` signature (`SHA256SUMS.sig` against the embedded `DefaultReleasePubKey` or `METIS_UPDATE_PUBKEY` / `--pubkey`) plus artifact SHA-256 before atomically swapping the binary. Both server archives and all platform desktop bundles (`metis-desktop-<tag>-<os>-<arch>.tar.gz`) are covered by `dist/SHA256SUMS` and `dist/SHA256SUMS.sig`. In hosted `ModeServer`, in-app web updater routes (`/api/v1/updates/*`) are disabled (`403 Forbidden`).
+- **Server Upgrade**: Verify a fresh backup (<20m), drain the reverse proxy (10s), run `metis migrate`, start the new binary, check `/readyz`, and run smoke checks.
 - **Rollback**: Stop the new binary and start `N-1` against the same `data/` directory (additive schema changes are `N-1` compatible). For destructive migrations, restore the pre-migration snapshot.
 
 ## Monitoring

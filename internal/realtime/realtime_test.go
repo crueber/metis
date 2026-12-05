@@ -465,3 +465,208 @@ func Test100SocketFanoutLatencyP95(t *testing.T) {
 		t.Fatalf("hub.Close failed: %v", err)
 	}
 }
+
+func TestIdleTimeoutKeepaliveAndUnresponsiveClose(t *testing.T) {
+	authAll := func(context.Context, string, string, string) bool { return true }
+
+	t.Run("pong_keeps_passive_connection_alive", func(t *testing.T) {
+		hub, srv, _ := newTestHub(t, authAll, func(o *HubOptions) {
+			o.IdleTimeout = 120 * time.Millisecond
+			o.HeartbeatInterval = 35 * time.Millisecond
+			o.WriteTimeout = 60 * time.Millisecond
+			o.SubTimeout = 200 * time.Millisecond
+		})
+		defer hub.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		c, _, err := dialTestWS(t, srv, hub, "passive-user", "ws1", "https://app.metis.test", []string{Subprotocol})
+		if err != nil {
+			t.Fatalf("dial failed: %v", err)
+		}
+		defer c.CloseNow()
+
+		if f := readFrame(t, ctx, c); f.Type != FrameHello {
+			t.Fatalf("expected hello, got %+v", f)
+		}
+		subRaw, _ := json.Marshal(subPayload{Type: FrameSub, Topics: []string{"tree:ws1"}})
+		if err := c.Write(ctx, websocket.MessageText, subRaw); err != nil {
+			t.Fatal(err)
+		}
+		if f := readFrame(t, ctx, c); f.Type != FrameSubscribed {
+			t.Fatalf("expected subscribed, got %+v", f)
+		}
+
+		// Keep reading passively for > 2.5x IdleTimeout without sending any client messages.
+		// Server's Ping -> client Pong keeps idleTimer reset.
+		readErrCh := make(chan error, 1)
+		gotInvCh := make(chan Frame, 1)
+		readCtx, readCancel := context.WithCancel(ctx)
+		defer readCancel()
+		go func() {
+			for {
+				_, data, rerr := c.Read(readCtx)
+				if rerr != nil {
+					readErrCh <- rerr
+					return
+				}
+				var f Frame
+				if jerr := json.Unmarshal(data, &f); jerr == nil && f.Type == FrameInv {
+					gotInvCh <- f
+					return
+				}
+			}
+		}()
+
+		select {
+		case rerr := <-readErrCh:
+			t.Fatalf("passive connection closed prematurely before 350ms: %v", rerr)
+		case <-time.After(350 * time.Millisecond):
+		}
+
+		hub.PublishInv("ws1", "tree:ws1", 42, []string{"pages"}, "")
+		select {
+		case inv := <-gotInvCh:
+			if inv.Topic != "tree:ws1" || inv.Version != 42 {
+				t.Fatalf("unexpected inv frame: %+v", inv)
+			}
+		case rerr := <-readErrCh:
+			t.Fatalf("connection closed before delivering inv: %v", rerr)
+		case <-time.After(1 * time.Second):
+			t.Fatal("timed out waiting for inv on kept-alive passive connection")
+		}
+	})
+
+	t.Run("app_ping_keepalive_silent_no_broadcast", func(t *testing.T) {
+		hub, srv, _ := newTestHub(t, authAll, func(o *HubOptions) {
+			o.IdleTimeout = 120 * time.Millisecond
+			o.HeartbeatInterval = 500 * time.Millisecond
+			o.WriteTimeout = 100 * time.Millisecond
+			o.SubTimeout = 200 * time.Millisecond
+		})
+		defer hub.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		c1, _, err := dialTestWS(t, srv, hub, "ping-user-1", "ws1", "https://app.metis.test", []string{Subprotocol})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c1.CloseNow()
+		_ = readFrame(t, ctx, c1) // hello
+		subRaw, _ := json.Marshal(subPayload{Type: FrameSub, Topics: []string{"tree:ws1"}})
+		if err := c1.Write(ctx, websocket.MessageText, subRaw); err != nil {
+			t.Fatal(err)
+		}
+		_ = readFrame(t, ctx, c1) // subscribed
+
+		c2, _, err := dialTestWS(t, srv, hub, "ping-user-2", "ws1", "https://app.metis.test", []string{Subprotocol})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c2.CloseNow()
+		_ = readFrame(t, ctx, c2) // hello
+		if err := c2.Write(ctx, websocket.MessageText, subRaw); err != nil {
+			t.Fatal(err)
+		}
+		_ = readFrame(t, ctx, c2) // subscribed
+
+		c1Frames := make(chan Frame, 8)
+		c1Errs := make(chan error, 1)
+		go func() {
+			for {
+				_, data, rerr := c1.Read(ctx)
+				if rerr != nil {
+					c1Errs <- rerr
+					return
+				}
+				var f Frame
+				if json.Unmarshal(data, &f) == nil {
+					c1Frames <- f
+				}
+			}
+		}()
+
+		c2Frames := make(chan Frame, 8)
+		go func() {
+			for {
+				_, data, rerr := c2.Read(ctx)
+				if rerr != nil {
+					return
+				}
+				var f Frame
+				if json.Unmarshal(data, &f) == nil {
+					c2Frames <- f
+				}
+			}
+		}()
+
+		pingPayload, _ := json.Marshal(subPayload{Type: FramePing})
+		for i := 0; i < 8; i++ {
+			time.Sleep(40 * time.Millisecond)
+			if werr := c1.Write(ctx, websocket.MessageText, pingPayload); werr != nil {
+				t.Fatalf("write FramePing #%d failed: %v", i, werr)
+			}
+		}
+
+		// Neither client should have received any error or broadcast from FramePing.
+		select {
+		case f := <-c1Frames:
+			t.Fatalf("unexpected frame on c1 after FramePing: %+v", f)
+		case f := <-c2Frames:
+			t.Fatalf("unexpected broadcast on c2 from c1 FramePing: %+v", f)
+		case rerr := <-c1Errs:
+			t.Fatalf("c1 disconnected despite FramePing keepalives: %v", rerr)
+		default:
+		}
+
+		hub.PublishInv("ws1", "tree:ws1", 9, []string{"pages"}, "")
+		select {
+		case f := <-c1Frames:
+			if f.Type != FrameInv || f.Version != 9 {
+				t.Fatalf("expected inv v9 on c1, got %+v", f)
+			}
+		case rerr := <-c1Errs:
+			t.Fatalf("c1 closed before inv: %v", rerr)
+		case <-time.After(1 * time.Second):
+			t.Fatal("timed out waiting for inv on c1")
+		}
+	})
+
+	t.Run("unresponsive_connection_closes_on_idle", func(t *testing.T) {
+		hub, srv, _ := newTestHub(t, authAll, func(o *HubOptions) {
+			o.IdleTimeout = 120 * time.Millisecond
+			o.HeartbeatInterval = 35 * time.Millisecond
+			o.WriteTimeout = 200 * time.Millisecond
+			o.SubTimeout = 200 * time.Millisecond
+		})
+		defer hub.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+
+		c, _, err := dialTestWS(t, srv, hub, "dead-user", "ws1", "https://app.metis.test", []string{Subprotocol})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.CloseNow()
+		_ = readFrame(t, ctx, c) // hello
+		subRaw, _ := json.Marshal(subPayload{Type: FrameSub, Topics: []string{"tree:ws1"}})
+		if err := c.Write(ctx, websocket.MessageText, subRaw); err != nil {
+			t.Fatal(err)
+		}
+		_ = readFrame(t, ctx, c) // subscribed
+
+		// Stop reading and writing completely so neither WS Pong nor FramePing occurs.
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if hub.ActiveConnections() == 0 {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("expected unresponsive connection to close on idle timeout; active=%d", hub.ActiveConnections())
+	})
+}

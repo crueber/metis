@@ -199,7 +199,7 @@ func mapProjectedRowToView(wsSlug string, pr dbview.ProjectedRow, propOrder []st
 		if m, ok := memberByID[strings.ToLower(pr.OwnerID)]; ok {
 			ownerName = m.DisplayName
 			ownerInitials = initialsOf(m.DisplayName)
-			ownerColor = m.AvatarColor
+			ownerColor = view.AvatarClass(m.AvatarColor)
 		} else {
 			ownerName = pr.OwnerID
 			ownerInitials = initialsOf(pr.OwnerID)
@@ -222,7 +222,7 @@ func mapProjectedRowToView(wsSlug string, pr dbview.ProjectedRow, propOrder []st
 				if m, ok := memberByID[strings.ToLower(uid)]; ok {
 					display = m.DisplayName
 					avatarInitials = initialsOf(m.DisplayName)
-					avatarColor = m.AvatarColor
+					avatarColor = view.AvatarClass(m.AvatarColor)
 				}
 			}
 		}
@@ -360,7 +360,7 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 			ID:       m.UserID,
 			Name:     m.DisplayName,
 			Initials: initialsOf(m.DisplayName),
-			Color:    m.AvatarColor,
+			Color:    view.AvatarClass(m.AvatarColor),
 		})
 	}
 
@@ -518,7 +518,7 @@ func (s *Server) renderRowDetailPage(
 			ID:       m.UserID,
 			Name:     m.DisplayName,
 			Initials: initialsOf(m.DisplayName),
-			Color:    m.AvatarColor,
+			Color:    view.AvatarClass(m.AvatarColor),
 		})
 	}
 	if collName != "" && len(crumbs) >= 1 {

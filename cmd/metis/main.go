@@ -93,6 +93,8 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv 
 		return runUser(rest, stdin, stdout, stderr, getenv)
 	case "doctor":
 		return runDoctor(rest, stdout, stderr, getenv)
+	case "update":
+		return runUpdate(rest, stdout, stderr, getenv)
 	default:
 		fmt.Fprintf(stderr, "unknown subcommand %q\n\n", sub)
 		printUsage(stderr)
@@ -122,6 +124,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  restore      Restore database and blobs from a backup")
 	fmt.Fprintln(w, "  user         Manage local users (user create)")
 	fmt.Fprintln(w, "  doctor       Print redacted config and optionally verify database health")
+	fmt.Fprintln(w, "  update       Check for or install a signed Metis release update")
 	fmt.Fprintln(w, "  version      Print build version")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run 'metis <command> --help' for command flags.")

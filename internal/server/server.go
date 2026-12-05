@@ -249,7 +249,7 @@ func New(deps Deps) (*Server, error) {
 		return nil, err
 	}
 
-	var core http.Handler = s.mux
+	var core http.Handler = s.notFoundHandler(s.mux)
 	if deps.StandaloneOwner != nil {
 		core = auth.StandaloneMiddleware(*deps.StandaloneOwner)(core)
 	} else {
@@ -347,4 +347,51 @@ func (s *Server) Handler() http.Handler {
 // AdminHandler returns the isolated admin http.Handler exposing /metrics and /debug/pprof (127.0.0.1:9090 only).
 func (s *Server) AdminHandler() http.Handler {
 	return s.adminHandler
+}
+
+type notFoundInterceptWriter struct {
+	w              http.ResponseWriter
+	intercepted404 bool
+	wroteHeader    bool
+}
+
+func (n *notFoundInterceptWriter) Header() http.Header {
+	return n.w.Header()
+}
+
+func (n *notFoundInterceptWriter) WriteHeader(code int) {
+	if n.wroteHeader {
+		return
+	}
+	n.wroteHeader = true
+	if code == http.StatusNotFound {
+		n.intercepted404 = true
+		return
+	}
+	n.w.WriteHeader(code)
+}
+
+func (n *notFoundInterceptWriter) Write(p []byte) (int, error) {
+	if !n.wroteHeader {
+		n.WriteHeader(http.StatusOK)
+	}
+	if n.intercepted404 {
+		return len(p), nil
+	}
+	return n.w.Write(p)
+}
+
+func (s *Server) notFoundHandler(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := mux.Handler(r); pattern != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		iw := &notFoundInterceptWriter{w: w}
+		mux.ServeHTTP(iw, r)
+		if iw.intercepted404 {
+			w.Header().Del("Content-Type")
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "The requested page could not be found.", false)
+		}
+	})
 }

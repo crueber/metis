@@ -45,6 +45,7 @@ const (
 	FrameHello      = "hello"
 	FrameSub        = "sub"
 	FrameSubscribed = "subscribed"
+	FramePing       = "ping"
 	FrameInv        = "inv"
 	FramePresence   = "presence"
 	FrameLease      = "lease"
@@ -200,6 +201,7 @@ type clientConn struct {
 	queue        []Frame
 	closed       bool
 	wakeCh       chan struct{}
+	keepaliveCh  chan struct{}
 	closeCode    websocket.StatusCode
 	closeMsg     string
 }
@@ -722,6 +724,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		sessionID:   claims.SessionID,
 		topics:      make(map[string]bool),
 		wakeCh:      make(chan struct{}, 1),
+		keepaliveCh: make(chan struct{}, 1),
 	}
 
 	if !h.registerConn(conn) {
@@ -895,6 +898,14 @@ func (c *clientConn) readLoop(ctx context.Context, cancel context.CancelFunc) {
 			c.closeWith(websocket.StatusNormalClosure, "idle timeout")
 			cancel()
 			return
+		case <-c.keepaliveCh:
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+			idleTimer.Reset(c.hub.idleTimeout)
 		case res := <-readCh:
 			if res.err != nil {
 				return
@@ -920,6 +931,9 @@ func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
 			Message:   "invalid JSON frame",
 			Retryable: false,
 		})
+		return
+	}
+	if msg.Type == FramePing {
 		return
 	}
 	if msg.Type == FramePresence {
@@ -1113,8 +1127,16 @@ func (c *clientConn) writeLoop(ctx context.Context, cancel context.CancelFunc) {
 				}
 			} else {
 				missedDeadlines = 0
+				c.resetIdle()
 			}
 		}
+	}
+}
+
+func (c *clientConn) resetIdle() {
+	select {
+	case c.keepaliveCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -1197,14 +1219,30 @@ func (c *clientConn) signalWriter() {
 
 func (c *clientConn) closeWith(code websocket.StatusCode, reason string) {
 	c.mu.Lock()
+	alreadyClosed := c.closed
 	if !c.closed {
 		c.closed = true
-		c.closeCode = code
-		c.closeMsg = reason
 	}
 	c.mu.Unlock()
 	c.signalWriter()
-	_ = c.ws.Close(code, reason)
+	if alreadyClosed {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = c.ws.Close(code, reason)
+		close(done)
+	}()
+	wait := c.hub.writeTimeout
+	if wait <= 0 || wait > time.Second {
+		wait = time.Second
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
 }
 
 func (c *clientConn) closeQueue(code websocket.StatusCode, reason string) {

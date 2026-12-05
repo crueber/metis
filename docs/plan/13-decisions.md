@@ -341,6 +341,22 @@ A standalone `data/` directory is directly compatible with server mode. `github.
 **Consequences:** Scales hosted Metis cleanly to 1,000–10,000+ collaborators with a compact 3-service ops footprint, realtime same-page editing and watched-page notifiers, and private media behind the reverse proxy; keeps desktop and small single-node installs zero-dependency with zero regression; avoids maintaining three storage topologies; introduces dual-driver CI parity and vetted infrastructure drivers across Phases 1–3.
 **Refs:** 05 §1–§6, 06 §9, 07 §4, 08 §5, 12 §3, 12 §10, ADR-002, ADR-004, ADR-009, ADR-010, ADR-018, ADR-025.
 
+### ADR-035 — Signed, User-Triggered Auto-Updater for Local Installs (`internal/updater`, `metis update`, Standalone Desktop)
+
+**Status:** Accepted
+**Context:** Users running local `cmd/metis` binaries and the standalone `cmd/metis-desktop` Wails application need a safe way to check for and install new Metis releases without manually downloading tarballs, while strictly preserving Invariant #7 (zero unconfigured/background outbound traffic), Invariant #10 (zero new third-party dependencies), fail-closed cryptographic verification, and hosted `ModeServer` isolation.
+**Options:**
+- (a) Background startup polling with third-party updater frameworks (violates zero-new-dependency policy and creates unprompted outbound egress);
+- (b) Manual-only tarball replacement with no in-app or CLI `update` command;
+- (c) Stdlib-only `internal/updater` package enforcing user-triggered-only checks, pinned GitHub Releases (`crueber/metis`) HTTPS + SSRF validation, Ed25519 `metis-release-v2` signature verification over `SHA256SUMS`, per-artifact SHA-256 verification before staging, safe tar-slip/symlink-rejecting extraction, and atomic `.bak`/`.old` swap across macOS `.app` bundles, Linux binaries, and Windows `.exe` executables.
+**Decision:** Adopt **(c)**:
+1. **User-triggered only (never background polling):** Neither `metis-desktop` nor `metis` makes any outbound release-check request at startup or on a timer. `GET /api/v1/updates/status` reports local version/writability/key status with zero network I/O; checks and installs run only when the user clicks **Check for updates** / **Install update** in **Settings → Account** (standalone desktop only) or invokes `metis update`.
+2. **Disabled in hosted `ModeServer` web UI/HTTP:** Hosted multi-user sharing servers do not render the Updates panel (`settings_account.html` gates it behind `.Shell.User.IsStandalone`) and `/api/v1/updates/*` returns `403 Forbidden` whenever `Mode != ModeStandalone` or `StandaloneOwner == nil`.
+3. **All release artifacts checksummed & signed (`SHA256SUMS` + `SHA256SUMS.sig`):** GitHub's `publish` release job merges all three desktop bundles (`metis-desktop-<tag>-<os>-<arch>.tar.gz`) into `dist/SHA256SUMS` alongside server archives, `.deb`/`.rpm` packages, and SBOM, and re-signs `dist/SHA256SUMS.sig` using the version-bound `metis-release-v2` Ed25519 envelope before publishing.
+4. **Fail-closed verification & atomic platform swap:** Release builds embed `internal/updater.DefaultReleasePubKey` via `-ldflags` when `RELEASE_SIGNING_PUBKEY` is provided (overridable via `METIS_UPDATE_PUBKEY` or CLI `--pubkey`); if no public key is present or `SHA256SUMS.sig` / SHA-256 verification fails, `Apply` fails closed before touching the installed target. Staging happens in a `0700` directory on the target's filesystem, rejecting tar path traversal and symlinks, swapping atomically with `.bak` rollback (or `.old` rename + startup `CleanupStaleBackup` on Windows).
+**Consequences:** Local desktop and CLI users gain one-click / one-command verified updates with zero new dependencies, zero unprompted network egress, and complete parity with the existing Ed25519 `metis-release-v2` signing contract.
+**Refs:** [08-permissions-and-security.md](08-permissions-and-security.md) §5.5/§6, [DESKTOP-AND-FEDERATION.md](../DESKTOP-AND-FEDERATION.md), [OPERATIONS.md](../OPERATIONS.md), ADR-025.
+
 ## 2. Supersessions and conflict resolutions
 
 | # | Conflict | Resolution | Reference |

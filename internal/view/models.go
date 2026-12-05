@@ -7,6 +7,21 @@ import (
 	"git.packden.us/crueber/metis/internal/block"
 )
 
+// AvatarClass resolves a stored user avatar color or alias to one of the
+// theme-safe CSS avatar classes (av-l, av-e, av-h, av-m).
+func AvatarClass(color string) string {
+	switch strings.ToLower(strings.TrimSpace(color)) {
+	case "av-e", "slate", "blue":
+		return "av-e"
+	case "av-h", "sage", "green":
+		return "av-h"
+	case "av-m", "plum", "purple":
+		return "av-m"
+	default:
+		return "av-l"
+	}
+}
+
 // WorkspaceSummary holds workspace metadata needed by the app shell and switcher.
 type WorkspaceSummary struct {
 	ID       string `json:"id"`
@@ -112,6 +127,7 @@ type ShellData struct {
 	Breadcrumbs              []Breadcrumb
 	Favorites                []NavPage
 	Pages                    []NavPage
+	SoftNavAncestors         []NavPage
 	SidebarWindowed          bool
 	HasMorePages             bool
 	NextPagesOffset          int

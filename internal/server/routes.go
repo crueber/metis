@@ -486,6 +486,7 @@ func (s *Server) registerRoutes() error {
 			return err
 		}
 	}
+	s.RegisterUpdaterRoutes(nil)
 	return s.verifyRegisteredRoutes()
 }
 

@@ -58,8 +58,13 @@ export async function copyText(t) {
 
 export const skeletons = (n = 3) => el('div', { className: 'skeleton-stack', 'aria-busy': 'true' }, Array.from({ length: n }, () => el('div', 'skeleton-line')));
 
-export const ask = (msg, def) => new Promise((res) => {
-  const p = def !== undefined, done = (v) => { d.close(); d.remove(); res(v); }, no = () => done(p ? null : false);
+export const avatarClass = (c) => ({ 'av-e': 'av-e', slate: 'av-e', blue: 'av-e', 'av-h': 'av-h', sage: 'av-h', green: 'av-h', 'av-m': 'av-m', plum: 'av-m', purple: 'av-m' }[String(c || '').trim().toLowerCase()] || 'av-l');
+
+export const ask = (msg, def, ret = null) => new Promise((res) => {
+  const prev = ret || document.activeElement;
+  const menu = prev?.closest?.('[role="menu"][id]');
+  const opener = menu?.hidden ? $(`[aria-controls="${CSS.escape(menu.id)}"]`) : prev;
+  const p = def !== undefined, done = (v) => { d.close(); d.remove(); if (opener?.isConnected && opener.getClientRects?.().length) focusElement(opener); res(v); }, no = () => done(p ? null : false);
   const ok = btn('btn-accent', p ? 'Save' : 'Confirm', { onClick: () => done(p ? i.value : true) });
   const i = p && el('input', { className: 'input-compact', value: def, onKeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); ok.click(); } } });
   const d = el('dialog', { className: 'modal modal-sm', 'aria-label': msg, onCancel: (e) => { e.preventDefault(); no(); } },

@@ -155,36 +155,96 @@ jobs:
   publish:
     needs: desktop
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
+      - name: Checkout tag
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download draft release assets and verify prior manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY }}
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          gh release download "$GITHUB_REF_NAME" --dir dist --clobber
+          if [ -f dist/SHA256SUMS.sig ]; then
+            if [ -z "${RELEASE_SIGNING_PUBKEY:-}" ]; then
+              echo "ERROR: dist/SHA256SUMS.sig exists but RELEASE_SIGNING_PUBKEY is not set" >&2
+              exit 1
+            fi
+            go run ./scripts/sign_release.go -verify -version "$GITHUB_REF_NAME" -pubkey "$RELEASE_SIGNING_PUBKEY" dist/SHA256SUMS dist/SHA256SUMS.sig
+          fi
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - name: Merge desktop bundles into SHA256SUMS and re-sign
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY }}
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          rm -f dist/SHA256SUMS.sig
+          (
+            cd dist
+            shopt -s nullglob
+            artifacts=(metis-* *.deb *.rpm *.sbom.json)
+            if [ "${#artifacts[@]}" -eq 0 ]; then
+              echo "ERROR: no release artifacts found in dist/" >&2
+              exit 1
+            fi
+            sha256sum "${artifacts[@]}" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          if [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
+            if [ -z "${RELEASE_SIGNING_PUBKEY:-}" ]; then
+              echo "ERROR: RELEASE_SIGNING_KEY is set without RELEASE_SIGNING_PUBKEY" >&2
+              exit 1
+            fi
+            go run ./scripts/sign_release.go -sign dist/SHA256SUMS -version "$GITHUB_REF_NAME"
+            go run ./scripts/sign_release.go -verify -version "$GITHUB_REF_NAME" -pubkey "$RELEASE_SIGNING_PUBKEY" dist/SHA256SUMS dist/SHA256SUMS.sig
+            gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS dist/SHA256SUMS.sig --clobber
+          else
+            echo "WARNING: release is UNSIGNED (RELEASE_SIGNING_KEY is not set)"
+            gh release upload "$GITHUB_REF_NAME" dist/SHA256SUMS --clobber
+          fi
+
       - name: Verify draft assets before publishing
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # SHA256SUMS lists every non-desktop artifact; the desktop bundles are host-specific and
-          # are checked separately. Nothing is published unless both sets are complete.
-          mkdir -p verify
-          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --dir verify --clobber
-          gh release view "$GITHUB_REF_NAME" --json isDraft,assets > verify/release.json
+          # SHA256SUMS now covers every server, package, SBOM, and desktop artifact.
+          gh release view "$GITHUB_REF_NAME" --json isDraft,assets > dist/release.json
           python3 - <<'PY'
           import json
           import os
           import sys
 
           tag = os.environ["GITHUB_REF_NAME"]
-          release = json.load(open("verify/release.json"))
+          release = json.load(open("dist/release.json"))
           if not release["isDraft"]:
               sys.exit(f"ERROR: release {tag} is already published")
           names = [asset["name"] for asset in release["assets"]]
           present = set(names)
-          checksummed = [line.split(None, 1)[1].strip() for line in open("verify/SHA256SUMS") if line.strip()]
+          checksummed = [line.split(None, 1)[1].strip() for line in open("dist/SHA256SUMS") if line.strip()]
           missing = [name for name in checksummed if name not in present]
           if missing:
               sys.exit(f"ERROR: release {tag} is missing checksummed assets: {missing}")
           desktop = [name for name in names if name.startswith(f"metis-desktop-{tag}-")]
           if len(desktop) != 3:
               sys.exit(f"ERROR: expected 3 desktop bundles, found {len(desktop)}: {sorted(desktop)}")
-          print(f"verified {len(names)} assets ({len(desktop)} desktop bundles) in the {tag} draft")
+          missing_desktop = [name for name in desktop if name not in checksummed]
+          if missing_desktop:
+              sys.exit(f"ERROR: desktop bundles missing from SHA256SUMS: {missing_desktop}")
+          unexpected = sorted(present - set(checksummed) - {"SHA256SUMS", "SHA256SUMS.sig"})
+          if unexpected:
+              sys.exit(f"ERROR: unchecksummed assets in draft release: {unexpected}")
+          print(f"verified {len(names)} assets ({len(desktop)} desktop bundles, all checksummed) in the {tag} draft")
           PY
 
       - name: Publish release

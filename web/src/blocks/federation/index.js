@@ -1,9 +1,11 @@
 import { get as apiGet, post as apiPost, remotePrefix } from '../../js/api.js';
-import { readBootstrap } from '../../js/dom.js';
-import { syncPageHeader } from '../sidebar/tree.js';
+import { $, aria, focusElement, getFocusable, on, readBootstrap } from '../../js/dom.js';
+import { subscribeRealtime } from '../../js/realtime.js';
+import { syncPageHeader, syncSidebarTree } from '../sidebar/tree.js';
 
 let xferSeq = 0;
 let xferState = null;
+let xferOpener = null;
 
 function syncWSFormState(hostSelect, hostField, kindField, kindSelect, isStandalone, remoteCount) {
   const hasHost = Boolean((hostSelect?.value || '').trim());
@@ -144,8 +146,9 @@ let ctxMenuEl = null;
 let ctxCloseCleanup = null;
 let ctxPinnedSet = null;
 let ctxTargetEl = null;
+let ctxOpener = null;
 
-function closePageContextMenu() {
+function closePageContextMenu(restoreFocus = false) {
   if (ctxCloseCleanup) {
     ctxCloseCleanup();
     ctxCloseCleanup = null;
@@ -155,7 +158,12 @@ function closePageContextMenu() {
     delete ctxTargetEl.dataset.ctxTarget;
     ctxTargetEl = null;
   }
+  const opener = ctxOpener;
+  ctxOpener = null;
   if (ctxMenuEl) ctxMenuEl.hidden = true;
+  if (restoreFocus && opener?.isConnected && opener.getClientRects?.().length) {
+    opener.focus({ preventScroll: true });
+  }
 }
 
 function wsInitials(name) {
@@ -214,6 +222,7 @@ function buildWsRow({ name, kindLabel, active, href, wsId, wsSlug }) {
   const row = document.createElement(href ? 'a' : 'button');
   row.className = `ws-menu-item${active ? ' active' : ''}`;
   row.setAttribute('role', 'menuitem');
+  row.tabIndex = -1;
   if (href) {
     row.href = href;
   } else {
@@ -246,8 +255,140 @@ function buildWsRow({ name, kindLabel, active, href, wsId, wsSlug }) {
   return row;
 }
 
+let mobDrawerCtrl = null;
+
+function ensureMobileDrawer() {
+  if (mobDrawerCtrl) return mobDrawerCtrl;
+  const sidebar = $('#sidebar'), scrim = $('#sidebar-scrim');
+  if (!sidebar || !scrim) return null;
+  const mq = window.matchMedia?.('(max-width: 1024px)'), deskRole = sidebar.getAttribute('role') || 'navigation';
+  const isMob = () => (mq ? mq.matches : window.innerWidth <= 1024);
+  const bgEls = () => ['.main-column', '.main-wrap', '#main-wrap', '#main-content', '#quickfind', '#quickfind-modal'].map((s) => $(s)).filter(Boolean);
+  let lastTrigger = null;
+  const setOpen = (open, restore = true) => {
+    const mob = isMob(), isOpen = mob && open;
+    sidebar.classList.toggle('mobile-open', isOpen);
+    scrim.classList.toggle('open', isOpen);
+    aria($('#mobile-menu-btn'), 'expanded', isOpen);
+    for (const n of bgEls()) n.inert = isOpen;
+    if (!mob) {
+      sidebar.inert = false;
+      sidebar.removeAttribute('aria-hidden');
+      sidebar.setAttribute('role', deskRole);
+      sidebar.removeAttribute('aria-modal');
+      sidebar.setAttribute('aria-label', 'Workspace navigation');
+      lastTrigger = null;
+    } else if (isOpen) {
+      sidebar.inert = false;
+      sidebar.removeAttribute('aria-hidden');
+      sidebar.setAttribute('role', 'dialog');
+      sidebar.setAttribute('aria-modal', 'true');
+      sidebar.setAttribute('aria-label', 'Workspace navigation');
+      lastTrigger = document.activeElement;
+      focusElement($('#sidebar-close-btn', sidebar) || getFocusable(sidebar)[0]);
+    } else {
+      sidebar.inert = true;
+      sidebar.setAttribute('aria-hidden', 'true');
+      sidebar.removeAttribute('role');
+      sidebar.removeAttribute('aria-modal');
+      sidebar.removeAttribute('aria-label');
+      if (restore) {
+        const t = lastTrigger?.isConnected ? lastTrigger : $('#mobile-menu-btn');
+        lastTrigger = null;
+        focusElement(t);
+      } else lastTrigger = null;
+    }
+  };
+  (window.__metisNav ??= {}).closeDrawer = () => setOpen(false, false);
+  on(sidebar, 'click', '#sidebar-close-btn', () => setOpen(false));
+  scrim.addEventListener('click', () => setOpen(false));
+  document.addEventListener('keydown', (e) => {
+    if (!sidebar.classList.contains('mobile-open')) return;
+    if (e.key === 'Escape') { e.preventDefault(); setOpen(false); return; }
+    if (e.key !== 'Tab') return;
+    const fs = getFocusable(sidebar).filter((n) => n.getClientRects().length);
+    if (!fs.length) return;
+    const first = fs[0], last = fs[fs.length - 1];
+    if (e.shiftKey ? (document.activeElement === first || !sidebar.contains(document.activeElement)) : document.activeElement === last) {
+      e.preventDefault();
+      focusElement(e.shiftKey ? last : first);
+    }
+  });
+  mobDrawerCtrl = {
+    sync: () => setOpen(false, false),
+    toggle: () => setOpen(!sidebar.classList.contains('mobile-open')),
+  };
+  return mobDrawerCtrl;
+}
+
 export default {
-  initSwitcher({ get, post, fail, goHome, showToast, menu, wsModal, wsForm, bootstrap }) {
+  initMobileDrawer(syncOnly = false) {
+    const c = ensureMobileDrawer();
+    if (c && syncOnly) c.sync();
+  },
+  toggleMobileDrawer() {
+    ensureMobileDrawer()?.toggle();
+  },
+  initRealtimeShell({ bootstrap, get, el, emit, enc, showToast, pageHref }) {
+    const wsId = bootstrap.workspace_id, uid = bootstrap.user_id;
+    if (!uid && !wsId) return;
+    const treeTopic = wsId ? `tree:${wsId}` : '';
+    const topics = [treeTopic, wsId && `presence:${wsId}`, uid && `inbox:${uid}`].filter(Boolean);
+    let badgeTimer = null, treeTimer = null, lastTreeVer = 0, missedWhileRetrying = false;
+    const scheduleTreeSync = () => {
+      clearTimeout(treeTimer);
+      treeTimer = setTimeout(() => syncSidebarTree({ bootstrap, get, el, pageHref }).catch(() => {}), 200);
+    };
+    subscribeRealtime(topics, (f) => {
+      if (f.topic === `inbox:${uid}`) {
+        if (f.type === 'page_edited') showToast(`${f.updated_by || 'Someone'} edited ${f.changed?.[1] || 'a watched page'}`);
+        clearTimeout(badgeTimer);
+        badgeTimer = setTimeout(async () => {
+          try {
+            const r = await get(`/api/v1/notifications?limit=1&filter=all&workspace_id=${enc(wsId || '')}`);
+            if (typeof r?.unread === 'number') {
+              const n = Math.max(0, r.unread), b = $('#sidebar-inbox-badge'), t = $('#inbox-tab-unread-count');
+              if (b) { b.textContent = n; b.classList.toggle('hidden', !n); }
+              if (t) t.textContent = n;
+            }
+          } catch {}
+        }, 200);
+      } else if (f.type === 'error' && f.retryable) {
+        missedWhileRetrying = true;
+      } else if (f.type === 'subscribed' && treeTopic && typeof f.versions?.[treeTopic] === 'number') {
+        const nextVer = f.versions[treeTopic];
+        if ((lastTreeVer > 0 && nextVer > lastTreeVer) || missedWhileRetrying) scheduleTreeSync();
+        missedWhileRetrying = false;
+        lastTreeVer = Math.max(lastTreeVer, nextVer);
+      } else if (treeTopic && ((f.type === 'inv' && f.topic === treeTopic) || f.type === 'resync')) {
+        if (typeof f.version === 'number') lastTreeVer = Math.max(lastTreeVer, f.version);
+        scheduleTreeSync();
+      } else if (f.type === 'acl.changed') {
+        emit('metis:acl-changed', f);
+        if (f.revoked) showToast('Permissions changed — reload');
+      }
+    });
+    document.addEventListener('metis:page-meta', (e) => { if (e.detail) syncPageHeader(e.detail, bootstrap); });
+  },
+
+  initDesktop({ post, showToast, fail }) {
+    if (document.documentElement.dataset.deskBound) return;
+    document.documentElement.dataset.deskBound = '1';
+    window.print = () => post('/_desktop/print').catch(fail);
+    document.addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'p') { e.preventDefault(); window.print(); } });
+    on(document, 'click', 'a[href]', (e, link) => {
+      const raw = link.getAttribute('href') || '';
+      if (!raw || raw.startsWith('#')) return;
+      const u = new URL(link.href, location.href);
+      if (u.origin !== location.origin) {
+        if (/^(https?:|mailto:)$/.test(u.protocol)) { e.preventDefault(); post('/_desktop/open-url', { url: u.href }).catch(fail); }
+      } else if (link.hasAttribute('download') || link.classList.contains('doc-file-link')) {
+        e.preventDefault();
+        post('/_desktop/open-file', { path: u.pathname + u.search, filename: link.getAttribute('download') || '' }).then((r) => showToast(`Opened ${r?.name || 'file'}`)).catch(fail);
+      }
+    });
+  },
+  initSwitcher({ get, post, fail, goHome, showToast, trigger, menu, setOpen, wsModal, wsForm, bootstrap, skipProbe = false }) {
     const localList = document.getElementById('ws-local-list');
     const remoteList = document.getElementById('remote-ws-list');
     const hostSelect = document.getElementById('new-ws-host');
@@ -266,9 +407,35 @@ export default {
     }));
 
     const sync = (cnt = null) => syncWSFormState(hostSelect, hostField, kindField, kindSelect, isStandalone, cnt);
-    sync(0);
-    hostSelect?.addEventListener('change', () => sync());
-    document.getElementById('btn-new-workspace')?.addEventListener('click', () => sync());
+    if (menu && !menu.dataset.swBound) {
+      menu.dataset.swBound = '1';
+      sync(0);
+      hostSelect?.addEventListener('change', () => sync());
+      document.getElementById('btn-new-workspace')?.addEventListener('click', () => sync());
+      if (remotePrefix && (curBoot.is_standalone || isDesktopWebview())) {
+        menu.querySelector('form[action$="/logout"]')?.remove();
+      }
+      on(menu, 'click', '[data-switch-ws-id]', (_e, b) => {
+        const { switchWsId: id, switchWsSlug: slug } = b.dataset;
+        if (!id || !slug) return;
+        if (id === curBoot.workspace_id) return setOpen?.(false);
+        post('/api/v1/session/workspace', { workspace_id: id }).then(() => goHome(slug)).catch(fail);
+      });
+      for (const [id, m, f, s] of [['#btn-new-workspace', wsModal, '#new-ws-name', '#close-new-ws,#cancel-new-ws'], ['#btn-connect-remote', connModal, '#remote-server-url', '#close-connect-remote,#cancel-connect-remote']]) {
+        let opener = null;
+        $(id, menu)?.addEventListener('click', () => {
+          const ae = document.activeElement;
+          opener = !ae || ae === document.body || menu.contains(ae) ? trigger : ae;
+          setOpen?.(false);
+          m?.showModal?.();
+          focusElement($(f, m));
+        });
+        if (m) {
+          on(m, 'click', s, () => m.close());
+          m.addEventListener('close', () => { focusElement(opener?.isConnected ? opener : trigger); opener = null; });
+        }
+      }
+    }
 
     const loadRemotes = async () => {
       try {
@@ -290,6 +457,11 @@ export default {
         const localSettingsSlug = localWorkspaces[0]?.slug || (!remotePrefix ? curBoot.workspace_slug : '') || 'local';
         const localSettingsHref = `/w/${encodeURIComponent(localSettingsSlug)}/settings/servers`;
         const deskLocal = isStandalone || isDesktopWebview();
+
+        const ae = document.activeElement;
+        const focusInDynamic = Boolean(ae && ((localList && localList.contains(ae)) || (remoteList && remoteList.contains(ae))));
+        const focusedWsId = focusInDynamic ? (ae?.dataset?.switchWsId || '') : '';
+        const focusedHref = focusInDynamic ? (ae?.getAttribute?.('href') || '') : '';
 
         if (localList) {
           localList.replaceChildren();
@@ -349,6 +521,16 @@ export default {
           }
         }
 
+        if (focusInDynamic && menu && !menu.hidden) {
+          const restoreTarget = (focusedWsId && menu.querySelector(`[data-switch-ws-id="${CSS.escape(focusedWsId)}"]`))
+            || (focusedHref && menu.querySelector(`a[href="${CSS.escape(focusedHref)}"]`))
+            || menu.querySelector('[role^="menuitem"]:not([disabled]):not([aria-disabled="true"])');
+          if (restoreTarget) {
+            for (const m of menu.querySelectorAll('[role^="menuitem"]')) m.tabIndex = m === restoreTarget ? 0 : -1;
+            focusElement(restoreTarget);
+          }
+        }
+
         const planEl = document.querySelector('#ws-switcher .ws-plan');
         if (planEl && activeRemote) {
           planEl.textContent = `${activeRemote.name} · ${activeRemoteWs?.kind || 'remote'}`;
@@ -356,7 +538,7 @@ export default {
       } catch (e) { fail(e); }
     };
 
-    loadRemotes();
+    if (!skipProbe) loadRemotes();
 
     bindConnectForm(
       connForm,
@@ -370,11 +552,9 @@ export default {
     if (wsForm && !wsForm.dataset.federatedBound) {
       wsForm.dataset.federatedBound = '1';
       wsForm.addEventListener('submit', async (e) => {
-        const hostId = (hostSelect?.value || '').trim();
-        const kind = (kindSelect?.value || 'private').trim();
-        if (!hostId && kind === 'private') return;
         e.preventDefault();
-        e.stopImmediatePropagation();
+        const hostId = (hostSelect?.value || '').trim();
+        const kind = isStandalone && !hostId ? 'private' : (kindSelect?.value || 'private').trim();
         const name = (document.getElementById('new-ws-name')?.value || '').trim();
         if (!name) return;
         const target = hostId ? `/r/${encodeURIComponent(hostId)}/api/v1/workspaces` : '/api/v1/workspaces';
@@ -604,13 +784,53 @@ export default {
     });
   },
 
+  initSettings({ get, post, patch, del, fail, goHome, showToast, copyMsg, bootstrap, isDesk, enc, scopeUrl }) {
+    const slugInput = document.getElementById('delete-workspace-confirm');
+    const deleteBtn = document.getElementById('delete-workspace-btn');
+    if (slugInput && deleteBtn) {
+      const syncDeleteBtn = () => { deleteBtn.disabled = slugInput.value.trim() !== (slugInput.dataset.expectedSlug || ''); };
+      syncDeleteBtn();
+      slugInput.addEventListener('input', syncDeleteBtn);
+    }
+    document.addEventListener('click', (e) => {
+      const b = e.target instanceof Element ? e.target.closest('[data-copy-target]') : null;
+      if (b) copyMsg?.(document.getElementById(b.dataset.copyTarget)?.textContent?.trim(), 'Copied to clipboard');
+    });
+    document.addEventListener('change', (e) => {
+      const sel = e.target instanceof Element ? e.target.closest('[data-member-role-select]') : null;
+      if (!sel) return;
+      const id = sel.dataset.membershipId;
+      const prev = sel.dataset.currentRole || sel.value;
+      const next = sel.value;
+      if (!id || next === prev) return;
+      sel.disabled = true;
+      patch(`/api/v1/memberships/${enc(id)}`, { role: next })
+        .then(() => { sel.dataset.currentRole = next; showToast('Role updated'); })
+        .catch((err) => { sel.value = prev; fail(err); })
+        .finally(() => { sel.disabled = false; });
+    });
+    document.getElementById('btn-export-workspace')?.addEventListener('click', (e) => {
+      const btnEl = e.currentTarget;
+      import('/static/blocks/export/page-png.js')
+        .then((m) => m.exportWorkspace({ btn: btnEl, bootstrap, isDesk, post, enc, scopeUrl, showToast, fail }))
+        .catch(fail);
+    });
+    const importForm = document.getElementById('form-import-workspace');
+    if (importForm) this.initWorkspaceImport(importForm, { post, fail, showToast });
+    const dirPanel = document.getElementById('oidc-directory-panel');
+    if (dirPanel) this.initDirectory(dirPanel, { get, post, fail, showToast });
+    if (document.getElementById('settings-remotes-panel')) {
+      this.initServersSettings({ get, post, del, fail, goHome, showToast });
+    }
+  },
+
   openPageContextMenu(event, target, h) {
     const { pid, href, rowEl } = target || {};
     const { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove } = h || {};
     const slug = bootstrap?.workspace_slug || '';
     if (!pid || !slug) return;
 
-    closePageContextMenu();
+    closePageContextMenu(false);
     const row = rowEl
       || document.querySelector(`#sidebar .nav-row-wrap[data-row-page-id="${CSS.escape(pid)}"]`)
       || document.querySelector(`#sidebar a[data-page-id="${CSS.escape(pid)}"]`);
@@ -619,6 +839,9 @@ export default {
       row.dataset.ctxTarget = '1';
       ctxTargetEl = row;
     }
+    ctxOpener = target?.opener
+      || (row?.matches?.('a.nav-item') ? row : row?.querySelector?.('a.nav-item'))
+      || (document.activeElement?.isConnected ? document.activeElement : null);
     const rawTitle = (
       row?.querySelector('.nav-label')?.textContent
       || row?.textContent
@@ -666,9 +889,10 @@ export default {
       b.type = 'button';
       b.className = `ws-menu-item${cls ? ` ${cls}` : ''}`;
       b.setAttribute('role', 'menuitem');
+      b.tabIndex = -1;
       b.textContent = label;
       b.addEventListener('click', () => {
-        closePageContextMenu();
+        closePageContextMenu(true);
         onClick();
       });
       ctxMenuEl.appendChild(b);
@@ -729,25 +953,42 @@ export default {
 
     ctxMenuEl.hidden = false;
     const rect = ctxMenuEl.getBoundingClientRect();
-    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - rect.width - 8));
-    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - rect.height - 8));
+    let cx = event?.clientX ?? 0;
+    let cy = event?.clientY ?? 0;
+    if ((target?.keyboard || (cx === 0 && cy === 0)) && row) {
+      const rr = row.getBoundingClientRect();
+      cx = rr.left + Math.min(rr.width * 0.5, 48);
+      cy = rr.bottom - 2;
+    }
+    const x = Math.max(8, Math.min(cx, window.innerWidth - rect.width - 8));
+    const y = Math.max(8, Math.min(cy, window.innerHeight - rect.height - 8));
     ctxMenuEl.style.left = `${x}px`;
     ctxMenuEl.style.top = `${y}px`;
-    ctxMenuEl.focus?.({ preventScroll: true });
+    const firstItem = ctxMenuEl.querySelector('[role="menuitem"]');
+    if (target?.keyboard && firstItem) {
+      firstItem.tabIndex = 0;
+      firstItem.focus({ preventScroll: true });
+    } else {
+      ctxMenuEl.focus?.({ preventScroll: true });
+    }
 
-    const onDown = (ev) => { if (!ctxMenuEl.contains(ev.target)) closePageContextMenu(); };
+    const onDown = (ev) => { if (!ctxMenuEl.contains(ev.target)) closePageContextMenu(false); };
     const onKey = (ev) => {
-      if (ev.key === 'Escape') { ev.preventDefault(); closePageContextMenu(); return; }
-      if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closePageContextMenu(true); return; }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(ev.key)) return;
       const items = [...ctxMenuEl.querySelectorAll('[role="menuitem"]')];
       if (!items.length) return;
       ev.preventDefault();
       const idx = items.indexOf(document.activeElement);
-      const nextIdx = idx < 0 ? 0 : (idx + (ev.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      const nextIdx = ev.key === 'Home' ? 0
+        : ev.key === 'End' ? items.length - 1
+          : idx < 0 ? (ev.key === 'ArrowUp' ? items.length - 1 : 0)
+            : (idx + (ev.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items.forEach((it, i) => { it.tabIndex = i === nextIdx ? 0 : -1; });
       items[nextIdx]?.focus();
     };
-    const onScroll = () => closePageContextMenu();
-    const onResize = () => closePageContextMenu();
+    const onScroll = () => closePageContextMenu(ctxMenuEl.contains(document.activeElement));
+    const onResize = () => closePageContextMenu(ctxMenuEl.contains(document.activeElement));
     document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('scroll', onScroll, true);
@@ -802,6 +1043,12 @@ export default {
     const statusEl = document.getElementById('move-page-status');
     const submitBtn = document.getElementById('move-page-submit');
     if (!pid || !modal || !form || !dest) return;
+
+    const rawOpener = target?.opener || document.activeElement;
+    const hiddenMenu = rawOpener?.closest?.('[role="menu"][id]');
+    xferOpener = hiddenMenu?.hidden
+      ? document.querySelector(`[aria-controls="${CSS.escape(hiddenMenu.id)}"]`)
+      : rawOpener;
 
     const currentConnID = remotePrefix.startsWith('/r/') ? decodeURIComponent(remotePrefix.slice(3)) : '';
     const canMove = pid === bootstrap?.page_id
@@ -871,6 +1118,11 @@ export default {
 
     if (modal.dataset.xferBound !== '1') {
       modal.dataset.xferBound = '1';
+      modal.addEventListener('close', () => {
+        const ret = xferOpener;
+        xferOpener = null;
+        if (ret?.isConnected && ret.getClientRects?.().length) ret.focus?.();
+      });
       document.getElementById('close-move-page')?.addEventListener('click', () => !xferState?.busy && modal.close());
       document.getElementById('cancel-move-page')?.addEventListener('click', () => !xferState?.busy && modal.close());
       moveBtn?.addEventListener('click', () => !xferState?.busy && setMode('move'));

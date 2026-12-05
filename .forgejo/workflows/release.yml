@@ -63,7 +63,23 @@ jobs:
         run: make install-smoke
 
       - name: Verify checksums
-        run: cd dist && sha256sum -c SHA256SUMS
+        run: |
+          cd dist
+          sha256sum -c SHA256SUMS
+          python3 - <<'PY'
+          import os
+          import sys
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          checksummed = {line.split(None, 1)[1].strip() for line in open("SHA256SUMS") if line.strip()}
+          desktop = [f for f in os.listdir(".") if f.startswith(f"metis-desktop-{tag}-")]
+          if not desktop:
+              sys.exit(f"ERROR: no desktop bundle found in dist/ for {tag}")
+          missing = [f for f in desktop if f not in checksummed]
+          if missing:
+              sys.exit(f"ERROR: desktop bundle missing from SHA256SUMS: {missing}")
+          print(f"verified {len(checksummed)} checksummed assets including {desktop}")
+          PY
 
       - name: Verify optional ed25519 signature
         env:

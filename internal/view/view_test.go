@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/web"
 )
 
@@ -1576,5 +1577,152 @@ func TestRenderPartialAndAppTreeSrc(t *testing.T) {
 		t.Fatalf("expected error for missing partial template")
 	} else if missRec.Header().Get("ETag") != "" {
 		t.Fatalf("expected ETag cleared on missing partial template")
+	}
+}
+
+func TestShellAndCSSAccessibilityContracts(t *testing.T) {
+	r, err := NewRenderer("a11y")
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+
+	sh := sampleShell("page", true)
+	sh.TightDensityFlag = true
+	sh.CanEdit = true
+	sh.CanToggleProtection = true
+	sh.CanToggleProtectManagers = true
+	rec := httptest.NewRecorder()
+	if err := r.Render(rec, http.StatusOK, "page", PageData{
+		Shell: sh,
+		Page:  PageDetail{ID: "pg_1", Title: "A11y Spec", CanEdit: true},
+		BlockTree: []BlockView{
+			{
+				ID:           "img_1",
+				Type:         "image",
+				TemplateName: "blocks/image.html",
+				FileID:       "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1c44",
+				CanEdit:      true,
+				ImageAlt:     "Diagram",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Render page: %v", err)
+	}
+	html := rec.Body.String()
+
+	for _, want := range []string{
+		"<body>\n  <a class=\"skip-link\" href=\"#main-content\">Skip to content</a>",
+		`<main class="workspace-body" id="main-content" tabindex="-1">`,
+		`<aside class="sidebar" id="sidebar" role="navigation" aria-label="Workspace navigation">`,
+		`id="sidebar-close-btn"`,
+		`aria-label="Close navigation"`,
+		`<ul class="avatar-stack topbar-presence" id="topbar-presence-stack" aria-label="Active workspace members"></ul>`,
+		`<form method="POST" action="/w/acme/home/pin" role="none">`,
+		`id="toggle-theme" type="button" aria-label="Dark theme"`,
+		`<span id="theme-label" aria-hidden="true">`,
+		`aria-describedby="img-alt-hint-img_1"`,
+		`<span class="doc-image-alt-hint" id="img-alt-hint-img_1">`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("rendered page missing expected a11y markup %q", want)
+		}
+	}
+
+	for _, menuID := range []string{"page-menu", "new-page-menu", "ws-menu", "density-menu"} {
+		idx := strings.Index(html, `id="`+menuID+`"`)
+		if idx < 0 {
+			t.Fatalf("missing menu %q", menuID)
+		}
+		seg := html[idx:]
+		if end := strings.Index(seg, `</aside>`); menuID == "page-menu" {
+			if headerEnd := strings.Index(seg, `</header>`); headerEnd > 0 {
+				seg = seg[:headerEnd]
+			}
+		} else if end > 0 {
+			seg = seg[:end]
+		}
+		if strings.Contains(seg, `role="menuitem" type=`) || strings.Contains(seg, `role="menuitemradio" aria-checked=`) {
+			t.Errorf("menu %q has menuitem missing tabindex=\"-1\"", menuID)
+		}
+		if !strings.Contains(seg, `tabindex="-1"`) {
+			t.Errorf("menu %q missing tabindex=\"-1\" on menuitems", menuID)
+		}
+	}
+
+	cssData, err := web.FS.ReadFile("static/app.css")
+	if err != nil {
+		t.Fatalf("read static/app.css: %v", err)
+	}
+	css := string(cssData)
+	for _, want := range []string{
+		".skip-link",
+		".sidebar-close-btn",
+		"visibility: hidden;",
+		"overflow-y: auto;",
+		"max-height: calc(100dvh - 24px);",
+		".todo-checkbox",
+		"button.code-lang",
+		".doc-image-alt-hint",
+		"@media (max-width: 480px)",
+		"@media (max-width: 380px)",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("static/app.css missing expected a11y rule %q", want)
+		}
+	}
+	if idx := strings.Index(css, ".pub-url-box.is-suppressed"); idx >= 0 {
+		end := strings.Index(css[idx:], "}")
+		if end > 0 && strings.Contains(css[idx:idx+end], "opacity: 0.45") {
+			t.Errorf(".pub-url-box.is-suppressed must not apply opacity: 0.45 to text container")
+		}
+	}
+}
+
+func TestAvatarClassAndPluginPreviewAltHelpers(t *testing.T) {
+	avatarCases := map[string]string{
+		"av-e":    "av-e",
+		" slate ": "av-e",
+		"Blue":    "av-e",
+		"av-h":    "av-h",
+		"sage":    "av-h",
+		"GREEN":   "av-h",
+		"av-m":    "av-m",
+		"plum":    "av-m",
+		"Purple":  "av-m",
+		"av-l":    "av-l",
+		"#5B6068": "av-l",
+		"unknown": "av-l",
+		"":        "av-l",
+	}
+	for in, want := range avatarCases {
+		if got := AvatarClass(in); got != want {
+			t.Fatalf("AvatarClass(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	if got := truncateAltText("  hello   world  ", 0); got != "hello world" {
+		t.Fatalf("truncateAltText(max=0) = %q, want %q", got, "hello world")
+	}
+	if got := truncateAltText("abcdef", 4); got != "abc…" {
+		t.Fatalf("truncateAltText(max=4) = %q, want %q", got, "abc…")
+	}
+
+	if got := buildPluginPreviewAlt([]byte(`{"caption":"Architecture"}`), block.PluginEnvelope{SearchText: "API Gateway Architecture"}); got != "Architecture: API Gateway" {
+		t.Fatalf("buildPluginPreviewAlt caption+search = %q", got)
+	}
+	if got := buildPluginPreviewAlt([]byte(`{"caption":"Only Caption"}`), block.PluginEnvelope{SearchText: "Only Caption"}); got != "Only Caption" {
+		t.Fatalf("buildPluginPreviewAlt caption==search = %q", got)
+	}
+	if got := buildPluginPreviewAlt(nil, block.PluginEnvelope{SearchText: "Search summary"}); got != "Search summary" {
+		t.Fatalf("buildPluginPreviewAlt search-only = %q", got)
+	}
+	if got := buildPluginPreviewAlt(nil, block.PluginEnvelope{Markdown: "![Diagram alt](https://example.com/a.png)"}); got != "Diagram alt" {
+		t.Fatalf("buildPluginPreviewAlt markdown img = %q", got)
+	}
+	if got := buildPluginPreviewAlt(nil, block.PluginEnvelope{Markdown: "Plain summary text"}); got != "Plain summary text" {
+		t.Fatalf("buildPluginPreviewAlt markdown plain = %q", got)
+	}
+	if got := buildPluginPreviewAlt(nil, block.PluginEnvelope{Markdown: "```mermaid\ngraph TD\n```"}); got != "" {
+		t.Fatalf("buildPluginPreviewAlt code block = %q, want empty", got)
 	}
 }

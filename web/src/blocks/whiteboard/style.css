@@ -83,6 +83,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+.wb-swatches {
+  gap: 6px;
+}
+
+.wb-block .btn-xs {
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+}
+
 .wb-block .btn.is-active {
   background: var(--accent-tint);
   color: var(--accent-ink);
@@ -101,8 +111,8 @@
 }
 
 .wb-swatch {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border-radius: var(--r-pill);
   border: 2px solid var(--border-strong);

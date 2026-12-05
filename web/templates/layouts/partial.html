@@ -12,6 +12,13 @@
   <main class="workspace-body" id="main-content">
     {{block "content" .}}{{end}}
   </main>
+  {{- if .Shell.SoftNavAncestors}}
+  <template id="soft-nav-ancestors" data-windowed="{{if .Shell.SidebarWindowed}}1{{else}}0{{end}}" data-active-page="{{.Shell.ActivePageID}}" hidden>
+    {{- range .Shell.SoftNavAncestors}}
+      {{template "nav_page_branch" (dict "Page" . "WorkspaceSlug" $.Shell.Workspace.Slug)}}
+    {{- end}}
+  </template>
+  {{- end}}
   <script type="application/json" id="page-bootstrap">{{.Shell.Bootstrap}}</script>
 </body>
 </html>

@@ -22,12 +22,13 @@
   {{if .Shell.IncludeInboxScript}}<script type="module" defer src="{{asset "islands/inbox.js"}}"></script>{{end}}
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
   <div class="app-shell">
     <div class="sidebar-scrim" id="sidebar-scrim" aria-hidden="true"></div>
     {{template "sidebar" .Shell}}
     <div class="main-column">
       {{template "topbar" .Shell}}
-      <main class="workspace-body" id="main-content">
+      <main class="workspace-body" id="main-content" tabindex="-1">
         {{block "content" .}}{{end}}
       </main>
     </div>

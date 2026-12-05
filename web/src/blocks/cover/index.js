@@ -27,6 +27,7 @@ const snapFocal = (v) => Math.max(0, Math.min(100, Math.round(Number(v ?? 50) / 
 let pickerEl = null;
 let activeTab = 'colors';
 let outsideBound = false;
+let lastTrigger = null;
 
 function parseCover(raw) {
   if (!raw) return null;
@@ -137,15 +138,30 @@ async function saveCover(nextCover) {
   }
 }
 
-function closePicker() {
+function getPickerFocusables() {
+  if (!pickerEl) return [];
+  return [...pickerEl.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])')]
+    .filter((n) => !n.hidden && n.getClientRects().length > 0);
+}
+
+function closePicker(restoreFocus = false) {
   if (!pickerEl || pickerEl.hidden) return;
   pickerEl.hidden = true;
   document.getElementById('btn-page-cover')?.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) {
+    const coverBtn = document.getElementById('btn-page-cover');
+    const target = (lastTrigger && lastTrigger.isConnected && lastTrigger.getClientRects().length > 0)
+      ? lastTrigger
+      : (coverBtn && coverBtn.getClientRects().length > 0 ? coverBtn : document.getElementById('page-menu-btn'));
+    lastTrigger = null;
+    target?.focus();
+  }
 }
 
 function renderPickerBody() {
   const body = pickerEl?.querySelector('[data-cover-body]');
   if (!body) return;
+  body.setAttribute('aria-labelledby', `cover-tab-${activeTab}`);
   body.replaceChildren();
 
   if (activeTab === 'upload') {
@@ -161,7 +177,15 @@ function renderPickerBody() {
     const lbl = document.createElement('label');
     lbl.className = 'btn btn-accent';
     lbl.htmlFor = inp.id;
+    lbl.tabIndex = 0;
+    lbl.setAttribute('role', 'button');
     lbl.textContent = 'Choose image…';
+    lbl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        inp.click();
+      }
+    });
     inp.addEventListener('change', async () => {
       const f = inp.files?.[0];
       const pid = readBootstrap()?.page_id;
@@ -176,7 +200,7 @@ function renderPickerBody() {
         const fid = up?.file?.id;
         if (!fid) throw new Error('Missing uploaded file ID');
         await saveCover({ kind: 'image', file_id: fid, focal_y: 50 });
-        closePicker();
+        closePicker(true);
       } catch (err) {
         showToast(errMsg(err, 'Cover upload failed'));
       } finally {
@@ -237,38 +261,107 @@ function ensurePicker() {
     const tabs = document.createElement('div');
     tabs.className = 'cover-picker-tabs';
     tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', 'Cover options');
+
+    const activateTab = (id) => {
+      activeTab = id;
+      for (const t of tabs.querySelectorAll('[data-tab]')) {
+        t.setAttribute('aria-selected', String(t.dataset.tab === id));
+      }
+      renderPickerBody();
+    };
 
     for (const [id, label] of [['colors', 'Colors'], ['patterns', 'Patterns'], ['upload', 'Upload']]) {
       const tb = document.createElement('button');
       tb.type = 'button';
+      tb.id = `cover-tab-${id}`;
       tb.className = 'cover-picker-tab';
       tb.setAttribute('role', 'tab');
+      tb.setAttribute('aria-controls', 'cover-picker-panel');
       tb.dataset.tab = id;
       tb.textContent = label;
       tb.setAttribute('aria-selected', String(activeTab === id));
-      tb.addEventListener('click', () => {
-        activeTab = id;
-        for (const t of tabs.querySelectorAll('[data-tab]')) {
-          t.setAttribute('aria-selected', String(t.dataset.tab === id));
-        }
-        renderPickerBody();
-      });
+      tb.addEventListener('click', () => activateTab(id));
       tabs.appendChild(tb);
     }
+
+    tabs.addEventListener('keydown', (e) => {
+      const tabBtns = [...tabs.querySelectorAll('[role="tab"]')];
+      const idx = tabBtns.indexOf(document.activeElement);
+      if (idx < 0) return;
+      let next = -1;
+      if (e.key === 'ArrowRight') next = (idx + 1) % tabBtns.length;
+      else if (e.key === 'ArrowLeft') next = (idx - 1 + tabBtns.length) % tabBtns.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabBtns.length - 1;
+      if (next >= 0) {
+        e.preventDefault();
+        tabBtns[next].focus();
+        activateTab(tabBtns[next].dataset.tab);
+      }
+    });
 
     const rem = document.createElement('button');
     rem.type = 'button';
     rem.className = 'btn btn-ghost btn-xs';
     rem.textContent = 'Remove';
     rem.addEventListener('click', () => {
-      closePicker();
+      closePicker(true);
       saveCover(null);
     });
     head.append(tabs, rem);
 
     const body = document.createElement('div');
+    body.id = 'cover-picker-panel';
+    body.setAttribute('role', 'tabpanel');
+    body.setAttribute('aria-labelledby', `cover-tab-${activeTab}`);
     body.dataset.coverBody = '1';
     pickerEl.append(head, body);
+
+    pickerEl.addEventListener('keydown', (e) => {
+      if (pickerEl.hidden) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closePicker(true);
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = getPickerFocusables();
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !pickerEl.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !pickerEl.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    });
+
+    pickerEl.addEventListener('focusout', (e) => {
+      if (!pickerEl || pickerEl.hidden) return;
+      const next = e.relatedTarget;
+      if (next && pickerEl.contains(next)) return;
+      if (next) {
+        if (!next.closest?.('#btn-page-cover') && !next.closest?.('[data-paction="cover"]')) {
+          closePicker(false);
+        }
+        return;
+      }
+      requestAnimationFrame(() => {
+        if (!pickerEl || pickerEl.hidden) return;
+        const act = document.activeElement;
+        if (act && act !== document.body && !pickerEl.contains(act) && !act.closest?.('#btn-page-cover') && !act.closest?.('[data-paction="cover"]')) {
+          closePicker(false);
+        }
+      });
+    });
+
     actions.appendChild(pickerEl);
   }
 
@@ -277,12 +370,12 @@ function ensurePicker() {
     document.addEventListener('click', (e) => {
       if (!pickerEl || pickerEl.hidden) return;
       if (pickerEl.contains(e.target) || e.target.closest('#btn-page-cover') || e.target.closest('[data-paction="cover"]')) return;
-      closePicker();
+      closePicker(false);
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && pickerEl && !pickerEl.hidden) {
-        closePicker();
-        document.getElementById('btn-page-cover')?.focus();
+        e.preventDefault();
+        closePicker(true);
       }
     });
   }
@@ -294,11 +387,16 @@ export default {
     const p = ensurePicker();
     if (!p) return;
     const willOpen = p.hidden;
-    p.hidden = !willOpen;
-    document.getElementById('btn-page-cover')?.setAttribute('aria-expanded', String(willOpen));
     if (willOpen) {
+      const act = document.activeElement;
+      lastTrigger = (act && act !== document.body && !p.contains(act)) ? act : document.getElementById('btn-page-cover');
+      p.hidden = false;
+      document.getElementById('btn-page-cover')?.setAttribute('aria-expanded', 'true');
       renderPickerBody();
-      p.querySelector('.cover-picker-tab[aria-selected="true"]')?.focus();
+      const first = p.querySelector('.cover-picker-tab[aria-selected="true"]') || getPickerFocusables()[0];
+      first?.focus();
+    } else {
+      closePicker(true);
     }
   },
 

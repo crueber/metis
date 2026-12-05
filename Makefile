@@ -5,7 +5,8 @@ GO ?= go
 GOFMT ?= gofmt
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo v0.1.0-dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
+RELEASE_SIGNING_PUBKEY ?=
+LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)$(if $(RELEASE_SIGNING_PUBKEY), -X git.packden.us/crueber/metis/internal/updater.DefaultReleasePubKey=$(RELEASE_SIGNING_PUBKEY),)
 FUZZTIME ?= 10s
 
 .PHONY: help dev dev-desktop dev-server fmt fmt-check lint test test-slow test-pg cover-check fuzz bench e2e security assets assets-check build build-server build-desktop docker-build docker-up docker-down package install-smoke check repo-check release publish verify-release
