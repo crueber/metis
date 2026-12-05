@@ -103,6 +103,7 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 				     WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
 				       AND json_extract(b.props, '$.file_id') IS NOT NULL
 				   );`
+			// #nosec G202 -- static placeholders built from a count; values are bound args
 			deleteFileSQL := `
 				DELETE FROM file
 				WHERE page_id IN (` + ph + `)

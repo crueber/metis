@@ -542,7 +542,7 @@ func (s *Server) handleAPIPageTransfer(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer func() { _ = os.Remove(zipPath) }()
+	defer func() { _ = os.Remove(zipPath) }() // #nosec G703 -- zipPath returned by writeSubtreeZipToTempFile's os.CreateTemp / download temp helper
 
 	out, err := s.deliverTransferBundle(r.Context(), w, r, p.UserID, req.TargetConnID, req.TargetWorkspaceID, targetParentPtr, zipPath)
 	if err != nil {
@@ -1047,7 +1047,7 @@ func (s *Server) deliverTransferBundle(ctx context.Context, w http.ResponseWrite
 		return out, errors.New("target connection invalid")
 	}
 
-	// #nosec G304 -- zipPath is created by our own os.CreateTemp helper
+	// #nosec G304,G703 -- zipPath is created by our own os.CreateTemp helper
 	f, err := os.Open(zipPath)
 	if err != nil {
 		s.logger.Error("transfer staged bundle open failed", "request_id", RequestIDFromContext(r.Context()), "err", err)
@@ -1093,6 +1093,7 @@ func (s *Server) deliverTransferBundle(ctx context.Context, w http.ResponseWrite
 
 	client := federationTransferHTTPClientForTarget(target)
 	defer client.CloseIdleConnections()
+	// #nosec G704 -- target was validated by loadValidatedRemoteConnection via resolveAndValidateRemoteURL; transport is IP-pinned and redirects are disabled
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		s.logger.Error("transfer remote upload failed", "request_id", RequestIDFromContext(r.Context()), "target_conn_id", targetConnID, "target_workspace_id", targetWSID, "content_length", httpReq.ContentLength, "err", err)

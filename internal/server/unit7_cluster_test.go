@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,6 +31,37 @@ import (
 	"git.packden.us/crueber/metis/internal/store"
 	"git.packden.us/crueber/metis/internal/view"
 )
+
+// clusterWSReadTimeout bounds waits for cross-node WebSocket delivery. The check
+// job runs package tests in parallel on shared runners, so a goroutine can be
+// descheduled for several seconds mid-read. A short per-read deadline makes
+// coder/websocket close the socket and surface a misleading
+// "failed to handle control frame opPing: use of closed network connection"
+// error instead of a timeout, so keep this above any expected stall but below
+// the hub's 90s idle timeout so a genuinely missing frame still fails.
+const clusterWSReadTimeout = 30 * time.Second
+
+// readClusterWSFrame waits for the next frame on conn and requires it to be want.
+func readClusterWSFrame(t *testing.T, conn *websocket.Conn, want string) realtime.Frame {
+	t.Helper()
+	rctx, rcancel := context.WithTimeout(context.Background(), clusterWSReadTimeout)
+	defer rcancel()
+	_, data, rerr := conn.Read(rctx)
+	if rerr != nil {
+		if rctx.Err() != nil {
+			t.Fatalf("timed out after %s waiting for %s frame: %v", clusterWSReadTimeout, want, rerr)
+		}
+		t.Fatalf("WS read failed while waiting for %s frame: %v", want, rerr)
+	}
+	var f realtime.Frame
+	if uerr := json.Unmarshal(data, &f); uerr != nil {
+		t.Fatalf("WS decode failed: %v", uerr)
+	}
+	if f.Type != want {
+		t.Fatalf("expected %s, got %+v", want, f)
+	}
+	return f
+}
 
 // sharedClusterHub is an in-memory multi-node Broker backend with real cross-node
 // pub/sub delivery and atomic leases for deterministic cluster testing without Valkey.
@@ -283,23 +315,7 @@ func TestServerClusterACLInvalidationAndWSRevocation(t *testing.T) {
 		}
 		defer connB.CloseNow()
 
-		readWSFrame := func() realtime.Frame {
-			t.Helper()
-			rctx, rcancel := context.WithTimeout(ctx, 4*time.Second)
-			defer rcancel()
-			_, data, rerr := connB.Read(rctx)
-			if rerr != nil {
-				t.Fatalf("WS read failed: %v", rerr)
-			}
-			var f realtime.Frame
-			if uerr := json.Unmarshal(data, &f); uerr != nil {
-				t.Fatalf("WS decode failed: %v", uerr)
-			}
-			return f
-		}
-		if f := readWSFrame(); f.Type != realtime.FrameHello {
-			t.Fatalf("expected hello, got %+v", f)
-		}
+		readClusterWSFrame(t, connB, realtime.FrameHello)
 		subPayload, _ := json.Marshal(map[string]any{
 			"type":   realtime.FrameSub,
 			"topics": []string{"page:" + pg.ID, "tree:" + ws.ID},
@@ -307,9 +323,7 @@ func TestServerClusterACLInvalidationAndWSRevocation(t *testing.T) {
 		if err := connB.Write(ctx, websocket.MessageText, subPayload); err != nil {
 			t.Fatal(err)
 		}
-		if f := readWSFrame(); f.Type != realtime.FrameSubscribed {
-			t.Fatalf("expected subscribed, got %+v", f)
-		}
+		readClusterWSFrame(t, connB, realtime.FrameSubscribed)
 
 		// Allow Valkey subscription loop to attach if live Valkey.
 		time.Sleep(100 * time.Millisecond)
@@ -321,9 +335,9 @@ func TestServerClusterACLInvalidationAndWSRevocation(t *testing.T) {
 		}
 
 		// Replica B WS MUST receive acl.changed with Revoked=true!
-		aclF := readWSFrame()
-		if aclF.Type != realtime.FrameACLChanged || aclF.PageID != pg.ID || !aclF.Revoked {
-			t.Fatalf("expected revoked acl.changed frame on Replica B, got %+v", aclF)
+		aclF := readClusterWSFrame(t, connB, realtime.FrameACLChanged)
+		if aclF.PageID != pg.ID || !aclF.Revoked {
+			t.Fatalf("expected revoked acl.changed for page %s on Replica B, got %+v", pg.ID, aclF)
 		}
 		// Replica B's old ACL cache entry MUST be invalidated and subsequent HTTP snapshot MUST be 403!
 		if _, ok := repB.server.aclCache.Get(oldCacheKey); ok {
@@ -340,7 +354,12 @@ func TestServerClusterACLInvalidationAndWSRevocation(t *testing.T) {
 		}
 		errCh := make(chan error, 1)
 		go func() {
-			_, _, rerr := connB.Read(ctx)
+			rctx, rcancel := context.WithTimeout(context.Background(), clusterWSReadTimeout)
+			defer rcancel()
+			_, _, rerr := connB.Read(rctx)
+			if rerr != nil && rctx.Err() != nil {
+				rerr = fmt.Errorf("%w: read deadline expired: %v", context.DeadlineExceeded, rerr)
+			}
 			errCh <- rerr
 		}()
 		repA.server.publishPageACLChanged(ctx, ws.ID, "")
@@ -350,7 +369,10 @@ func TestServerClusterACLInvalidationAndWSRevocation(t *testing.T) {
 			if rerr == nil {
 				t.Fatal("expected Replica B WS closed on workspace membership revocation")
 			}
-		case <-time.After(4 * time.Second):
+			if errors.Is(rerr, context.DeadlineExceeded) {
+				t.Fatalf("timed out after %s waiting for Replica B WS disconnect on workspace revocation: %v", clusterWSReadTimeout, rerr)
+			}
+		case <-time.After(clusterWSReadTimeout + 5*time.Second):
 			t.Fatal("timed out waiting for Replica B WS disconnect on workspace revocation")
 		}
 	}
@@ -523,7 +545,12 @@ func TestServerSweepRealtimeDisconnectsRevokedMembershipAndDistributedLeases(t *
 	}
 	errCh := make(chan error, 1)
 	go func() {
-		_, _, rerr := conn.Read(ctx)
+		rctx, rcancel := context.WithTimeout(context.Background(), clusterWSReadTimeout)
+		defer rcancel()
+		_, _, rerr := conn.Read(rctx)
+		if rerr != nil && rctx.Err() != nil {
+			rerr = fmt.Errorf("%w: read deadline expired: %v", context.DeadlineExceeded, rerr)
+		}
 		errCh <- rerr
 	}()
 	repB.server.SweepRealtime(ctx)
@@ -533,7 +560,10 @@ func TestServerSweepRealtimeDisconnectsRevokedMembershipAndDistributedLeases(t *
 		if rerr == nil {
 			t.Fatal("expected SweepRealtime to close WS when workspace membership was revoked")
 		}
-	case <-time.After(3 * time.Second):
+		if errors.Is(rerr, context.DeadlineExceeded) {
+			t.Fatalf("timed out after %s waiting for SweepRealtime to close revoked-membership WS: %v", clusterWSReadTimeout, rerr)
+		}
+	case <-time.After(clusterWSReadTimeout + 5*time.Second):
 		t.Fatal("timed out waiting for SweepRealtime to close revoked-membership WS")
 	}
 }

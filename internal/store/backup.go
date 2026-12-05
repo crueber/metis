@@ -554,7 +554,7 @@ func RestoreWithOptions(dbBackupPath, blobsSrcDir, targetDataDir string, opts Re
 		if err != nil {
 			return fmt.Errorf("failed to create staged blobs dir: %w", err)
 		}
-		if err := os.Chmod(stagedBlobsDir, 0700); err != nil {
+		if err := os.Chmod(stagedBlobsDir, 0700); err != nil { // #nosec G302 -- 0700 directory; no group/other access
 			return fmt.Errorf("failed to chmod staged blobs dir: %w", err)
 		}
 		cleanupStagedBlobs = true

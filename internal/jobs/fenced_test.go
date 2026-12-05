@@ -22,33 +22,49 @@ func TestJobHeartbeatAndUniqueWorkerIDs(t *testing.T) {
 	}
 	defer st.Close()
 
+	// Use a virtual clock so the test advances time past the original lease on demand
+	// rather than depending on wall-clock scheduling to keep a 60ms lease alive.
+	var clkMu sync.Mutex
+	now := time.Now().UTC()
+	clock := func() time.Time {
+		clkMu.Lock()
+		defer clkMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clkMu.Lock()
+		now = now.Add(d)
+		clkMu.Unlock()
+	}
+
 	poolA := NewPool(st, mailer.NewNoopMailer(), Options{
 		Workers:      1,
 		PollInterval: 10 * time.Millisecond,
 		LockDuration: 60 * time.Millisecond,
+		Clock:        clock,
 	})
 	poolB := NewPool(st, mailer.NewNoopMailer(), Options{
 		Workers:      1,
 		PollInterval: 10 * time.Millisecond,
 		LockDuration: 60 * time.Millisecond,
+		Clock:        clock,
 	})
 	if poolA.instanceID == "" || poolB.instanceID == "" || poolA.instanceID == poolB.instanceID {
 		t.Fatalf("expected distinct non-empty instanceIDs, got A=%q B=%q", poolA.instanceID, poolB.instanceID)
 	}
 
-	now := time.Now().UTC()
-	job, err := st.EnqueueJob(ctx, nil, "slow_job", "{}", now, 3)
+	job, err := st.EnqueueJob(ctx, nil, "slow_job", "{}", clock(), 3)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	var ranCount atomic.Int32
-	started := make(chan struct{})
+	started := make(chan store.Job, 1)
+	release := make(chan struct{})
 	poolA.Register("slow_job", func(jctx context.Context, j store.Job) error {
 		ranCount.Add(1)
-		close(started)
-		// Sleep ~2.5x LockDuration so heartbeats at LockDuration/3 (20ms) must extend locked_until.
-		time.Sleep(150 * time.Millisecond)
+		started <- j
+		<-release
 		return nil
 	})
 	poolB.Register("slow_job", func(jctx context.Context, j store.Job) error {
@@ -58,11 +74,53 @@ func TestJobHeartbeatAndUniqueWorkerIDs(t *testing.T) {
 
 	poolA.Start(ctx)
 	defer poolA.Stop()
+	// Registered after Stop so it runs first, preventing Stop from blocking on the handler
+	// if the test fails before the explicit close below.
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
 
-	<-started
-	// Start poolB while poolA is executing past initial 60ms LockDuration; heartbeat keeps job from being stolen!
-	poolB.Start(ctx)
-	defer poolB.Stop()
+	claimed := <-started
+	if claimed.LockedUntil == nil {
+		t.Fatal("expected claimed job to carry a lease")
+	}
+	initialLease := *claimed.LockedUntil
+
+	// Move virtual time past the original lease. Without a heartbeat, poolB would now
+	// be able to reclaim the job.
+	advance(150 * time.Millisecond)
+
+	// Wait for the heartbeat goroutine (driven by its real ticker) to extend the lease
+	// under the advanced clock. This synchronizes on the actual lease update instead of
+	// assuming the goroutine wins a wall-clock race within the lease window.
+	leaseDeadline := time.Now().Add(3 * time.Second)
+	for {
+		cur, gerr := st.GetJob(ctx, job.ID)
+		if gerr != nil {
+			t.Fatalf("GetJob while waiting for heartbeat: %v", gerr)
+		}
+		if cur.LockedUntil != nil && cur.LockedUntil.After(initialLease) {
+			break
+		}
+		if time.Now().After(leaseDeadline) {
+			t.Fatal("timed out waiting for heartbeat to extend the job lease")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// A competing pool at a virtual time beyond the original lease must not steal a job
+	// whose lease the heartbeat has extended.
+	if stolen, berr := poolB.RunOnce(ctx, "poolB"); berr != nil {
+		t.Fatalf("poolB RunOnce: %v", berr)
+	} else if stolen {
+		t.Fatal("poolB stole a job whose lease was extended by heartbeat")
+	}
+
+	close(release)
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

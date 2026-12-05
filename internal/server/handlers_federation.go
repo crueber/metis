@@ -721,7 +721,7 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 
 	// #nosec G704 -- upstream targetURL is IP-pinned via resolveAndValidateRemoteURL and redirects are disabled
 	client := federationHTTPClientForTarget(target)
-	upResp, err := client.Do(upReq)
+	upResp, err := client.Do(upReq) // #nosec G704 -- target validated by resolveAndValidateRemoteURL; transport IP-pinned, redirects disabled
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Remote Metis server unreachable.", true)
 		return

@@ -341,7 +341,7 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 			fmt.Fprintf(stderr, "backup manifest update error: %v\n", err)
 			return 1
 		}
-		if err := os.Remove(snapPath); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(snapPath); err != nil && !os.IsNotExist(err) { // #nosec G703 -- snapPath is destVal joined with the app-generated manifest DBFile
 			fmt.Fprintf(stderr, "backup plaintext cleanup error: %v\n", err)
 			return 1
 		}
@@ -360,7 +360,7 @@ func resolveBackupEncryptionKey(cfg config.Config, keyFileVal, keyEnvVal string,
 	var rawKey string
 	switch {
 	case keyFile != "":
-		// #nosec G304 -- operator-supplied key file path
+		// #nosec G304,G703 -- operator-supplied key file path
 		b, err := os.ReadFile(keyFile)
 		if err != nil {
 			fmt.Fprintf(stderr, "backup key-file read error: %v\n", err)

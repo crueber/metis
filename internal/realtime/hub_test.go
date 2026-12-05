@@ -438,8 +438,10 @@ func TestHubPresenceQueueCoalesceAndSessionControls(t *testing.T) {
 	_ = readFrame(t, ctx, c2) // subscribed
 
 	hub.RevalidateWorkspace(ctx, "ws1", 3)
-	aclF := readFrame(t, ctx, c2)
-	if aclF.Type != FrameACLChanged || aclF.ACLEpoch != 3 {
+	// A trailing presence broadcast (e.g. from the revoked c1 disconnect) may be queued
+	// ahead of the ACL notification, so wait for the actual acl.changed frame.
+	aclF := readFrameType(t, ctx, c2, FrameACLChanged)
+	if aclF.ACLEpoch != 3 {
 		t.Fatalf("expected workspace acl.changed frame, got %+v", aclF)
 	}
 	c2ErrCh := make(chan error, 1)

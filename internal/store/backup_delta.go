@@ -56,7 +56,13 @@ func CreateReverseDelta(baseDBPath, targetDBPath, deltaOutPath string) (deltaSHA
 	defer baseFile.Close()
 
 	// Index all full 4096-byte pages of baseDBPath by 16-byte SHA-256 prefix.
-	index := make(map[[16]byte][]uint32, int(minUint64(baseFullPages, 65536)))
+	// Capacity is capped at 65536 entries to bound allocation; baseFullPages is
+	// only converted after the comparison proves it fits in an int.
+	indexCapacity := 65536
+	if baseFullPages < uint64(indexCapacity) {
+		indexCapacity = int(baseFullPages) // baseFullPages < 65536
+	}
+	index := make(map[[16]byte][]uint32, indexCapacity)
 	baseReader := bufio.NewReaderSize(baseFile, 256*1024)
 	pageBuf := make([]byte, reverseDeltaPageSize)
 	for pageIdx := uint64(0); pageIdx < baseFullPages; pageIdx++ {
@@ -599,11 +605,4 @@ func hashFileRaw(path string) ([32]byte, int64, error) {
 	var out [32]byte
 	copy(out[:], h.Sum(nil))
 	return out, info.Size(), nil
-}
-
-func minUint64(a, b uint64) uint64 {
-	if a < b {
-		return a
-	}
-	return b
 }

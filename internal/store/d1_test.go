@@ -522,3 +522,47 @@ func TestMigration0007ShareLinkWorkspaceSlug(t *testing.T) {
 		t.Fatalf("expected moved share_link slug disambiguated, got %+v err=%v", movedLink, err)
 	}
 }
+
+func TestCreatePageDuplicateTitlesUseBatchedSlugProbe(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	st, err := Open(ctx, tmpDir, filepath.Join(tmpDir, "metis.db"), Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	owner, err := st.CreateUser(ctx, "bulk-slug@example.com", "hash", "Bulk Slug", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := st.CreateWorkspace(ctx, "bulk-slug", "Bulk Slug", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const pageCount = 40
+	st.ResetQueryCount()
+	seen := make(map[string]bool, pageCount)
+	for i := 0; i < pageCount; i++ {
+		pg, err := st.CreatePage(ctx, CreatePageInput{
+			WorkspaceID: ws.ID,
+			Title:       "Bulk Note",
+			CreatedBy:   owner.ID,
+		})
+		if err != nil {
+			t.Fatalf("CreatePage %d: %v", i, err)
+		}
+		if seen[pg.Slug] {
+			t.Fatalf("duplicate slug %q at page %d", pg.Slug, i)
+		}
+		seen[pg.Slug] = true
+	}
+	if len(seen) != pageCount {
+		t.Fatalf("expected %d unique slugs, got %d", pageCount, len(seen))
+	}
+	// One batched probe per page; per-suffix probing would be O(n^2) queries.
+	if qCount := st.QueryCount(); qCount > pageCount*12 {
+		t.Fatalf("duplicate-title page creation issued %d queries for %d pages", qCount, pageCount)
+	}
+}

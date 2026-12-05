@@ -568,7 +568,27 @@ function updateSidebarActiveState(sb, bootstrap, { scrollIntoView = false } = {}
   }
 }
 
-function initSoftNav({ sb, bootstrap }) {
+function revealActiveSidebarBranch(sb, bootstrap, { get, el, fail, pageHref }) {
+  const pid = bootstrap?.page_id || '';
+  const tree = sb?.querySelector('#tree-pages');
+  if (!pid || !tree) return;
+  uncollapsePage(bootstrap?.workspace_id || '', pid);
+  const row = tree.querySelector(`.nav-row-wrap[data-row-page-id="${CSS.escape(pid)}"]`);
+  if (!row) return;
+  const btn = row.querySelector('button[data-lazy-expand]');
+  const box = row.nextElementSibling;
+  if (!btn || !box || box.dataset.lazyChildren !== pid) return;
+  if (btn.dataset.loaded === '1') {
+    syncBranchUI(btn, box, true);
+    refreshActiveDescendants(tree);
+    return;
+  }
+  if (btn.getAttribute('aria-expanded') === 'false') {
+    handleSidebarLazy(btn, { bootstrap, get, el, fail, pageHref });
+  }
+}
+
+function initSoftNav({ sb, bootstrap, get, el, fail, pageHref }) {
   if (!sb || sb.dataset.softNavInit === '1') return;
   sb.dataset.softNavInit = '1';
 
@@ -679,6 +699,7 @@ function initSoftNav({ sb, bootstrap }) {
       sessionStorage.removeItem(SB_FOCUS_KEY);
     } catch {}
 
+    revealActiveSidebarBranch(sb, bootstrap, { get, el, fail, pageHref });
     updateSidebarActiveState(sb, bootstrap, { scrollIntoView: !opts.fromSidebar });
     initFuzzyPickers();
 
@@ -755,7 +776,7 @@ export function initSidebarTree({ sb, bootstrap, get, patch, el, fail, pageHref,
   if (!sb || sb.dataset.treeInit === '1') return;
   sb.dataset.treeInit = '1';
   initFuzzyPickers();
-  initSoftNav({ sb, bootstrap });
+  initSoftNav({ sb, bootstrap, get, el, fail, pageHref });
   document.addEventListener('focusin', (e) => {
     if (e.target?.matches?.('input[data-fuzzy-select]:not([data-fp-init])')) initFuzzyPickers();
   });

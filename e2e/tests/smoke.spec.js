@@ -431,32 +431,44 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       const sharedWsId = createdWS.body.workspace.id;
       const sharedSlug = createdWS.body.workspace.slug;
 
-      const waitSubFrame = (targetPage, requiredTopics) => new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(`Timed out waiting for WS subscribed frame on ${targetPage.url()}`)), 6000);
+      // Playwright emits 'websocket' only for newly created sockets, but soft navigation now
+      // reuses the open connection. Buffer 'subscribed' frames per page so later waits can
+      // observe acks that arrive on an already-open socket.
+      const subFrames = new Map();
+      const watchPageWS = (targetPage) => {
+        if (subFrames.has(targetPage)) return subFrames.get(targetPage);
+        const frames = [];
+        subFrames.set(targetPage, frames);
         targetPage.on('websocket', (ws) => {
           ws.on('framereceived', (ev) => {
             const raw = String(ev.payload || '');
             if (!raw.includes('"subscribed"')) return;
             try {
               const f = JSON.parse(raw);
-              if (f.type === 'subscribed') {
-                clearTimeout(timer);
-                if (Array.isArray(f.denied) && f.denied.length) {
-                  reject(new Error(`Unexpected denied topics: ${f.denied.join(',')}`));
-                  return;
-                }
-                for (const t of requiredTopics) {
-                  if (!Array.isArray(f.topics) || !f.topics.includes(t)) {
-                    reject(new Error(`Missing topic ${t} in subscribed: ${JSON.stringify(f.topics)}`));
-                    return;
-                  }
-                }
-                resolve();
-              }
+              if (f.type === 'subscribed') frames.push(f);
             } catch {}
           });
         });
-      });
+        return frames;
+      };
+
+      const waitSubFrame = async (targetPage, requiredTopics) => {
+        const frames = watchPageWS(targetPage);
+        const deadline = Date.now() + 6000;
+        for (;;) {
+          const frame = frames.find((f) => Array.isArray(f.topics) && requiredTopics.every((t) => f.topics.includes(t)));
+          if (frame) {
+            if (Array.isArray(frame.denied) && frame.denied.length) {
+              throw new Error(`Unexpected denied topics: ${frame.denied.join(',')}`);
+            }
+            return;
+          }
+          if (Date.now() >= deadline) {
+            throw new Error(`Timed out waiting for WS subscribed frame on ${targetPage.url()} with topics [${requiredTopics.join(', ')}]; saw ${JSON.stringify(frames.map((f) => f.topics))}`);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      };
 
       const subTab1 = waitSubFrame(page, [`tree:${sharedWsId}`]);
       const subTab2 = waitSubFrame(page2, [`tree:${sharedWsId}`]);
@@ -639,11 +651,13 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await expect(childLink).toBeHidden();
 
       // Clicking a collapsed parent page opens it AND automatically expands its child nodes
+      await page.evaluate(() => { window.__metisSoftNavProbe = 'alive'; });
       await Promise.all([
         page.waitForURL(new RegExp(`/w/${setup.wsSlugNew}/p/${setup.parentId}`)),
         parentLink.click(),
       ]);
       await page.waitForLoadState('networkidle');
+      await expect.poll(() => page.evaluate(() => window.__metisSoftNavProbe)).toBe('alive');
       await expect(toggle).toHaveAttribute('aria-expanded', 'true');
       await expect(childLink).toBeVisible();
       await page.click('#sidebar [data-tree-collapse-all="1"]');
@@ -1033,6 +1047,11 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       expect(menuText).not.toContain('Local workspace');
       expect(menuText).not.toContain('Disconnect');
 
+      // Close the workspace menu before the page-wide audit: while it is open it overlays
+      // sidebar rows, and Alfa then treats those occluded (non-interactive) rows as
+      // undersized targets, depending on how many workspaces earlier tests created.
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
       await expectNoA11yViolations(page, '#sidebar');
       await monitor.assertClean('S18');
     } finally {

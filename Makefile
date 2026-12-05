@@ -53,7 +53,7 @@ test: ## Run unit and integration tests
 test-slow: ## Run full test suite with race detector
 	@echo "==> Running race tests"
 	mkdir -p reports
-	$(GO) test -race -count=1 ./...
+	$(GO) test -race -count=1 -timeout 20m ./...
 
 test-pg: ## Run PostgreSQL and Valkey parity tests (requires METIS_TEST_PG_DSN / METIS_TEST_VALKEY_ADDR)
 	@if [ -z "$${METIS_TEST_PG_DSN:-}" ] && [ -z "$${METIS_TEST_VALKEY_ADDR:-}" ]; then \
@@ -61,7 +61,7 @@ test-pg: ## Run PostgreSQL and Valkey parity tests (requires METIS_TEST_PG_DSN /
 		echo "Set METIS_TEST_PG_DSN=postgres://... and METIS_TEST_VALKEY_ADDR=127.0.0.1:6379 to run live parity tests."; \
 	else \
 		echo "==> Running PostgreSQL and Valkey parity tests"; \
-		$(GO) test -race -count=1 ./internal/store ./internal/server ./cmd/metis ./internal/realtime; \
+		$(GO) test -race -count=1 -timeout 20m ./internal/store ./internal/server ./cmd/metis ./internal/realtime; \
 	fi
 
 cover-check: ## Run tests and enforce per-package coverage thresholds

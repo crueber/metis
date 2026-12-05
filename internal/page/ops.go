@@ -964,20 +964,7 @@ func (s *Service) rebalanceAndPickTx(
 }
 
 func (s *Service) listLiveSiblingsTx(ctx context.Context, tx *sql.Tx, pageID string, parentID *string, excludeID string) ([]store.Block, error) {
-	all, err := s.store.ListLiveBlocksByPageTx(ctx, tx, pageID)
-	if err != nil {
-		return nil, err
-	}
-	var out []store.Block
-	for _, b := range all {
-		if b.ID == excludeID {
-			continue
-		}
-		if ptrEqual(b.ParentBlockID, parentID) {
-			out = append(out, b)
-		}
-	}
-	return out, nil
+	return s.store.ListLiveBlocksByParentTx(ctx, tx, pageID, parentID, excludeID)
 }
 
 func (s *Service) applyInsertTx(

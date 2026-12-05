@@ -96,6 +96,26 @@ func (s *Store) ListLiveBlocksByPageTx(ctx context.Context, tx *sql.Tx, pageID s
 	return queryBlocks(ctx, tx, query, pageID)
 }
 
+// ListLiveBlocksByParentTx returns the live children of one parent in sibling order.
+// It uses block_page_idx so order-key and rebalance checks do not load every block on the page.
+func (s *Store) ListLiveBlocksByParentTx(ctx context.Context, tx *sql.Tx, pageID string, parentBlockID *string, excludeID string) ([]Block, error) {
+	query := `SELECT ` + blockSelectCols + ` FROM block
+		WHERE page_id = ? AND deleted_at IS NULL`
+	args := []any{pageID}
+	if parentBlockID == nil || *parentBlockID == "" {
+		query += ` AND parent_block_id IS NULL`
+	} else {
+		query += ` AND parent_block_id = ?`
+		args = append(args, *parentBlockID)
+	}
+	if excludeID != "" {
+		query += ` AND id <> ?`
+		args = append(args, excludeID)
+	}
+	query += ` ORDER BY order_key ASC, id ASC;`
+	return queryBlocks(ctx, tx, query, args...)
+}
+
 // ListAllPageBlocks returns all blocks (live and soft-deleted) for a page in tree order.
 func (s *Store) ListAllPageBlocks(ctx context.Context, pageID string) ([]Block, error) {
 	query := `SELECT ` + blockSelectCols + ` FROM block

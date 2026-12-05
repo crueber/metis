@@ -131,6 +131,18 @@ func readFrame(t *testing.T, ctx context.Context, conn *websocket.Conn) Frame {
 	return f
 }
 
+// readFrameType reads frames until one of the wanted type arrives, skipping ephemeral
+// frames (heartbeat, presence, lease) that may legitimately interleave on a topic.
+func readFrameType(t *testing.T, ctx context.Context, conn *websocket.Conn, want string) Frame {
+	t.Helper()
+	for {
+		f := readFrame(t, ctx, conn)
+		if f.Type == want {
+			return f
+		}
+	}
+}
+
 func TestUpgradeSecurityAndConnectionLimits(t *testing.T) {
 	hub, srv, _ := newTestHub(t, func(context.Context, string, string, string) bool { return true }, nil)
 	ctx := context.Background()

@@ -7,7 +7,7 @@ import { btn, clearChildren, el, enc, readBootstrap } from './dom.js';
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 const handlers = new Set(), statusHandlers = new Set(), activeTopics = new Set();
 let initialized = false, mode = 'idle';
-let ws = null, rdesk = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false, subTimer = null, lastSubKey = '';
+let ws = null, rdesk = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false, subTimer = null, rt = null, lastSubKey = '';
 
 const sendMsg = (o) => {
   if (rdesk) rdesk(o);
@@ -22,7 +22,8 @@ function dispatchFrame(frame) {
   if (!frame || typeof frame !== 'object') return;
   if (typeof frame.seq === 'number' && frame.seq > maxSince && frame.type !== 'hello' && frame.type !== 'subscribed') maxSince = frame.seq;
   if (frame.type === 'hello') { if (!rdesk) { lastSubKey = ''; sendSub(true); } epoch = frame.epoch || epoch; }
-  else if (frame.type === 'subscribed') { if (frame.epoch) epoch = frame.epoch; if (frame.denied?.length) console.warn('ws denied', frame.denied); }
+  else if (frame.type === 'subscribed') { clearTimeout(rt); if (frame.epoch) epoch = frame.epoch; if (frame.denied?.length) console.warn('ws denied', frame.denied); }
+  else if (frame.retryable) { lastSubKey = ''; clearTimeout(rt); rt = setTimeout(sendSub, 2100); }
   for (const entry of handlers) {
     if (!entry.topics?.length || matchesEntry(entry.topics, frame)) { try { entry.fn(frame); } catch {} }
   }

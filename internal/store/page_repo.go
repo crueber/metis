@@ -1393,6 +1393,7 @@ func (s *Store) checkMoveSubtreeACLTx(
 		editProtected bool
 	}
 	pages := make([]subPageACLInfo, 0, len(pageIDs))
+	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
 	pRows, err := tx.QueryContext(ctx, `SELECT id, owner_member_id, restricted, edit_protected FROM page WHERE workspace_id = ? AND id IN (`+pagePH+`);`,
 		append([]any{srcWorkspaceID}, pageArgs...)...)
 	if err != nil {
@@ -1422,6 +1423,7 @@ func (s *Store) checkMoveSubtreeACLTx(
 	}
 
 	grantsByPage := make(map[string]map[string]string, len(pageIDs))
+	// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
 	aclRows, err := tx.QueryContext(ctx, `SELECT page_id, user_id, role FROM page_acl WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`,
 		append([]any{srcWorkspaceID}, pageArgs...)...)
 	if err != nil {
@@ -2242,17 +2244,41 @@ func copyPageACLTx(ctx context.Context, tx *sql.Tx, workspaceID, srcPageID, dstP
 }
 
 func uniquePageSlugTx(ctx context.Context, tx *sql.Tx, workspaceID, base, excludePageID string) (string, error) {
-	candidate := base
-	for i := 2; i < 1000; i++ {
-		var existingID string
-		err := tx.QueryRowContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND slug = ? AND deleted_at IS NULL LIMIT 1;`, workspaceID, candidate).Scan(&existingID)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && existingID == excludePageID) {
-			return candidate, nil
-		}
-		if err != nil {
+	// Load the candidate family once. Probing one suffix at a time is O(n^2)
+	// queries when many pages share a title (for example a bulk-created tree).
+	suffixBase := truncateSlugBase(base, 54)
+	rows, err := tx.QueryContext(ctx, `SELECT id, slug FROM page
+		WHERE workspace_id = ? AND deleted_at IS NULL AND (slug = ? OR slug LIKE ?);`,
+		workspaceID, base, suffixBase+"-%")
+	if err != nil {
+		return "", err
+	}
+	used := make(map[string]bool)
+	for rows.Next() {
+		var id, slug string
+		if err := rows.Scan(&id, &slug); err != nil {
+			_ = rows.Close()
 			return "", err
 		}
-		candidate = fmt.Sprintf("%s-%d", truncateSlugBase(base, 54), i)
+		if excludePageID != "" && id == excludePageID {
+			continue
+		}
+		used[slug] = true
+	}
+	if err := rows.Close(); err != nil {
+		return "", err
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if !used[base] {
+		return base, nil
+	}
+	for i := 2; i < 1000; i++ {
+		candidate := fmt.Sprintf("%s-%d", suffixBase, i)
+		if !used[candidate] {
+			return candidate, nil
+		}
 	}
 	return fmt.Sprintf("%s-%s", truncateSlugBase(base, 48), ids.New()[:8]), nil
 }
