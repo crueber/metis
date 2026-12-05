@@ -7,7 +7,7 @@ import { btn, clearChildren, el, enc, readBootstrap } from './dom.js';
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
 const handlers = new Set(), statusHandlers = new Set(), activeTopics = new Set();
 let initialized = false, mode = 'idle';
-let ws = null, rdesk = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false;
+let ws = null, rdesk = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false, subTimer = null, lastSubKey = '';
 
 const sendMsg = (o) => {
   if (rdesk) rdesk(o);
@@ -21,7 +21,7 @@ function notifyStatus(next) {
 function dispatchFrame(frame) {
   if (!frame || typeof frame !== 'object') return;
   if (typeof frame.seq === 'number' && frame.seq > maxSince && frame.type !== 'hello' && frame.type !== 'subscribed') maxSince = frame.seq;
-  if (frame.type === 'hello') { if (!rdesk) sendSub(); epoch = frame.epoch || epoch; }
+  if (frame.type === 'hello') { if (!rdesk) { lastSubKey = ''; sendSub(true); } epoch = frame.epoch || epoch; }
   else if (frame.type === 'subscribed') { if (frame.epoch) epoch = frame.epoch; if (frame.denied?.length) console.warn('ws denied', frame.denied); }
   for (const entry of handlers) {
     if (!entry.topics?.length || matchesEntry(entry.topics, frame)) { try { entry.fn(frame); } catch {} }
@@ -34,7 +34,22 @@ function matchesEntry(topics, f) {
     || ['hello', 'subscribed', 'acl.changed', 'resync', 'error'].includes(f.type);
 }
 
-const sendSub = () => { if (activeTopics.size) sendMsg({ type: 'sub', topics: [...activeTopics], since: maxSince, ...(epoch ? { epoch } : {}) }); };
+const sendSub = (force = false) => {
+  clearTimeout(subTimer);
+  subTimer = null;
+  if (!activeTopics.size) return;
+  const k = [...activeTopics].sort().join();
+  if (!force && k === lastSubKey) return;
+  lastSubKey = k;
+  sendMsg({ type: 'sub', topics: [...activeTopics], since: maxSince, ...(epoch ? { epoch } : {}) });
+};
+const refreshSub = (op) => {
+  const prev = [...activeTopics].sort().join();
+  op();
+  activeTopics.clear();
+  for (const e of handlers) for (const t of e.topics) activeTopics.add(t);
+  if ([...activeTopics].sort().join() !== prev && (rdesk || ws?.readyState === WebSocket.OPEN)) { clearTimeout(subTimer); subTimer = setTimeout(sendSub, 120); }
+};
 
 function scheduleReconnect() {
   if (mode !== 'ws' || reconnectTimer) return;
@@ -81,7 +96,7 @@ function ensureStarted() {
     getWailsEvents().then((events) => {
       if (!events?.On) { notifyStatus(remotePrefix || !navigator.onLine ? 'offline' : 'connected'); return; }
       if (remotePrefix) {
-        import('/static/blocks/federation/index.js').then((m) => { rdesk = m.default.initRemoteRealtime(dispatchFrame, notifyStatus, sendSub, events); sendSub(); }).catch(() => notifyStatus('offline'));
+        import('/static/blocks/federation/index.js').then((m) => { rdesk = m.default.initRemoteRealtime(dispatchFrame, notifyStatus, () => { lastSubKey = ''; sendSub(true); }, events); lastSubKey = ''; sendSub(true); }).catch(() => notifyStatus('offline'));
       } else {
         events.On('metis:realtime', (ev) => dispatchFrame(ev?.data ?? ev));
         notifyStatus('connected');
@@ -97,18 +112,16 @@ function ensureStarted() {
 }
 
 export function subscribeRealtime(topics, fn) {
-  const list = (Array.isArray(topics) ? topics : [topics]).filter(Boolean);
-  let added = false;
-  for (const t of list) { if (!activeTopics.has(t)) { activeTopics.add(t); added = true; } }
-  handlers.add({ topics: list, fn });
+  const entry = { topics: (Array.isArray(topics) ? topics : [topics]).filter(Boolean), fn };
+  refreshSub(() => handlers.add(entry));
   ensureStarted();
-  if (added) sendSub();
+  return () => refreshSub(() => handlers.delete(entry));
 }
 
 export const sendPresence = (topic, blockId = '') => { if (topic) sendMsg({ type: 'presence', topic, ...(blockId ? { block_id: blockId } : {}) }); };
 
 const ss = sessionStorage, capOps = (o) => o.slice(0, 100);
-export const onRealtimeStatus = (fn) => { statusHandlers.add(fn); };
+export const onRealtimeStatus = (fn) => { statusHandlers.add(fn); return () => statusHandlers.delete(fn); };
 export const saveRetryOps = (id, ops, ttl = 300000) => { try { const k = `metis:retry:${id}`; ops?.length ? ss.setItem(k, JSON.stringify({ expires: Date.now() + ttl, ops: capOps(ops) })) : ss.removeItem(k); } catch {} };
 export const loadRetryOps = (id) => { try { const k = `metis:retry:${id}`, p = JSON.parse(ss.getItem(k) || 'null'); if (p?.expires > Date.now() && p.ops?.length) return capOps(p.ops); if (p) ss.removeItem(k); } catch {} return []; };
 export const savePageDraft = (id, ops) => { try { if (ops?.length) ss.setItem(`metis:draft:${id}`, JSON.stringify({ ts: Date.now(), ops: capOps(ops) })); } catch {} };

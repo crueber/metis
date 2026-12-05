@@ -25,11 +25,12 @@ type screenTemplate struct {
 
 // Renderer compiles and renders HTML templates embedded from web.FS.
 type Renderer struct {
-	templates     map[string]screenTemplate
-	blockTemplate *template.Template
-	fragments     *template.Template
-	buildID       string
-	assetHashes   map[string]string
+	templates        map[string]screenTemplate
+	partialTemplates map[string]screenTemplate
+	blockTemplate    *template.Template
+	fragments        *template.Template
+	buildID          string
+	assetHashes      map[string]string
 }
 
 // NewRenderer parses all auth, application, and block templates with their layouts and partials.
@@ -121,6 +122,7 @@ func NewRenderer(buildID string) (*Renderer, error) {
 	}
 
 	templatesMap := make(map[string]screenTemplate)
+	partialTemplatesMap := make(map[string]screenTemplate)
 
 	authScreens := []string{
 		"login",
@@ -158,6 +160,10 @@ func NewRenderer(buildID string) (*Renderer, error) {
 	appLayoutContent, err := web.FS.ReadFile("templates/layouts/app.html")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read app layout: %w", err)
+	}
+	partialLayoutContent, err := web.FS.ReadFile("templates/layouts/partial.html")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read partial layout: %w", err)
 	}
 
 	partialPaths := []string{
@@ -218,6 +224,22 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"settings_workspace",
 	}
 
+	compileScreen := func(layoutName string, layoutBody []byte, screen string, screenContent []byte) (screenTemplate, error) {
+		tmpl := template.New(layoutName).Funcs(funcMap)
+		if tmpl, err = tmpl.Parse(string(layoutBody)); err != nil {
+			return screenTemplate{}, fmt.Errorf("failed to parse %s for %s: %w", layoutName, screen, err)
+		}
+		for p, body := range allPartials {
+			if tmpl, err = tmpl.New(p).Parse(body); err != nil {
+				return screenTemplate{}, fmt.Errorf("failed to parse partial %s for %s: %w", p, screen, err)
+			}
+		}
+		if tmpl, err = tmpl.New(screen + ".html").Parse(string(screenContent)); err != nil {
+			return screenTemplate{}, fmt.Errorf("failed to parse screen %s: %w", screen, err)
+		}
+		return screenTemplate{tmpl: tmpl, layout: layoutName}, nil
+	}
+
 	for _, screen := range appScreens {
 		screenPath := fmt.Sprintf("templates/screens/%s.html", screen)
 		screenContent, err := web.FS.ReadFile(screenPath)
@@ -225,19 +247,17 @@ func NewRenderer(buildID string) (*Renderer, error) {
 			return nil, fmt.Errorf("failed to read screen %s: %w", screen, err)
 		}
 
-		tmpl := template.New("app.html").Funcs(funcMap)
-		if tmpl, err = tmpl.Parse(string(appLayoutContent)); err != nil {
-			return nil, fmt.Errorf("failed to parse app layout for %s: %w", screen, err)
+		fullEntry, err := compileScreen("app.html", appLayoutContent, screen, screenContent)
+		if err != nil {
+			return nil, err
 		}
-		for p, body := range allPartials {
-			if tmpl, err = tmpl.New(p).Parse(body); err != nil {
-				return nil, fmt.Errorf("failed to parse partial %s for %s: %w", p, screen, err)
-			}
+		templatesMap[screen] = fullEntry
+
+		partialEntry, err := compileScreen("partial.html", partialLayoutContent, screen, screenContent)
+		if err != nil {
+			return nil, err
 		}
-		if tmpl, err = tmpl.New(screen + ".html").Parse(string(screenContent)); err != nil {
-			return nil, fmt.Errorf("failed to parse screen %s: %w", screen, err)
-		}
-		templatesMap[screen] = screenTemplate{tmpl: tmpl, layout: "app.html"}
+		partialTemplatesMap[screen] = partialEntry
 	}
 
 	// Separate chrome-free public renderer (ADR-006): NO sidebar, NO app JS, NO member chrome.
@@ -264,11 +284,12 @@ func NewRenderer(buildID string) (*Renderer, error) {
 	templatesMap["public_page"] = screenTemplate{tmpl: pubTmpl, layout: "public.html"}
 
 	return &Renderer{
-		templates:     templatesMap,
-		blockTemplate: blockTmpl,
-		fragments:     blockTmpl,
-		buildID:       buildID,
-		assetHashes:   assetHashes,
+		templates:        templatesMap,
+		partialTemplates: partialTemplatesMap,
+		blockTemplate:    blockTmpl,
+		fragments:        blockTmpl,
+		buildID:          buildID,
+		assetHashes:      assetHashes,
 	}, nil
 }
 
@@ -280,7 +301,16 @@ var bufPool = sync.Pool{
 
 // Render writes the rendered HTML screen with the given status code.
 func (r *Renderer) Render(w http.ResponseWriter, status int, name string, data any) error {
-	entry, ok := r.templates[name]
+	return r.renderScreen(w, status, name, r.templates, data)
+}
+
+// RenderPartial writes a minimal partial HTML screen for X-Metis-Partial soft navigation.
+func (r *Renderer) RenderPartial(w http.ResponseWriter, status int, name string, data any) error {
+	return r.renderScreen(w, status, name, r.partialTemplates, data)
+}
+
+func (r *Renderer) renderScreen(w http.ResponseWriter, status int, name string, table map[string]screenTemplate, data any) error {
+	entry, ok := table[name]
 	if !ok {
 		w.Header().Del("ETag")
 		w.Header().Set("Cache-Control", "no-store")
@@ -292,7 +322,7 @@ func (r *Renderer) Render(w http.ResponseWriter, status int, name string, data a
 	defer bufPool.Put(buf)
 
 	if err := entry.tmpl.ExecuteTemplate(buf, entry.layout, data); err != nil {
-		slog.Error("template execution failed", "screen", name, "error", err)
+		slog.Error("template execution failed", "screen", name, "layout", entry.layout, "error", err)
 		w.Header().Del("ETag")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

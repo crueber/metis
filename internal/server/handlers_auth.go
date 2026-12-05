@@ -271,10 +271,28 @@ func (s *Server) writeRateLimited(w http.ResponseWriter, r *http.Request, retryA
 	s.renderHTML(w, http.StatusTooManyRequests, screen, data)
 }
 
+func isPartialRequest(r *http.Request) bool {
+	return r != nil && r.Header.Get("X-Metis-Partial") == "1"
+}
+
 func (s *Server) renderHTML(w http.ResponseWriter, status int, screen string, data any) {
 	w.Header().Set("Cache-Control", "no-store")
 	if err := s.deps.View.Render(w, status, screen, data); err != nil {
 		s.logger.Error("template render error", "screen", screen, "error", err)
+	}
+}
+
+func (s *Server) renderScreenHTML(w http.ResponseWriter, r *http.Request, status int, screen string, data any) {
+	w.Header().Add("Vary", "X-Metis-Partial")
+	w.Header().Set("Cache-Control", "no-store")
+	var err error
+	if isPartialRequest(r) {
+		err = s.deps.View.RenderPartial(w, status, screen, data)
+	} else {
+		err = s.deps.View.Render(w, status, screen, data)
+	}
+	if err != nil {
+		s.logger.Error("template render error", "screen", screen, "partial", isPartialRequest(r), "error", err)
 	}
 }
 

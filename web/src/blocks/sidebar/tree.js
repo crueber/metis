@@ -3,6 +3,9 @@
 // keyboard navigation, scroll persistence, and realtime tree/header sync.
 
 let treeSyncSeq = 0;
+let softNavSeq = 0;
+let navAbort = null;
+let lastPathSearch = location.pathname + location.search;
 
 const collapsedKey = (wsId) => `metis:tree-collapsed:${wsId || 'default'}`;
 const scrollKey = (wsId) => `metis:sb-scroll:${wsId || 'default'}`;
@@ -408,9 +411,375 @@ export async function handleSidebarLazy(btn, { bootstrap, get, el, fail, pageHre
   }
 }
 
-export function initSidebarTree({ sb, bootstrap, get, el, fail, pageHref }) {
+export function initFuzzyPickers() {
+  for (const inp of document.querySelectorAll('input[data-fuzzy-select]')) {
+    if (inp.dataset.fpInit === '1') continue;
+    const picker = inp.closest('.fuzzy-picker');
+    const sel = picker?.querySelector('select');
+    const box = inp.parentElement?.nextElementSibling;
+    if (!sel || !box) continue;
+    inp.dataset.fpInit = '1';
+    let ms = [];
+    let act = 0;
+    const setOpen = (v) => {
+      box.classList.toggle('hidden', !v);
+      inp.setAttribute('aria-expanded', String(v));
+    };
+    const pick = (m) => {
+      if (!m) return;
+      sel.value = m.v;
+      inp.value = m.l;
+      setOpen(false);
+    };
+    const render = () => {
+      const q = inp.value.trim().toLowerCase();
+      box.replaceChildren();
+      if (!q) {
+        ms = [];
+        return setOpen(false);
+      }
+      ms = [...sel.options].map((o) => {
+        const l = o.textContent.trim();
+        const s = l.toLowerCase();
+        const h = [];
+        let qi = 0;
+        let sc = 0;
+        let run = 0;
+        for (let i = 0; i < s.length && qi < q.length; i++) {
+          if (s[i] === q[qi]) {
+            h.push(i);
+            sc += 10 + run++ * 8 + (!i || ' /:-'.includes(s[i - 1]) ? 15 : 0);
+            qi++;
+          } else {
+            run = 0;
+          }
+        }
+        return qi === q.length ? { v: o.value, l, g: o.parentElement?.label || '', sc: sc - s.length * 0.1, h } : null;
+      }).filter(Boolean).sort((a, b) => b.sc - a.sc);
+      act = 0;
+      if (!ms.length) {
+        const empty = document.createElement('div');
+        empty.className = 'fp-empty';
+        empty.textContent = 'No matches';
+        box.append(empty);
+      } else {
+        sel.value = ms[0].v;
+        ms.forEach((m, i) => {
+          const btn = document.createElement('button');
+          btn.className = `fp-opt${i ? '' : ' is-active'}`;
+          btn.type = 'button';
+          btn.setAttribute('role', 'option');
+          btn.setAttribute('aria-selected', String(!i));
+          btn.addEventListener('click', () => pick(m));
+          const tSpan = document.createElement('span');
+          tSpan.className = 'fp-opt-title';
+          [...m.l].forEach((c, j) => {
+            if (m.h.includes(j)) {
+              const mk = document.createElement('mark');
+              mk.className = 'kw';
+              mk.textContent = c;
+              tSpan.append(mk);
+            } else {
+              tSpan.append(c);
+            }
+          });
+          btn.append(tSpan);
+          if (m.g) {
+            const gSpan = document.createElement('span');
+            gSpan.className = 'fp-opt-meta';
+            gSpan.textContent = m.g;
+            btn.append(gSpan);
+          }
+          box.append(btn);
+        });
+      }
+      setOpen(true);
+    };
+    inp.addEventListener('input', render);
+    inp.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        if (!ms.length) return;
+        e.preventDefault();
+        act = (act + (e.key === 'ArrowDown' ? 1 : -1) + ms.length) % ms.length;
+        box.querySelectorAll('.fp-opt').forEach((r, i) => {
+          r.classList.toggle('is-active', i === act);
+          r.setAttribute('aria-selected', String(i === act));
+          if (i === act) r.scrollIntoView({ block: 'nearest' });
+        });
+        sel.value = ms[act].v;
+      } else if (e.key === 'Enter' && !box.classList.contains('hidden') && ms[act]) {
+        e.preventDefault();
+        pick(ms[act]);
+      } else if (e.key === 'Escape' && inp.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        inp.value = '';
+        render();
+      }
+    });
+    sel.addEventListener('change', () => {
+      inp.value = '';
+      setOpen(false);
+    });
+  }
+}
+
+function updateSidebarActiveState(sb, bootstrap, { scrollIntoView = false } = {}) {
+  const pid = bootstrap?.page_id || '';
+  const screen = bootstrap?.screen || '';
+  for (const seg of ['inbox', 'home', 'trash']) {
+    const navLink = sb.querySelector(`.sidebar-scroll > .nav-group:first-child a.nav-item[href$="/${seg}"]`);
+    if (navLink) navLink.classList.toggle('active', screen === seg);
+  }
+  const favs = document.getElementById('nav-favorites');
+  if (favs) {
+    for (const a of favs.querySelectorAll('a.nav-item[data-page-id]')) {
+      a.classList.toggle('active', Boolean(pid && a.dataset.pageId === pid));
+    }
+  }
+  const tree = document.getElementById('tree-pages');
+  if (tree) {
+    for (const wrap of tree.querySelectorAll('.nav-row-wrap[data-row-page-id]')) {
+      const active = Boolean(pid && wrap.dataset.rowPageId === pid);
+      wrap.classList.toggle('is-active', active);
+      const link = wrap.querySelector('a.nav-item');
+      if (link) {
+        link.classList.toggle('active', active);
+        if (active) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+      }
+    }
+    refreshActiveDescendants(tree);
+  }
+  try {
+    sessionStorage.setItem(LAST_PAGE_KEY, pid);
+  } catch {}
+  if (scrollIntoView) {
+    const sc = sb.querySelector('.sidebar-scroll');
+    const active = sc?.querySelector('#tree-pages .nav-item.active');
+    if (sc && active) {
+      const sr = sc.getBoundingClientRect();
+      const ar = active.getBoundingClientRect();
+      if (ar.height > 0 && sr.height > 0 && (ar.top < sr.top || ar.bottom > sr.bottom)) {
+        active.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+}
+
+function initSoftNav({ sb, bootstrap }) {
+  if (!sb || sb.dataset.softNavInit === '1') return;
+  sb.dataset.softNavInit = '1';
+
+  const getRp = () => (/^\/r\/[^/]+/.exec(location.pathname) || '')[0] || '';
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const isSoftRoute = (pathname) => {
+    const slug = bootstrap?.workspace_slug || '';
+    if (!slug) return false;
+    return new RegExp(`^${escRe(getRp())}/w/${escRe(slug)}/(p/[^/?#]+|home|inbox|trash)$`).test(pathname);
+  };
+
+  async function navigateSoft(targetUrl, opts = {}) {
+    const seq = ++softNavSeq;
+    navAbort?.abort();
+    navAbort = new AbortController();
+    const { signal } = navAbort;
+    const nav = window.__metisNav;
+
+    const mc = document.getElementById('main-content');
+    if (mc && document.activeElement && mc.contains(document.activeElement) && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+    if (nav?.editor?.flush) {
+      await Promise.race([
+        nav.editor.flush().catch(() => {}),
+        new Promise((r) => setTimeout(r, 2500)),
+      ]);
+    }
+    if (seq !== softNavSeq || signal.aborted) return;
+
+    let resp;
+    try {
+      resp = await fetch(targetUrl, {
+        method: 'GET',
+        headers: { 'X-Metis-Partial': '1', Accept: 'text/html' },
+        credentials: 'same-origin',
+        signal,
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError' || seq !== softNavSeq) return;
+      location.assign(targetUrl);
+      return;
+    }
+    if (seq !== softNavSeq || signal.aborted) return;
+
+    const ct = (resp.headers.get('Content-Type') || '').toLowerCase();
+    const finalUrl = resp.url || targetUrl;
+    let finalParsed;
+    try {
+      finalParsed = new URL(finalUrl, location.href);
+    } catch {
+      location.assign(targetUrl);
+      return;
+    }
+    if (!resp.ok || !ct.includes('text/html') || finalParsed.origin !== location.origin || !isSoftRoute(finalParsed.pathname)) {
+      location.assign(finalUrl);
+      return;
+    }
+
+    const html = await resp.text();
+    if (seq !== softNavSeq || signal.aborted) return;
+
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const newTopbar = doc.querySelector('header.topbar');
+    const newMain = doc.getElementById('main-content');
+    const newBoot = doc.getElementById('page-bootstrap');
+    const curTopbar = document.querySelector('header.topbar');
+    const curMain = document.getElementById('main-content');
+    const curBoot = document.getElementById('page-bootstrap');
+    if (!newTopbar || !newMain || !newBoot || !curTopbar || !curMain || !curBoot) {
+      location.assign(finalUrl);
+      return;
+    }
+
+    nav?.editor?.destroy?.();
+    nav?.comments?.destroy?.();
+    nav?.dbview?.destroy?.();
+    nav?.inbox?.destroy?.();
+
+    const qf = document.getElementById('quickfind-modal');
+    if (qf?.open) qf.close();
+    sb.classList.remove('mobile-open');
+    document.getElementById('sidebar-scrim')?.classList.remove('open');
+
+    const coverLink = doc.querySelector('link[rel="stylesheet"][href*="cover.css"]');
+    if (coverLink) {
+      const href = coverLink.getAttribute('href') || '';
+      if (href.startsWith('/static/') && !document.head.querySelector(`link[rel="stylesheet"][href="${CSS.escape(href)}"]`)) {
+        const linkEl = document.createElement('link');
+        linkEl.rel = 'stylesheet';
+        linkEl.href = href;
+        document.head.appendChild(linkEl);
+      }
+    }
+
+    curTopbar.replaceWith(document.importNode(newTopbar, true));
+    curMain.replaceWith(document.importNode(newMain, true));
+    curBoot.replaceWith(document.importNode(newBoot, true));
+    if (doc.title) document.title = doc.title;
+    if (doc.documentElement?.dataset?.width) document.documentElement.dataset.width = doc.documentElement.dataset.width;
+
+    if (opts.push) history.pushState({ soft: 1 }, '', finalUrl);
+    lastPathSearch = finalParsed.pathname + finalParsed.search;
+
+    nav?.rebind?.();
+    try {
+      sessionStorage.removeItem(FOCUS_CONTENT_KEY);
+      sessionStorage.removeItem(SB_FOCUS_KEY);
+    } catch {}
+
+    updateSidebarActiveState(sb, bootstrap, { scrollIntoView: !opts.fromSidebar });
+    initFuzzyPickers();
+
+    const islandMeta = doc.querySelector('meta[name="metis-islands"]')?.getAttribute('content') || '';
+    const islands = new Map();
+    for (const part of islandMeta.split(',')) {
+      const eq = part.indexOf('=');
+      if (eq > 0) {
+        const name = part.slice(0, eq).trim();
+        const url = part.slice(eq + 1).trim();
+        if (name && url.startsWith('/static/islands/')) islands.set(name, url);
+      }
+    }
+    if (!islands.size && !doc.querySelector('meta[name="metis-partial"]')) {
+      for (const scEl of doc.querySelectorAll('script[src*="/static/islands/"]')) {
+        const src = scEl.getAttribute('src') || '';
+        const m = /\/static\/islands\/(editor|dbview|comments|inbox)\.js/.exec(src);
+        if (m && src.startsWith('/static/islands/')) islands.set(m[1], src);
+      }
+    }
+
+    const loads = [];
+    for (const url of islands.values()) {
+      loads.push(import(url).then((m) => { if (seq === softNavSeq) m.default?.(); }).catch((err) => { console.error('island mount failed', url, err); }));
+    }
+    await Promise.all(loads);
+    if (seq !== softNavSeq) return;
+
+    if (finalParsed.hash) {
+      try {
+        const targetEl = document.getElementById(decodeURIComponent(finalParsed.hash.slice(1)));
+        targetEl?.scrollIntoView();
+      } catch {}
+    } else {
+      document.querySelector('.page-canvas-wrap, .screen-scroll')?.scrollTo?.(0, 0);
+    }
+    if (opts.focusContent) focusPageContent();
+  }
+
+  document.addEventListener('click', (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = e.target.closest?.('a[href]');
+    if (!a) return;
+    if ((a.target && a.target !== '_self') || a.hasAttribute('download')) return;
+    if (a.isContentEditable || a.closest('[contenteditable="true"]')) return;
+    const rawHref = a.getAttribute('href') || '';
+    if (!rawHref || rawHref.startsWith('#')) return;
+    let u;
+    try {
+      u = new URL(a.href, location.href);
+    } catch {
+      return;
+    }
+    if (u.origin !== location.origin || !isSoftRoute(u.pathname)) return;
+    if (u.pathname + u.search === location.pathname + location.search) {
+      if (!u.hash && sb.contains(a)) e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    navigateSoft(u.href, { fromSidebar: sb.contains(a), push: true, focusContent: sb.contains(a) && e.detail === 0 });
+  });
+
+  window.addEventListener('popstate', () => {
+    if (location.pathname + location.search === lastPathSearch) return;
+    if (isSoftRoute(location.pathname)) {
+      navigateSoft(location.href, { push: false, fromSidebar: false, focusContent: false });
+    } else {
+      location.reload();
+    }
+  });
+}
+
+export function initSidebarTree({ sb, bootstrap, get, patch, el, fail, pageHref, pg }) {
   if (!sb || sb.dataset.treeInit === '1') return;
   sb.dataset.treeInit = '1';
+  initFuzzyPickers();
+  initSoftNav({ sb, bootstrap });
+  document.addEventListener('focusin', (e) => {
+    if (e.target?.matches?.('input[data-fuzzy-select]:not([data-fp-init])')) initFuzzyPickers();
+  });
+  if (patch && pg) {
+    let dragPid = '';
+    const dropSel = '[data-drop-parent],[data-drop-root]';
+    const dropTarget = (e) => {
+      const t = dragPid && e.target?.closest?.(dropSel);
+      return t && t.dataset.dropParent !== dragPid ? t : null;
+    };
+    sb.addEventListener('dragstart', (e) => { const a = e.target?.closest?.('a[data-page-id]'); if (a) { dragPid = a.dataset.pageId; e.dataTransfer?.setData('text/plain', dragPid); } });
+    sb.addEventListener('dragend', () => { dragPid = ''; sb.querySelectorAll('.nav-drop-over').forEach((x) => x.classList.remove('nav-drop-over')); });
+    sb.addEventListener('dragover', (e) => { const t = dropTarget(e); if (t) { e.preventDefault(); t.classList.add('nav-drop-over'); } });
+    sb.addEventListener('dragleave', (e) => { e.target?.closest?.(dropSel)?.classList.remove('nav-drop-over'); });
+    sb.addEventListener('drop', (e) => {
+      const t = dropTarget(e);
+      if (!t) return;
+      e.preventDefault();
+      t.classList.remove('nav-drop-over');
+      const pid = dragPid; dragPid = '';
+      patch(pg(pid), 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { parent_page_id: null })
+        .then((r) => (r?.workspace_id && r.workspace_id !== bootstrap.workspace_id && r.workspace_slug ? location.assign(pageHref(r.workspace_slug, pid)) : location.reload())).catch(fail);
+    });
+  }
   const wsId = bootstrap?.workspace_id || '';
   const tree = document.getElementById('tree-pages');
   const curPageId = bootstrap?.page_id || '';
@@ -687,4 +1056,5 @@ export default {
   handleSidebarLazy,
   syncSidebarTree,
   syncPageHeader,
+  initFuzzyPickers,
 };

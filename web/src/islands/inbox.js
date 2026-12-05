@@ -4,9 +4,12 @@ import { $, $$, btn, clearChildren, el, enc, hit, readBootstrap, setTabActive, s
 import { subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
-function initInbox() {
+export function mountInbox() {
+  const nav = (window.__metisNav ??= {});
   const root = $('[data-island="inbox"]'), badge = $('#sidebar-inbox-badge'), bootstrap = readBootstrap(), fail = (e) => showToast(errMsg(e, 'Request failed'));
-  if (!root) return;
+  if (!root || nav.inbox?.el === root) return;
+  nav.inbox?.destroy();
+  let alive = true;
   const updateBadge = (c) => {
     const n = Math.max(0, Number(c) || 0);
     if (badge) { badge.textContent = n; badge.classList.toggle('hidden', !n); }
@@ -17,11 +20,9 @@ function initInbox() {
   const wsQ = bootstrap.workspace_id ? `workspace_id=${enc(bootstrap.workspace_id)}` : '';
   const withWs = (u) => (wsQ ? `${u}${u.includes('?') ? '&' : '?'}${wsQ}` : u);
   const fetchNotifs = (q) => get(withWs(`/api/v1/notifications?${q}`));
-  if (bootstrap.user_id) {
-    subscribeRealtime([`inbox:${bootstrap.user_id}`], async (f) => {
-      if (f.topic === `inbox:${bootstrap.user_id}` && (f.type === 'inv' || f.type === 'page_edited')) await reloadFilter(activeFilter, true);
-    });
-  }
+  const unsubRT = bootstrap.user_id ? subscribeRealtime([`inbox:${bootstrap.user_id}`], async (f) => {
+    if (alive && f.topic === `inbox:${bootstrap.user_id}` && (f.type === 'inv' || f.type === 'page_edited')) await reloadFilter(activeFilter, true);
+  }) : null;
 
   const listEl = $('#inbox-list', root), previewEl = $('#inbox-preview', root), wsSlug = root.dataset.wsSlug || '';
   const inboxUrl = (q) => scopeUrl(`/w/${enc(wsSlug)}/inbox?${q}`);
@@ -190,6 +191,15 @@ function initInbox() {
       showToast('Marked all notifications as read');
     } catch (err) { fail(err); }
   });
+  nav.inbox = {
+    el: root,
+    destroy: () => {
+      nav.inbox = null;
+      alive = false;
+      unsubRT?.();
+    },
+  };
 }
 
-initInbox();
+mountInbox();
+export default mountInbox;

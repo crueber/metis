@@ -1479,3 +1479,102 @@ func TestBlockMenuTwoColumnAndNoTurnInto(t *testing.T) {
 		t.Fatalf("expected copy-link in hosted page block-menu and omitted in standalone")
 	}
 }
+
+func TestRenderPartialAndAppTreeSrc(t *testing.T) {
+	r, err := NewRenderer("partialbuild")
+	if err != nil {
+		t.Fatalf("NewRenderer: %v", err)
+	}
+
+	fullShell := sampleShell("page", true)
+	fullShell.IncludeEditorScript = true
+	fullRec := httptest.NewRecorder()
+	if err := r.Render(fullRec, http.StatusOK, "page", PageData{
+		Shell: fullShell,
+		Page:  PageDetail{ID: "pg_1", Title: "Full Spec", Version: 3, CanEdit: true},
+	}); err != nil {
+		t.Fatalf("Render full page: %v", err)
+	}
+	fullBody := fullRec.Body.String()
+	if !strings.Contains(fullBody, `data-tree-src="/static/blocks/sidebar/tree.js?v=`) {
+		t.Fatalf("full app.html missing hashed data-tree-src attribute")
+	}
+	if !strings.Contains(fullBody, `<aside class="sidebar"`) {
+		t.Fatalf("full app.html missing sidebar")
+	}
+
+	partShell := sampleShell("page", true)
+	partShell.IncludeEditorScript = true
+	partShell.IncludeDBViewScript = true
+	partShell.IncludeCommentsScript = true
+	partRec := httptest.NewRecorder()
+	if err := r.RenderPartial(partRec, http.StatusOK, "page", PageData{
+		Shell: partShell,
+		Page:  PageDetail{ID: "pg_1", Title: "Partial Spec", Version: 4, CanEdit: true},
+	}); err != nil {
+		t.Fatalf("RenderPartial page: %v", err)
+	}
+	partBody := partRec.Body.String()
+	assertNoInlineExecutableScriptOrStyle(t, "partial_page", partBody)
+	for _, want := range []string{
+		`<meta name="metis-partial" content="1">`,
+		`<meta name="metis-islands" content="`,
+		`editor=/static/islands/editor.js?v=`,
+		`dbview=/static/islands/dbview.js?v=`,
+		`comments=/static/islands/comments.js?v=`,
+		`<link rel="stylesheet" href="/static/cover.css?v=`,
+		`<header class="topbar">`,
+		`<main class="workspace-body" id="main-content">`,
+		`<script type="application/json" id="page-bootstrap">`,
+		"Partial Spec",
+	} {
+		if !strings.Contains(partBody, want) {
+			t.Errorf("RenderPartial(page) missing %q", want)
+		}
+	}
+	for _, avoid := range []string{
+		`<aside class="sidebar"`,
+		`id="move-page-modal"`,
+		`id="quickfind-modal"`,
+		`<script type="module"`,
+	} {
+		if strings.Contains(partBody, avoid) {
+			t.Errorf("RenderPartial(page) unexpectedly contained %q", avoid)
+		}
+	}
+
+	inboxShell := sampleShell("inbox", false)
+	inboxShell.IncludeInboxScript = true
+	inboxRec := httptest.NewRecorder()
+	if err := r.RenderPartial(inboxRec, http.StatusOK, "inbox", InboxData{Shell: inboxShell, Filter: "all"}); err != nil {
+		t.Fatalf("RenderPartial inbox: %v", err)
+	}
+	if !strings.Contains(inboxRec.Body.String(), `inbox=/static/islands/inbox.js?v=`) {
+		t.Errorf("RenderPartial(inbox) missing inbox island meta entry")
+	}
+
+	homeRec := httptest.NewRecorder()
+	if err := r.RenderPartial(homeRec, http.StatusOK, "home", HomeData{Shell: sampleShell("home", false), Greeting: "Hi", DateLabel: "Today"}); err != nil {
+		t.Fatalf("RenderPartial home: %v", err)
+	}
+	trashRec := httptest.NewRecorder()
+	if err := r.RenderPartial(trashRec, http.StatusOK, "trash", TrashData{Shell: sampleShell("trash", false)}); err != nil {
+		t.Fatalf("RenderPartial trash: %v", err)
+	}
+	rowRec := httptest.NewRecorder()
+	if err := r.RenderPartial(rowRec, http.StatusOK, "row_detail", RowDetailData{Shell: partShell, Page: PageDetail{ID: "r1", Title: "Row", CanEdit: true}, CanEdit: true}); err != nil {
+		t.Fatalf("RenderPartial row_detail: %v", err)
+	}
+	deniedRec := httptest.NewRecorder()
+	if err := r.RenderPartial(deniedRec, http.StatusForbidden, "access_denied", AccessDeniedData{Shell: sampleShell("access_denied", false), PageTitle: "Secret"}); err != nil {
+		t.Fatalf("RenderPartial access_denied: %v", err)
+	}
+
+	missRec := httptest.NewRecorder()
+	missRec.Header().Set("ETag", `"stale"`)
+	if err := r.RenderPartial(missRec, http.StatusOK, "missing_screen", nil); err == nil {
+		t.Fatalf("expected error for missing partial template")
+	} else if missRec.Header().Get("ETag") != "" {
+		t.Fatalf("expected ETag cleared on missing partial template")
+	}
+}

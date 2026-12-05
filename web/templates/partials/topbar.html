@@ -11,8 +11,7 @@
   {{- end -}}
 {{- end -}}
 {{end}}
-{{define "topbar"}}
-<header class="topbar">
+{{define "topbar_header"}}<header class="topbar">
   <div class="topbar-left">
     <button class="mobile-menu-btn" id="mobile-menu-btn" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="sidebar">
       <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/></svg>
@@ -80,7 +79,9 @@
       </div>
     {{end}}
   </div>
-</header>
+</header>{{end}}
+{{define "topbar"}}
+{{template "topbar_header" .}}
 {{if .Workspace.ID}}
 <dialog class="modal modal-picker" id="move-page-modal" aria-label="Move or copy page">
   <div class="modal-head modal-head-simple">

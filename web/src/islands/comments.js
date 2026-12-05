@@ -5,9 +5,12 @@ import { $, $$, aria, ask, btn, el, enc, focusElement, hit, setCE, setTabActive 
 import { subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
-function initCommentsDrawer() {
+export function mountComments() {
+  const nav = (window.__metisNav ??= {});
   const drawer = $('#right-drawer'), toggleBtn = $('#toggle-drawer'), fail = (e) => showToast(errMsg(e, 'Request failed'));
-  if (!drawer) return;
+  if (!drawer || nav.comments?.el === drawer) return;
+  nav.comments?.destroy();
+  const ac = new AbortController(), opt = { signal: ac.signal };
   let targetThreadId = '', pendingBlockId = '', liveMod = null;
   const loadLive = () => (liveMod ??= import('/static/blocks/drawer/live.js').then((m) => m.default).catch((e) => { liveMod = null; throw e; }));
 
@@ -33,7 +36,7 @@ function initCommentsDrawer() {
       setDrawerOpen(false);
       if (toggleBtn) focusElement(toggleBtn);
     }
-  });
+  }, opt);
 
   document.addEventListener('metis:open-comments', (e) => {
     setDrawerOpen(true);
@@ -42,8 +45,8 @@ function initCommentsDrawer() {
     if (pendingBlockId) targetThreadId = '';
     const input = $('#comment-reply-input', drawer);
     if (input) { input.placeholder = pendingBlockId ? 'Comment on selected block…' : 'Reply or start thread...'; focusElement(input); }
-  });
-  document.addEventListener('metis:open-history', () => { setDrawerOpen(true); selectTab('history'); });
+  }, opt);
+  document.addEventListener('metis:open-history', () => { setDrawerOpen(true); selectTab('history'); }, opt);
 
   const updateOpenCount = (delta) => {
     for (const c of [$('#topbar-comment-count'), $('#drawer-open-count')]) if (c) c.textContent = Math.max(0, Number(c.textContent || 0) + delta);
@@ -80,7 +83,7 @@ function initCommentsDrawer() {
   });
   window.addEventListener('resize', () => {
     if (!drawer.classList.contains('hidden')) autoSizeReply($('#comment-reply-input', drawer));
-  });
+  }, opt);
 
   drawer.addEventListener('click', async (e) => {
     if (hit(e, '#close-drawer')) { setDrawerOpen(false); if (toggleBtn) focusElement(toggleBtn); return; }
@@ -237,12 +240,20 @@ function initCommentsDrawer() {
     );
   }
   const initPageId = getPageId();
-  if (initPageId) {
-    subscribeRealtime([`page:${initPageId}`], (f) => {
-      if ((f.type === 'inv' && f.parts?.includes('comments')) || f.type === 'resync') loadLive().then((m) => m.syncCommentsDrawer(drawer, initPageId)).catch(() => {});
-    });
-  }
+  const unsubRT = initPageId ? subscribeRealtime([`page:${initPageId}`], (f) => {
+    if (!ac.signal.aborted && ((f.type === 'inv' && f.parts?.includes('comments')) || f.type === 'resync')) loadLive().then((m) => !ac.signal.aborted && m.syncCommentsDrawer(drawer, initPageId)).catch(() => {});
+  }) : null;
   syncSendDisabled();
+  nav.comments = {
+    el: drawer,
+    destroy: () => {
+      nav.comments = null;
+      ac.abort();
+      unsubRT?.();
+      document.body.classList.remove('drawer-open');
+    },
+  };
 }
 
-initCommentsDrawer();
+mountComments();
+export default mountComments;

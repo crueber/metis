@@ -549,7 +549,7 @@ func (s *Server) renderRowDetailPage(
 	shell.Bootstrap.Plugins = s.plugins
 
 	drawer.CSRFToken = shell.CSRFToken
-	if err := s.deps.View.Render(w, http.StatusOK, "row_detail", view.RowDetailData{
+	rowData := view.RowDetailData{
 		Shell:          shell,
 		Page:           detail,
 		RowCode:        projRow.RowCode,
@@ -565,8 +565,15 @@ func (s *Server) renderRowDetailPage(
 		CanEdit:        editableCanvas,
 		Notice:         notice,
 		Error:          errMsg,
-	}); err != nil {
-		s.logger.Error("row detail render error", "request_id", RequestIDFromContext(ctx), "error", err)
+	}
+	var renderErr error
+	if isPartialRequest(r) {
+		renderErr = s.deps.View.RenderPartial(w, http.StatusOK, "row_detail", rowData)
+	} else {
+		renderErr = s.deps.View.Render(w, http.StatusOK, "row_detail", rowData)
+	}
+	if renderErr != nil {
+		s.logger.Error("row detail render error", "request_id", RequestIDFromContext(ctx), "error", renderErr)
 	}
 }
 

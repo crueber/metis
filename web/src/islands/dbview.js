@@ -549,7 +549,8 @@ function initDatabaseIsland(section) {
 }
 
 function initRowPropertiesIsland(sec) {
-  if (!sec || sec.dataset.canEdit !== 'true' || !sec.dataset.rowPageId) return;
+  if (!sec || sec.dataset.rpMounted === '1' || sec.dataset.canEdit !== 'true' || !sec.dataset.rowPageId) return;
+  sec.dataset.rpMounted = '1';
   const rowPageId = sec.dataset.rowPageId;
   const snapVal = (c) => (c.type === 'checkbox' ? c.checked : c.value);
   for (const c of $$('input,select', sec)) c.dataset.prevVal = snapVal(c);
@@ -580,7 +581,14 @@ function initRowPropertiesIsland(sec) {
   sec.addEventListener('submit', (e) => e.preventDefault());
 }
 
-for (const sec of $$('[data-island="dbview"]')) initDatabaseIsland(sec);
-for (const rp of $$('[data-island="row-properties"]')) initRowPropertiesIsland(rp);
+export function mountDBView() {
+  for (const sec of $$('[data-island="dbview"]')) initDatabaseIsland(sec);
+  for (const rp of $$('[data-island="row-properties"]')) initRowPropertiesIsland(rp);
+  const nav = (window.__metisNav ??= {});
+  nav.dbview = { destroy: () => { $('#row-peek-panel')?.remove(); } };
+}
+
+mountDBView();
+export default mountDBView;
 document.addEventListener('metis:mount-dbview', (e) => { if (e.detail?.element) initDatabaseIsland(e.detail.element); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('#row-peek-panel')?.remove(); });

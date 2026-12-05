@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en" data-width="{{if .Shell.Width}}{{.Shell.Width}}{{else}}fixed{{end}}">
+<head>
+  <meta charset="utf-8">
+  <title>{{block "title" .}}{{if .Shell.Title}}{{.Shell.Title}} — Metis{{else}}Metis{{end}}{{end}}</title>
+  {{if .Shell.ShowPageControls}}<link rel="stylesheet" href="{{asset "cover.css"}}">{{end}}
+  <meta name="metis-partial" content="1">
+  <meta name="metis-islands" content="{{if .Shell.IncludeEditorScript}}editor={{asset "islands/editor.js"}},{{end}}{{if .Shell.IncludeDBViewScript}}dbview={{asset "islands/dbview.js"}},{{end}}{{if .Shell.IncludeCommentsScript}}comments={{asset "islands/comments.js"}},{{end}}{{if .Shell.IncludeInboxScript}}inbox={{asset "islands/inbox.js"}}{{end}}">
+</head>
+<body>
+  {{template "topbar_header" .Shell}}
+  <main class="workspace-body" id="main-content">
+    {{block "content" .}}{{end}}
+  </main>
+  <script type="application/json" id="page-bootstrap">{{.Shell.Bootstrap}}</script>
+</body>
+</html>

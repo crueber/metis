@@ -64,7 +64,7 @@ func (s *Server) handleWorkspaceTrashGet(w http.ResponseWriter, r *http.Request)
 		notice = "Page restored."
 	}
 
-	s.renderHTML(w, http.StatusOK, "trash", view.TrashData{
+	s.renderScreenHTML(w, r, http.StatusOK, "trash", view.TrashData{
 		Shell:  shell,
 		Pages:  items,
 		Notice: notice,

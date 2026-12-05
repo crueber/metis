@@ -349,7 +349,7 @@ func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
 		CalloutLead:     "Workspace ready.",
 		CalloutBody:     "Create pages from the sidebar (+) or press ⌘K to jump anywhere.",
 	}
-	s.renderHTML(w, http.StatusOK, "home", data)
+	s.renderScreenHTML(w, r, http.StatusOK, "home", data)
 }
 
 func (s *Server) handleWorkspaceHomeTodoTogglePost(w http.ResponseWriter, r *http.Request) {
@@ -543,7 +543,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		if alreadyReq {
 			notice = "Access request sent."
 		}
-		s.renderHTML(w, http.StatusForbidden, "access_denied", view.AccessDeniedData{
+		s.renderScreenHTML(w, r, http.StatusForbidden, "access_denied", view.AccessDeniedData{
 			Shell:            shell,
 			PageID:           page.ID,
 			PageTitle:        "Restricted page",
@@ -581,10 +581,12 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	recentItems := s.buildRecentPagesFromBundle(ctx, wctx, pageByID, renderBundle.RecentStates)
 	collectionStates := s.collectPageCollectionETagStates(ctx, wctx.ws.ID, page, rawBlocks)
 
-	etag := s.computePageRenderETag(wctx, page, renderBundle, recentItems, collectionStates, csrfTok, r.URL.RawQuery)
+	isPartial := isPartialRequest(r)
+	etag := s.computePageRenderETag(wctx, page, renderBundle, recentItems, collectionStates, csrfTok, r.URL.RawQuery, isPartial)
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Add("Vary", "Cookie")
+	w.Header().Add("Vary", "X-Metis-Partial")
 	// Record recent page visit before returning 304 so quick-find recents stay current.
 	s.recordPageVisitAsync(wctx.principal.UserID, wctx.ws.ID, page.ID, now)
 	if inm := r.Header.Get("If-None-Match"); inm != "" && matchETag(inm, etag) {
@@ -748,7 +750,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	shell.Bootstrap.Plugins = s.plugins
 
 	drawer.CSRFToken = shell.CSRFToken
-	if err := s.deps.View.Render(w, http.StatusOK, "page", view.PageData{
+	pageData := view.PageData{
 		Shell:         shell,
 		Page:          detail,
 		BlockTree:     blockTree,
@@ -759,8 +761,15 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		Leases:        viewLeases,
 		HasMoreBlocks: hasMoreBlocks,
 		TotalBlocks:   totalLiveBlocks,
-	}); err != nil {
-		s.logger.Error("page render error", "request_id", RequestIDFromContext(ctx), "error", err)
+	}
+	var renderErr error
+	if isPartial {
+		renderErr = s.deps.View.RenderPartial(w, http.StatusOK, "page", pageData)
+	} else {
+		renderErr = s.deps.View.Render(w, http.StatusOK, "page", pageData)
+	}
+	if renderErr != nil {
+		s.logger.Error("page render error", "request_id", RequestIDFromContext(ctx), "partial", isPartial, "error", renderErr)
 	}
 }
 
@@ -2106,6 +2115,7 @@ func (s *Server) computePageRenderETag(
 	collectionStates []string,
 	csrfTok string,
 	rawQuery string,
+	isPartial bool,
 ) string {
 	h := sha256.New()
 	writePart := func(v string) {
@@ -2124,6 +2134,7 @@ func (s *Server) computePageRenderETag(
 
 	writePart(s.build)
 	writePart(rawQuery)
+	writeBool(isPartial)
 
 	writePart(page.ID)
 	writePart(page.Kind)

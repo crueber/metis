@@ -1,6 +1,6 @@
 // Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
 
-import { get, post, scopeUrl, uuidv7 } from './api.js';
+import { get, getCSRFToken, post, scopeUrl, uuidv7 } from './api.js';
 import { renderConflictCard } from './realtime.js';
 import { focusBlockEdge, getBlock, getManifest, matchPasteTarget, mountBlockInstance, resolvePluginPaste, unmountBlockInstance, updateBlockInstance } from './block-registry.js';
 import { buildStaticTableWrap, CALLOUT_ICONS, calloutIconSvg, isListType, makeListProps, normalizeListItems, ownContent, readListPropsFromDOM, rebuildListBlockDOM } from './core-blocks.js';
@@ -139,13 +139,22 @@ export function mountEditorPlugin(bEl, type, props, ctx) {
   });
 }
 
+export function flushPagehideKeepalive(pageUrl, pageVersion, connId, pendingOps, leasedBlockId) {
+  const csrf = getCSRFToken(), hdr = csrf ? { 'X-CSRF-Token': csrf } : {};
+  const keep = (u, method, headers, body) => fetch(scopeUrl(u), { method, headers, body, credentials: 'same-origin', keepalive: true }).catch(() => {});
+  if (pendingOps.length && navigator.onLine) keep(`${pageUrl}/ops`, 'POST', { ...hdr, 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() }, JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: pendingOps.splice(0, 100) }));
+  if (leasedBlockId) keep(`${pageUrl}/leases/${enc(leasedBlockId)}?field=text&conn_id=${enc(connId)}`, 'DELETE', hdr);
+}
+
 export function observePluginTheme(blocksContainer, blockMap, isEditableNow) {
-  new MutationObserver(() => {
+  const mo = new MutationObserver(() => {
     const ro = !isEditableNow();
     for (const bEl of $$('.block[data-block-id]', blocksContainer)) {
       if ($('.doc-plugin', bEl)) updateBlockInstance(bEl, blockMap.get(bEl.dataset.blockId)?.props || {}, { readOnly: ro });
     }
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  });
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  return () => mo.disconnect();
 }
 
 export async function insertFileOrPlugin(file, afterId, replaceId, ctx) {

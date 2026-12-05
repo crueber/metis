@@ -203,7 +203,7 @@ func (s *Server) handleWorkspaceInbox(w http.ResponseWriter, r *http.Request) {
 	shell.IncludeInboxScript = true
 	shell.InboxUnreadCount = pageRes.UnreadCount
 
-	s.renderHTML(w, http.StatusOK, "inbox", view.InboxData{
+	s.renderScreenHTML(w, r, http.StatusOK, "inbox", view.InboxData{
 		Shell:             shell,
 		Filter:            filter,
 		UnreadCount:       pageRes.UnreadCount,

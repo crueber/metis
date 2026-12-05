@@ -6,7 +6,7 @@ import { $, $$, aria, ask, btn, clearChildren, copyText, el, emit, enc, focusEle
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
-const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m)), fed = () => import('/static/blocks/federation/index.js'), tree = (fn, ...a) => import('/static/blocks/sidebar/tree.js').then((m) => m.default[fn](...a)), exp = () => import('/static/blocks/export/page-png.js'), cov = (fn, ...a) => import('/static/blocks/cover/index.js').then((m) => m.default[fn](...a)).catch(fail), ico = (fn, ...a) => import('/static/blocks/emoji/index.js').then((m) => m.default[fn](...a)).catch(fail);
+const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m)), fed = () => import('/static/blocks/federation/index.js'), tree = (fn, ...a) => import(htmlEl.dataset.treeSrc || '/static/blocks/sidebar/tree.js').then((m) => m.default[fn](...a)), exp = () => import('/static/blocks/export/page-png.js'), cov = (fn, ...a) => import('/static/blocks/cover/index.js').then((m) => m.default[fn](...a)).catch(fail), ico = (fn, ...a) => import('/static/blocks/emoji/index.js').then((m) => m.default[fn](...a)).catch(fail);
 const pageHref = (slug, id) => scopeUrl(`/w/${enc(slug)}/p/${enc(id)}`), goHome = (s) => location.assign(scopeUrl(`/w/${enc(s || '')}/home`)), pg = (id, s = '') => `/api/v1/pages/${enc(id)}${s}`, pageSel = (id) => `.nav-item[data-page-id="${CSS.escape(id)}"]`, isOn = (b, a = 'aria-pressed') => b?.getAttribute(a) === 'true', patchPref = (p) => patch('/api/v1/me/preferences', p);
 const goPage = (p) => p.then((r) => { const id = r?.page?.id || r?.id; if (id && bootstrap.workspace_slug) location.assign(pageHref(bootstrap.workspace_slug, id)); else showToast('Created'); }).catch(fail);
 const mkPage = (extra = {}, btnEl = null) => {
@@ -14,22 +14,22 @@ const mkPage = (extra = {}, btnEl = null) => {
   goPage(post('/api/v1/pages', { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled', ...extra })).finally(() => { if (btnEl) btnEl.disabled = false; });
 };
 const copyMsg = (u, msg = 'Link copied') => u && copyText(u).then((ok) => (showToast(ok ? msg : 'Copy failed'), ok));
-let lastMobileTrigger = null;
+let lastMobileTrigger = null, pageAC = null;
 
-function bindMenuToggle(trigger, menu, focusFirst = false) {
+function bindMenuToggle(trigger, menu, focusFirst = false, opt = undefined) {
   const setOpen = (open, focusItem = focusFirst) => {
     menu.hidden = !open;
     aria(trigger, 'expanded', open);
     if (open && focusItem) focusElement(getFocusable(menu)[0]);
   };
-  trigger.addEventListener('click', (e) => { e.stopPropagation(); setOpen(menu.hidden, focusFirst && e.detail === 0); });
+  trigger.addEventListener('click', (e) => { e.stopPropagation(); setOpen(menu.hidden, focusFirst && e.detail === 0); }, opt);
   document.addEventListener('click', (e) => {
     if (menu.hidden || menu.contains(e.target) || trigger.contains(e.target)) return;
     const hadFocus = menu.contains(document.activeElement) && !hit(e, 'a,button,input,select,textarea,[tabindex],[contenteditable]');
     setOpen(false);
     if (hadFocus) focusElement(trigger);
-  });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { setOpen(false); focusElement(trigger); } });
+  }, opt);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !menu.hidden) { setOpen(false); focusElement(trigger); } }, opt);
   return setOpen;
 }
 
@@ -59,6 +59,10 @@ const toggleWidth = () => {
 
 function boot() {
   htmlEl.classList.add('js');
+  try {
+    const sc = $('#sidebar .sidebar-scroll'), v = sessionStorage.getItem(`metis:sb-scroll:${bootstrap.workspace_id || 'default'}`);
+    if (sc && v !== null && v !== '') { const n = Number(v); if (Number.isFinite(n) && n >= 0) sc.scrollTop = n; }
+  } catch {}
   // Theme, density, and editor width toggles
   const initialPref = bootstrap.theme || htmlEl.dataset.theme || 'system';
   bootstrap.theme = initialPref;
@@ -91,7 +95,6 @@ function boot() {
       patchPref({ density: next }).catch((err) => { setD(prev); fail(err); });
     });
   }
-  $('#toggle-width')?.addEventListener('click', toggleWidth);
 
   // Sidebar collapse & tree toggles
   on(document, 'click', '[data-collapsible] .nav-section-header', (_e, btn) => {
@@ -111,23 +114,6 @@ function boot() {
     const setNewOpen = bindMenuToggle(newTrig, newMenu, true);
     on(newMenu, 'click', '[data-tpl]', (_e, it) => { setNewOpen(false); mkPage({ ...ctxExtra(), template: it.dataset.tpl, ...(it.dataset.kind ? { kind: it.dataset.kind } : {}), title: '' }, it); });
   }
-
-  // Favorite page toggle
-  const favBtn = $('#btn-favorite-page');
-  favBtn?.addEventListener('click', () => {
-    const id = favBtn.dataset.pageId || bootstrap.page_id;
-    if (!id) return;
-    const prev = isOn(favBtn), next = !prev, sel = pageSel(id);
-    const setFav = (v) => {
-      aria(favBtn, 'pressed', v);
-      favBtn.classList.toggle('is-favorited', v);
-      const list = $('#nav-favorites'), item = $(sel, list);
-      if (v && !item) list?.append(el('a', { className: 'nav-item active', href: pageHref(bootstrap.workspace_slug, id), dataset: { pageId: id } }, el('span', 'nav-item-left', $(`#sidebar [data-row-page-id="${CSS.escape(id)}"] .nav-icon`)?.cloneNode(true), el('span', 'nav-label', $('#page-title-h1')?.textContent.trim() || 'Untitled'))));
-      else if (!v) item?.remove();
-    };
-    setFav(next);
-    withRetry(() => patch(pg(id, '/state'), { favorited: next })).then(() => showToast(next ? 'Added to favorites' : 'Removed from favorites')).catch((err) => { setFav(prev); fail(err); });
-  });
 
   // Tablist arrow navigation
   on(document, 'keydown', '[role="tablist"] [role="tab"]', (e, tab) => {
@@ -157,7 +143,9 @@ function boot() {
     });
   }
 
-  initWorkspaceSwitcher(); initInlineTitleRename(); initMobileDrawer(); initSettingsEnhancements(); initShareModal(); initRealtimeChrome(); initPageMenu(); initFuzzyPickers();
+  initWorkspaceSwitcher(); initMobileDrawer(); initSettingsEnhancements(); initRealtimeShell(); initSidebarChrome();
+  rebindPageChrome();
+  (window.__metisNav ??= {}).rebind = rebindPageChrome;
 }
 
 function initWorkspaceSwitcher() {
@@ -243,16 +231,16 @@ function initInlineTitleRename() {
 }
 
 function initMobileDrawer() {
-  const sidebar = $('#sidebar'), scrim = $('#sidebar-scrim'), menuBtn = $('#mobile-menu-btn');
-  if (!sidebar || !scrim || !menuBtn) return;
+  const sidebar = $('#sidebar'), scrim = $('#sidebar-scrim');
+  if (!sidebar || !scrim) return;
   const setDrawerOpen = (open) => {
     sidebar.classList.toggle('mobile-open', open);
     scrim.classList.toggle('open', open);
-    aria(menuBtn, 'expanded', open);
+    aria($('#mobile-menu-btn'), 'expanded', open);
     if (open) { lastMobileTrigger = document.activeElement; focusElement(getFocusable(sidebar)[0]); }
     else if (lastMobileTrigger) { focusElement(lastMobileTrigger); lastMobileTrigger = null; }
   };
-  menuBtn.addEventListener('click', () => setDrawerOpen(!sidebar.classList.contains('mobile-open')));
+  on(document, 'click', '#mobile-menu-btn', () => setDrawerOpen(!sidebar.classList.contains('mobile-open')));
   scrim.addEventListener('click', () => setDrawerOpen(false));
   document.addEventListener('keydown', (e) => {
     if (!sidebar.classList.contains('mobile-open')) return;
@@ -298,21 +286,17 @@ function initShareModal() {
   openBtn.addEventListener('click', () => { lastTrigger = openBtn; if (!modal.open) modal.showModal(); load(); });
 }
 
-function initRealtimeChrome() {
+const openMove = (pid = bootstrap.page_id) => pid && fed().then((m) => m.default.openTransferModal({ pid }, { bootstrap, get, post, fail, showToast, enc })).catch(fail);
+
+function initRealtimeShell() {
   const wsId = bootstrap.workspace_id, uid = bootstrap.user_id;
   if (!uid && !wsId) return;
-  const pageTopic = bootstrap.page_id ? `page:${bootstrap.page_id}` : '', treeTopic = wsId ? `tree:${wsId}` : '';
-  const topics = [treeTopic, wsId && `presence:${wsId}`, uid && `inbox:${uid}`, pageTopic].filter(Boolean);
-  const stack = $('#topbar-presence-stack'), avPalette = ['av-l', 'av-e', 'av-h', 'av-m'], ping = () => !document.hidden && sendPresence(pageTopic);
+  const treeTopic = wsId ? `tree:${wsId}` : '';
+  const topics = [treeTopic, wsId && `presence:${wsId}`, uid && `inbox:${uid}`].filter(Boolean);
   let badgeTimer = null, treeTimer = null;
 
   subscribeRealtime(topics, (f) => {
-    if (f.type === 'presence' && stack && Array.isArray(f.users) && (!pageTopic || f.topic === pageTopic)) {
-      clearChildren(stack);
-      const peers = f.users.filter((u) => u?.id && u.id !== uid);
-      peers.slice(0, 4).forEach((u, i) => { const n = (u.name || 'Member').trim(); stack.append(el('span', { className: `avatar-dot ${avPalette.includes(u.color) ? u.color : avPalette[i % 4]}`, title: n, textContent: (n[0] || 'M').toUpperCase() })); });
-      if (peers.length > 4) stack.append(el('span', { className: 'avatar-dot av-overflow', title: `${peers.length - 4} more`, textContent: `+${peers.length - 4}` }));
-    } else if (f.topic === `inbox:${uid}`) {
+    if (f.topic === `inbox:${uid}`) {
       if (f.type === 'page_edited') showToast(`${f.updated_by || 'Someone'} edited ${f.changed?.[1] || 'a watched page'}`);
       clearTimeout(badgeTimer);
       badgeTimer = setTimeout(async () => {
@@ -328,22 +312,94 @@ function initRealtimeChrome() {
     } else if (treeTopic && ((f.type === 'inv' && f.topic === treeTopic) || f.type === 'resync')) {
       clearTimeout(treeTimer);
       treeTimer = setTimeout(() => tree('syncSidebarTree', { bootstrap, get, el, pageHref }).catch(() => {}), 200);
-    } else if (f.type === 'subscribed' && pageTopic) {
-      ping();
     } else if (f.type === 'acl.changed') {
       emit('metis:acl-changed', f);
       if (f.revoked) showToast('Permissions changed — reload');
     }
   });
   document.addEventListener('metis:page-meta', (e) => { if (e.detail) fed().then((m) => m.default.syncPageHeader(e.detail, bootstrap)).catch(() => {}); });
-  if (pageTopic) { setInterval(ping, 25000); document.addEventListener('visibilitychange', ping); }
 }
 
-function initPageMenu() {
+function bindPagePresence(opt) {
+  const stack = $('#topbar-presence-stack'), uid = bootstrap.user_id, pageTopic = bootstrap.page_id ? `page:${bootstrap.page_id}` : '';
+  clearChildren(stack);
+  if (!pageTopic) return;
+  const avPalette = ['av-l', 'av-e', 'av-h', 'av-m'], ping = () => !document.hidden && sendPresence(pageTopic);
+  const unsub = subscribeRealtime([pageTopic], (f) => {
+    if (f.type === 'presence' && stack && Array.isArray(f.users) && f.topic === pageTopic) {
+      clearChildren(stack);
+      const peers = f.users.filter((u) => u?.id && u.id !== uid);
+      peers.slice(0, 4).forEach((u, i) => { const n = (u.name || 'Member').trim(); stack.append(el('span', { className: `avatar-dot ${avPalette.includes(u.color) ? u.color : avPalette[i % 4]}`, title: n, textContent: (n[0] || 'M').toUpperCase() })); });
+      if (peers.length > 4) stack.append(el('span', { className: 'avatar-dot av-overflow', title: `${peers.length - 4} more`, textContent: `+${peers.length - 4}` }));
+    } else if (f.type === 'subscribed') ping();
+  });
+  const iv = setInterval(ping, 25000);
+  document.addEventListener('visibilitychange', ping, opt);
+  opt.signal.addEventListener('abort', () => { unsub(); clearInterval(iv); });
+  ping();
+}
+
+function initSidebarChrome() {
+  document.addEventListener('contextmenu', (e) => {
+    const link = hit(e, 'a[data-page-id]') || $('a[data-page-id]', hit(e, '.nav-row-wrap'));
+    let pid = link?.dataset?.pageId || '';
+    const href = link?.getAttribute('href') || '';
+    if (!pid && bootstrap.page_id && hit(e, '.page-canvas,.page-header,.breadcrumbs') && !hit(e, '[contenteditable="true"],input,textarea,select,pre,code,canvas,.block-plugin-body,a,button') && !String(window.getSelection?.() || '').trim()) {
+      pid = bootstrap.page_id;
+    }
+    if (!pid) return;
+    e.preventDefault();
+    const rowEl = link?.closest('.nav-row-wrap') || link || null;
+    fed().then((m) => m.default.openPageContextMenu(e, { pid, href, rowEl }, { bootstrap, get, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove })).catch(fail);
+  });
+  const sb = $('#sidebar');
+  if (!sb) return;
+  const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
+  tree('initSidebarTree', { sb, bootstrap, get, patch, el, fail, pageHref, pg }).catch(() => {});
+  on(sb, 'click', '[data-lazy-expand],[data-lazy-more-root],[data-lazy-more-parent],[data-tree-collapse-all]', (e, b) => {
+    stop(e);
+    tree('handleSidebarLazy', b, { bootstrap, get, el, fail, pageHref }).catch(fail);
+  });
+  on(sb, 'click', '[data-quick-new-root],[data-quick-new-parent]', (e, b) => {
+    stop(e);
+    mkPage('quickNewParent' in b.dataset ? { parent_page_id: b.dataset.quickNewParent } : {});
+  });
+}
+
+function rebindPageChrome() {
+  if (pageAC) {
+    pageAC.abort();
+    for (const k in bootstrap) delete bootstrap[k];
+    Object.assign(bootstrap, readBootstrap());
+  }
+  pageAC = new AbortController();
+  const opt = { signal: pageAC.signal };
+  bootstrap.theme = bootstrap.theme || htmlEl.dataset.theme || 'system';
+
+  $('#toggle-width')?.addEventListener('click', toggleWidth, opt);
+  const favBtn = $('#btn-favorite-page');
+  favBtn?.addEventListener('click', () => {
+    const id = favBtn.dataset.pageId || bootstrap.page_id;
+    if (!id) return;
+    const prev = isOn(favBtn), next = !prev, sel = pageSel(id);
+    const setFav = (v) => {
+      aria(favBtn, 'pressed', v);
+      favBtn.classList.toggle('is-favorited', v);
+      const list = $('#nav-favorites'), item = $(sel, list);
+      if (v && !item) list?.append(el('a', { className: 'nav-item active', href: pageHref(bootstrap.workspace_slug, id), dataset: { pageId: id } }, el('span', 'nav-item-left', $(`#sidebar [data-row-page-id="${CSS.escape(id)}"] .nav-icon`)?.cloneNode(true), el('span', 'nav-label', $('#page-title-h1')?.textContent.trim() || 'Untitled'))));
+      else if (!v) item?.remove();
+    };
+    setFav(next);
+    withRetry(() => patch(pg(id, '/state'), { favorited: next })).then(() => showToast(next ? 'Added to favorites' : 'Removed from favorites')).catch((err) => { setFav(prev); fail(err); });
+  }, opt);
+
+  initShareModal();
+  initInlineTitleRename();
+  bindPagePresence(opt);
+
   const btnEl = $('#page-menu-btn'), menu = $('#page-menu'), expPng = () => exp().then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
-  const openMove = (pid = bootstrap.page_id) => pid && fed().then((m) => m.default.openTransferModal({ pid }, { bootstrap, get, post, fail, showToast, enc })).catch(fail);
   if (btnEl && menu) {
-    const setOpen = bindMenuToggle(btnEl, menu);
+    const setOpen = bindMenuToggle(btnEl, menu, false, opt);
     on(menu, 'click', '[data-paction]', async (_e, it) => {
       setOpen(false);
       const act = it.dataset.paction, pid = bootstrap.page_id, slug = bootstrap.workspace_slug;
@@ -360,103 +416,17 @@ function initPageMenu() {
       else if (act === 'delete' && pid && await ask('Move this page to trash?')) del(pg(pid)).then(() => goHome(slug)).catch(fail);
     });
   }
-  document.addEventListener('contextmenu', (e) => {
-    const link = hit(e, 'a[data-page-id]') || $('a[data-page-id]', hit(e, '.nav-row-wrap'));
-    let pid = link?.dataset?.pageId || '';
-    const href = link?.getAttribute('href') || '';
-    if (!pid && bootstrap.page_id && hit(e, '.page-canvas,.page-header,.breadcrumbs') && !hit(e, '[contenteditable="true"],input,textarea,select,pre,code,canvas,.block-plugin-body,a,button') && !String(window.getSelection?.() || '').trim()) {
-      pid = bootstrap.page_id;
-    }
-    if (!pid) return;
-    e.preventDefault();
-    const rowEl = link?.closest('.nav-row-wrap') || link || null;
-    fed().then((m) => m.default.openPageContextMenu(e, { pid, href, rowEl }, { bootstrap, get, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove })).catch(fail);
-  });
   if (bootstrap.page_id && new URLSearchParams(location.search).get('export') === 'png') {
     history.replaceState(null, '', location.pathname + location.hash);
     setTimeout(expPng, 450);
   }
   const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker'), pageHdr = $('#page-header');
   if (pageHdr) on(pageHdr, 'click', '#btn-page-cover,#btn-cover-repos,#btn-cover-remove', (_e, b) => cov(b.id === 'btn-cover-repos' ? 'openReposition' : b.id === 'btn-cover-remove' ? 'removeCover' : 'openPicker'));
-  if (iconBtn && iconPop) {
-    iconBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      ico('togglePicker', { btn: iconBtn, pop: iconPop, bootstrap, pg, pageSel, patch, showToast, fail });
-    });
-  }
-  const sb = $('#sidebar');
-  if (sb) {
-    const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
-    tree('initSidebarTree', { sb, bootstrap, get, el, fail, pageHref }).catch(() => {});
-    on(sb, 'click', '[data-lazy-expand],[data-lazy-more-root],[data-lazy-more-parent],[data-tree-collapse-all]', (e, b) => {
-      stop(e);
-      tree('handleSidebarLazy', b, { bootstrap, get, el, fail, pageHref }).catch(fail);
-    });
-    on(sb, 'click', '[data-quick-new-root],[data-quick-new-parent]', (e, b) => {
-      stop(e);
-      mkPage('quickNewParent' in b.dataset ? { parent_page_id: b.dataset.quickNewParent } : {});
-    });
-    let dragPid = '';
-    const dropSel = '[data-drop-parent],[data-drop-root]', dropTarget = (e) => { const t = dragPid && hit(e, dropSel); return t && t.dataset.dropParent !== dragPid ? t : null; };
-    sb.addEventListener('dragstart', (e) => { const a = hit(e, 'a[data-page-id]'); if (a) { dragPid = a.dataset.pageId; e.dataTransfer?.setData('text/plain', dragPid); } });
-    sb.addEventListener('dragend', () => { dragPid = ''; $$('.nav-drop-over', sb).forEach((x) => x.classList.remove('nav-drop-over')); });
-    sb.addEventListener('dragover', (e) => { const t = dropTarget(e); if (t) { e.preventDefault(); t.classList.add('nav-drop-over'); } });
-    sb.addEventListener('dragleave', (e) => { hit(e, dropSel)?.classList.remove('nav-drop-over'); });
-    sb.addEventListener('drop', (e) => {
-      const t = dropTarget(e);
-      if (!t) return;
-      e.preventDefault();
-      t.classList.remove('nav-drop-over');
-      const pid = dragPid; dragPid = '';
-      patch(pg(pid), 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { parent_page_id: null })
-        .then((r) => (r?.workspace_id && r.workspace_id !== bootstrap.workspace_id && r.workspace_slug ? location.assign(pageHref(r.workspace_slug, pid)) : location.reload())).catch(fail);
-    });
-  }
-}
-
-function initFuzzyPickers() {
-  for (const inp of $$('input[data-fuzzy-select]')) {
-    const sel = $('select', inp.closest('.fuzzy-picker')), box = inp.parentElement?.nextElementSibling;
-    if (!sel || !box) continue;
-    let ms = [], act = 0;
-    const setOpen = (v) => { box.classList.toggle('hidden', !v); aria(inp, 'expanded', v); };
-    const pick = (m) => { if (!m) return; sel.value = m.v; inp.value = m.l; setOpen(false); };
-    const render = () => {
-      const q = inp.value.trim().toLowerCase();
-      clearChildren(box);
-      if (!q) { ms = []; return setOpen(false); }
-      ms = [...sel.options].map((o) => {
-        const l = o.textContent.trim(), s = l.toLowerCase(), h = [];
-        let qi = 0, sc = 0, run = 0;
-        for (let i = 0; i < s.length && qi < q.length; i++) {
-          if (s[i] === q[qi]) { h.push(i); sc += 10 + run++ * 8 + (!i || ' /:-'.includes(s[i - 1]) ? 15 : 0); qi++; } else run = 0;
-        }
-        return qi === q.length ? { v: o.value, l, g: o.parentElement?.label || '', sc: sc - s.length * 0.1, h } : null;
-      }).filter(Boolean).sort((a, b) => b.sc - a.sc);
-      act = 0;
-      if (!ms.length) box.append(el('div', 'fp-empty', 'No matches'));
-      else {
-        sel.value = ms[0].v;
-        ms.forEach((m, i) => box.append(el('button', { className: `fp-opt${i ? '' : ' is-active'}`, type: 'button', role: 'option', 'aria-selected': String(!i), onClick: () => pick(m) },
-          el('span', 'fp-opt-title', [...m.l].map((c, j) => (m.h.includes(j) ? el('mark', 'kw', c) : c))),
-          m.g && el('span', 'fp-opt-meta', m.g))));
-      }
-      setOpen(true);
-    };
-    inp.addEventListener('input', render);
-    inp.addEventListener('keydown', (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        if (!ms.length) return;
-        e.preventDefault();
-        act = (act + (e.key === 'ArrowDown' ? 1 : -1) + ms.length) % ms.length;
-        $$('.fp-opt', box).forEach((r, i) => { r.classList.toggle('is-active', i === act); aria(r, 'selected', i === act); if (i === act) r.scrollIntoView({ block: 'nearest' }); });
-        sel.value = ms[act].v;
-      } else if (e.key === 'Enter' && !box.classList.contains('hidden') && ms[act]) { e.preventDefault(); pick(ms[act]); }
-      else if (e.key === 'Escape' && inp.value) { e.preventDefault(); e.stopPropagation(); inp.value = ''; render(); }
-    });
-    sel.addEventListener('change', () => { inp.value = ''; setOpen(false); });
-  }
+  iconBtn?.addEventListener('click', (e) => {
+    if (!iconPop) return;
+    e.stopPropagation();
+    ico('togglePicker', { btn: iconBtn, pop: iconPop, bootstrap, pg, pageSel, patch, showToast, fail });
+  });
 }
 
 boot();

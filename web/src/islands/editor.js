@@ -1,20 +1,23 @@
 // Metis D2 Block Editor Island
 // Single delegated event surface on [data-island="editor"], zero innerHTML for user content.
 
-import { ApiError, del, errMsg, get, getCSRFToken, post, scopeUrl, uuidv7 } from '../js/api.js';
+import { ApiError, del, errMsg, get, post, scopeUrl, uuidv7 } from '../js/api.js';
 import { getBlock, getManifest, isPluginElement, loadBlock, registerManifests, resolveBlockDefault, updateBlockInstance } from '../js/block-registry.js';
 import { highlightCodeEl, isListType, makeListProps, normalizeListItems, ownContent, readListPropsFromDOM, registerCoreBlocks } from '../js/core-blocks.js';
 import { $, $$, aria, clearChildren, copyText, el, emit, enc, focusElement, hit, readBootstrap, setCE } from '../js/dom.js';
-import { adjacentSurvivingBlocks, bindLinkPageSearch, buildConvertedProps, closeBlockMenu, commitMarkdownRule, commitMentionDOM, createBlockDOM, cycleCalloutToneDOM, cycleCodeLangDOM, filterMentionPopover, filterSlashItems, focusAfterBlockDelete, handleBlockMenuKeydown, handleCodeTab, handleListKeydown, handleTableCellKeydown, insertBlocksBatchDOM, insertFileOrPlugin, loadMorePageBlocks, mergeBlocksDOM, mountBlockDOM, mountEditorPlugin, mountInlineDatabase, moveBlockSiblingDOM, mutateTableStructure, observePluginTheme, openBlockMenu, openLinkPopover, pickCalloutIconDOM, placeBlockAtDOM, positionPopover, prunePendingForDelete, reconcileSnapshotBlocks, renderRemoteLeaseDOM, restoreBlockItemsDOM, shouldCrossBlockArrow, showDraftBanner, showEditorConflictCard, showPickerPopover, startImageResize, stepBlockFocus, stepPopoverKeydown, stripSlashQueryDOM, syncCodeCaptionDOM, syncImageMetaDOM, syncTableBlockDOM, unmountSubtree, updateFloatingToolbar, uploadMediaProps, uploadPluginBlob } from '../js/editor-blocks.js';
+import { adjacentSurvivingBlocks, bindLinkPageSearch, buildConvertedProps, closeBlockMenu, commitMarkdownRule, commitMentionDOM, createBlockDOM, cycleCalloutToneDOM, cycleCodeLangDOM, filterMentionPopover, filterSlashItems, flushPagehideKeepalive, focusAfterBlockDelete, handleBlockMenuKeydown, handleCodeTab, handleListKeydown, handleTableCellKeydown, insertBlocksBatchDOM, insertFileOrPlugin, loadMorePageBlocks, mergeBlocksDOM, mountBlockDOM, mountEditorPlugin, mountInlineDatabase, moveBlockSiblingDOM, mutateTableStructure, observePluginTheme, openBlockMenu, openLinkPopover, pickCalloutIconDOM, placeBlockAtDOM, positionPopover, prunePendingForDelete, reconcileSnapshotBlocks, renderRemoteLeaseDOM, restoreBlockItemsDOM, shouldCrossBlockArrow, showDraftBanner, showEditorConflictCard, showPickerPopover, startImageResize, stepBlockFocus, stepPopoverKeydown, stripSlashQueryDOM, syncCodeCaptionDOM, syncImageMetaDOM, syncTableBlockDOM, unmountSubtree, updateFloatingToolbar, uploadMediaProps, uploadPluginBlob } from '../js/editor-blocks.js';
 import { loadRetryOps, onRealtimeStatus, savePageDraft, saveRetryOps, subscribeRealtime } from '../js/realtime.js';
 import { applyFormatToCurrentSelection, applyLinkToRange, applyPasteToEditable, blockModelFor, getCaretOffset, getNativeCrossBlocks, parseClipboardBlocks, readSpansFromDOM, renderSpansToElement, serializeBlocksToClipboard, setCaretOffset, sliceSpans, snapGraphemeOffset, spansLength, spansPlainText, splitSpansAt, startPointerBlockSelect, writeBlockClip } from '../js/spans.js';
 import { showToast } from '../js/toast.js';
 
 // Limits: undo=200, depth=4, idle=800ms, ceiling=2500ms, batch=100, hb=5000ms, leaseIdle=10000ms, toolbar=200ms, retryTTL=300000ms
 
-function initEditor() {
+export function mountEditor() {
+  const nav = (window.__metisNav ??= {});
   const root = $('[data-island="editor"]');
-  if (!root) return;
+  if (!root || nav.editor?.el === root) return;
+  nav.editor?.destroy();
+  const ac = new AbortController(), opt = { signal: ac.signal };
 
   const bootstrap = readBootstrap();
   const pageId = root.dataset.pageId || bootstrap.page_id;
@@ -114,14 +117,10 @@ function initEditor() {
     registerBlock(nid, ntp, npr, ndp);
     focusEditable(dom);
   };
-  const pasteHelpers = { uploadFile: (b, n) => uploadPluginBlob(b, n, pageId) };
   const pluginCtx = () => ({ pageId: pageId, workspaceId: bootstrap.workspace_id, blockMap: blockMap, isEditableNow: isEditableNow, pushUndo: pushUndo, queueOp: queueOp, exit: stepAdjacentBlock, toast: showToast, announce: announce });
   const mountPluginEl = (bEl, type, props) => mountEditorPlugin(bEl, type, props, pluginCtx());
   const focusEditable = (dom) => { const e = editableEl(dom) || $('.table-cell-editable', dom); if (e) { focusElement(e); if (e.classList.contains('block-editable')) setCaretOffset(e, 0); } return e; };
   const patchBlock = (id, patch) => { const m = blockMap.get(id); if (m) m.props = { ...m.props, ...patch }; queueOp({ op: 'update_props', block_id: id, patch }); };
-  const showPicker = (anchor, items, render, onPick, up = false) => showPickerPopover(mentionPopover, anchor, items, render, onPick, up);
-  const pickCalloutIcon = (bEl, anchor) => pickCalloutIconDOM(mentionPopover, bEl, anchor, patchBlock);
-  const syncCodeCaption = (bEl) => syncCodeCaptionDOM(bEl, blockMap.get(bid(bEl)), patchBlock);
 
   const announce = (msg) => { if (liveRegion) liveRegion.textContent = msg; };
   const fail = (err, msg = 'Request failed') => showToast(errMsg(err, msg));
@@ -131,7 +130,7 @@ function initEditor() {
   const editableEl = (blockEl) => $('.block-editable', ownContent(blockEl));
   const allBlocksInOrder = () => $$('.block[data-block-id]', blocksContainer);
   const allBlockIds = () => allBlocksInOrder().map(bid);
-  const saveTransientRetry = () => saveRetryOps(pageId, pendingOps, 300000);
+  const saveTransientRetry = () => saveRetryOps(pageId, pendingOps);
   const pageUrl = `/api/v1/pages/${enc(pageId)}`;
   const snapUrl = (since = 0) => `${pageUrl}/snapshot?since=${since}`;
   const showReloadBanner = (msg = 'Updated elsewhere') => showStatusBanner(msg, 'Reload', reload);
@@ -569,7 +568,7 @@ function initEditor() {
       try {
         const list = (await get(`/api/v1/collections?workspace_id=${enc(bootstrap.workspace_id || '')}`))?.collections || [];
         if (!list.length) { showToast('No existing databases to embed'); return; }
-        showPicker(tEl || slashTrigger, list, (c) => [c.name || 'Database'], (c) => insertDb(c.id, c.default_view_id || ''), !tEl);
+        showPickerPopover(mentionPopover, tEl || slashTrigger, list, (c) => [c.name || 'Database'], (c) => insertDb(c.id, c.default_view_id || ''), !tEl);
       } catch (err) { fail(err); }
       return;
     }
@@ -699,7 +698,7 @@ function initEditor() {
 
   const syncImageMeta = (blockEl) => syncImageMetaDOM(blockEl, blockMap.get(bid(blockEl)), patchBlock);
 
-  const onRoot = (ev, fn) => root.addEventListener(ev, fn), onDoc = (ev, fn) => document.addEventListener(ev, fn), clrDrop = () => $$('.is-drop-before,.is-drop-after', root).forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after'));
+  const onRoot = (ev, fn) => root.addEventListener(ev, fn), onDoc = (ev, fn) => document.addEventListener(ev, fn, opt), onWin = (ev, fn) => window.addEventListener(ev, fn, opt), clrDrop = () => $$('.is-drop-before,.is-drop-after', root).forEach((n) => n.classList.remove('is-drop-before', 'is-drop-after'));
   const commitLink = (url) => {
     const { ed, start, end } = pendingLink;
     if (applyLinkToRange(ed, start, end, url, (bEl) => syncBlockTextModel(bEl, true))) closeLinkPopover(false);
@@ -725,7 +724,7 @@ function initEditor() {
     const cell = hit(e, '.table-cell-editable');
     if (cell) syncTableBlock(blockEl, Number(cell.dataset.cellRow ?? -1));
     else if (hit(e, '[data-image-caption], [data-image-alt]')) syncImageMeta(blockEl);
-    else if (hit(e, '[data-code-caption]')) syncCodeCaption(blockEl);
+    else if (hit(e, '[data-code-caption]')) syncCodeCaptionDOM(blockEl, blockMap.get(bid(blockEl)), patchBlock);
     else return false;
     return true;
   };
@@ -807,7 +806,7 @@ function initEditor() {
     const clip = { plain: dt?.getData('text/plain') || '', html: dt?.getData('text/html') || '' };
     const ed = hit(e, '.block-editable');
     if (clip.plain || clip.html || (ed && blockEl)) e.preventDefault();
-    const parsed = await parseClipboardBlocks(clip, bootstrap.workspace_id, pasteHelpers);
+    const parsed = await parseClipboardBlocks(clip, bootstrap.workspace_id, { uploadFile: (b, n) => uploadPluginBlob(b, n, pageId) });
     const asBlocks = parsed.blocks.length ? parsed.blocks : (clip.plain ? [{ type: 'paragraph', depth: 0, props: { text: [{ t: 'text', v: clip.plain }] } }] : []);
     const commit = (blks, loc, del = [], trimmed = null) => {
       const res = insertBlocksBatch(blks, loc);
@@ -1059,7 +1058,7 @@ function initEditor() {
       return;
     }
     const calloutIconEl = hit(e, '.callout-icon');
-    if (calloutIconEl && canEdit) { e.stopPropagation(); pickCalloutIcon(calloutIconEl.closest('[data-block-id]'), calloutIconEl); return; }
+    if (calloutIconEl && canEdit) { e.stopPropagation(); pickCalloutIconDOM(mentionPopover, calloutIconEl.closest('[data-block-id]'), calloutIconEl, patchBlock); return; }
     const tableBtn = hit(e, '[data-table-add-row], [data-table-add-col], [data-table-del-row], [data-table-del-col]');
     if (tableBtn && canEdit) {
       const bEl = tableBtn.closest('[data-block-id]'), id = bid(bEl), mod = id && blockMap.get(id);
@@ -1104,7 +1103,7 @@ function initEditor() {
       if (!target) return;
       if (act === 'comment') emit('metis:open-comments', { blockId: menuTargetBlockId });
       else if (act === 'cycle-tone' && target.dataset.blockType === 'callout') cycleCalloutToneDOM(target, blockMap.get(menuTargetBlockId), patchBlock);
-      else if (act === 'cycle-icon' && target.dataset.blockType === 'callout') pickCalloutIcon(target);
+      else if (act === 'cycle-icon' && target.dataset.blockType === 'callout') pickCalloutIconDOM(mentionPopover, target, undefined, patchBlock);
       else if (act === 'move-up' || act === 'move-down') moveBlockSibling(target, act === 'move-up' ? -1 : 1);
       else if (act === 'duplicate') { const mod = blockMap.get(menuTargetBlockId); if (mod) insertNewBlock(mod.type, menuTargetBlockId, cloneProps(mod.props)); }
       else if (act === 'copy-link') copyText(`${location.origin}${location.pathname}#b-${menuTargetBlockId}`).then((ok) => ok && showToast('Block link copied'));
@@ -1117,9 +1116,7 @@ function initEditor() {
       const bEl = hit(e, '.block[data-block-id]');
       if (bEl?.draggable) {
         bEl.draggable = false;
-        const restore = () => { bEl.draggable = true; };
-        window.addEventListener('pointerup', restore, { once: true, capture: true });
-        window.addEventListener('pointercancel', restore, { once: true, capture: true });
+        for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, () => { bEl.draggable = true; }, { once: true, capture: true });
       }
       return;
     }
@@ -1258,34 +1255,29 @@ function initEditor() {
     if (det.blockId && det.viewId) patchBlock(det.blockId, { view_id: det.viewId });
   });
   onDoc('metis:db-exit', (e) => { const bEl = e.detail?.blockId ? blockElById(e.detail.blockId) : null; if (bEl && e.detail?.dir) stepAdjacentBlock(bEl, e.detail.dir); });
-  window.addEventListener('pagehide', () => {
-    const csrf = getCSRFToken(), hdr = csrf ? { 'X-CSRF-Token': csrf } : {};
-    const keep = (u, method, headers, body) => fetch(u, { method, headers, body, credentials: 'same-origin', keepalive: true }).catch(() => {});
-    if (pendingOps.length && navigator.onLine) keep(scopeUrl(`${pageUrl}/ops`), 'POST', { ...hdr, 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() }, JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: pendingOps.splice(0, 100) }));
-    if (leasedBlockId) keep(scopeUrl(`${pageUrl}/leases/${enc(leasedBlockId)}?field=text&conn_id=${enc(connId)}`), 'DELETE', hdr);
-  });
-  window.addEventListener('offline', setOfflineReadOnly);
-  window.addEventListener('online', () => { offlineSince = 0; hideStatusBanner(); applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); flushOps(); });
+  onWin('pagehide', () => flushPagehideKeepalive(pageUrl, pageVersion, connId, pendingOps, leasedBlockId));
+  onWin('offline', setOfflineReadOnly);
+  onWin('online', () => { offlineSince = 0; hideStatusBanner(); applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); flushOps(); });
   onDoc('metis:acl-changed', (e) => {
     const f = e.detail;
     if (f?.revoked || f?.page_id === pageId) { revokedReadOnly = !!f?.revoked; applyEditableControls(isEditableNow()); showReloadBanner('Permissions updated.'); }
   });
-  subscribeRealtime([`page:${pageId}`], async (frame) => {
+  const unsubRT = subscribeRealtime([`page:${pageId}`], async (frame) => {
     if (frame.type === 'lease' && frame.block_id && frame.holder?.id !== bootstrap.user_id) { renderRemoteLease(frame.block_id, frame.holder, frame.state === 'granted'); return; }
     if (frame.type !== 'inv' && frame.type !== 'resync') return;
     if (frame.type === 'inv' && (frame.origin_conn === connId || (frame.version && frame.version <= pageVersion))) return;
-    const stale = () => flushing || pendingOps.length;
-    if (stale() || $('[data-composing="true"]', root) || (frame.type === 'inv' && (frame.version || 0) - pageVersion > 50)) { savePageDraft(pageId, pendingOps); showReloadBanner(); return; }
+    const stale = () => flushing || pendingOps.length, draftReload = () => { savePageDraft(pageId, pendingOps); showReloadBanner(); };
+    if (stale() || $('[data-composing="true"]', root) || (frame.type === 'inv' && (frame.version || 0) - pageVersion > 50)) return draftReload();
     try {
       const snap = await get(snapUrl(frame.type === 'resync' ? 0 : pageVersion));
-      if (stale()) { savePageDraft(pageId, pendingOps); showReloadBanner(); return; }
+      if (stale()) return draftReload();
       await applySnapshot(snap, true);
     } catch { showReloadBanner(); }
   });
-  onRealtimeStatus((st) => { if (st === 'offline' && !navigator.onLine) setOfflineReadOnly(); });
+  const unsubSt = onRealtimeStatus((st) => { if (st === 'offline' && !navigator.onLine) setOfflineReadOnly(); });
   $$('.code-block pre code', blocksContainer).forEach(highlightCodeEl);
   for (const bEl of allBlocksInOrder()) if ($('.doc-plugin', bEl)) mountPluginEl(bEl, btype(bEl), blockMap.get(bid(bEl))?.props || {});
-  observePluginTheme(blocksContainer, blockMap, isEditableNow);
+  const stopTheme = observePluginTheme(blocksContainer, blockMap, isEditableNow);
   const restoredOps = loadRetryOps(pageId);
   if (restoredOps.length) { pendingOps.push(...restoredOps); if (navigator.onLine) flushOps(); }
   if (!navigator.onLine) setOfflineReadOnly();
@@ -1296,6 +1288,19 @@ function initEditor() {
     if (mentionPopover && !mentionPopover.hidden && !mentionPopover.contains(e.target)) closeMentionMenu();
     if (linkPopover && !linkPopover.hidden && !linkPopover.contains(e.target) && !hit(e, '#format-toolbar')) closeLinkPopover(false);
   });
+  nav.editor = {
+    el: root,
+    flush: () => Promise.all([flushOps(), releaseLease()]),
+    destroy: () => {
+      nav.editor = null;
+      ac.abort();
+      [flushTimer, ceilingTimer, toolbarTimer].forEach(clearTimeout);
+      clearLeaseTimers();
+      unsubRT(); unsubSt(); stopTheme();
+      allBlocksInOrder().forEach((b) => unmountSubtree(b, blockMap));
+    },
+  };
 }
 
-initEditor();
+mountEditor();
+export default mountEditor;

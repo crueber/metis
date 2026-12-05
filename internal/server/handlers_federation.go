@@ -712,7 +712,7 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Unable to construct upstream request.", true)
 		return
 	}
-	for _, h := range []string{"Accept", "Content-Type", "Idempotency-Key", "Range", "If-None-Match", "If-Modified-Since"} {
+	for _, h := range []string{"Accept", "Content-Type", "Idempotency-Key", "Range", "If-None-Match", "If-Modified-Since", "X-Metis-Partial"} {
 		if v := r.Header.Get(h); v != "" {
 			upReq.Header.Set(h, v)
 		}
