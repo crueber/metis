@@ -6,7 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Added
+- **Remember & Auto-Resume Last Workspace (`internal/store`, `internal/server`, `internal/app`, `cmd/metis-desktop`)**:
+  - Added `last_workspace_slug` and `last_workspace_conn_id` persistence in `app_user.preferences` (`Store.SetLastWorkspace`, no-op when staying in the same workspace) recorded automatically across local `/w/{slug}/...` visits (`resolveWorkspace`) and successful federated `/r/{connID}/w/{slug}/...` proxy navigations (`handleRemoteProxy`).
+  - Updated desktop startup (`App.ResumeHomePath` in `cmd/metis-desktop`) and web root (`GET /`) to automatically resume the last visited local or remote workspace while falling back gracefully to the default workspace if removed or disconnected.
+- **Reverse Differential SQLite Backups, Idle-Skip & Desktop Retention (`internal/store`, `internal/jobs`, `internal/app`, `docs/`)**:
+  - Added pure-stdlib shift-immune `METISRD2` reverse differential engine (`internal/store/backup_delta.go`, `<base>.rdelta.gz`) with `CreateReverseDelta`, `ApplyReverseDelta`, and chain-verified `ReconstructSnapshot` (4096-byte page hash indexing + exact byte comparison + contiguous `OP_COPY_RUN` coalescing + fail-closed SHA-256 verification).
+  - Upgraded `Store.Backup` to verify `PRAGMA quick_check;` before touching prior snapshots, avoid name collisions with compacted `.rdelta.gz` manifests, and compact prior local `.db` snapshots into verified reverse deltas; upgraded `RestoreWithOptions` to reconstruct `.rdelta.gz` chains seamlessly and `PruneBackups` to re-parent middle-node delta chains safely without breaking retained snapshots.
+  - Added `Store.ContentFingerprint` across 17 user/content/ACL tables to skip redundant scheduled `KindBackup` runs when user data is unchanged, and configured standalone desktop mode (`internal/app/app.go`) with `DesktopRetentionPolicy` (`1` newest full + `7` daily reverse deltas) and a `1h` backup cadence.
 ### Changed
+- **Backwards Differential `block_revision` & SQLite FTS5 Compaction (`internal/page`, `internal/store`, Migration `0013`)**:
+  - Converted `block_revision` across both SQLite and PostgreSQL to store minimal backwards differential payloads (`"_rd": 1` in `before`, `after = NULL`, `before = NULL` on initial inserts) and updated `ReconstructBlocksAtVersion` (`internal/page/revisions.go`) to reconstruct backwards from live blocks while staying compatible with legacy pre-0013 JSON rows.
+  - Stopped generating redundant `page_version = 1` `block_revision` rows during workspace/subtree import (`ImportWorkspaceSnapshotTx`) and omitted duplicate `after` JSON on block duplication (`duplicatePageBlocksTx`).
+  - Stopped duplicating block `plain_text` inside SQLite `page_fts.body` (keeping `page_fts` title-only alongside `block_fts`, without changing PostgreSQL `tsvector` weighting or `rebuild` paths).
+  - Added paired Migration `0013_compact_revisions_and_fts` (`.sqlite.sql` + `.pg.sql`) to prune untouched `v1` insert revisions, clear redundant `after` snapshots, rebuild title-only SQLite `page_fts` with FTS5 `'optimize'`, and execute `VACUUM;` + `PRAGMA wal_checkpoint(TRUNCATE);` once on SQLite migration 13 application.
 - **User Marketing README, Documentation Reorganization & Repository Metadata Cleanup (`README.md`, `docs/`)**:
   - Rewrote [`README.md`](README.md) as a product-focused showcase featuring the Metis emblem, Atelier Press SVG badges ([`docs/badges/*.svg`](docs/badges/)), live light/dark app screenshots captured via Obscura CDP ([`docs/screenshots/*.png`](docs/screenshots/)), *Why Metis* product highlights, quickstarts, and a documentation index.
   - Relocated 100% of detailed technical, operational, CLI, OIDC, desktop, federation, and development reference material cleanly into [`docs/SELF-HOSTING.md`](docs/SELF-HOSTING.md), [`docs/DESKTOP-AND-FEDERATION.md`](docs/DESKTOP-AND-FEDERATION.md), [`docs/MCP-AND-CLI.md`](docs/MCP-AND-CLI.md), and [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) without dropping any configuration details.

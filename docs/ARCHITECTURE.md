@@ -11,7 +11,7 @@ Both targets compile from the exact same `internal/*` and `web/*` packages:
 1. **Standalone Desktop (`cmd/metis-desktop`, Wails v3)**:
    - Mounts `internal/server.Handler` directly into Wails `AssetOptions.Handler` (`wails://`) with **zero listening TCP ports**, zero external backend, and zero OIDC/SMTP dependency for local use (`FederationAllowPrivateNetwork` defaults to `true`, opt out via `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=0`, so optional remote federation can reach LAN/split-DNS servers).
    - Bridges `internal/realtime.Hub` onto Wails' native in-process event bus.
-   - Auto-bootstraps a local Owner principal, private workspace, and `0600` `<DataDir>/secret.key` in the OS user data directory.
+   - Auto-bootstraps a local Owner principal, private workspace, and `0600` `<DataDir>/secret.key` in the OS user data directory, and automatically resumes the last visited local or federated workspace (`ResumeHomePath` / `GET /`).
 
 2. **Self-Hosted Sharing Server & CLI (`cmd/metis`, `CGO_ENABLED=0`)**:
    - Single static binary providing `serve`, `migrate`, `migrate-data`, `backup`, `restore`, `user`, `doctor`, `version`, `auth`, `workspaces`, `pages`, `search`, `db`, `comment`, `mcp` (stdio), and `--skill`.
@@ -28,7 +28,8 @@ Both targets compile from the exact same `internal/*` and `web/*` packages:
 ## Dual-Topology Storage & Realtime (ADR-034)
 
 - **Topology A — Single-Node / Standalone (`SQLite WAL` + `LocalFSBackend` + in-process `Hub`)**:
-  - `data/metis.db` with `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, one writer pool (`MaxOpenConns(1)`), a concurrent reader pool, OS file locking (`data/metis.lock`, skipped by `metis mcp`), and `FTS5` (`block_fts`, `page_fts`) updated transactionally.
+  - `data/metis.db` with `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`, one writer pool (`MaxOpenConns(1)`), a concurrent reader pool, OS file locking (`data/metis.lock`, skipped by `metis mcp`), and `FTS5` (`block_fts` for block text + title-only `page_fts` on SQLite) updated transactionally.
+  - Page history (`block_revision`) uses compact backwards differential payloads (`"_rd":1` in `before`, `after = NULL`) reconstructed backwards from live blocks across both SQLite and PostgreSQL.
   - Content-addressed blobs under `data/blobs/aa/bb/<sha256>` (plus cached `?size=thumb|preview` renditions).
 - **Topology B — Scaled Multi-Replica (`PostgreSQL` + `Valkey 8` + `S3 / RustFS`)**:
   - **PostgreSQL (`pgx/v5`)**: Single-source ANSI SQL via `internal/store/dialect.go` (`?` -> `$N` rebinding), `tsvector` + GIN search, session advisory lock migrations (`NNNN_*.pg.sql`), and optional read-replica pool (`METIS_DB_READ_URL`). `metis migrate-data` migrates SQLite + local blobs cleanly to Postgres + S3 with row/checksum verification.

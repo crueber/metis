@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"git.packden.us/crueber/metis/internal/ids"
 )
 
 type PageSummary struct {
@@ -24,11 +26,13 @@ type PageSummary struct {
 }
 
 type UserPreferences struct {
-	Theme             string          `json:"theme"`
-	Density           string          `json:"density"`
-	Width             string          `json:"width"`
-	CollapsedSections map[string]bool `json:"collapsed_sections,omitempty"`
-	Extra             map[string]any  `json:"-"`
+	Theme               string          `json:"theme"`
+	Density             string          `json:"density"`
+	Width               string          `json:"width"`
+	CollapsedSections   map[string]bool `json:"collapsed_sections,omitempty"`
+	LastWorkspaceSlug   string          `json:"last_workspace_slug,omitempty"`
+	LastWorkspaceConnID string          `json:"last_workspace_conn_id,omitempty"`
+	Extra               map[string]any  `json:"-"`
 }
 
 // PageVisit represents a page view timestamp to persist to user_page_state.
@@ -183,6 +187,41 @@ func IsValidDensity(v string) bool {
 	}
 }
 
+// IsValidWorkspaceSlugSegment reports whether slug is a safe single URL path segment for workspace resume.
+func IsValidWorkspaceSlugSegment(slug string) bool {
+	if slug == "" || len(slug) > 128 || slug == "." || slug == ".." {
+		return false
+	}
+	for i := 0; i < len(slug); i++ {
+		c := slug[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// SetLastWorkspace persists the user's last visited local or federated workspace
+// in app_user.preferences, skipping the write when the stored values already match.
+func (s *Store) SetLastWorkspace(ctx context.Context, userID, connID, slug string) error {
+	if !IsValidWorkspaceSlugSegment(slug) {
+		return fmt.Errorf("invalid workspace slug %q", slug)
+	}
+	if connID != "" && !ids.IsValid(connID) {
+		return fmt.Errorf("invalid remote connection id %q", connID)
+	}
+	prefs, err := s.GetUserPreferences(ctx, userID)
+	if err == nil && prefs.LastWorkspaceConnID == connID && prefs.LastWorkspaceSlug == slug {
+		return nil
+	}
+	_, err = s.PatchUserPreferences(ctx, userID, map[string]any{
+		"last_workspace_conn_id": connID,
+		"last_workspace_slug":    slug,
+	})
+	return err
+}
+
 // PatchUserPreferences merges top-level preference keys (theme, density, collapsed_sections, etc.) into app_user.preferences.
 func (s *Store) PatchUserPreferences(ctx context.Context, userID string, patch map[string]any) (UserPreferences, error) {
 	var prefs UserPreferences
@@ -221,6 +260,16 @@ func (s *Store) PatchUserPreferences(ctx context.Context, userID string, patch m
 				str, ok := v.(string)
 				if !ok || (str != "fixed" && str != "fluid") {
 					return fmt.Errorf("invalid width %v", v)
+				}
+			case "last_workspace_slug":
+				str, ok := v.(string)
+				if !ok || !IsValidWorkspaceSlugSegment(str) {
+					return fmt.Errorf("invalid last_workspace_slug %v", v)
+				}
+			case "last_workspace_conn_id":
+				str, ok := v.(string)
+				if !ok || (str != "" && !ids.IsValid(str)) {
+					return fmt.Errorf("invalid last_workspace_conn_id %v", v)
 				}
 			}
 			merged[k] = v
@@ -306,6 +355,14 @@ func decodePreferences(raw string) UserPreferences {
 						prefs.CollapsedSections[sk] = b
 					}
 				}
+			}
+		case "last_workspace_slug":
+			if s, ok := v.(string); ok && IsValidWorkspaceSlugSegment(s) {
+				prefs.LastWorkspaceSlug = s
+			}
+		case "last_workspace_conn_id":
+			if s, ok := v.(string); ok && (s == "" || ids.IsValid(s)) {
+				prefs.LastWorkspaceConnID = s
 			}
 		default:
 			prefs.Extra[k] = v

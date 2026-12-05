@@ -762,7 +762,7 @@ func main() {
 	})
 	defer unsubRealtime()
 
-	mainWin = wailsApp.Window.NewWithOptions(mainWindowOptions(standaloneApp.DefaultHomePath()))
+	mainWin = wailsApp.Window.NewWithOptions(mainWindowOptions(standaloneApp.ResumeHomePath(ctx)))
 
 	if err := wailsApp.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "metis-desktop runtime error: %v\n", err)

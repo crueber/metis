@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,25 +24,32 @@ type BlobManifestEntry struct {
 }
 
 type BackupManifest struct {
-	DBFile          string              `json:"db_file"`
-	ManifestFile    string              `json:"manifest_file,omitempty"`
-	Timestamp       time.Time           `json:"timestamp"`
-	SHA256          string              `json:"sha256"`
-	SizeBytes       int64               `json:"size_bytes"`
-	Blobs           []BlobManifestEntry `json:"blobs,omitempty"`
-	Encrypted       bool                `json:"encrypted,omitempty"`
-	Cipher          string              `json:"cipher,omitempty"`
-	KeyID           string              `json:"key_id,omitempty"`
-	EncryptedFile   string              `json:"encrypted_file,omitempty"`
-	EncryptedSHA256 string              `json:"encrypted_sha256,omitempty"`
-	OffhostTarget   string              `json:"offhost_target,omitempty"`
+	DBFile             string              `json:"db_file"`
+	ManifestFile       string              `json:"manifest_file,omitempty"`
+	Timestamp          time.Time           `json:"timestamp"`
+	SHA256             string              `json:"sha256"`
+	SizeBytes          int64               `json:"size_bytes"`
+	ContentFingerprint string              `json:"content_fingerprint,omitempty"`
+	DeltaFile          string              `json:"delta_file,omitempty"`
+	DeltaSHA256        string              `json:"delta_sha256,omitempty"`
+	DeltaSizeBytes     int64               `json:"delta_size_bytes,omitempty"`
+	DeltaBaseFile      string              `json:"delta_base_file,omitempty"`
+	DeltaBaseSHA256    string              `json:"delta_base_sha256,omitempty"`
+	Blobs              []BlobManifestEntry `json:"blobs,omitempty"`
+	Encrypted          bool                `json:"encrypted,omitempty"`
+	Cipher             string              `json:"cipher,omitempty"`
+	KeyID              string              `json:"key_id,omitempty"`
+	EncryptedFile      string              `json:"encrypted_file,omitempty"`
+	EncryptedSHA256    string              `json:"encrypted_sha256,omitempty"`
+	OffhostTarget      string              `json:"offhost_target,omitempty"`
 }
 
-// SnapshotManifestPath returns the per-snapshot manifest filename for a given backup DB or encrypted archive path.
+// SnapshotManifestPath returns the per-snapshot manifest filename for a given backup DB,
+// reverse delta (.rdelta.gz), or encrypted archive path.
 func SnapshotManifestPath(backupPath string) string {
 	dir := filepath.Dir(backupPath)
 	base := filepath.Base(backupPath)
-	for _, ext := range []string{".age", ".enc", ".db"} {
+	for _, ext := range []string{".age", ".enc", ".rdelta.gz", ".rdelta", ".gz", ".db"} {
 		base = strings.TrimSuffix(base, ext)
 	}
 	return filepath.Join(dir, base+".manifest.json")
@@ -50,9 +58,53 @@ func SnapshotManifestPath(backupPath string) string {
 // ErrBackupUnsupportedOnPostgres is returned when SQLite VACUUM INTO backup is invoked against a PostgreSQL store.
 var ErrBackupUnsupportedOnPostgres = errors.New("sqlite VACUUM INTO backup is not supported on postgresql; use pg_dump or WAL archiving")
 
-// Backup writes a consistent VACUUM INTO SQLite snapshot, fsyncs it, hashes it,
-// records the content-addressed blob manifest, and writes both a per-snapshot manifest
-// (<snapshot>.manifest.json) and the latest manifest.json pointer.
+// ContentFingerprint computes a deterministic SHA-256 summary across user/content/ACL tables
+// (excluding transient jobs, sessions, notifications, idempotency keys, leases, and audit logs)
+// so scheduled backups can skip creating duplicate snapshots when user data is unchanged.
+func (s *Store) ContentFingerprint(ctx context.Context) (string, error) {
+	if s == nil || s.writer == nil {
+		return "", errors.New("store is not open")
+	}
+	// Query static table summaries (no dynamic SQL concatenation). Works on both SQLite and PostgreSQL.
+	queries := []struct {
+		name string
+		sql  string
+	}{
+		{"workspace", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), COALESCE(CAST(SUM(tree_version + acl_epoch) AS TEXT), '0') FROM workspace;"},
+		{"page", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), COALESCE(CAST(MAX(archived_at) AS TEXT), '') FROM page;"},
+		{"block", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM block;"},
+		{"block_revision", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), '', '' FROM block_revision;"},
+		{"collection", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM collection;"},
+		{"property", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM property;"},
+		{"view", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM view;"},
+		{"view_config", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(SUM(version) AS TEXT), '0'), '' FROM view_config;"},
+		{"row_values", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(SUM(version) AS TEXT), '0'), '' FROM row_values;"},
+		{"thread", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM thread;"},
+		{"comment", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(edited_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), '') FROM comment;"},
+		{"file", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), COALESCE(CAST(SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS TEXT), '0') FROM file;"},
+		{"share_link", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(revoked_at) AS TEXT), ''), '' FROM share_link;"},
+		{"page_acl", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), '', '' FROM page_acl;"},
+		{"remote_connection", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), '', '' FROM remote_connection;"},
+		{"app_user", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(deactivated_at) AS TEXT), ''), COALESCE(CAST(SUM(session_version) AS TEXT), '0') FROM app_user;"},
+		{"membership", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), '', '' FROM membership;"},
+	}
+
+	h := sha256.New()
+	for _, q := range queries {
+		var cnt int64
+		var v1, v2, v3 string
+		if err := s.writer.QueryRowContext(ctx, q.sql).Scan(&cnt, &v1, &v2, &v3); err != nil {
+			return "", fmt.Errorf("content fingerprint query %s: %w", q.name, err)
+		}
+		_, _ = fmt.Fprintf(h, "%s:%d:%s:%s:%s\n", q.name, cnt, v1, v2, v3)
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// Backup writes a consistent VACUUM INTO SQLite snapshot, verifies PRAGMA quick_check,
+// fsyncs and hashes it, records the content-addressed blob manifest and content fingerprint,
+// writes both a per-snapshot manifest (<snapshot>.manifest.json) and latest manifest.json,
+// and compacts prior local full .db snapshots into shift-immune reverse deltas (.rdelta.gz).
 func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, error) {
 	if s.isPostgres() {
 		return BackupManifest{}, ErrBackupUnsupportedOnPostgres
@@ -66,7 +118,7 @@ func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, err
 	dbFile := fmt.Sprintf("metis-%s.db", tsBase)
 	backupDBPath := filepath.Join(destDir, dbFile)
 	for seq := 1; ; seq++ {
-		if _, err := os.Stat(backupDBPath); os.IsNotExist(err) {
+		if !backupSnapshotArtifactExists(destDir, dbFile) {
 			break
 		}
 		dbFile = fmt.Sprintf("metis-%s-%03d.db", tsBase, seq)
@@ -77,7 +129,19 @@ func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, err
 		return BackupManifest{}, fmt.Errorf("VACUUM INTO failed: %w", err)
 	}
 	if err := os.Chmod(backupDBPath, 0600); err != nil {
+		_ = os.Remove(backupDBPath)
 		return BackupManifest{}, fmt.Errorf("chmod backup snapshot failed: %w", err)
+	}
+
+	if err := verifySQLiteSnapshotIntegrity(ctx, backupDBPath); err != nil {
+		_ = os.Remove(backupDBPath)
+		return BackupManifest{}, err
+	}
+
+	fp, err := s.ContentFingerprint(ctx)
+	if err != nil {
+		_ = os.Remove(backupDBPath)
+		return BackupManifest{}, fmt.Errorf("failed to compute content fingerprint: %w", err)
 	}
 
 	sum, sizeBytes, err := hashAndSyncFile(backupDBPath)
@@ -92,19 +156,227 @@ func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, err
 
 	snapManifestPath := SnapshotManifestPath(backupDBPath)
 	manifest := BackupManifest{
-		DBFile:       dbFile,
-		ManifestFile: filepath.Base(snapManifestPath),
-		Timestamp:    now,
-		SHA256:       sum,
-		SizeBytes:    sizeBytes,
-		Blobs:        blobs,
+		DBFile:             dbFile,
+		ManifestFile:       filepath.Base(snapManifestPath),
+		Timestamp:          now,
+		SHA256:             sum,
+		SizeBytes:          sizeBytes,
+		ContentFingerprint: fp,
+		Blobs:              blobs,
 	}
 
 	if err := writeBackupManifestFiles(destDir, snapManifestPath, manifest); err != nil {
 		return BackupManifest{}, err
 	}
 
+	compactPriorSnapshots(destDir, dbFile, sum)
+
 	return manifest, nil
+}
+
+func backupSnapshotArtifactExists(destDir, dbFile string) bool {
+	base := strings.TrimSuffix(dbFile, ".db")
+	for _, candidate := range []string{
+		dbFile,
+		base + ".manifest.json",
+		base + ".rdelta.gz",
+		dbFile + ".enc",
+		dbFile + ".age",
+	} {
+		if _, err := os.Stat(filepath.Join(destDir, candidate)); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
+func verifySQLiteSnapshotIntegrity(ctx context.Context, dbPath string) error {
+	dsn := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)", filepath.ToSlash(dbPath))
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return fmt.Errorf("open backup snapshot for integrity check: %w", err)
+	}
+	defer db.Close()
+
+	rows, err := db.QueryContext(ctx, "PRAGMA quick_check;")
+	if err != nil {
+		return fmt.Errorf("backup quick_check failed: %w", err)
+	}
+	defer rows.Close()
+
+	var results []string
+	for rows.Next() {
+		var res string
+		if err := rows.Scan(&res); err != nil {
+			return fmt.Errorf("scan backup quick_check result: %w", err)
+		}
+		results = append(results, res)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate backup quick_check results: %w", err)
+	}
+	if len(results) != 1 || results[0] != "ok" {
+		return fmt.Errorf("backup quick_check integrity check failed: %v", results)
+	}
+	return nil
+}
+
+func compactPriorSnapshots(destDir, newestDBFile, newestSHA string) {
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		return
+	}
+
+	type priorDB struct {
+		name string
+		base string
+		ts   time.Time
+	}
+	var priors []priorDB
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".db") || name == newestDBFile || strings.HasPrefix(name, "pre-migrate-") {
+			continue
+		}
+		base, ts, ok := parseBackupBaseAndTime(name)
+		if !ok {
+			continue
+		}
+		priors = append(priors, priorDB{name: name, base: base, ts: ts})
+	}
+	if len(priors) == 0 {
+		return
+	}
+
+	// Sort newest first so prior[0] diffs against newestDBFile and older snapshots link forward.
+	sort.Slice(priors, func(i, j int) bool {
+		if !priors[i].ts.Equal(priors[j].ts) {
+			return priors[i].ts.After(priors[j].ts)
+		}
+		return priors[i].base > priors[j].base
+	})
+
+	type baseRef struct {
+		dbFile string
+		sha256 string
+		path   string
+	}
+	curBase := baseRef{
+		dbFile: newestDBFile,
+		sha256: newestSHA,
+		path:   filepath.Join(destDir, newestDBFile),
+	}
+
+	var toRemove []string
+	for _, p := range priors {
+		oldDBPath := filepath.Join(destDir, p.name)
+		oldManifestPath := SnapshotManifestPath(oldDBPath)
+		oldManifest, err := loadAndValidateBackupManifest(oldDBPath)
+		if err != nil {
+			// Never destroy an unmanifested or invalid snapshot file.
+			continue
+		}
+		actualOldSum, actualOldSize, err := hashFile(oldDBPath)
+		if err != nil || actualOldSum != oldManifest.SHA256 || actualOldSize != oldManifest.SizeBytes {
+			continue
+		}
+
+		deltaName := p.base + ".rdelta.gz"
+		deltaPath := filepath.Join(destDir, deltaName)
+		deltaSHA, deltaSize, err := CreateReverseDelta(curBase.path, oldDBPath, deltaPath)
+		if err != nil {
+			_ = os.Remove(deltaPath)
+			continue
+		}
+
+		// Verify the generated reverse delta reconstructs oldDBPath bit-for-bit before deleting oldDBPath.
+		verifyFile, verr := os.CreateTemp(destDir, ".metis-verify-*.db")
+		if verr != nil {
+			_ = os.Remove(deltaPath)
+			continue
+		}
+		verifyPath := verifyFile.Name()
+		_ = verifyFile.Close()
+
+		applyErr := ApplyReverseDelta(curBase.path, deltaPath, verifyPath)
+		var verifySum string
+		var verifySize int64
+		if applyErr == nil {
+			verifySum, verifySize, applyErr = hashFile(verifyPath)
+		}
+		_ = os.Remove(verifyPath)
+		if applyErr != nil || verifySum != oldManifest.SHA256 || verifySize != oldManifest.SizeBytes {
+			_ = os.Remove(deltaPath)
+			continue
+		}
+
+		oldManifest.DeltaFile = deltaName
+		oldManifest.DeltaSHA256 = deltaSHA
+		oldManifest.DeltaSizeBytes = deltaSize
+		oldManifest.DeltaBaseFile = curBase.dbFile
+		oldManifest.DeltaBaseSHA256 = curBase.sha256
+		if err := writeSingleSnapshotManifest(oldManifestPath, oldManifest); err != nil {
+			_ = os.Remove(deltaPath)
+			continue
+		}
+
+		toRemove = append(toRemove, oldDBPath)
+		// Chain the next older snapshot onto this oldDBPath (still on disk until after the loop).
+		curBase = baseRef{
+			dbFile: p.name,
+			sha256: oldManifest.SHA256,
+			path:   oldDBPath,
+		}
+	}
+
+	for _, p := range toRemove {
+		_ = os.Remove(p)
+	}
+}
+
+func writeSingleSnapshotManifest(snapManifestPath string, manifest BackupManifest) error {
+	manifestBytes, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(snapManifestPath), ".metis-manifest-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp manifest: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if tmpFile != nil {
+			_ = tmpFile.Close()
+		}
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(manifestBytes); err != nil {
+		return fmt.Errorf("write snapshot manifest: %w", err)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return fmt.Errorf("sync snapshot manifest: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		tmpFile = nil
+		return fmt.Errorf("close snapshot manifest: %w", err)
+	}
+	tmpFile = nil
+
+	if err := os.Chmod(tmpPath, 0600); err != nil {
+		return fmt.Errorf("chmod snapshot manifest: %w", err)
+	}
+	if err := os.Rename(tmpPath, snapManifestPath); err != nil {
+		return fmt.Errorf("commit snapshot manifest: %w", err)
+	}
+	cleanup = false
+	return nil
 }
 
 // WriteBackupManifestFiles persists both the per-snapshot manifest and latest manifest.json.
@@ -163,28 +435,13 @@ func RestoreWithOptions(dbBackupPath, blobsSrcDir, targetDataDir string, opts Re
 		return err
 	}
 
-	hasEncMagic := fileHasEncryptedMagic(dbBackupPath)
-	needsDecrypt := opts.Decrypt ||
-		strings.HasSuffix(dbBackupPath, ".enc") ||
-		strings.HasSuffix(dbBackupPath, ".age") ||
-		manifest.Encrypted ||
-		hasEncMagic
+	_, statErr := os.Stat(dbBackupPath)
+	isReverseDelta := strings.HasSuffix(dbBackupPath, ".rdelta.gz") ||
+		(os.IsNotExist(statErr) && manifest.DeltaFile != "")
 
 	plainPath := dbBackupPath
-	if needsDecrypt {
-		if manifest.Encrypted && manifest.EncryptedSHA256 == "" {
-			return errors.New("corrupt backup manifest: encrypted snapshot missing encrypted_sha256")
-		}
-		if manifest.EncryptedSHA256 != "" {
-			encSum, _, herr := hashFile(dbBackupPath)
-			if herr != nil {
-				return fmt.Errorf("failed to hash encrypted backup: %w", herr)
-			}
-			if encSum != manifest.EncryptedSHA256 {
-				return fmt.Errorf("encrypted backup checksum mismatch: got %s, expected %s", encSum, manifest.EncryptedSHA256)
-			}
-		}
-		tmpFile, terr := os.CreateTemp(targetDataDir, ".metis-restore-*.db")
+	if isReverseDelta {
+		tmpFile, terr := os.CreateTemp(targetDataDir, ".metis-restore-delta-*.db")
 		if terr != nil {
 			return fmt.Errorf("failed to create temp restore file: %w", terr)
 		}
@@ -192,10 +449,44 @@ func RestoreWithOptions(dbBackupPath, blobsSrcDir, targetDataDir string, opts Re
 		_ = tmpFile.Close()
 		defer os.Remove(tmpPath)
 
-		if derr := DecryptBackupFileWithManifest(context.Background(), dbBackupPath, tmpPath, opts.BackupKey, opts.AgeIdentityFile, &manifest); derr != nil {
-			return fmt.Errorf("failed to decrypt backup: %w", derr)
+		if rerr := ReconstructSnapshot(filepath.Dir(dbBackupPath), manifest, tmpPath); rerr != nil {
+			return fmt.Errorf("failed to reconstruct reverse delta backup: %w", rerr)
 		}
 		plainPath = tmpPath
+	} else {
+		hasEncMagic := fileHasEncryptedMagic(dbBackupPath)
+		needsDecrypt := opts.Decrypt ||
+			strings.HasSuffix(dbBackupPath, ".enc") ||
+			strings.HasSuffix(dbBackupPath, ".age") ||
+			manifest.Encrypted ||
+			hasEncMagic
+
+		if needsDecrypt {
+			if manifest.Encrypted && manifest.EncryptedSHA256 == "" {
+				return errors.New("corrupt backup manifest: encrypted snapshot missing encrypted_sha256")
+			}
+			if manifest.EncryptedSHA256 != "" {
+				encSum, _, herr := hashFile(dbBackupPath)
+				if herr != nil {
+					return fmt.Errorf("failed to hash encrypted backup: %w", herr)
+				}
+				if encSum != manifest.EncryptedSHA256 {
+					return fmt.Errorf("encrypted backup checksum mismatch: got %s, expected %s", encSum, manifest.EncryptedSHA256)
+				}
+			}
+			tmpFile, terr := os.CreateTemp(targetDataDir, ".metis-restore-*.db")
+			if terr != nil {
+				return fmt.Errorf("failed to create temp restore file: %w", terr)
+			}
+			tmpPath := tmpFile.Name()
+			_ = tmpFile.Close()
+			defer os.Remove(tmpPath)
+
+			if derr := DecryptBackupFileWithManifest(context.Background(), dbBackupPath, tmpPath, opts.BackupKey, opts.AgeIdentityFile, &manifest); derr != nil {
+				return fmt.Errorf("failed to decrypt backup: %w", derr)
+			}
+			plainPath = tmpPath
+		}
 	}
 
 	actualSum, actualSize, err := hashFile(plainPath)
@@ -402,6 +693,24 @@ func loadAndValidateBackupManifest(dbBackupPath string) (BackupManifest, error) 
 		if !isValidSHA256Hex(manifest.EncryptedSHA256) {
 			return BackupManifest{}, errors.New("corrupt backup manifest: invalid encrypted_sha256")
 		}
+	}
+	if manifest.DeltaSHA256 != "" {
+		manifest.DeltaSHA256 = strings.ToLower(strings.TrimSpace(manifest.DeltaSHA256))
+		if !isValidSHA256Hex(manifest.DeltaSHA256) {
+			return BackupManifest{}, errors.New("corrupt backup manifest: invalid delta_sha256")
+		}
+	}
+	if manifest.DeltaBaseSHA256 != "" {
+		manifest.DeltaBaseSHA256 = strings.ToLower(strings.TrimSpace(manifest.DeltaBaseSHA256))
+		if !isValidSHA256Hex(manifest.DeltaBaseSHA256) {
+			return BackupManifest{}, errors.New("corrupt backup manifest: invalid delta_base_sha256")
+		}
+	}
+	if manifest.DeltaFile != "" && !isSafeSnapshotFilename(manifest.DeltaFile) {
+		return BackupManifest{}, fmt.Errorf("corrupt backup manifest: unsafe delta_file %q", manifest.DeltaFile)
+	}
+	if manifest.DeltaBaseFile != "" && !isSafeSnapshotFilename(manifest.DeltaBaseFile) {
+		return BackupManifest{}, fmt.Errorf("corrupt backup manifest: unsafe delta_base_file %q", manifest.DeltaBaseFile)
 	}
 	for _, entry := range manifest.Blobs {
 		rel := filepath.ToSlash(strings.TrimSpace(entry.RelPath))

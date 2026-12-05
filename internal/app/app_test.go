@@ -13,6 +13,7 @@ import (
 
 	"git.packden.us/crueber/metis/internal/config"
 	"git.packden.us/crueber/metis/internal/mailer"
+	"git.packden.us/crueber/metis/internal/store"
 )
 
 func TestStandaloneAppInProcessZeroPort(t *testing.T) {
@@ -268,5 +269,75 @@ func TestServerAppS3EnsureBucketStartup(t *testing.T) {
 
 	if !headSeen || !putSeen {
 		t.Fatalf("expected HEAD and PUT bucket creation on startup, head=%v put=%v", headSeen, putSeen)
+	}
+}
+
+func TestAppResumeHomePath(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+
+	var nilApp *App
+	if got := nilApp.ResumeHomePath(ctx); got != "/" {
+		t.Fatalf("nilApp.ResumeHomePath() = %q, want /", got)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Mode = config.ModeStandalone
+	cfg.DataDir = tmpDir
+	cfg.DBURL = filepath.Join(tmpDir, "metis.db")
+
+	application, err := NewStandaloneApp(ctx, cfg, Options{
+		Build:       "test-build",
+		Commit:      "deadbeef",
+		Mailer:      mailer.NewNoopMailer(),
+		NoScheduler: true,
+	})
+	if err != nil {
+		t.Fatalf("NewStandaloneApp failed: %v", err)
+	}
+	defer application.Close(context.Background())
+
+	owner := application.OwnerPrincipal()
+	st := application.Store()
+
+	if got := application.ResumeHomePath(ctx); got != "/w/local/home" {
+		t.Fatalf("initial ResumeHomePath() = %q, want /w/local/home", got)
+	}
+
+	if _, err := st.CreateWorkspaceWithKind(ctx, "work", "Work", owner.UserID, "shared"); err != nil {
+		t.Fatalf("CreateWorkspaceWithKind(work): %v", err)
+	}
+	if err := st.SetLastWorkspace(ctx, owner.UserID, "", "work"); err != nil {
+		t.Fatalf("SetLastWorkspace(local work): %v", err)
+	}
+	if got := application.ResumeHomePath(ctx); got != "/w/work/home" {
+		t.Fatalf("local ResumeHomePath() = %q, want /w/work/home", got)
+	}
+
+	exp := time.Now().UTC().Add(time.Hour)
+	conn, err := st.CreateRemoteConnection(ctx, store.RemoteConnection{
+		UserID:         owner.UserID,
+		Name:           "Team",
+		ServerURL:      "https://notes.example.com",
+		ClientID:       "cli-1",
+		AccessTokenEnc: []byte("enc-acc"),
+		ExpiresAt:      &exp,
+	})
+	if err != nil {
+		t.Fatalf("CreateRemoteConnection: %v", err)
+	}
+	if err := st.SetLastWorkspace(ctx, owner.UserID, conn.ID, "team"); err != nil {
+		t.Fatalf("SetLastWorkspace(remote): %v", err)
+	}
+	wantRemote := "/r/" + conn.ID + "/w/team/home"
+	if got := application.ResumeHomePath(ctx); got != wantRemote {
+		t.Fatalf("remote ResumeHomePath() = %q, want %q", got, wantRemote)
+	}
+
+	if err := st.DeleteRemoteConnection(ctx, owner.UserID, conn.ID); err != nil {
+		t.Fatalf("DeleteRemoteConnection: %v", err)
+	}
+	if got := application.ResumeHomePath(ctx); got != "/w/local/home" {
+		t.Fatalf("after deleting remote connection ResumeHomePath() = %q, want /w/local/home", got)
 	}
 }

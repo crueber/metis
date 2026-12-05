@@ -791,15 +791,6 @@ func ptrEqual(a, b *string) bool {
 	return *a == *b
 }
 
-func blockJSON(b store.Block) *string {
-	raw, err := json.Marshal(b)
-	if err != nil {
-		return nil
-	}
-	s := string(raw)
-	return &s
-}
-
 func (s *Service) computeOrderKeyAndInsertTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -1064,7 +1055,7 @@ func (s *Service) applyInsertTx(
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
 		Before:       nil,
-		After:        blockJSON(inserted),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1130,7 +1121,7 @@ func (s *Service) applyUpdateTextTx(
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 
-	beforeJSON := blockJSON(cur)
+	prev := cur
 	cur.Props = string(normProps)
 	cur.PlainText = plainText
 	cur.Version++
@@ -1151,8 +1142,8 @@ func (s *Service) applyUpdateTextTx(
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeJSON,
-		After:        blockJSON(updated),
+		Before:       reverseBlockDelta(prev, updated),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1286,7 +1277,7 @@ func (s *Service) applyUpdatePropsTx(
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
 	}
 
-	beforeJSON := blockJSON(cur)
+	prev := cur
 	cur.Props = string(normProps)
 	cur.PlainText = plainText
 	cur.Version++
@@ -1310,8 +1301,8 @@ func (s *Service) applyUpdatePropsTx(
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeJSON,
-		After:        blockJSON(updated),
+		Before:       reverseBlockDelta(prev, updated),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1401,7 +1392,7 @@ func (s *Service) applySplitTx(
 		return AppliedOp{}, nil, nil, reject(op.OpID, newBlockID, "block_id_exists", "split target id already in use", nil), fmt.Errorf("%w: block_id already exists", ErrValidation)
 	}
 
-	beforeJSON := blockJSON(cur)
+	prev := cur
 	cur.Props = string(normLeft)
 	cur.PlainText = leftPT
 	cur.Version++
@@ -1422,8 +1413,8 @@ func (s *Service) applySplitTx(
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeJSON,
-		After:        blockJSON(updatedLeft),
+		Before:       reverseBlockDelta(prev, updatedLeft),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1466,7 +1457,7 @@ func (s *Service) applySplitTx(
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
 		Before:       nil,
-		After:        blockJSON(insertedRight),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1540,7 +1531,7 @@ func (s *Service) applyMergeTx(
 	}
 
 	_, oldMentions, _ := block.ExtractLinksAndMentions(into.Type, json.RawMessage(into.Props))
-	beforeInto := blockJSON(into)
+	prevInto := into
 	bs.recordStartVersion(into.ID, into.Version)
 	into.Props = string(normProps)
 	into.PlainText = plainText
@@ -1562,8 +1553,8 @@ func (s *Service) applyMergeTx(
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeInto,
-		After:        blockJSON(updatedInto),
+		Before:       reverseBlockDelta(prevInto, updatedInto),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1588,7 +1579,11 @@ func (s *Service) applyMergeTx(
 		}
 	}
 
-	beforeSrc := blockJSON(src)
+	nextSrc := src
+	nextSrc.Version = src.Version + 1
+	nextSrc.UpdatedBy = req.ActorID
+	nextSrc.UpdatedAt = now
+	nextSrc.DeletedAt = &now
 	deletedIDs, err := s.store.SoftDeleteBlockSubtreeTx(ctx, tx, req.WorkspaceID, req.PageID, src.ID, req.ActorID, now)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1598,12 +1593,12 @@ func (s *Service) applyMergeTx(
 		PageID:       req.PageID,
 		BlockID:      src.ID,
 		PageVersion:  newPageVersion,
-		BlockVersion: src.Version + 1,
+		BlockVersion: nextSrc.Version,
 		Op:           "merge",
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeSrc,
+		Before:       reverseBlockDelta(src, nextSrc),
 		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
@@ -1682,7 +1677,7 @@ func (s *Service) applyIndentTx(
 		afterID = &lastID
 	}
 
-	beforeJSON := blockJSON(cur)
+	prev := cur
 	bs.recordStartVersion(cur.ID, cur.Version)
 	depthDelta := newDepth - cur.Depth
 	cur.ParentBlockID = &prevSib.ID
@@ -1710,8 +1705,8 @@ func (s *Service) applyIndentTx(
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeJSON,
-		After:        blockJSON(updated),
+		Before:       reverseBlockDelta(prev, updated),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1765,7 +1760,7 @@ func (s *Service) applyOutdentTx(
 
 	newDepth := parent.Depth
 	depthDelta := newDepth - cur.Depth
-	beforeJSON := blockJSON(cur)
+	prev := cur
 	bs.recordStartVersion(cur.ID, cur.Version)
 	cur.ParentBlockID = grandParentID
 	cur.Depth = newDepth
@@ -1793,8 +1788,8 @@ func (s *Service) applyOutdentTx(
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeJSON,
-		After:        blockJSON(updated),
+		Before:       reverseBlockDelta(prev, updated),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1865,7 +1860,7 @@ func (s *Service) applyMoveTx(
 		}
 	}
 
-	beforeJSON := blockJSON(cur)
+	prev := cur
 	bs.recordStartVersion(cur.ID, cur.Version)
 	depthDelta := newDepth - cur.Depth
 	cur.ParentBlockID = destParentID
@@ -1896,8 +1891,8 @@ func (s *Service) applyMoveTx(
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeJSON,
-		After:        blockJSON(updated),
+		Before:       reverseBlockDelta(prev, updated),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1994,7 +1989,7 @@ func (s *Service) applyConvertTx(
 
 	oldMediaFileIDs := block.ExtractFileIDs(cur.Type, json.RawMessage(cur.Props))
 	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
-	beforeJSON := blockJSON(cur)
+	prev := cur
 	cur.Type = op.Type
 	cur.Props = string(normProps)
 	cur.PlainText = plainText
@@ -2019,8 +2014,8 @@ func (s *Service) applyConvertTx(
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeJSON,
-		After:        blockJSON(updated),
+		Before:       reverseBlockDelta(prev, updated),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -2079,7 +2074,11 @@ func (s *Service) applyDeleteTx(
 		}
 	}
 
-	beforeJSON := blockJSON(cur)
+	next := cur
+	next.Version = cur.Version + 1
+	next.UpdatedBy = req.ActorID
+	next.UpdatedAt = now
+	next.DeletedAt = &now
 	deletedIDs, err := s.store.SoftDeleteBlockSubtreeTx(ctx, tx, req.WorkspaceID, req.PageID, cur.ID, req.ActorID, now)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -2095,12 +2094,12 @@ func (s *Service) applyDeleteTx(
 		PageID:       req.PageID,
 		BlockID:      cur.ID,
 		PageVersion:  newPageVersion,
-		BlockVersion: cur.Version + 1,
+		BlockVersion: next.Version,
 		Op:           "delete",
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       beforeJSON,
+		Before:       reverseBlockDelta(cur, next),
 		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
@@ -2169,8 +2168,8 @@ func (s *Service) applyRestoreTx(
 		OpID:         op.OpID,
 		BatchID:      batchID,
 		ActorID:      req.ActorID,
-		Before:       nil,
-		After:        blockJSON(root),
+		Before:       reverseBlockDelta(cur, root),
+		After:        nil,
 		CreatedAt:    now,
 	}); err != nil {
 		return AppliedOp{}, nil, nil, nil, err

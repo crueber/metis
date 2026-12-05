@@ -92,6 +92,14 @@ func (s *Server) resolveWorkspace(w http.ResponseWriter, r *http.Request) (works
 	p.IsWorkspaceMember = true
 	snap := bundle.ACLSnapshot
 
+	if r.Method == http.MethodGet &&
+		strings.HasPrefix(r.URL.Path, "/w/") &&
+		strings.HasSuffix(r.URL.Path, "/home") &&
+		r.Header.Get("X-Metis-Fragment") == "" &&
+		(bundle.Prefs.LastWorkspaceConnID != "" || bundle.Prefs.LastWorkspaceSlug != bundle.Workspace.Slug) {
+		s.recordLastWorkspace(r.Context(), p.UserID, "", bundle.Workspace.Slug)
+	}
+
 	return workspaceContext{
 		ws:               bundle.Workspace,
 		workspaces:       bundle.Workspaces,
@@ -392,6 +400,13 @@ func buildWorkspacePageTree(
 		out = append(out, buildBranch(r))
 	}
 	return out
+}
+
+func (s *Server) recordLastWorkspace(ctx context.Context, userID, connID, slug string) {
+	if s == nil || s.deps.Store == nil || userID == "" || slug == "" {
+		return
+	}
+	_ = s.deps.Store.SetLastWorkspace(ctx, userID, connID, slug)
 }
 
 func isWorkspaceAdmin(role string) bool {

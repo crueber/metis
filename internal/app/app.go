@@ -19,6 +19,7 @@ import (
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/config"
+	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/jobs"
 	"git.packden.us/crueber/metis/internal/mailer"
 	"git.packden.us/crueber/metis/internal/metrics"
@@ -221,7 +222,7 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 	if backupKey == "" {
 		backupKey = cfg.SecretKey
 	}
-	runner := jobs.NewRunner(st, m, jobs.Options{
+	jobOpts := jobs.Options{
 		Workers:            jobs.DefaultWorkers,
 		BackupDir:          filepath.Join(cfg.DataDir, "backups"),
 		BackupTarget:       cfg.BackupTarget,
@@ -231,7 +232,13 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		SessionIdleTTL:     cfg.SessionIdle,
 		Blobs:              blobSvc,
 		EnableScheduler:    !opts.NoScheduler,
-	})
+	}
+	if standalone {
+		policy := store.DesktopRetentionPolicy
+		jobOpts.RetentionPolicy = &policy
+		jobOpts.BackupInterval = 1 * time.Hour
+	}
+	runner := jobs.NewRunner(st, m, jobOpts)
 
 	renderer, err := view.NewRenderer(build)
 	if err != nil {
@@ -372,6 +379,40 @@ func (a *App) DefaultHomePath() string {
 		return a.defaultHomePath
 	}
 	return "/"
+}
+
+// ResumeHomePath returns the last visited local or federated workspace home route
+// for the standalone desktop owner, falling back to DefaultHomePath when unset or invalid.
+func (a *App) ResumeHomePath(ctx context.Context) string {
+	if a == nil {
+		return "/"
+	}
+	if a.ownerPrincipal != nil && a.store != nil && a.ownerPrincipal.UserID != "" {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		prefs, err := a.store.GetUserPreferences(ctx, a.ownerPrincipal.UserID)
+		if err == nil {
+			if prefs.LastWorkspaceConnID != "" {
+				if ids.IsValid(prefs.LastWorkspaceConnID) && store.IsValidWorkspaceSlugSegment(prefs.LastWorkspaceSlug) {
+					if _, rerr := a.store.GetRemoteConnection(ctx, a.ownerPrincipal.UserID, prefs.LastWorkspaceConnID); rerr == nil {
+						return "/r/" + prefs.LastWorkspaceConnID + "/w/" + prefs.LastWorkspaceSlug + "/home"
+					}
+				}
+				return a.DefaultHomePath()
+			}
+			if prefs.LastWorkspaceSlug != "" && store.IsValidWorkspaceSlugSegment(prefs.LastWorkspaceSlug) {
+				if workspaces, werr := a.store.ListUserWorkspaces(ctx, a.ownerPrincipal.UserID); werr == nil {
+					for _, ws := range workspaces {
+						if ws.Slug == prefs.LastWorkspaceSlug {
+							return "/w/" + ws.Slug + "/home"
+						}
+					}
+				}
+			}
+		}
+	}
+	return a.DefaultHomePath()
 }
 
 // RegisterLocalRealtimeSink attaches an in-process event callback (e.g. Wails v3 app.Event.Emit)

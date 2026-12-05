@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -64,6 +65,8 @@ type Options struct {
 	Blobs              *blob.Service
 	EnableScheduler    bool
 	SchedulerInterval  time.Duration
+	RetentionPolicy    *store.RetentionPolicy
+	BackupInterval     time.Duration
 	Clock              func() time.Time
 }
 
@@ -83,6 +86,8 @@ type Pool struct {
 	lockDuration       time.Duration
 	enableScheduler    bool
 	schedulerInterval  time.Duration
+	retentionPolicy    store.RetentionPolicy
+	backupInterval     time.Duration
 	clock              func() time.Time
 	instanceID         string
 
@@ -135,6 +140,14 @@ func NewPool(st *store.Store, m mailer.Mailer, opts Options) *Pool {
 	if schedInterval <= 0 {
 		schedInterval = 1 * time.Minute
 	}
+	retentionPolicy := store.DefaultRetentionPolicy
+	if opts.RetentionPolicy != nil {
+		retentionPolicy = *opts.RetentionPolicy
+	}
+	backupInterval := opts.BackupInterval
+	if backupInterval <= 0 {
+		backupInterval = 15 * time.Minute
+	}
 	blobSvc := opts.Blobs
 	if blobSvc == nil && st != nil && st.DataDir() != "" {
 		if bs, err := blob.NewStore(st.DataDir(), 0, 0); err == nil {
@@ -157,6 +170,8 @@ func NewPool(st *store.Store, m mailer.Mailer, opts Options) *Pool {
 		lockDuration:       lockDur,
 		enableScheduler:    opts.EnableScheduler,
 		schedulerInterval:  schedInterval,
+		retentionPolicy:    retentionPolicy,
+		backupInterval:     backupInterval,
 		clock:              clock,
 		instanceID:         makeWorkerInstanceID(),
 		handlers:           make(map[string]Handler),
@@ -457,18 +472,38 @@ func (p *Pool) handleBackup(ctx context.Context, job store.Job) error {
 		return errors.New("backup destination directory is not configured")
 	}
 
+	now := p.clock().UTC()
+	// Idle-skip scheduled periodic backups when user/content/ACL fingerprint is unchanged
+	// and the latest full .db snapshot still exists on disk.
+	if payload.DestDir == "" {
+		if existing, ok := loadLatestBackupManifest(destDir); ok {
+			if p.backupTarget == "" || existing.OffhostTarget != "" {
+				if fp, err := p.store.ContentFingerprint(ctx); err == nil && fp != "" && existing.ContentFingerprint == fp {
+					store.PruneBackups(destDir, p.retentionPolicy)
+					metrics.SetGauge("metis_backup_last_success_timestamp_seconds", existing.Timestamp.Unix())
+					age := int64(now.Sub(existing.Timestamp).Seconds())
+					if age < 0 {
+						age = 0
+					}
+					metrics.SetGauge("metis_backup_age_seconds", age)
+					return nil
+				}
+			}
+		}
+	}
+
 	manifest, err := p.store.Backup(ctx, destDir)
 	if err != nil {
 		return err
 	}
-	now := p.clock().UTC()
+	now = p.clock().UTC()
 	if p.backupTarget != "" {
 		localDBPath := filepath.Join(destDir, manifest.DBFile)
 		if err := store.ShipBackupOffhost(ctx, localDBPath, &manifest, p.backupTarget, p.backupKey, p.backupAgeRecipient, now); err != nil {
 			return err
 		}
 	}
-	store.PruneBackups(destDir, store.DefaultRetentionPolicy)
+	store.PruneBackups(destDir, p.retentionPolicy)
 	metrics.SetGauge("metis_backup_last_success_timestamp_seconds", manifest.Timestamp.Unix())
 	age := int64(now.Sub(manifest.Timestamp).Seconds())
 	if age < 0 {
@@ -476,4 +511,25 @@ func (p *Pool) handleBackup(ctx context.Context, job store.Job) error {
 	}
 	metrics.SetGauge("metis_backup_age_seconds", age)
 	return nil
+}
+
+func loadLatestBackupManifest(destDir string) (store.BackupManifest, bool) {
+	manifestPath := filepath.Join(destDir, "manifest.json")
+	// #nosec G304 -- manifestPath is inside the configured backup directory
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return store.BackupManifest{}, false
+	}
+	var m store.BackupManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return store.BackupManifest{}, false
+	}
+	if m.ContentFingerprint == "" || m.DBFile == "" || filepath.Base(m.DBFile) != m.DBFile || strings.Contains(m.DBFile, "..") {
+		return store.BackupManifest{}, false
+	}
+	info, err := os.Stat(filepath.Join(destDir, m.DBFile))
+	if err != nil || !info.Mode().IsRegular() {
+		return store.BackupManifest{}, false
+	}
+	return m, true
 }

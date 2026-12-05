@@ -157,6 +157,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("failed to disable foreign keys for migration: %w", err)
 	}
 
+	appliedVersion13 := false
 	for _, m := range pending {
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
@@ -197,10 +198,18 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if err := tx.Commit(); err != nil {
 			return fmt.Errorf("failed to commit migration %s: %w", m.name, err)
 		}
+		if m.version == 13 {
+			appliedVersion13 = true
+		}
 	}
 
 	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
 		return fmt.Errorf("failed to re-enable foreign keys after migration: %w", err)
+	}
+
+	if appliedVersion13 {
+		_, _ = conn.ExecContext(ctx, "VACUUM;")
+		_, _ = conn.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE);")
 	}
 
 	_, _ = conn.ExecContext(ctx, "PRAGMA optimize;")

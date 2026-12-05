@@ -804,6 +804,18 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 	}
 
+	if r.Method == http.MethodGet &&
+		upResp.StatusCode >= 200 && upResp.StatusCode < 300 &&
+		strings.HasPrefix(subPath, "/w/") &&
+		!strings.HasSuffix(subPath, "/fragment") &&
+		r.Header.Get("X-Metis-Fragment") == "" {
+		rest := strings.TrimPrefix(subPath, "/w/")
+		remoteSlug, _, _ := strings.Cut(rest, "/")
+		if store.IsValidWorkspaceSlugSegment(remoteSlug) {
+			s.recordLastWorkspace(r.Context(), p.UserID, connID, remoteSlug)
+		}
+	}
+
 	w.WriteHeader(upResp.StatusCode)
 	_, _ = w.Write(rawBody) // #nosec G705 -- reverse-proxy response sanitized and isolated with strict nonce CSP and active-content neutralization
 }

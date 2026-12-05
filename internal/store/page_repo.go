@@ -3021,8 +3021,6 @@ func (s *Store) duplicatePageBlocksTx(
 		if err != nil {
 			return err
 		}
-		rawAfter, _ := json.Marshal(inserted)
-		afterStr := string(rawAfter)
 		if _, err := s.AppendBlockRevisionTx(ctx, tx, BlockRevision{
 			WorkspaceID:  workspaceID,
 			PageID:       dstPageID,
@@ -3033,7 +3031,6 @@ func (s *Store) duplicatePageBlocksTx(
 			OpID:         ids.New(),
 			BatchID:      batchID,
 			ActorID:      actorID,
-			After:        &afterStr,
 			CreatedAt:    now,
 		}); err != nil {
 			return err

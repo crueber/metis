@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -368,5 +369,141 @@ func TestBuildWorkspaceExportZipWithOptionsAndPayload(t *testing.T) {
 	}
 	if byID[largeFile.ID].Included || byID[largeFile.ID].StorageKey != largeFile.StorageKey {
 		t.Errorf("expected largeFile included=false with storage_key=%q, got %+v", largeFile.StorageKey, byID[largeFile.ID])
+	}
+}
+
+func TestBackupIdleSkipAndDesktopRetentionCadence(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx := context.Background()
+	st, err := store.Open(ctx, tmpDir, filepath.Join(tmpDir, "metis.db"), store.Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	owner, ws, err := st.EnsureStandaloneOwner(ctx, "idle@local.metis", "hash", "Idle Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	backupDir := filepath.Join(tmpDir, "backups")
+	policy := store.DesktopRetentionPolicy
+	pool := NewPool(st, mailer.NewNoopMailer(), Options{
+		BackupDir:       backupDir,
+		RetentionPolicy: &policy,
+		BackupInterval:  1 * time.Hour,
+		Clock:           func() time.Time { return now },
+	})
+
+	// 1. Initial KindBackup creates snapshot #1.
+	if _, err := st.EnqueueJob(ctx, nil, KindBackup, "{}", now, 5); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := pool.RunOnce(ctx, "idle-worker"); err != nil || !claimed {
+		t.Fatalf("first backup RunOnce: claimed=%t err=%v", claimed, err)
+	}
+
+	countManifests := func() int {
+		entries, rerr := os.ReadDir(backupDir)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		n := 0
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".manifest.json") {
+				n++
+			}
+		}
+		return n
+	}
+	if n := countManifests(); n != 1 {
+		t.Fatalf("expected 1 snapshot manifest after initial backup, got %d", n)
+	}
+
+	// 2. Verify BackupInterval=1h is respected by EnqueueDueMaintenance (no backup at +30m, backup due at +60m).
+	kinds0, err := pool.EnqueueDueMaintenance(ctx, now)
+	if err != nil || len(kinds0) == 0 {
+		t.Fatalf("initial EnqueueDueMaintenance failed: %v %v", kinds0, err)
+	}
+	// Drain initial maintenance jobs
+	for {
+		claimed, rerr := pool.RunOnce(ctx, "idle-worker")
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if !claimed {
+			break
+		}
+	}
+	// +30m: KindBackup must NOT be due yet because BackupInterval is 1h.
+	kinds30, err := pool.EnqueueDueMaintenance(ctx, now.Add(30*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range kinds30 {
+		if k == KindBackup {
+			t.Fatalf("did not expect KindBackup due at +30m when BackupInterval=1h, got %v", kinds30)
+		}
+	}
+	// Still only 1 snapshot because user data is unchanged (even after running maintenance).
+	for {
+		claimed, rerr := pool.RunOnce(ctx, "idle-worker")
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if !claimed {
+			break
+		}
+	}
+	if n := countManifests(); n != 1 {
+		t.Fatalf("expected idle-skip to keep 1 snapshot while content unchanged, got %d", n)
+	}
+
+	// 3. Explicit idle KindBackup at +60m with unchanged content MUST idle-skip!
+	now = now.Add(1 * time.Hour)
+	if _, err := st.EnqueueJob(ctx, nil, KindBackup, "{}", now, 5); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := pool.RunOnce(ctx, "idle-worker"); err != nil || !claimed {
+		t.Fatalf("idle backup RunOnce: claimed=%t err=%v", claimed, err)
+	}
+	if n := countManifests(); n != 1 {
+		t.Fatalf("expected idle-skip to avoid duplicate snapshot, got %d", n)
+	}
+
+	// 4. Edit user content (CreatePage) -> next KindBackup MUST create a new snapshot and compact snapshot #1!
+	if _, err := st.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Edited After Backup",
+		CreatedBy:   owner.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(1 * time.Hour)
+	if _, err := st.EnqueueJob(ctx, nil, KindBackup, "{}", now, 5); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := pool.RunOnce(ctx, "idle-worker"); err != nil || !claimed {
+		t.Fatalf("post-edit backup RunOnce: claimed=%t err=%v", claimed, err)
+	}
+
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dbCount, deltaCount int
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+		if strings.HasPrefix(e.Name(), "metis-") && strings.HasSuffix(e.Name(), ".db") {
+			dbCount++
+		}
+		if strings.HasPrefix(e.Name(), "metis-") && strings.HasSuffix(e.Name(), ".rdelta.gz") {
+			deltaCount++
+		}
+	}
+	if dbCount != 1 {
+		t.Fatalf("expected 1 full metis-*.db under DesktopRetentionPolicy, got dbCount=%d deltaCount=%d files=%v", dbCount, deltaCount, names)
 	}
 }

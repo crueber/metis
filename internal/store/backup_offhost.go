@@ -46,22 +46,30 @@ var DefaultRetentionPolicy = RetentionPolicy{
 	Monthly:       12,
 }
 
+// DesktopRetentionPolicy defines bounded local retention for standalone desktop installs
+// (1 newest quarter-hourly full snapshot + up to 7 daily reverse-delta snapshots).
+var DesktopRetentionPolicy = RetentionPolicy{
+	QuarterHourly: 1,
+	Daily:         7,
+	Weekly:        0,
+	Monthly:       0,
+}
+
 type backupSnapshotEntry struct {
-	base  string
-	ts    time.Time
-	files []string
+	base         string
+	ts           time.Time
+	files        []string
+	hasFullDB    bool
+	hasManifest  bool
+	manifestPath string
+	manifest     BackupManifest
 }
 
 func parseBackupBaseAndTime(name string) (base string, ts time.Time, ok bool) {
 	trimmed := name
-	for _, ext := range []string{".manifest.json", ".json", ".age", ".enc", ".db"} {
-		if strings.HasSuffix(trimmed, ext) {
-			trimmed = strings.TrimSuffix(trimmed, ext)
-			break
-		}
+	for _, ext := range []string{".manifest.json", ".json", ".age", ".enc", ".rdelta.gz", ".rdelta", ".gz", ".db"} {
+		trimmed = strings.TrimSuffix(trimmed, ext)
 	}
-	// Strip secondary .db if file was .db.age or .db.enc
-	trimmed = strings.TrimSuffix(trimmed, ".db")
 
 	var rawTS string
 	switch {
@@ -87,8 +95,9 @@ func parseBackupBaseAndTime(name string) (base string, ts time.Time, ok bool) {
 	return trimmed, parsed.UTC(), true
 }
 
-// PruneBackups applies tiered 48/14/8/12 snapshot retention to destDir, deleting unretained
-// snapshots and all their sidecar files (.db, .db.enc, .db.age, .manifest.json, .json).
+// PruneBackups applies tiered snapshot retention to destDir, re-parenting reverse deltas
+// when intermediate snapshots are pruned so retained delta chains never break, and deleting
+// unretained snapshots and all their sidecar files (.db, .rdelta.gz, .db.enc, .db.age, .manifest.json, .json).
 // Returns the number of snapshots removed.
 func PruneBackups(destDir string, policy RetentionPolicy) int {
 	entries, err := os.ReadDir(destDir)
@@ -111,6 +120,9 @@ func PruneBackups(destDir string, policy RetentionPolicy) int {
 			byBase[base] = snap
 		}
 		snap.files = append(snap.files, e.Name())
+		if strings.HasSuffix(e.Name(), ".db") {
+			snap.hasFullDB = true
+		}
 	}
 
 	if len(byBase) == 0 {
@@ -185,6 +197,8 @@ func PruneBackups(destDir string, policy RetentionPolicy) int {
 		}
 	}
 
+	reconcileRetentionDeltaChains(destDir, snaps, keep)
+
 	removed := 0
 	for _, s := range snaps {
 		if keep[s.base] {
@@ -196,6 +210,166 @@ func PruneBackups(destDir string, policy RetentionPolicy) int {
 		removed++
 	}
 	return removed
+}
+
+func reconcileRetentionDeltaChains(destDir string, snaps []*backupSnapshotEntry, keep map[string]bool) {
+	byDBFile := make(map[string]*backupSnapshotEntry, len(snaps))
+	for _, s := range snaps {
+		s.manifestPath = filepath.Join(destDir, s.base+".manifest.json")
+		if m, err := loadAndValidateBackupManifest(filepath.Join(destDir, s.base+".db")); err == nil {
+			s.hasManifest = true
+			s.manifest = m
+			if m.DBFile != "" {
+				byDBFile[m.DBFile] = s
+			}
+		} else {
+			byDBFile[s.base+".db"] = s
+		}
+	}
+
+	var kept []*backupSnapshotEntry
+	for _, s := range snaps {
+		if keep[s.base] {
+			kept = append(kept, s)
+		}
+	}
+	if len(kept) == 0 {
+		return
+	}
+
+	// Ensure the newest retained snapshot has a full .db on disk.
+	if newest := kept[0]; !newest.hasFullDB && newest.hasManifest && newest.manifest.DeltaFile != "" {
+		if !promoteDeltaSnapshotToFull(destDir, newest) {
+			keepDependencyChain(newest, byDBFile, keep)
+		}
+	}
+
+	// Re-parent older kept reverse-delta snapshots (oldest-to-newest) whenever their base is being pruned.
+	for idx := len(kept) - 1; idx >= 1; idx-- {
+		o := kept[idx]
+		if o.hasFullDB || !o.hasManifest || o.manifest.DeltaFile == "" {
+			continue
+		}
+		if baseSnap := byDBFile[o.manifest.DeltaBaseFile]; baseSnap != nil && keep[baseSnap.base] {
+			continue
+		}
+		k := kept[idx-1]
+		if !k.hasManifest || !reparentDeltaSnapshot(destDir, o, k) {
+			keepDependencyChain(o, byDBFile, keep)
+		}
+	}
+}
+
+func promoteDeltaSnapshotToFull(destDir string, snap *backupSnapshotEntry) bool {
+	if !isSafeSnapshotFilename(snap.manifest.DBFile) {
+		return false
+	}
+	tmpDir, err := os.MkdirTemp(destDir, ".metis-promote-*")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(tmpDir)
+
+	tmpFull := filepath.Join(tmpDir, snap.manifest.DBFile)
+	if err := ReconstructSnapshot(destDir, snap.manifest, tmpFull); err != nil {
+		return false
+	}
+	if err := os.Chmod(tmpFull, 0600); err != nil {
+		return false
+	}
+	destFull := filepath.Join(destDir, snap.manifest.DBFile)
+	if err := os.Rename(tmpFull, destFull); err != nil {
+		return false
+	}
+
+	oldDelta := snap.manifest.DeltaFile
+	snap.manifest.DeltaFile = ""
+	snap.manifest.DeltaSHA256 = ""
+	snap.manifest.DeltaSizeBytes = 0
+	snap.manifest.DeltaBaseFile = ""
+	snap.manifest.DeltaBaseSHA256 = ""
+	if err := writeSingleSnapshotManifest(snap.manifestPath, snap.manifest); err != nil {
+		return false
+	}
+	if oldDelta != "" && isSafeSnapshotFilename(oldDelta) {
+		_ = os.Remove(filepath.Join(destDir, oldDelta))
+	}
+	snap.hasFullDB = true
+	return true
+}
+
+func reparentDeltaSnapshot(destDir string, target, newBase *backupSnapshotEntry) bool {
+	tmpDir, err := os.MkdirTemp(destDir, ".metis-reparent-*")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(tmpDir)
+
+	tmpTarget := filepath.Join(tmpDir, "target.db")
+	if err := ReconstructSnapshot(destDir, target.manifest, tmpTarget); err != nil {
+		return false
+	}
+
+	var newBasePath string
+	if newBase.hasFullDB && isSafeSnapshotFilename(newBase.manifest.DBFile) {
+		newBasePath = filepath.Join(destDir, newBase.manifest.DBFile)
+	} else {
+		if newBase.manifest.DeltaFile == "" {
+			return false
+		}
+		newBasePath = filepath.Join(tmpDir, "base.db")
+		if err := ReconstructSnapshot(destDir, newBase.manifest, newBasePath); err != nil {
+			return false
+		}
+	}
+
+	deltaName := target.base + ".rdelta.gz"
+	tmpDelta := filepath.Join(tmpDir, deltaName)
+	deltaSHA, deltaSize, err := CreateReverseDelta(newBasePath, tmpTarget, tmpDelta)
+	if err != nil {
+		return false
+	}
+
+	verifyPath := filepath.Join(tmpDir, "verify.db")
+	if err := ApplyReverseDelta(newBasePath, tmpDelta, verifyPath); err != nil {
+		return false
+	}
+	verifySum, verifySize, err := hashFile(verifyPath)
+	if err != nil || verifySum != target.manifest.SHA256 || verifySize != target.manifest.SizeBytes {
+		return false
+	}
+
+	destDelta := filepath.Join(destDir, deltaName)
+	if err := os.Rename(tmpDelta, destDelta); err != nil {
+		return false
+	}
+
+	target.manifest.DeltaFile = deltaName
+	target.manifest.DeltaSHA256 = deltaSHA
+	target.manifest.DeltaSizeBytes = deltaSize
+	target.manifest.DeltaBaseFile = newBase.manifest.DBFile
+	target.manifest.DeltaBaseSHA256 = newBase.manifest.SHA256
+	if err := writeSingleSnapshotManifest(target.manifestPath, target.manifest); err != nil {
+		return false
+	}
+	return true
+}
+
+func keepDependencyChain(start *backupSnapshotEntry, byDBFile map[string]*backupSnapshotEntry, keep map[string]bool) {
+	seen := make(map[string]bool)
+	cur := start
+	for cur != nil && !cur.hasFullDB && cur.hasManifest && cur.manifest.DeltaBaseFile != "" {
+		if seen[cur.base] {
+			break
+		}
+		seen[cur.base] = true
+		next := byDBFile[cur.manifest.DeltaBaseFile]
+		if next == nil {
+			break
+		}
+		keep[next.base] = true
+		cur = next
+	}
 }
 
 func normalizeBackupKeyMaterial(secret string) ([]byte, string, error) {

@@ -74,9 +74,13 @@ func (p *Pool) EnqueueDueMaintenance(ctx context.Context, now time.Time) ([]stri
 		if isPG && item.kind == KindBackup {
 			continue
 		}
+		interval := item.interval
+		if item.kind == KindBackup && p.backupInterval > 0 {
+			interval = p.backupInterval
+		}
 		p.schedMu.Lock()
 		last := p.lastRun[item.kind]
-		due := last.IsZero() || !now.Before(last.Add(item.interval))
+		due := last.IsZero() || !now.Before(last.Add(interval))
 		p.schedMu.Unlock()
 		if !due {
 			continue
@@ -84,7 +88,7 @@ func (p *Pool) EnqueueDueMaintenance(ctx context.Context, now time.Time) ([]stri
 
 		// Avoid flooding the queue (and race-duplicating across replicas or rolling restarts) if an instance
 		// is already pending/running or finished within its cadence interval.
-		_, lastDone, created, err := p.store.EnqueueDueSingletonJob(ctx, nil, item.kind, "{}", now, item.interval, 5)
+		_, lastDone, created, err := p.store.EnqueueDueSingletonJob(ctx, nil, item.kind, "{}", now, interval, 5)
 		if err != nil {
 			return enqueued, err
 		}

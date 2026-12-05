@@ -923,8 +923,7 @@ func (s *Store) ReindexWorkspaceSearch(ctx context.Context, workspaceID string) 
 
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO page_fts (page_id, workspace_id, title, body)
-			SELECT p.id, p.workspace_id, p.title,
-				COALESCE((SELECT group_concat(b.plain_text, char(10)) FROM block b WHERE b.page_id = p.id AND b.deleted_at IS NULL AND b.plain_text != ''), '')
+			SELECT p.id, p.workspace_id, p.title, ''
 			FROM page p
 			WHERE p.workspace_id = ? AND p.deleted_at IS NULL AND p.archived_at IS NULL;`, workspaceID)
 		return err

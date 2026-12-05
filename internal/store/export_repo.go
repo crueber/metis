@@ -2054,7 +2054,6 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 		type pendingPageFTSEntry struct {
 			pageID string
 			title  string
-			body   string
 		}
 		var pendingPageFTS []pendingPageFTSEntry
 		isPG := s.isPostgres()
@@ -2234,7 +2233,6 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				pendingPageFTS = append(pendingPageFTS, pendingPageFTSEntry{
 					pageID: newPageID,
 					title:  title,
-					body:   pageBodyByNewID[newPageID],
 				})
 			}
 			if res.FirstPageID == "" {
@@ -2596,7 +2594,6 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				pendingPageFTS = append(pendingPageFTS, pendingPageFTSEntry{
 					pageID: newRowID,
 					title:  title,
-					body:   pageBodyByNewID[newRowID],
 				})
 			}
 			res.ImportedRows++
@@ -2761,8 +2758,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			res.ImportedFiles++
 		}
 
-		// 6. Insert blocks, block_revisions, page_links, and FTS entries using batched INSERTs.
-		batchID := ids.New()
+		// 6. Insert blocks, page_links, and FTS entries using batched INSERTs.
 		siblingLastOrder := make(map[string]string)
 		usedSiblingOrder := make(map[string]bool)
 		pageTitleByNewID := make(map[string]string, len(importedPageByNewID))
@@ -2793,9 +2789,8 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 
 		blockBatch := make([]Block, 0, blockBatchLimit)
 		blockBatchIDs := make(map[string]bool, blockBatchLimit)
-		revBatch := make([]BlockRevision, 0, blockBatchLimit)
 
-		flushBlockAndRevBatches := func() error {
+		flushBlockBatch := func() error {
 			if len(blockBatch) > 0 {
 				rowTuple := `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 				cols := `id, workspace_id, page_id, parent_block_id, depth, order_key, type, props, plain_text, version, created_by, updated_by, created_at, updated_at`
@@ -2826,29 +2821,6 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				}
 				blockBatch = blockBatch[:0]
 				clear(blockBatchIDs)
-			}
-
-			if len(revBatch) > 0 {
-				args := make([]any, 0, len(revBatch)*13)
-				for _, rev := range revBatch {
-					args = append(args,
-						rev.ID, rev.WorkspaceID, rev.PageID, rev.BlockID, rev.PageVersion, rev.BlockVersion,
-						rev.Op, nullString(rev.OpID), rev.BatchID, rev.ActorID,
-						nullStringPtr(rev.Before), nullStringPtr(rev.After), formatTime(rev.CreatedAt),
-					)
-				}
-				// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
-				q := `INSERT INTO block_revision (
-						id, workspace_id, page_id, block_id, page_version, block_version,
-						op, op_id, batch_id, actor_id, before, after, created_at
-					) VALUES ` + repeatValuesPlaceholders(`(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, len(revBatch)) + `;`
-				if _, err := tx.ExecContext(ctx, q, args...); err != nil {
-					if isUniqueViolation(err) {
-						return fmt.Errorf("%w: duplicate block revision", ErrConflict)
-					}
-					return err
-				}
-				revBatch = revBatch[:0]
 			}
 			return nil
 		}
@@ -2900,7 +2872,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			}
 
 			if (b.ParentBlockID != nil && blockBatchIDs[*b.ParentBlockID]) || len(blockBatch) >= blockBatchLimit {
-				if err := flushBlockAndRevBatches(); err != nil {
+				if err := flushBlockBatch(); err != nil {
 					return err
 				}
 			}
@@ -2921,25 +2893,9 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				CreatedAt:     bCreated,
 				UpdatedAt:     bUpdated,
 			}
-			rawAfter, _ := json.Marshal(inserted)
-			afterStr := string(rawAfter)
 
 			blockBatch = append(blockBatch, inserted)
 			blockBatchIDs[inserted.ID] = true
-			revBatch = append(revBatch, BlockRevision{
-				ID:           ids.New(),
-				WorkspaceID:  in.WorkspaceID,
-				PageID:       b.NewPageID,
-				BlockID:      inserted.ID,
-				PageVersion:  1,
-				BlockVersion: inserted.Version,
-				Op:           "insert",
-				OpID:         ids.New(),
-				BatchID:      batchID,
-				ActorID:      in.ActorID,
-				After:        &afterStr,
-				CreatedAt:    now,
-			})
 
 			for _, targetID := range b.PageLinks {
 				if targetID == "" {
@@ -2965,7 +2921,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			}
 			res.ImportedBlocks++
 		}
-		if err := flushBlockAndRevBatches(); err != nil {
+		if err := flushBlockBatch(); err != nil {
 			return err
 		}
 
@@ -3055,13 +3011,13 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 					end = len(pendingPageFTS)
 				}
 				chunk := pendingPageFTS[start:end]
-				args := make([]any, 0, len(chunk)*4)
+				args := make([]any, 0, len(chunk)*3)
 				for _, pe := range chunk {
-					args = append(args, pe.pageID, in.WorkspaceID, pe.title, pe.body)
+					args = append(args, pe.pageID, in.WorkspaceID, pe.title)
 				}
 				// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
 				q := `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES ` +
-					repeatValuesPlaceholders(`(?, ?, ?, ?)`, len(chunk)) + `;`
+					repeatValuesPlaceholders(`(?, ?, ?, '')`, len(chunk)) + `;`
 				if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 					return err
 				}

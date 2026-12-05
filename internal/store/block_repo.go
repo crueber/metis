@@ -96,6 +96,14 @@ func (s *Store) ListLiveBlocksByPageTx(ctx context.Context, tx *sql.Tx, pageID s
 	return queryBlocks(ctx, tx, query, pageID)
 }
 
+// ListAllPageBlocks returns all blocks (live and soft-deleted) for a page in tree order.
+func (s *Store) ListAllPageBlocks(ctx context.Context, pageID string) ([]Block, error) {
+	query := `SELECT ` + blockSelectCols + ` FROM block
+		WHERE page_id = ?
+		ORDER BY depth ASC, order_key ASC, id ASC;`
+	return queryBlocks(ctx, s.reader, query, pageID)
+}
+
 func (s *Store) ListLiveBlocksWindow(ctx context.Context, pageID string, limit, offset int) ([]Block, error) {
 	if limit <= 0 {
 		limit = 200
@@ -631,8 +639,8 @@ func (s *Store) UpsertPageFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, pa
 	if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id = ?;`, pageID); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, ?);`,
-		pageID, workspaceID, title, body)
+	_, err := tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, '');`,
+		pageID, workspaceID, title)
 	return err
 }
 
@@ -643,6 +651,9 @@ func (s *Store) RebuildPageFTSBodyTx(ctx context.Context, tx *sql.Tx, workspaceI
 			return nil
 		}
 		return err
+	}
+	if !s.isPostgres() {
+		return s.UpsertPageFTSTx(ctx, tx, workspaceID, pageID, title, "")
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT plain_text FROM block WHERE page_id = ? AND deleted_at IS NULL AND plain_text != '' ORDER BY order_key ASC, id ASC;`, pageID)
 	if err != nil {

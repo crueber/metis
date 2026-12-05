@@ -1,11 +1,13 @@
 package page
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 
 	"git.packden.us/crueber/metis/internal/ids"
@@ -118,8 +120,154 @@ func (s *Service) ListRevisionSessions(ctx context.Context, wsID, pageID string,
 	return GroupRevisionSessions(revs, gap), nil
 }
 
+func timePtrEqual(a, b *time.Time) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Equal(*b)
+}
+
+// reverseBlockDelta encodes a compact backwards differential JSON object ("_rd": 1)
+// containing only mutable fields that changed from prev to next so applying it
+// to next restores prev cleanly.
+func reverseBlockDelta(prev, next store.Block) *string {
+	delta := map[string]any{
+		"_rd": 1,
+	}
+	if !ptrEqual(prev.ParentBlockID, next.ParentBlockID) {
+		if prev.ParentBlockID == nil {
+			delta["parent_block_id"] = nil
+		} else {
+			delta["parent_block_id"] = *prev.ParentBlockID
+		}
+	}
+	if prev.Depth != next.Depth {
+		delta["depth"] = prev.Depth
+	}
+	if prev.OrderKey != next.OrderKey {
+		delta["order_key"] = prev.OrderKey
+	}
+	if prev.Type != next.Type {
+		delta["type"] = prev.Type
+	}
+	if prev.Props != next.Props {
+		delta["props"] = prev.Props
+	}
+	if prev.PlainText != next.PlainText {
+		delta["plain_text"] = prev.PlainText
+	}
+	if !timePtrEqual(prev.DeletedAt, next.DeletedAt) {
+		if prev.DeletedAt == nil {
+			delta["deleted_at"] = nil
+		} else {
+			delta["deleted_at"] = prev.DeletedAt.UTC()
+		}
+	}
+	if prev.Version != next.Version {
+		delta["version"] = prev.Version
+	}
+	raw, err := json.Marshal(delta)
+	if err != nil {
+		return nil
+	}
+	s := string(raw)
+	return &s
+}
+
+// applyReverseBlockDelta reverts cur to its prior state using rawBefore,
+// supporting both compact "_rd": 1 reverse deltas and legacy full store.Block JSON.
+func applyReverseBlockDelta(cur store.Block, hasCur bool, rawBefore string, wsID, pageID, blockID string) (store.Block, bool) {
+	trimmed := strings.TrimSpace(rawBefore)
+	if trimmed == "" {
+		return store.Block{}, false
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &m); err != nil {
+		return store.Block{}, false
+	}
+	if _, isDelta := m["_rd"]; isDelta {
+		if !hasCur {
+			cur = store.Block{
+				ID:          blockID,
+				WorkspaceID: wsID,
+				PageID:      pageID,
+			}
+		}
+		if raw, ok := m["parent_block_id"]; ok {
+			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+				cur.ParentBlockID = nil
+			} else {
+				var pid string
+				if err := json.Unmarshal(raw, &pid); err == nil {
+					cur.ParentBlockID = &pid
+				}
+			}
+		}
+		if raw, ok := m["depth"]; ok {
+			var d int
+			if err := json.Unmarshal(raw, &d); err == nil {
+				cur.Depth = d
+			}
+		}
+		if raw, ok := m["order_key"]; ok {
+			var okStr string
+			if err := json.Unmarshal(raw, &okStr); err == nil {
+				cur.OrderKey = okStr
+			}
+		}
+		if raw, ok := m["type"]; ok {
+			var typ string
+			if err := json.Unmarshal(raw, &typ); err == nil {
+				cur.Type = typ
+			}
+		}
+		if raw, ok := m["props"]; ok {
+			var props string
+			if err := json.Unmarshal(raw, &props); err == nil {
+				cur.Props = props
+			}
+		}
+		if raw, ok := m["plain_text"]; ok {
+			var pt string
+			if err := json.Unmarshal(raw, &pt); err == nil {
+				cur.PlainText = pt
+			}
+		}
+		if raw, ok := m["deleted_at"]; ok {
+			if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+				cur.DeletedAt = nil
+			} else {
+				var dt time.Time
+				if err := json.Unmarshal(raw, &dt); err == nil {
+					cur.DeletedAt = &dt
+				}
+			}
+		}
+		if raw, ok := m["version"]; ok {
+			var ver int64
+			if err := json.Unmarshal(raw, &ver); err == nil {
+				cur.Version = ver
+			}
+		}
+		return cur, true
+	}
+
+	var prev store.Block
+	if err := json.Unmarshal([]byte(trimmed), &prev); err != nil {
+		return store.Block{}, false
+	}
+	if prev.ID == "" {
+		return store.Block{}, false
+	}
+	return prev, true
+}
+
 // ReconstructBlocksAtVersion reconstructs the live ordered block list of a page
-// at targetPageVersion from the append-only block_revision log (06 §8).
+// at targetPageVersion by walking backwards from current page blocks using
+// compact block_revision reverse deltas (and legacy full-JSON before snapshots).
 func (s *Service) ReconstructBlocksAtVersion(ctx context.Context, wsID, pageID string, targetPageVersion int64) ([]store.Block, error) {
 	if s.store == nil {
 		return nil, errors.New("store is not configured")
@@ -138,28 +286,47 @@ func (s *Service) ReconstructBlocksAtVersion(ctx context.Context, wsID, pageID s
 		return nil, ErrNotFound
 	}
 
-	revs, err := s.store.ListRevisionsSince(ctx, pageID, 0)
+	curBlocks, err := s.store.ListAllPageBlocks(ctx, pageID)
 	if err != nil {
 		return nil, err
 	}
 
-	latestByBlock := make(map[string]store.BlockRevision)
-	for _, r := range revs {
-		if r.PageVersion > targetPageVersion {
-			continue
-		}
-		latestByBlock[r.BlockID] = r
+	working := make(map[string]store.Block, len(curBlocks))
+	for _, b := range curBlocks {
+		working[b.ID] = b
 	}
 
-	live := make([]store.Block, 0, len(latestByBlock))
-	for _, r := range latestByBlock {
-		if r.Op == "delete" || r.After == nil || *r.After == "" {
-			continue
+	if targetPageVersion < int64(p.Version) {
+		revs, err := s.store.ListRevisionsSince(ctx, pageID, targetPageVersion)
+		if err != nil {
+			return nil, err
 		}
-		var b store.Block
-		if err := json.Unmarshal([]byte(*r.After), &b); err != nil {
-			continue
+		if len(curBlocks) == 0 && len(revs) == 0 {
+			return []store.Block{}, nil
 		}
+		for i := len(revs) - 1; i >= 0; i-- {
+			r := revs[i]
+			if r.Before == nil || strings.TrimSpace(*r.Before) == "" {
+				if r.Op == "insert" || r.Op == "split" {
+					delete(working, r.BlockID)
+				} else if r.Op == "restore" {
+					if cur, ok := working[r.BlockID]; ok {
+						dt := r.CreatedAt
+						cur.DeletedAt = &dt
+						working[r.BlockID] = cur
+					}
+				}
+				continue
+			}
+			cur, hasCur := working[r.BlockID]
+			if prev, ok := applyReverseBlockDelta(cur, hasCur, *r.Before, wsID, pageID, r.BlockID); ok {
+				working[r.BlockID] = prev
+			}
+		}
+	}
+
+	live := make([]store.Block, 0, len(working))
+	for _, b := range working {
 		if b.DeletedAt != nil {
 			continue
 		}
@@ -307,8 +474,8 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 				OpID:         ids.New(),
 				BatchID:      batchID,
 				ActorID:      actorID,
-				Before:       blockJSON(cur),
-				After:        blockJSON(next),
+				Before:       reverseBlockDelta(cur, next),
+				After:        nil,
 				CreatedAt:    now,
 			}); err != nil {
 				return err
@@ -365,8 +532,8 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 					OpID:         ids.New(),
 					BatchID:      batchID,
 					ActorID:      actorID,
-					Before:       blockJSON(cur),
-					After:        blockJSON(next),
+					Before:       reverseBlockDelta(cur, next),
+					After:        nil,
 					CreatedAt:    now,
 				}); err != nil {
 					return err
@@ -399,7 +566,7 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 					BatchID:      batchID,
 					ActorID:      actorID,
 					Before:       nil,
-					After:        blockJSON(inserted),
+					After:        nil,
 					CreatedAt:    now,
 				}); err != nil {
 					return err

@@ -64,6 +64,11 @@ func (s *Server) handleHomeRedirect(w http.ResponseWriter, r *http.Request) {
 			_ = s.deps.Store.SetSessionActiveWorkspace(r.Context(), p.SessionID, ws.ID)
 		}
 	} else {
+		if resumePath := s.resolveResumePath(r.Context(), p.UserID, workspaces); resumePath != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, resumePath, http.StatusSeeOther)
+			return
+		}
 		target = workspaces[0]
 		if p.WorkspaceID != "" {
 			for _, ws := range workspaces {
@@ -77,6 +82,32 @@ func (s *Server) handleHomeRedirect(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, fmt.Sprintf("/w/%s/home", target.Slug), http.StatusSeeOther)
+}
+
+func (s *Server) resolveResumePath(ctx context.Context, userID string, workspaces []store.Workspace) string {
+	if s == nil || s.deps.Store == nil || userID == "" {
+		return ""
+	}
+	prefs, err := s.deps.Store.GetUserPreferences(ctx, userID)
+	if err != nil {
+		return ""
+	}
+	if prefs.LastWorkspaceConnID != "" {
+		if ids.IsValid(prefs.LastWorkspaceConnID) && store.IsValidWorkspaceSlugSegment(prefs.LastWorkspaceSlug) {
+			if _, rerr := s.deps.Store.GetRemoteConnection(ctx, userID, prefs.LastWorkspaceConnID); rerr == nil {
+				return fmt.Sprintf("/r/%s/w/%s/home", prefs.LastWorkspaceConnID, prefs.LastWorkspaceSlug)
+			}
+		}
+		return ""
+	}
+	if prefs.LastWorkspaceSlug != "" && store.IsValidWorkspaceSlugSegment(prefs.LastWorkspaceSlug) {
+		for _, ws := range workspaces {
+			if ws.Slug == prefs.LastWorkspaceSlug {
+				return fmt.Sprintf("/w/%s/home", ws.Slug)
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Server) handleWorkspaceHome(w http.ResponseWriter, r *http.Request) {
