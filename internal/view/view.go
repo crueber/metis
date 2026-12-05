@@ -2,9 +2,12 @@ package view
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -26,6 +29,7 @@ type Renderer struct {
 	blockTemplate *template.Template
 	fragments     *template.Template
 	buildID       string
+	assetHashes   map[string]string
 }
 
 // NewRenderer parses all auth, application, and block templates with their layouts and partials.
@@ -34,9 +38,33 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		buildID = "dev"
 	}
 
+	assetHashes := make(map[string]string)
+	if err := fs.WalkDir(web.FS, "static", func(p string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		raw, rerr := web.FS.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		sum := sha256.Sum256(raw)
+		rel := strings.TrimPrefix(p, "static/")
+		assetHashes[rel] = hex.EncodeToString(sum[:])[:12]
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("failed to hash static assets: %w", err)
+	}
+
 	funcMap := template.FuncMap{
 		"asset": func(name string) string {
-			return fmt.Sprintf("/static/%s?v=%s", strings.TrimPrefix(name, "/"), buildID)
+			clean := strings.TrimPrefix(name, "/")
+			if h, ok := assetHashes[clean]; ok {
+				return fmt.Sprintf("/static/%s?v=%s", clean, h)
+			}
+			return fmt.Sprintf("/static/%s?v=%s", clean, buildID)
 		},
 		"dict": func(values ...any) (map[string]any, error) {
 			if len(values)%2 != 0 {
@@ -240,6 +268,7 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		blockTemplate: blockTmpl,
 		fragments:     blockTmpl,
 		buildID:       buildID,
+		assetHashes:   assetHashes,
 	}, nil
 }
 

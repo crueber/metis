@@ -1439,6 +1439,48 @@ func (s *Store) PruneBlockRevisionsBatched(ctx context.Context, cutoff time.Time
 			break
 		}
 	}
+
+	insertCutoffStr := formatTime(time.Now().UTC().Add(-24 * time.Hour))
+	for {
+		if err := ctx.Err(); err != nil {
+			return totalDeleted, err
+		}
+		var batchDeleted int64
+		err := s.WithTx(ctx, func(tx *sql.Tx) error {
+			res, err := tx.ExecContext(ctx, `
+				DELETE FROM block_revision
+				WHERE id IN (
+					SELECT br.id
+					FROM block_revision br
+					WHERE br.op = 'insert'
+					  AND br.created_at < ?
+					  AND NOT EXISTS (
+						SELECT 1
+						FROM block_revision o
+						WHERE o.page_id = br.page_id
+						  AND o.op <> 'insert'
+					  )
+					ORDER BY br.created_at ASC, br.id ASC
+					LIMIT ?
+				);`, insertCutoffStr, batchSize)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			batchDeleted = n
+			return nil
+		})
+		if err != nil {
+			return totalDeleted, err
+		}
+		totalDeleted += batchDeleted
+		if batchDeleted < int64(batchSize) {
+			break
+		}
+	}
 	return totalDeleted, nil
 }
 
@@ -2779,14 +2821,6 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 		var rawPageLinks []rawPageLink
 		unknownLinkTargets := make(map[string]struct{})
 
-		type pendingBlockFTSEntry struct {
-			blockID   string
-			pageID    string
-			pageTitle string
-			plainText string
-		}
-		var pendingBlockFTS []pendingBlockFTSEntry
-
 		blockBatch := make([]Block, 0, blockBatchLimit)
 		blockBatchIDs := make(map[string]bool, blockBatchLimit)
 
@@ -2911,14 +2945,6 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				})
 			}
 
-			if !isPG && !importedPageArchived[b.NewPageID] {
-				pendingBlockFTS = append(pendingBlockFTS, pendingBlockFTSEntry{
-					blockID:   inserted.ID,
-					pageID:    b.NewPageID,
-					pageTitle: pageTitleByNewID[b.NewPageID],
-					plainText: inserted.PlainText,
-				})
-			}
 			res.ImportedBlocks++
 		}
 		if err := flushBlockBatch(); err != nil {
@@ -2985,26 +3011,9 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			}
 		}
 
-		// Batch-insert SQLite FTS5 rows directly (PostgreSQL tsvector columns were written inline above).
+		// Batch-insert SQLite page_fts rows directly (block_fts triggers populate on INSERT INTO block; PostgreSQL tsvector columns were written inline above).
 		if !isPG {
 			const ftsBatchLimit = 100
-			for start := 0; start < len(pendingBlockFTS); start += ftsBatchLimit {
-				end := start + ftsBatchLimit
-				if end > len(pendingBlockFTS) {
-					end = len(pendingBlockFTS)
-				}
-				chunk := pendingBlockFTS[start:end]
-				args := make([]any, 0, len(chunk)*5)
-				for _, fe := range chunk {
-					args = append(args, fe.blockID, fe.pageID, in.WorkspaceID, fe.pageTitle, fe.plainText)
-				}
-				// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
-				q := `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES ` +
-					repeatValuesPlaceholders(`(?, ?, ?, ?, ?)`, len(chunk)) + `;`
-				if _, err := tx.ExecContext(ctx, q, args...); err != nil {
-					return err
-				}
-			}
 			for start := 0; start < len(pendingPageFTS); start += ftsBatchLimit {
 				end := start + ftsBatchLimit
 				if end > len(pendingPageFTS) {

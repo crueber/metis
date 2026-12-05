@@ -28,7 +28,8 @@ func makeValidPNGBytes(t *testing.T) []byte {
 	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
 	img.Set(1, 1, color.RGBA{R: 194, G: 89, B: 52, A: 255})
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	enc := &png.Encoder{CompressionLevel: png.BestCompression}
+	if err := enc.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()

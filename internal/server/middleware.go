@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"git.packden.us/crueber/metis/internal/auth"
@@ -24,8 +25,15 @@ import (
 const (
 	maxJSONBodyBytes = 256 * 1024 // 256 KB default body cap
 	maxFormBodyBytes = 256 * 1024
-	gzipMinBytes     = 1024 // gzip responses > 1 KB for HTML/CSS/JS
+	gzipMinBytes     = 1024 // gzip responses > 1 KB for compressible content types
 )
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		gz, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return gz
+	},
+}
 
 type requestIDCtxKey struct{}
 type routeLabelCtxKey struct{}
@@ -175,7 +183,9 @@ func (g *gzipResponseWriter) decide(eof bool) {
 		g.w.Header().Set("ETag", "W/"+etag)
 	}
 	g.w.WriteHeader(g.status)
-	g.gw = gzip.NewWriter(g.w)
+	gw := gzipWriterPool.Get().(*gzip.Writer)
+	gw.Reset(g.w)
+	g.gw = gw
 	if g.buf.Len() > 0 {
 		_, _ = g.gw.Write(g.buf.Bytes())
 		g.buf.Reset()
@@ -208,8 +218,13 @@ func (g *gzipResponseWriter) Close() {
 	if !g.decided {
 		g.decide(true)
 	}
-	if g.compress && g.gw != nil {
-		_ = g.gw.Close()
+	if g.gw != nil {
+		if g.compress {
+			_ = g.gw.Close()
+		}
+		g.gw.Reset(io.Discard)
+		gzipWriterPool.Put(g.gw)
+		g.gw = nil
 	}
 }
 
@@ -242,7 +257,15 @@ func acceptsGzip(header string) bool {
 func isGzipContentType(ct string) bool {
 	media := strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
 	switch media {
-	case "text/html", "text/css", "application/javascript", "text/javascript":
+	case "text/html",
+		"text/css",
+		"application/javascript",
+		"text/javascript",
+		"application/json",
+		"application/problem+json",
+		"image/svg+xml",
+		"text/plain",
+		"text/markdown":
 		return true
 	default:
 		return false

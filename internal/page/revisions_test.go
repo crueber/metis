@@ -609,3 +609,141 @@ func TestReconstructUntouchedV1PageWithZeroRevisions(t *testing.T) {
 		t.Fatalf("unexpected v1 blocks: %+v", blocks)
 	}
 }
+
+func TestCompactPropsPatchOmittedPlainTextAndSkipInsertRevisions(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	st, err := store.Open(ctx, tmp, filepath.Join(tmp, "rev-compact.db"), store.Options{NoLock: true})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	u, err := st.CreateUser(ctx, "cmp@acme.test", "hash", "Compact User", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := st.CreateWorkspace(ctx, "cmp-ws", "Compact WS", u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := st.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: "Compact Deltas", CreatedBy: u.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lm := NewLeaseManager(st, nil)
+	svc := NewService(st, lm)
+
+	// 1. SkipInsertRevisions on empty page skips insert revisions.
+	todoID := ids.New()
+	longText := strings.Repeat("LongTodoBody ", 30)
+	res1, err := svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID:         ws.ID,
+		PageID:              pg.ID,
+		ActorID:             u.ID,
+		BaseVersion:         int64(pg.Version),
+		SkipInsertRevisions: true,
+		Ops: []Op{{
+			OpID:          ids.New(),
+			Kind:          "insert",
+			ClientBlockID: todoID,
+			Type:          block.TypeTodo,
+			Props:         json.RawMessage(fmt.Sprintf(`{"checked":false,"text":[{"t":"text","v":%q}]}`, longText)),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("SkipInsertRevisions ApplyBatch: %v", err)
+	}
+	revs1, err := st.ListRevisionsSince(ctx, pg.ID, 0)
+	if err != nil || len(revs1) != 0 {
+		t.Fatalf("expected 0 revisions when SkipInsertRevisions=true on empty page, got %d err=%v", len(revs1), err)
+	}
+
+	// 2. SkipInsertRevisions does NOT skip once page already has live blocks.
+	extraID := ids.New()
+	res2, err := svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID:         ws.ID,
+		PageID:              pg.ID,
+		ActorID:             u.ID,
+		BaseVersion:         res1.PageVersion,
+		SkipInsertRevisions: true,
+		Ops: []Op{{
+			OpID:          ids.New(),
+			Kind:          "insert",
+			ClientBlockID: extraID,
+			AfterID:       &todoID,
+			Type:          block.TypeParagraph,
+			Props:         json.RawMessage(`{"text":[{"t":"text","v":"Second"}]}`),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("second ApplyBatch: %v", err)
+	}
+	revs2, err := st.ListRevisionsSince(ctx, pg.ID, res1.PageVersion)
+	if err != nil || len(revs2) != 1 {
+		t.Fatalf("expected 1 revision when page already has live blocks, got %d err=%v", len(revs2), err)
+	}
+
+	// 3. update_props toggling checked emits compact props_patch without duplicating text or plain_text,
+	//    and ReconstructBlocksAtVersion restores exact Props and PlainText.
+	res3, err := svc.ApplyBatch(ctx, BatchRequest{
+		WorkspaceID: ws.ID,
+		PageID:      pg.ID,
+		ActorID:     u.ID,
+		BaseVersion: res2.PageVersion,
+		Ops: []Op{{
+			OpID:         ids.New(),
+			Kind:         "update_props",
+			BlockID:      todoID,
+			BlockVersion: 1,
+			Patch:        json.RawMessage(`{"checked":true}`),
+		}},
+	})
+	if err != nil {
+		t.Fatalf("update_props: %v", err)
+	}
+	revs3, err := st.ListRevisionsSince(ctx, pg.ID, res2.PageVersion)
+	if err != nil || len(revs3) != 1 || revs3[0].Before == nil {
+		t.Fatalf("expected 1 update_props revision, got %+v err=%v", revs3, err)
+	}
+	var deltaMap map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(*revs3[0].Before), &deltaMap); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasPatch := deltaMap["props_patch"]; !hasPatch {
+		t.Fatalf("expected compact props_patch in delta, got %s", *revs3[0].Before)
+	}
+	if _, hasFullProps := deltaMap["props"]; hasFullProps {
+		t.Fatalf("expected props_patch instead of full props, got %s", *revs3[0].Before)
+	}
+	if _, hasPT := deltaMap["plain_text"]; hasPT {
+		t.Fatalf("expected plain_text omitted when props_patch is present, got %s", *revs3[0].Before)
+	}
+
+	// Verify props_del also round-trips cleanly via reverseBlockDelta / applyReverseBlockDelta.
+	prevBlk := store.Block{
+		ID: "b1", WorkspaceID: ws.ID, PageID: pg.ID, Type: block.TypeCode,
+		Props: `{"language":"go","code":"fmt.Println(1)","props_schema_version":1}`, PlainText: "fmt.Println(1)", Version: 1,
+	}
+	nextBlk := prevBlk
+	nextBlk.Props = `{"language":"go","caption":"added caption","code":"fmt.Println(1)","props_schema_version":1}`
+	nextBlk.Version = 2
+	delDelta := reverseBlockDelta(prevBlk, nextBlk)
+	if delDelta == nil || !strings.Contains(*delDelta, `"props_del":["caption"]`) {
+		t.Fatalf("expected props_del for added key, got %v", delDelta)
+	}
+	restoredBlk, ok := applyReverseBlockDelta(nextBlk, true, *delDelta, ws.ID, pg.ID, "b1")
+	if !ok || restoredBlk.Props != prevBlk.Props || restoredBlk.PlainText != prevBlk.PlainText {
+		t.Fatalf("applyReverseBlockDelta props_del mismatch: got %+v want %+v", restoredBlk, prevBlk)
+	}
+
+	// Reconstruct before update_props (res2.PageVersion) -> todo checked=false, exact Props & PlainText.
+	snapAtRes2, err := svc.ReconstructBlocksAtVersion(ctx, ws.ID, pg.ID, res2.PageVersion)
+	if err != nil {
+		t.Fatalf("ReconstructBlocksAtVersion(res2): %v", err)
+	}
+	if len(snapAtRes2) != 2 || !strings.Contains(snapAtRes2[0].Props, `"checked":false`) || snapAtRes2[0].PlainText != longText {
+		t.Fatalf("unexpected reconstructed block at res2 (curVer=%d): %+v", res3.PageVersion, snapAtRes2)
+	}
+}

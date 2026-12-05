@@ -826,58 +826,79 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 		ftsLimit = 2000
 	}
 
-	query := `
+	const query = `
 		WITH fts AS MATERIALIZED (
-			SELECT block_id, page_id, workspace_id,
-				snippet(block_fts, 4, '<mark>', '</mark>', '…', 18) AS snip,
+			SELECT rowid AS rid,
+				snippet(block_fts, 0, '<mark>', '</mark>', '…', 18) AS snip,
 				bm25(block_fts) AS rnk
 			FROM block_fts
-			WHERE block_fts MATCH ? AND block_fts.workspace_id = ?
+			WHERE block_fts MATCH ?
 			ORDER BY rnk ASC
 			LIMIT ?
 		)
-		SELECT p.id, p.parent_page_id, fts.block_id, p.title, p.slug, p.kind,
+		SELECT p.id, p.parent_page_id, b.id, p.title, p.slug, p.kind,
 			b.created_by, fts.snip, fts.rnk, p.updated_at
 		FROM fts
-		CROSS JOIN block b ON b.id = fts.block_id AND b.page_id = fts.page_id
-		CROSS JOIN page p ON p.id = fts.page_id AND p.workspace_id = fts.workspace_id
-		WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL
+		CROSS JOIN block b NOT INDEXED ON b.rowid = fts.rid
+		CROSS JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
+		WHERE b.workspace_id = ?
+			AND b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL
 			AND (? = '' OR b.created_by = ? OR p.created_by = ?)
 			AND (? = '' OR p.kind = ?)
 			AND (? = '' OR p.updated_at >= ?)
 		ORDER BY fts.rnk ASC
 		LIMIT ?;`
 
-	rows, err := s.reader.QueryContext(ctx, query,
-		ftsExpr, q.WorkspaceID, ftsLimit,
-		q.AuthorID, q.AuthorID, q.AuthorID,
-		q.Kind, q.Kind,
-		sinceStr, sinceStr,
-		limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var hits []SearchHit
-	for rows.Next() {
-		var h SearchHit
-		var parentID sql.NullString
-		var updatedStr string
-		if err := rows.Scan(&h.PageID, &parentID, &h.BlockID, &h.Title, &h.Slug, &h.Kind, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
+	const maxFTSLimit = 64000
+	for {
+		rows, err := s.reader.QueryContext(ctx, query,
+			ftsExpr, ftsLimit, q.WorkspaceID,
+			q.AuthorID, q.AuthorID, q.AuthorID,
+			q.Kind, q.Kind,
+			sinceStr, sinceStr,
+			limit)
+		if err != nil {
 			return nil, err
 		}
-		if parentID.Valid {
-			v := parentID.String
-			h.ParentPageID = &v
+
+		var hits []SearchHit
+		for rows.Next() {
+			var h SearchHit
+			var parentID sql.NullString
+			var updatedStr string
+			if err := rows.Scan(&h.PageID, &parentID, &h.BlockID, &h.Title, &h.Slug, &h.Kind, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if parentID.Valid {
+				v := parentID.String
+				h.ParentPageID = &v
+			}
+			h.MatchKind = "block"
+			if t, err := parseTime(updatedStr); err == nil {
+				h.UpdatedAt = t
+			}
+			hits = append(hits, h)
 		}
-		h.MatchKind = "block"
-		if t, err := parseTime(updatedStr); err == nil {
-			h.UpdatedAt = t
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
 		}
-		hits = append(hits, h)
+		_ = rows.Close()
+
+		// Prevent multi-workspace / filtered queries from starving when the global FTS top-K is saturated.
+		if len(hits) < limit && ftsLimit < maxFTSLimit {
+			var hasMore int
+			if err := s.reader.QueryRowContext(ctx, `SELECT 1 FROM block_fts WHERE block_fts MATCH ? LIMIT 1 OFFSET ?;`, ftsExpr, ftsLimit-1).Scan(&hasMore); err == nil {
+				ftsLimit *= 8
+				if ftsLimit > maxFTSLimit {
+					ftsLimit = maxFTSLimit
+				}
+				continue
+			}
+		}
+		return hits, nil
 	}
-	return hits, rows.Err()
 }
 
 // ReindexWorkspaceSearch rebuilds page_fts and block_fts (or PostgreSQL tsvector columns)
@@ -893,31 +914,24 @@ func (s *Store) ReindexWorkspaceSearch(ctx context.Context, workspaceID string) 
 			}
 			_, err := tx.ExecContext(ctx, `
 				UPDATE page p
-				SET search = setweight(to_tsvector('english', coalesce(p.title, '')), 'A') ||
-					setweight(to_tsvector('english', coalesce((
-						SELECT string_agg(b.plain_text, E'\n')
-						FROM block b
-						WHERE b.page_id = p.id AND b.deleted_at IS NULL AND b.plain_text <> ''
-					), '')), 'B')
+				SET search = setweight(to_tsvector('english', coalesce(p.title, '')), 'A')
 				WHERE p.workspace_id = ? AND p.deleted_at IS NULL AND p.archived_at IS NULL;`, workspaceID)
 			return err
 		})
 	}
 
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE workspace_id = ?;`, workspaceID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO block_fts(block_fts) VALUES('delete-all');`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO block_fts(rowid, plain_text)
+			SELECT rowid, plain_text
+			FROM block
+			WHERE deleted_at IS NULL AND plain_text <> '';`); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE workspace_id = ?;`, workspaceID); err != nil {
-			return err
-		}
-
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO block_fts (block_id, page_id, workspace_id, title, body)
-			SELECT b.id, b.page_id, b.workspace_id, p.title, b.plain_text
-			FROM block b
-			JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
-			WHERE b.workspace_id = ? AND b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL;`, workspaceID); err != nil {
 			return err
 		}
 

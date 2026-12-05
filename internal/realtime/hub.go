@@ -33,7 +33,7 @@ const (
 	DefaultPresenceBroadcastInterval   = 500 * time.Millisecond
 	ReplayBufferMaxFrames              = 4096
 	ReplayBufferTTL                    = 5 * time.Minute
-	PresenceTTL                        = 10 * time.Second
+	PresenceTTL                        = 45 * time.Second
 
 	aclClusterTopic = "acl:cluster"
 
@@ -695,13 +695,10 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var acceptOpts websocket.AcceptOptions
-	acceptOpts.Subprotocols = []string{Subprotocol}
-	if origin == "" {
-		acceptOpts.InsecureSkipVerify = true
-	} else {
-		// Origin already strictly validated above.
-		acceptOpts.InsecureSkipVerify = true
+	acceptOpts := websocket.AcceptOptions{
+		Subprotocols:       []string{Subprotocol},
+		CompressionMode:    websocket.CompressionContextTakeover,
+		InsecureSkipVerify: true, // Origin already strictly validated above.
 	}
 
 	wsConn, err := websocket.Accept(w, r, &acceptOpts)

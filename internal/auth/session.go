@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	SessionAbsoluteTTL = 30 * 24 * time.Hour // 30 days
-	SessionIdleTTL     = 7 * 24 * time.Hour  // 7 days
-	TokenTTL           = 30 * time.Minute    // verification & password reset tokens
-	RandomTokenBytes   = 32
+	SessionAbsoluteTTL          = 30 * 24 * time.Hour // 30 days
+	SessionIdleTTL              = 7 * 24 * time.Hour  // 7 days
+	DefaultSessionTouchInterval = 5 * time.Minute     // throttle session.last_seen_at writes
+	TokenTTL                    = 30 * time.Minute    // verification & password reset tokens
+	RandomTokenBytes            = 32
 )
 
 var (
@@ -36,27 +37,29 @@ var (
 
 // Service coordinates password auth, sessions, verification/reset tokens, and rate limits.
 type Service struct {
-	store       *store.Store
-	limiter     *RateLimiter
-	secretKey   []byte
-	baseURL     string
-	dev         bool
-	nowFn       func() time.Time
-	absoluteTTL time.Duration
-	idleTTL     time.Duration
-	tokenTTL    time.Duration
+	store         *store.Store
+	limiter       *RateLimiter
+	secretKey     []byte
+	baseURL       string
+	dev           bool
+	nowFn         func() time.Time
+	absoluteTTL   time.Duration
+	idleTTL       time.Duration
+	touchInterval time.Duration
+	tokenTTL      time.Duration
 }
 
 // Config configures the auth Service.
 type Config struct {
-	SecretKey   []byte
-	BaseURL     string
-	Dev         bool
-	Now         func() time.Time
-	Limiter     *RateLimiter
-	AbsoluteTTL time.Duration
-	IdleTTL     time.Duration
-	TokenTTL    time.Duration
+	SecretKey     []byte
+	BaseURL       string
+	Dev           bool
+	Now           func() time.Time
+	Limiter       *RateLimiter
+	AbsoluteTTL   time.Duration
+	IdleTTL       time.Duration
+	TouchInterval time.Duration
+	TokenTTL      time.Duration
 }
 
 // NewService creates an auth Service backed by st.
@@ -77,6 +80,10 @@ func NewService(st *store.Store, cfg Config) *Service {
 	if idleTTL <= 0 {
 		idleTTL = SessionIdleTTL
 	}
+	touchInterval := cfg.TouchInterval
+	if touchInterval <= 0 {
+		touchInterval = DefaultSessionTouchInterval
+	}
 	tokTTL := cfg.TokenTTL
 	if tokTTL <= 0 {
 		tokTTL = TokenTTL
@@ -85,15 +92,16 @@ func NewService(st *store.Store, cfg Config) *Service {
 	copy(keyCopy, cfg.SecretKey)
 
 	return &Service{
-		store:       st,
-		limiter:     limiter,
-		secretKey:   keyCopy,
-		baseURL:     cfg.BaseURL,
-		dev:         cfg.Dev,
-		nowFn:       nowFn,
-		absoluteTTL: absTTL,
-		idleTTL:     idleTTL,
-		tokenTTL:    tokTTL,
+		store:         st,
+		limiter:       limiter,
+		secretKey:     keyCopy,
+		baseURL:       cfg.BaseURL,
+		dev:           cfg.Dev,
+		nowFn:         nowFn,
+		absoluteTTL:   absTTL,
+		idleTTL:       idleTTL,
+		touchInterval: touchInterval,
+		tokenTTL:      tokTTL,
 	}
 }
 
@@ -196,10 +204,12 @@ func (s *Service) ValidateSession(ctx context.Context, rawToken string) (store.S
 		return store.Session{}, store.User{}, ErrSessionExpired
 	}
 
-	if err := s.store.TouchSession(ctx, sess.ID, now); err != nil {
-		return store.Session{}, store.User{}, err
+	if now.Sub(sess.LastSeenAt) >= s.touchInterval {
+		if err := s.store.TouchSession(ctx, sess.ID, now); err != nil {
+			return store.Session{}, store.User{}, err
+		}
+		sess.LastSeenAt = now
 	}
-	sess.LastSeenAt = now
 	return sess, user, nil
 }
 

@@ -60,12 +60,6 @@ func seed100kBlocksCorpus(tb testing.TB) (*store.Store, *Service, string) {
 		}
 		defer blockStmt.Close()
 
-		blockFTSStmt, err := tx.PrepareContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES (?, ?, ?, ?, ?);`)
-		if err != nil {
-			return err
-		}
-		defer blockFTSStmt.Close()
-
 		for p := 0; p < numPages; p++ {
 			pid := ids.New()
 			title := fmt.Sprintf("Engineering Document %04d", p)
@@ -96,9 +90,6 @@ func seed100kBlocksCorpus(tb testing.TB) (*store.Store, *Service, string) {
 					pt = fmt.Sprintf("Section %d paragraph %d general workspace content topic%d", b, p, (p*100+b)%97)
 				}
 				if _, err := blockStmt.ExecContext(ctx, bid, ws.ID, pid, bokey, pt, user.ID, user.ID, nowStr, nowStr); err != nil {
-					return err
-				}
-				if _, err := blockFTSStmt.ExecContext(ctx, bid, pid, ws.ID, title, pt); err != nil {
 					return err
 				}
 			}

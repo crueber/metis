@@ -56,10 +56,6 @@ func BenchmarkHTTPWorkspaceSearch100kACL(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	bfStmt, err := tx.PrepareContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES (?, ?, ?, ?, ?);`)
-	if err != nil {
-		b.Fatal(err)
-	}
 	words := []string{"Architecture", "benchmark", "concurrency", "Milestone", "sqlite"}
 	for pIdx := 0; pIdx < numPages; pIdx++ {
 		pid := ids.New()
@@ -98,15 +94,11 @@ func BenchmarkHTTPWorkspaceSearch100kACL(b *testing.B) {
 			if _, err := bStmt.ExecContext(ctx, bid, ws.ID, pid, fmt.Sprintf("%06d", bIdx), txt, alice.ID, alice.ID, nowStr, nowStr); err != nil {
 				b.Fatal(err)
 			}
-			if _, err := bfStmt.ExecContext(ctx, bid, pid, ws.ID, title, txt); err != nil {
-				b.Fatal(err)
-			}
 		}
 	}
 	_ = pStmt.Close()
 	_ = pfStmt.Close()
 	_ = bStmt.Close()
-	_ = bfStmt.Close()
 	if err := tx.Commit(); err != nil {
 		b.Fatalf("commit 100k ACL seed: %v", err)
 	}

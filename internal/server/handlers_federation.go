@@ -151,7 +151,6 @@ func (s *Server) fetchRemoteWorkspaces(ctx context.Context, rc store.RemoteConne
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/json")
 	client := federationHTTPClientForTarget(target)
-	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -328,7 +327,6 @@ func (s *Server) StartRemoteOAuthFlow(ctx context.Context, name, serverURL, call
 		return RemoteOAuthFlow{}, &RemoteOAuthError{Status: http.StatusBadGateway, Code: "bad_gateway", Title: "Bad Gateway", Detail: "Unable to query remote OAuth metadata.", Retryable: true}
 	}
 	client := federationHTTPClientForTarget(target)
-	defer client.CloseIdleConnections()
 	discResp, err := client.Do(discReq)
 	if err != nil {
 		return RemoteOAuthFlow{}, &RemoteOAuthError{Status: http.StatusBadGateway, Code: "bad_gateway", Title: "Bad Gateway", Detail: "Remote OAuth discovery unreachable.", Retryable: true}
@@ -478,7 +476,6 @@ func (s *Server) CompleteRemoteOAuthFlow(ctx context.Context, userID, workspaceI
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	client := federationHTTPClientForTarget(target)
-	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return store.RemoteConnection{}, &RemoteOAuthError{Status: http.StatusBadGateway, Code: "bad_gateway", Title: "Bad Gateway", Detail: "Remote OAuth token exchange failed.", Retryable: true}
@@ -715,7 +712,7 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Unable to construct upstream request.", true)
 		return
 	}
-	for _, h := range []string{"Accept", "Content-Type", "Idempotency-Key", "Range"} {
+	for _, h := range []string{"Accept", "Content-Type", "Idempotency-Key", "Range", "If-None-Match", "If-Modified-Since"} {
 		if v := r.Header.Get(h); v != "" {
 			upReq.Header.Set(h, v)
 		}
@@ -724,19 +721,12 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 
 	// #nosec G704 -- upstream targetURL is IP-pinned via resolveAndValidateRemoteURL and redirects are disabled
 	client := federationHTTPClientForTarget(target)
-	defer client.CloseIdleConnections()
 	upResp, err := client.Do(upReq)
 	if err != nil {
 		s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Remote Metis server unreachable.", true)
 		return
 	}
 	defer upResp.Body.Close()
-
-	rawBody, err := io.ReadAll(io.LimitReader(upResp.Body, 25<<20))
-	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Failed reading remote response.", true)
-		return
-	}
 
 	for k, vals := range upResp.Header {
 		low := strings.ToLower(k)
@@ -760,8 +750,17 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if upResp.StatusCode == http.StatusNotModified {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
 	mediaType := parseRemoteMediaType(upResp.Header.Get("Content-Type"))
 	upCD := upResp.Header.Get("Content-Disposition")
+
+	var rewrittenHTML []byte
+	var firstByte [1]byte
+	hasFirstByte := false
 
 	switch {
 	case isRemoteActiveNonHTMLResponse(mediaType, subPath, upCD):
@@ -772,6 +771,11 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 	case mediaType == "text/html":
+		rawBody, rerr := io.ReadAll(io.LimitReader(upResp.Body, 25<<20))
+		if rerr != nil {
+			s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Failed reading remote response.", true)
+			return
+		}
 		nonce, nerr := generateCSPNonce()
 		if nerr != nil {
 			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate response security policy.", true)
@@ -783,16 +787,23 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		} else {
 			localCSRF = s.ensureCSRFCookie(w, r, p.SessionID)
 		}
-		rawBody = rewriteRemoteHTMLWithNonce(rawBody, prefix, localCSRF, nonce, s.deps.Config.Mode == config.ModeStandalone)
+		rewrittenHTML = rewriteRemoteHTMLWithNonce(rawBody, prefix, localCSRF, nonce, s.deps.Config.Mode == config.ModeStandalone)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'nonce-"+nonce+"'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; connect-src 'self'")
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 	default:
-		if mediaType == "" && len(rawBody) > 0 {
-			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("Content-Disposition", safeRemoteAttachmentDisposition(upCD, subPath))
+		if mediaType == "" && upResp.StatusCode != http.StatusNoContent && r.Method != http.MethodHead {
+			n, rerr := upResp.Body.Read(firstByte[:])
+			if n > 0 {
+				hasFirstByte = true
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Content-Disposition", safeRemoteAttachmentDisposition(upCD, subPath))
+			} else if rerr != nil && !errors.Is(rerr, io.EOF) {
+				s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Failed reading remote response.", true)
+				return
+			}
 		}
 		if mediaType == "application/pdf" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(upCD)), "inline") {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'self'")
@@ -817,7 +828,15 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(upResp.StatusCode)
-	_, _ = w.Write(rawBody) // #nosec G705 -- reverse-proxy response sanitized and isolated with strict nonce CSP and active-content neutralization
+	if rewrittenHTML != nil {
+		_, _ = w.Write(rewrittenHTML) // #nosec G705 -- reverse-proxy response sanitized and isolated with strict nonce CSP and active-content neutralization
+		return
+	}
+	var bodySrc io.Reader = upResp.Body
+	if hasFirstByte {
+		bodySrc = io.MultiReader(bytes.NewReader(firstByte[:]), upResp.Body)
+	}
+	_, _ = io.Copy(w, io.LimitReader(bodySrc, 25<<20)) // #nosec G705 -- non-HTML upstream response streamed with strict CSP/CORP/COOP/nosniff isolation
 }
 
 func isAllowedRemoteProxyPath(subPath, escapedPath string) bool {
@@ -1238,6 +1257,27 @@ func isEventHandlerAttr(lowName string) bool {
 	return len(lowName) >= 3 && strings.HasPrefix(lowName, "on")
 }
 
+func rewriteRemoteSrcset(val, prefix string) string {
+	parts := strings.Split(val, ",")
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		fields := strings.Fields(trimmed)
+		candURL := fields[0]
+		if !isSafeRemoteHTMLAttrURL("src", candURL) {
+			continue
+		}
+		if strings.HasPrefix(candURL, "/") && !shouldKeepLocalRemotePath(candURL) {
+			fields[0] = prefix + candURL
+		}
+		kept = append(kept, strings.Join(fields, " "))
+	}
+	return strings.Join(kept, ", ")
+}
+
 func writeSanitizedTag(b *strings.Builder, tagName string, attrs []htmlTagAttr, selfClosing bool, prefix string, extraAttrs ...htmlTagAttr) {
 	b.WriteByte('<')
 	b.WriteString(tagName)
@@ -1247,7 +1287,12 @@ func writeSanitizedTag(b *strings.Builder, tagName string, attrs []htmlTagAttr, 
 			continue
 		}
 		val := a.val
-		if a.hasVal && isRemoteURLAttr(low) {
+		if a.hasVal && low == "srcset" {
+			val = rewriteRemoteSrcset(val, prefix)
+			if val == "" {
+				continue
+			}
+		} else if a.hasVal && isRemoteURLAttr(low) {
 			if !isSafeRemoteHTMLAttrURL(low, val) {
 				continue
 			}

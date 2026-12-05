@@ -158,6 +158,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 
 	appliedVersion13 := false
+	appliedVersion14 := false
 	for _, m := range pending {
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
@@ -201,13 +202,21 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if m.version == 13 {
 			appliedVersion13 = true
 		}
+		if m.version == 14 {
+			appliedVersion14 = true
+		}
 	}
 
 	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
 		return fmt.Errorf("failed to re-enable foreign keys after migration: %w", err)
 	}
 
-	if appliedVersion13 {
+	if appliedVersion14 {
+		// PRAGMA auto_vacuum = INCREMENTAL only takes effect when followed immediately by VACUUM.
+		_, _ = conn.ExecContext(ctx, "PRAGMA auto_vacuum = INCREMENTAL;")
+		_, _ = conn.ExecContext(ctx, "VACUUM;")
+		_, _ = conn.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE);")
+	} else if appliedVersion13 {
 		_, _ = conn.ExecContext(ctx, "VACUUM;")
 		_, _ = conn.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE);")
 	}

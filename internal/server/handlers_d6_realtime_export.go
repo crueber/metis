@@ -425,7 +425,10 @@ func (s *Server) writeExportZipToDisk(ctx context.Context, exportID, workspaceID
 				cancel()
 				return "", 0, fmt.Errorf("read export blob %s: %w", fl.SHA256, oerr)
 			}
-			bw, cerr := zw.Create("blobs/" + fl.SHA256)
+			bw, cerr := zw.CreateHeader(&zip.FileHeader{
+				Name:   "blobs/" + fl.SHA256,
+				Method: zip.Store,
+			})
 			if cerr != nil {
 				_ = rc.Close()
 				cancel()

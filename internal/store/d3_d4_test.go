@@ -312,9 +312,31 @@ func TestExplainQueryPlanSixHotQueries(t *testing.T) {
 		},
 		{
 			name:     "block_fts_virtual_index",
-			sql:      `EXPLAIN QUERY PLAN SELECT block_id FROM block_fts WHERE block_fts MATCH ?;`,
+			sql:      `EXPLAIN QUERY PLAN SELECT rowid FROM block_fts WHERE block_fts MATCH ?;`,
 			args:     []any{`"metis"*`},
 			wantText: "VIRTUAL TABLE INDEX",
+		},
+		{
+			name:     "block_fts_join_block_rowid",
+			sql:      `EXPLAIN QUERY PLAN SELECT id FROM block WHERE rowid = ? AND deleted_at IS NULL;`,
+			args:     []any{1},
+			wantText: "INTEGER PRIMARY KEY",
+		},
+		{
+			name: "block_fts_join_cte_rowid",
+			sql: `EXPLAIN QUERY PLAN
+				WITH fts AS MATERIALIZED (
+					SELECT rowid AS rid, snippet(block_fts, 0, '<mark>', '</mark>', '…', 18) AS snip, bm25(block_fts) AS rnk
+					FROM block_fts WHERE block_fts MATCH ? ORDER BY rnk ASC LIMIT 250
+				)
+				SELECT p.id, b.id, fts.snip
+				FROM fts
+				CROSS JOIN block b NOT INDEXED ON b.rowid = fts.rid
+				CROSS JOIN page p ON p.id = b.page_id AND p.workspace_id = b.workspace_id
+				WHERE b.workspace_id = ? AND b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL
+				ORDER BY fts.rnk ASC LIMIT 20;`,
+			args:     []any{`"metis"*`, ws.ID},
+			wantText: "INTEGER PRIMARY KEY",
 		},
 	}
 

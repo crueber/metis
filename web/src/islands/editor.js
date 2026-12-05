@@ -18,7 +18,7 @@ function initEditor() {
 
   const bootstrap = readBootstrap();
   const pageId = root.dataset.pageId || bootstrap.page_id;
-  const canEdit = root.dataset.canEdit === 'true' && bootstrap.can_edit !== false;
+  const canEdit = root.dataset.canEdit === 'true' && bootstrap.can_edit !== false, isStand = !!bootstrap.is_standalone;
   if (!pageId) return;
 
   registerCoreBlocks();
@@ -215,15 +215,17 @@ function initEditor() {
     });
   };
 
-  const opNeedsLease = (o) => o.op === 'update_text' || o.op === 'split' || o.op === 'merge'
-    || (o.op === 'update_props' && o.patch && ('text' in o.patch || 'code' in o.patch));
+  const opNeedsLease = (o) => !isStand && (o.op === 'update_text' || o.op === 'split' || o.op === 'merge'
+    || (o.op === 'update_props' && o.patch && ('text' in o.patch || 'code' in o.patch)));
 
   function queueOp(op) {
     if (!isEditableNow()) { if (!navigator.onLine) setOfflineReadOnly(); return; }
     const nextOp = { op_id: uuidv7(), ...op }, id = nextOp.block_id;
-    const isCoalescePatch = (o) => o.op === 'update_props' && o.patch && (('code' in o.patch && Object.keys(o.patch).length === 1) || 'items' in o.patch);
+    const isCoalescePatch = (o) => o.op === 'update_props' && o.patch && o.coalesce !== false;
+    const canCoal = isCoalescePatch(nextOp);
+    delete nextOp.coalesce;
     let coalesced = false;
-    if (id && (nextOp.op === 'update_text' || isCoalescePatch(nextOp))) {
+    if (id && (nextOp.op === 'update_text' || canCoal)) {
       for (let i = pendingOps.length - 1; i >= 0; i--) {
         const o = pendingOps[i];
         if (o.block_id !== id && o.client_block_id !== id && o.into_id !== id) continue;
@@ -233,7 +235,7 @@ function initEditor() {
         } else if (nextOp.op === 'update_text' && o.op === 'update_text' && o.block_id === id) {
           o.text = nextOp.text;
           coalesced = true;
-        } else if (isCoalescePatch(nextOp) && isCoalescePatch(o) && o.block_id === id) {
+        } else if (canCoal && isCoalescePatch(o) && o.block_id === id) {
           o.patch = { ...o.patch, ...nextOp.patch };
           coalesced = true;
         }
@@ -360,7 +362,7 @@ function initEditor() {
   const leasePost = (id) => post(`${pageUrl}/leases`, { block_id: id, field: 'text', conn_id: connId });
 
   async function acquireLease(blockId) {
-    if (!canEdit || !blockId || leasedBlockId === blockId) return true;
+    if (isStand || !canEdit || !blockId || leasedBlockId === blockId) return true;
     if (acquiringBlockId === blockId && acquirePromise) return acquirePromise;
     acquiringBlockId = blockId;
     const p = (async () => {
@@ -711,15 +713,12 @@ function initEditor() {
   onRoot('focusin', (e) => {
     if (isPluginElement(e.target)) return;
     const blockEl = hit(e, '[data-block-id]');
-    if (!blockEl || !e.target.closest('.block-editable')) return;
+    if (!blockEl || !hit(e, '.block-editable')) return;
     if (blockEl.dataset.blockType === 'code') {
       const ed = editableEl(blockEl);
       if (ed && ed.children.length) ed.textContent = ed.textContent || '';
     }
     blockEl.dataset.editorState = 'warm';
-    const id = bid(blockEl);
-    if (hasPendingLife(id) || pendingOps.some((o) => o.block_id === leasedBlockId)) return;
-    acquireLease(id);
   });
 
   const syncMetaCtl = (e, blockEl) => {
@@ -756,6 +755,8 @@ function initEditor() {
     if (!canEdit) { e.preventDefault(); return; }
     const ed = hit(e, '.block-editable');
     if (!ed || e.isComposing || ed.dataset.composing === 'true') return;
+    const bid2 = !isStand && bid(hit(e, '[data-block-id]'));
+    if (bid2 && leasedBlockId !== bid2 && !hasPendingLife(bid2) && !pendingOps.some((o) => o.block_id === leasedBlockId)) acquireLease(bid2);
     const fmts = { formatBold: 'b', formatItalic: 'i', formatUnderline: 'u' };
     if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') { e.preventDefault(); runUndo(e.inputType === 'historyRedo'); }
     else if (fmts[e.inputType]) { e.preventDefault(); applyToolbarFormat(fmts[e.inputType]); }

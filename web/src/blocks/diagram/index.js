@@ -66,6 +66,25 @@ function cleanPosMap(raw) {
   return out;
 }
 
+async function capPreviewPNG1x(blob) {
+  if (!blob || typeof createImageBitmap !== 'function') return blob;
+  try {
+    const bmp = await createImageBitmap(blob);
+    const w = Math.max(1, Math.round(bmp.width / 2));
+    const h = Math.max(1, Math.round(bmp.height / 2));
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d');
+    if (!g) { bmp.close?.(); return blob; }
+    g.drawImage(bmp, 0, 0, w, h);
+    bmp.close?.();
+    return await new Promise((res) => c.toBlob((b) => res(b || blob), 'image/png'));
+  } catch {
+    return blob;
+  }
+}
+
 function makeEnvelope(source, model, caption, previewFileId) {
   const src = String(source || '').trim();
   const cap = String(caption || '').trim();
@@ -250,21 +269,29 @@ export default {
     const snapshotState = () => ({ source: state.source, pos: JSON.parse(JSON.stringify(state.pos || {})) });
 
     const contentHash = () => hashString(`${state.source}|${JSON.stringify(state.pos || {})}`);
+    const previewSig = () => `${contentHash()}|${document.documentElement.dataset.theme || 'light'}`;
+    let lastPreviewSig = state._preview_file_id ? previewSig() : '';
+    let inFlightPreviewSig = '';
 
     const schedulePreviewUpload = () => {
       if (readOnly || destroyed || !model || !layout || !ctx.files?.upload) return;
       const curHash = contentHash();
-      if (curHash === state.preview_hash && state._preview_file_id) return;
+      const curSig = previewSig();
+      if (state._preview_file_id && (curHash === state.preview_hash || curSig === lastPreviewSig || curSig === inFlightPreviewSig)) return;
       clearTimeout(previewTimer);
       previewTimer = setTimeout(async () => {
         if (destroyed || readOnly || !model || !layout) return;
         const h = contentHash();
-        if (h === state.preview_hash && state._preview_file_id) return;
+        const sig = previewSig();
+        if (state._preview_file_id && (h === state.preview_hash || sig === lastPreviewSig || sig === inFlightPreviewSig)) return;
+        inFlightPreviewSig = sig;
         try {
-          const pngBlob = await renderLayoutToPNG(layout, readThemePalette());
+          const rawBlob = await renderLayoutToPNG(layout, readThemePalette());
+          const pngBlob = await capPreviewPNG1x(rawBlob);
           if (destroyed || !pngBlob) return;
           const up = await ctx.files.upload(pngBlob, 'diagram-preview.png');
           if (destroyed || !up?.id) return;
+          lastPreviewSig = sig;
           const next = buildProps({ ...state, _preview_file_id: up.id, preview_hash: h }, model);
           state = next;
           ctx.commit(next, {
@@ -276,8 +303,10 @@ export default {
           });
         } catch {
           // Best-effort preview upload; never disrupt interactive editing.
+        } finally {
+          if (inFlightPreviewSig === sig) inFlightPreviewSig = '';
         }
-      }, 1100);
+      }, 2500);
     };
 
     const commitPatch = (patch, opts = {}) => {

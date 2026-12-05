@@ -406,6 +406,37 @@ func TestGenerateImageVariantCases(t *testing.T) {
 		t.Fatalf("expected translucent alpha on left side, got opaque alpha=%d", alpha)
 	}
 
+	// 3b. Opaque PNG encodes as compact JPEG variant instead of 32-bit PNG.
+	opaqueImg := image.NewNRGBA(image.Rect(0, 0, 1200, 600))
+	for y := 0; y < 600; y++ {
+		for x := 0; x < 1200; x++ {
+			opaqueImg.SetNRGBA(x, y, color.NRGBA{
+				R: uint8((x * 255) / 1200),
+				G: uint8((y * 255) / 600),
+				B: uint8(((x*x + y*y) >> 10) & 0xff),
+				A: 255,
+			})
+		}
+	}
+	var opaqueBuf bytes.Buffer
+	if err := png.Encode(&opaqueBuf, opaqueImg); err != nil {
+		t.Fatal(err)
+	}
+	oThumb, oMIME, err := GenerateImageVariant(bytes.NewReader(opaqueBuf.Bytes()), "image/png", VariantThumbMaxEdge)
+	if err != nil {
+		t.Fatalf("GenerateImageVariant opaque PNG: %v", err)
+	}
+	if oMIME != "image/jpeg" {
+		t.Fatalf("opaque PNG variant MIME = %q, want image/jpeg", oMIME)
+	}
+	ocfg, err := jpeg.DecodeConfig(bytes.NewReader(oThumb))
+	if err != nil || ocfg.Width != 400 || ocfg.Height != 200 {
+		t.Fatalf("opaque PNG thumb dims = %dx%d err=%v, want 400x200", ocfg.Width, ocfg.Height, err)
+	}
+	if len(oThumb) >= opaqueBuf.Len() {
+		t.Fatalf("expected opaque PNG JPEG variant (%d B) smaller than original PNG (%d B)", len(oThumb), opaqueBuf.Len())
+	}
+
 	// 4. Static GIF: opaque -> JPEG, transparent -> PNG; animated GIF -> ErrVariantNotNeeded.
 	opaqueGIF := makeStaticGIF(t, 800, 600, false)
 	gThumb, gMIME, err := GenerateImageVariant(bytes.NewReader(opaqueGIF), "image/gif", VariantThumbMaxEdge)
@@ -695,5 +726,89 @@ func TestOpenVariantCachingAndHTTPServing(t *testing.T) {
 	}
 	if _, _, _, _, _, err := svc.OpenVariant(ctx, ws.ID, recJPG.ID, "thumb"); !errors.Is(err, ErrBlobNotFound) {
 		t.Fatalf("OpenVariant after SoftDelete = %v, want ErrBlobNotFound", err)
+	}
+}
+
+func TestOpenVariantFallsBackWhenVariantLargerThanOriginal(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	bs, err := NewStore(t.TempDir(), DefaultMaxFileBytes, DefaultWorkspaceQuota)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	svc := NewService(st, bs, func() time.Time { return now })
+
+	u, err := st.CreateUser(ctx, "fallback@example.com", "hash", "Fallback User", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := st.CreateWorkspace(ctx, "fallback-ws", "Fallback WS", u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a 401x401 1-bit paletted PNG with a fine transparent/opaque checkerboard.
+	// Indexed PNG compresses very tightly, while bilinear downscaling to 400x400 NRGBA
+	// creates blended 32-bit pixels whose PNG encoding is much larger than the original.
+	pal := color.Palette{
+		color.NRGBA{R: 0, G: 0, B: 0, A: 0},
+		color.NRGBA{R: 220, G: 60, B: 40, A: 255},
+	}
+	pImg := image.NewPaletted(image.Rect(0, 0, 401, 401), pal)
+	for y := 0; y < 401; y++ {
+		for x := 0; x < 401; x++ {
+			if (x+y)%2 == 0 {
+				pImg.SetColorIndex(x, y, 1)
+			}
+		}
+	}
+	var rawBuf bytes.Buffer
+	if err := (&png.Encoder{CompressionLevel: png.BestCompression}).Encode(&rawBuf, pImg); err != nil {
+		t.Fatal(err)
+	}
+
+	rec, err := svc.Upload(ctx, UploadInput{
+		WorkspaceID:  ws.ID,
+		UploaderID:   u.ID,
+		Filename:     "pattern.png",
+		DeclaredMIME: "image/png",
+		Body:         bytes.NewReader(rawBuf.Bytes()),
+	})
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+
+	// Sanity check that GenerateImageVariant actually produces a larger variant for this input.
+	origRC, origInfo, err := bs.OpenStream(ctx, rec.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origBytes, _ := io.ReadAll(origRC)
+	_ = origRC.Close()
+	genBytes, _, genErr := GenerateImageVariant(bytes.NewReader(origBytes), rec.MIME, VariantThumbMaxEdge)
+	if genErr != nil {
+		t.Fatalf("GenerateImageVariant: %v", genErr)
+	}
+	if int64(len(genBytes)) < origInfo.Size {
+		t.Fatalf("expected generated variant (%d B) >= original (%d B) for test setup", len(genBytes), origInfo.Size)
+	}
+
+	// OpenVariant must fall back to the original blob and NOT cache a larger variant.
+	_, rc, _, servedMIME, etag, err := svc.OpenVariant(ctx, ws.ID, rec.ID, "thumb")
+	if err != nil {
+		t.Fatalf("OpenVariant(thumb): %v", err)
+	}
+	gotBytes, _ := io.ReadAll(rc)
+	_ = rc.Close()
+
+	if servedMIME != rec.MIME || etag != rec.SHA256 {
+		t.Fatalf("expected original fallback metadata mime=%q etag=%q, got mime=%q etag=%q", rec.MIME, rec.SHA256, servedMIME, etag)
+	}
+	if !bytes.Equal(gotBytes, origBytes) {
+		t.Fatalf("expected OpenVariant fallback to return exact original bytes (%d B), got %d B", len(origBytes), len(gotBytes))
+	}
+	if exists, err := bs.Backend().Exists(ctx, VariantStorageKey("thumb", rec.SHA256)); err != nil || exists {
+		t.Fatalf("expected no larger variant cached, exists=%v err=%v", exists, err)
 	}
 }

@@ -203,7 +203,7 @@ func Open(ctx context.Context, dataDir, dbPath string, opts Options) (*Store, er
 	}
 
 	drv := &sqlite.Driver{}
-	basePragmas := "_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-65536)&_pragma=wal_autocheckpoint(1000)"
+	basePragmas := "_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-65536)&_pragma=wal_autocheckpoint(1000)&_pragma=journal_size_limit(67108864)"
 	writerDSN := fmt.Sprintf("file:%s?%s&_txlock=immediate", dbPath, basePragmas)
 	writer := sql.OpenDB(&countingConnector{drv: drv, dsn: writerDSN, counter: &s.queryCount})
 	writer.SetMaxOpenConns(1)
@@ -277,6 +277,25 @@ func (s *Store) CheckpointWAL(ctx context.Context) error {
 		metrics.SetGauge("metis_wal_size_bytes", info.Size())
 	} else {
 		metrics.SetGauge("metis_wal_size_bytes", 0)
+	}
+	return nil
+}
+
+// CompactSQLite reclaims free pages incrementally, truncates the WAL, refreshes planner stats,
+// and merges FTS5 b-tree segments (no-op on PostgreSQL).
+func (s *Store) CompactSQLite(ctx context.Context) error {
+	if s == nil || s.isPostgres() {
+		return nil
+	}
+	for _, stmt := range []string{
+		"INSERT INTO block_fts(block_fts, rank) VALUES('merge', 200);",
+		"PRAGMA incremental_vacuum(500);",
+		"PRAGMA optimize;",
+		"PRAGMA wal_checkpoint(TRUNCATE);",
+	} {
+		if _, err := s.writer.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
 	}
 	return nil
 }

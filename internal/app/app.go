@@ -23,6 +23,7 @@ import (
 	"git.packden.us/crueber/metis/internal/jobs"
 	"git.packden.us/crueber/metis/internal/mailer"
 	"git.packden.us/crueber/metis/internal/metrics"
+	"git.packden.us/crueber/metis/internal/page"
 	"git.packden.us/crueber/metis/internal/realtime"
 	"git.packden.us/crueber/metis/internal/server"
 	"git.packden.us/crueber/metis/internal/store"
@@ -277,6 +278,13 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		})
 	}
 
+	var pageSvc *page.Service
+	if standalone {
+		lm := page.NewLeaseManager(st, time.Now)
+		lm.SetSkipSQLPersist(true)
+		pageSvc = page.NewService(st, lm)
+	}
+
 	srv, err := server.New(server.Deps{
 		Config:          cfg,
 		Store:           st,
@@ -288,6 +296,7 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 		Metrics:         reg,
 		Logger:          logger,
 		Build:           build,
+		Page:            pageSvc,
 		Blob:            blobSvc,
 		Hub:             hub,
 		StandaloneOwner: standaloneOwner,

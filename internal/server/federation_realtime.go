@@ -67,7 +67,6 @@ func (s *Server) DialRemoteWSForUser(ctx context.Context, userID, connID, worksp
 
 	// #nosec G704 -- normBase is validated by resolveAndValidateRemoteURL and redirects are disabled
 	httpClient := federationHTTPClientForTarget(target)
-	defer httpClient.CloseIdleConnections()
 	tResp, err := httpClient.Do(tReq)
 	if err != nil {
 		return nil, fmt.Errorf("request remote ws-ticket: %w", err)
@@ -103,9 +102,10 @@ func (s *Server) DialRemoteWSForUser(ctx context.Context, userID, connID, worksp
 	wsURL := wsBase + "/api/v1/ws?ticket=" + url.QueryEscape(ticketPayload.Ticket) + "&since=" + strconv.FormatInt(since, 10)
 
 	wsConn, resp, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		Subprotocols: []string{realtime.Subprotocol},
-		HTTPHeader:   http.Header{"Origin": []string{origin}},
-		HTTPClient:   federationWSHTTPClientForTarget(target),
+		Subprotocols:    []string{realtime.Subprotocol},
+		HTTPHeader:      http.Header{"Origin": []string{origin}},
+		HTTPClient:      federationWSHTTPClientForTarget(target),
+		CompressionMode: websocket.CompressionContextTakeover,
 	})
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
@@ -187,6 +187,7 @@ func (s *Server) handleRemoteWSProxy(w http.ResponseWriter, r *http.Request, p a
 
 	downConn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		Subprotocols:       []string{realtime.Subprotocol},
+		CompressionMode:    websocket.CompressionContextTakeover,
 		InsecureSkipVerify: true, // Origin explicitly verified by isRemoteWSOriginAllowed above
 	})
 	if err != nil {

@@ -13,8 +13,10 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"git.packden.us/crueber/metis/internal/store"
@@ -252,6 +254,51 @@ func isPrivateOrSpecialAddr(addr netip.Addr) bool {
 	return false
 }
 
+const maxFederationTransportPool = 64
+
+type federationTransportPool struct {
+	mu      sync.Mutex
+	entries map[string]*http.Transport
+	order   []string
+}
+
+var sharedFederationTransports = &federationTransportPool{
+	entries: make(map[string]*http.Transport),
+}
+
+func federationTransportKey(target validatedRemoteTarget, isWebSocket bool) string {
+	ips := make([]string, len(target.PinnedAddrs))
+	for i, ip := range target.PinnedAddrs {
+		ips[i] = ip.String()
+	}
+	slices.Sort(ips)
+	return strings.ToLower(target.Host) + ":" + target.Port + "|" + strings.Join(ips, ",") + "|" + strconv.FormatBool(isWebSocket)
+}
+
+func (p *federationTransportPool) get(target validatedRemoteTarget, isWebSocket bool) *http.Transport {
+	key := federationTransportKey(target, isWebSocket)
+	p.mu.Lock()
+	if tr, ok := p.entries[key]; ok {
+		p.mu.Unlock()
+		return tr
+	}
+	var evicted *http.Transport
+	if len(p.entries) >= maxFederationTransportPool && len(p.order) > 0 {
+		oldest := p.order[0]
+		p.order = p.order[1:]
+		evicted = p.entries[oldest]
+		delete(p.entries, oldest)
+	}
+	tr := newPinnedFederationTransport(target, isWebSocket)
+	p.entries[key] = tr
+	p.order = append(p.order, key)
+	p.mu.Unlock()
+	if evicted != nil {
+		evicted.CloseIdleConnections()
+	}
+	return tr
+}
+
 func newPinnedFederationTransport(target validatedRemoteTarget, isWebSocket bool) *http.Transport {
 	dialer := &net.Dialer{
 		Timeout:   10 * time.Second,
@@ -280,7 +327,8 @@ func newPinnedFederationTransport(target validatedRemoteTarget, isWebSocket bool
 			}
 			return nil, errRemoteSSRFBlocked
 		},
-		MaxIdleConns:          8,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       30 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -294,6 +342,7 @@ func newPinnedFederationTransport(target validatedRemoteTarget, isWebSocket bool
 		tr.TLSNextProto = make(map[string]func(string, *tls.Conn) http.RoundTripper)
 	} else {
 		tr.ForceAttemptHTTP2 = true
+		tr.ResponseHeaderTimeout = 30 * time.Second
 	}
 	return tr
 }
@@ -309,7 +358,7 @@ func federationTransferHTTPClientForTarget(target validatedRemoteTarget) *http.C
 func federationHTTPClientWithTimeout(target validatedRemoteTarget, timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: newPinnedFederationTransport(target, false),
+		Transport: sharedFederationTransports.get(target, false),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -319,7 +368,7 @@ func federationHTTPClientWithTimeout(target validatedRemoteTarget, timeout time.
 func federationWSHTTPClientForTarget(target validatedRemoteTarget) *http.Client {
 	return &http.Client{
 		Timeout:   0,
-		Transport: newPinnedFederationTransport(target, true),
+		Transport: sharedFederationTransports.get(target, true),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -356,7 +405,6 @@ func (s *Server) ensureValidRemoteToken(ctx context.Context, rc store.RemoteConn
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	client := federationHTTPClientForTarget(target)
-	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
 		return accessTok, nil

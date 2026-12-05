@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -126,7 +128,7 @@ func PruneBackups(destDir string, policy RetentionPolicy) int {
 	}
 
 	if len(byBase) == 0 {
-		return 0
+		return prunePreMigrateBackups(destDir, time.Now().UTC())
 	}
 
 	snaps := make([]*backupSnapshotEntry, 0, len(byBase))
@@ -208,6 +210,121 @@ func PruneBackups(destDir string, policy RetentionPolicy) int {
 			_ = os.Remove(filepath.Join(destDir, f))
 		}
 		removed++
+	}
+	removed += prunePreMigrateBackups(destDir, time.Now().UTC())
+	return removed
+}
+
+type preMigrateBackupEntry struct {
+	name string
+	base string
+	ts   time.Time
+}
+
+func parsePreMigrateBackupTime(name string, modTime time.Time) (base string, ts time.Time) {
+	base = strings.TrimSuffix(name, ".db")
+	rawTS := strings.TrimPrefix(base, "pre-migrate-")
+	if zIdx := strings.IndexByte(rawTS, 'Z'); zIdx >= 0 && len(rawTS[:zIdx+1]) == len("20060102T150405Z") {
+		if parsed, err := time.Parse("20060102T150405Z", rawTS[:zIdx+1]); err == nil {
+			return base, parsed.UTC()
+		}
+	}
+	return base, modTime.UTC()
+}
+
+func hasNewerVerifiedSnapshot(destDir string, entries []os.DirEntry, afterTS time.Time) bool {
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasSuffix(name, ".db") || strings.HasPrefix(name, "pre-migrate-") {
+			continue
+		}
+		_, snapTS, ok := parseBackupBaseAndTime(name)
+		if !ok || !snapTS.After(afterTS) {
+			continue
+		}
+		dbPath := filepath.Join(destDir, name)
+		m, err := loadAndValidateBackupManifest(dbPath)
+		if err != nil {
+			continue
+		}
+		sum, size, herr := hashFile(dbPath)
+		if herr == nil && sum == m.SHA256 && size == m.SizeBytes {
+			return true
+		}
+	}
+	return false
+}
+
+// prunePreMigrateBackups keeps at most the 1 newest pre-migrate-*.db file and deletes
+// that newest one once it is older than 7 days if at least one newer verified metis-*.db
+// snapshot exists on disk. It also removes any orphaned pre-migrate-*.manifest.json sidecars.
+func prunePreMigrateBackups(destDir string, now time.Time) int {
+	entries, err := os.ReadDir(destDir)
+	if err != nil {
+		return 0
+	}
+
+	var preFiles []preMigrateBackupEntry
+	presentDB := make(map[string]bool)
+	var preManifests []string
+
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !strings.HasPrefix(name, "pre-migrate-") {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(name, ".db"):
+			var modTime time.Time
+			if info, ierr := e.Info(); ierr == nil {
+				modTime = info.ModTime()
+			}
+			base, ts := parsePreMigrateBackupTime(name, modTime)
+			preFiles = append(preFiles, preMigrateBackupEntry{name: name, base: base, ts: ts})
+			presentDB[base] = true
+		case strings.HasSuffix(name, ".manifest.json"):
+			preManifests = append(preManifests, name)
+		}
+	}
+
+	removed := 0
+	if len(preFiles) > 0 {
+		sort.Slice(preFiles, func(i, j int) bool {
+			if !preFiles[i].ts.Equal(preFiles[j].ts) {
+				return preFiles[i].ts.After(preFiles[j].ts)
+			}
+			return preFiles[i].name > preFiles[j].name
+		})
+
+		removePre := func(p preMigrateBackupEntry) {
+			if err := os.Remove(filepath.Join(destDir, p.name)); err == nil {
+				removed++
+			}
+			delete(presentDB, p.base)
+			_ = os.Remove(filepath.Join(destDir, p.base+".manifest.json"))
+		}
+
+		for i := 1; i < len(preFiles); i++ {
+			removePre(preFiles[i])
+		}
+
+		newest := preFiles[0]
+		if now.UTC().Sub(newest.ts) > 7*24*time.Hour && hasNewerVerifiedSnapshot(destDir, entries, newest.ts) {
+			removePre(newest)
+		}
+	}
+
+	for _, mf := range preManifests {
+		base := strings.TrimSuffix(mf, ".manifest.json")
+		if !presentDB[base] {
+			_ = os.Remove(filepath.Join(destDir, mf))
+		}
 	}
 	return removed
 }
@@ -520,21 +637,31 @@ func EncryptBackupFile(ctx context.Context, srcPath, backupKey, ageRecipient str
 	return EncryptBackupFileWithManifest(ctx, srcPath, backupKey, ageRecipient, nil)
 }
 
-// EncryptBackupFileWithManifest encrypts srcPath, binding the full snapshot manifest (when present)
-// into the AEAD AAD and recording the derived key fingerprint (KeyID) on manifest.
+// EncryptBackupFileWithManifest gzip-compresses and encrypts srcPath, binding the full snapshot
+// manifest (when present) into the AEAD AAD and recording the derived key fingerprint (KeyID) on manifest.
 func EncryptBackupFileWithManifest(ctx context.Context, srcPath, backupKey, ageRecipient string, manifest *BackupManifest) (outPath, cipherName, sha256Hex string, err error) {
 	ageRecipient = strings.TrimSpace(ageRecipient)
 	if ageRecipient != "" {
 		if ageBin, lerr := exec.LookPath("age"); lerr == nil {
+			tmpGzPath, gerr := gzipCompressToTempFile(srcPath)
+			if gerr != nil {
+				return "", "", "", fmt.Errorf("compress backup for age encryption: %w", gerr)
+			}
+			defer func() {
+				_ = os.Remove(tmpGzPath)
+			}()
+
 			outPath = srcPath + ".age"
 			// #nosec G204 -- ageBin comes from exec.LookPath("age"); arguments are operator config, no shell
-			cmd := exec.CommandContext(ctx, ageBin, "-r", ageRecipient, "-o", outPath, srcPath)
+			cmd := exec.CommandContext(ctx, ageBin, "-r", ageRecipient, "-o", outPath, tmpGzPath)
 			if out, cerr := cmd.CombinedOutput(); cerr != nil {
+				_ = os.Remove(outPath)
 				return "", "", "", fmt.Errorf("age encrypt failed: %w (%s)", cerr, strings.TrimSpace(string(out)))
 			}
 			_ = os.Chmod(outPath, 0600)
 			sum, _, herr := hashAndSyncFile(outPath)
 			if herr != nil {
+				_ = os.Remove(outPath)
 				return "", "", "", herr
 			}
 			return outPath, "age", sum, nil
@@ -570,8 +697,7 @@ func EncryptBackupFileWithManifest(ctx context.Context, srcPath, backupKey, ageR
 		manifest.KeyID = keyIDHex
 	}
 
-	// #nosec G304 -- srcPath is the local backup snapshot selected by the operator
-	plaintext, err := os.ReadFile(srcPath)
+	compressed, err := gzipCompressFileToBytes(srcPath)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -579,7 +705,7 @@ func EncryptBackupFileWithManifest(ctx context.Context, srcPath, backupKey, ageR
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", "", "", err
 	}
-	ciphertext := aead.Seal(nil, nonce, plaintext, aad)
+	ciphertext := aead.Seal(nil, nonce, compressed, aad)
 
 	outPath = srcPath + ".enc"
 	var buf bytes.Buffer
@@ -594,9 +720,142 @@ func EncryptBackupFileWithManifest(ctx context.Context, srcPath, backupKey, ageR
 	}
 	sum, _, err := hashAndSyncFile(outPath)
 	if err != nil {
+		_ = os.Remove(outPath)
 		return "", "", "", err
 	}
 	return outPath, "xchacha20poly1305", sum, nil
+}
+
+func gzipCompressFileToBytes(srcPath string) ([]byte, error) {
+	// #nosec G304 -- srcPath is the local backup snapshot selected by the operator
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var buf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&buf, gzip.DefaultCompression)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.Copy(gz, f); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func gzipCompressToTempFile(srcPath string) (string, error) {
+	// #nosec G304 -- srcPath is the local backup snapshot selected by the operator
+	srcF, err := os.Open(srcPath)
+	if err != nil {
+		return "", err
+	}
+	defer srcF.Close()
+
+	tmpFile, err := os.CreateTemp(filepath.Dir(srcPath), ".metis-gz-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if tmpFile != nil {
+			_ = tmpFile.Close()
+		}
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	gz, err := gzip.NewWriterLevel(tmpFile, gzip.DefaultCompression)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(gz, srcF); err != nil {
+		_ = gz.Close()
+		return "", err
+	}
+	if err := gz.Close(); err != nil {
+		return "", err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return "", err
+	}
+	if err := tmpFile.Close(); err != nil {
+		tmpFile = nil
+		return "", err
+	}
+	tmpFile = nil
+	if err := os.Chmod(tmpPath, 0600); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return tmpPath, nil
+}
+
+func writeDecryptedMaybeGzipped(dstPath string, r io.Reader) error {
+	br := bufio.NewReader(r)
+	hdr, err := br.Peek(2)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
+		return err
+	}
+
+	tmpFile, err := os.CreateTemp(filepath.Dir(dstPath), ".metis-dec-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if tmpFile != nil {
+			_ = tmpFile.Close()
+		}
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if len(hdr) >= 2 && hdr[0] == 0x1f && hdr[1] == 0x8b {
+		gr, gerr := gzip.NewReader(br)
+		if gerr != nil {
+			return fmt.Errorf("open gzip backup stream: %w", gerr)
+		}
+		// #nosec G110 -- decrypted from AEAD-authenticated operator backup archive
+		if _, cerr := io.Copy(tmpFile, gr); cerr != nil {
+			_ = gr.Close()
+			return fmt.Errorf("decompress backup stream: %w", cerr)
+		}
+		if cerr := gr.Close(); cerr != nil {
+			return fmt.Errorf("verify gzip backup trailer: %w", cerr)
+		}
+	} else {
+		if _, cerr := io.Copy(tmpFile, br); cerr != nil {
+			return cerr
+		}
+	}
+
+	if err := tmpFile.Sync(); err != nil {
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		tmpFile = nil
+		return err
+	}
+	tmpFile = nil
+	if err := os.Chmod(tmpPath, 0600); err != nil {
+		return err
+	}
+	// #nosec G703 -- dstPath is the operator-supplied restore destination, not request input
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // DecryptBackupFile decrypts an encrypted .age or .enc backup archive to dstPath.
@@ -623,12 +882,28 @@ func DecryptBackupFileWithManifest(ctx context.Context, srcPath, dstPath, backup
 		if strings.TrimSpace(ageIdentityFile) == "" {
 			return errors.New("age identity file is required to decrypt .age backup")
 		}
+		tmpDecFile, err := os.CreateTemp(filepath.Dir(dstPath), ".metis-age-dec-*.tmp")
+		if err != nil {
+			return err
+		}
+		tmpDecPath := tmpDecFile.Name()
+		_ = tmpDecFile.Close()
+		defer func() {
+			_ = os.Remove(tmpDecPath)
+		}()
+
 		// #nosec G204 -- ageBin comes from exec.LookPath("age"); arguments are operator config, no shell
-		cmd := exec.CommandContext(ctx, ageBin, "-d", "-i", ageIdentityFile, "-o", dstPath, srcPath)
+		cmd := exec.CommandContext(ctx, ageBin, "-d", "-i", ageIdentityFile, "-o", tmpDecPath, srcPath)
 		if out, cerr := cmd.CombinedOutput(); cerr != nil {
 			return fmt.Errorf("age decrypt failed: %w (%s)", cerr, strings.TrimSpace(string(out)))
 		}
-		return os.Chmod(dstPath, 0600)
+		// #nosec G304 -- tmpDecPath is created inside filepath.Dir(dstPath)
+		f, err := os.Open(tmpDecPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		return writeDecryptedMaybeGzipped(dstPath, f)
 	}
 
 	if bytes.HasPrefix(raw, []byte(backupEncMagicV2)) {
@@ -673,8 +948,7 @@ func DecryptBackupFileWithManifest(ctx context.Context, srcPath, dstPath, backup
 		if err != nil {
 			return fmt.Errorf("backup decryption/authentication failed: %w", err)
 		}
-		// #nosec G703 -- dstPath is the operator-supplied restore destination, not request input
-		return os.WriteFile(dstPath, plaintext, 0600)
+		return writeDecryptedMaybeGzipped(dstPath, bytes.NewReader(plaintext))
 	}
 
 	if bytes.HasPrefix(raw, []byte(backupEncMagicV1)) {
@@ -699,8 +973,7 @@ func DecryptBackupFileWithManifest(ctx context.Context, srcPath, dstPath, backup
 		if err != nil {
 			return fmt.Errorf("backup decryption/authentication failed: %w", err)
 		}
-		// #nosec G703 -- dstPath is the operator-supplied restore destination, not request input
-		return os.WriteFile(dstPath, plaintext, 0600)
+		return writeDecryptedMaybeGzipped(dstPath, bytes.NewReader(plaintext))
 	}
 
 	return errors.New("invalid encrypted backup header")
@@ -718,6 +991,9 @@ func ShipBackupOffhost(ctx context.Context, localDBPath string, manifest *Backup
 	if err != nil {
 		return fmt.Errorf("encrypt backup for off-host shipping: %w", err)
 	}
+	defer func() {
+		_ = os.Remove(encPath)
+	}()
 
 	manifest.Encrypted = true
 	manifest.Cipher = cipherName

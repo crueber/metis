@@ -2256,7 +2256,6 @@ func (s *Server) computePageRenderETag(
 		writePart(rp.ID)
 		writePart(rp.Title)
 		writePart(rp.Icon)
-		writePart(rp.MetaLabel)
 	}
 
 	favIDs := make([]string, 0, len(bundle.FavoriteIDs))

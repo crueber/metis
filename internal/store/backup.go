@@ -455,10 +455,11 @@ func RestoreWithOptions(dbBackupPath, blobsSrcDir, targetDataDir string, opts Re
 		plainPath = tmpPath
 	} else {
 		hasEncMagic := fileHasEncryptedMagic(dbBackupPath)
+		isPlainSQLite := fileHasSQLiteMagic(dbBackupPath)
 		needsDecrypt := opts.Decrypt ||
 			strings.HasSuffix(dbBackupPath, ".enc") ||
 			strings.HasSuffix(dbBackupPath, ".age") ||
-			manifest.Encrypted ||
+			(manifest.Encrypted && !isPlainSQLite) ||
 			hasEncMagic
 
 		if needsDecrypt {
@@ -558,12 +559,16 @@ func RestoreWithOptions(dbBackupPath, blobsSrcDir, targetDataDir string, opts Re
 		}
 		cleanupStagedBlobs = true
 
+		variantsSrcDir := filepath.Clean(filepath.Join(blobsSrcDir, "variants"))
 		seenBlobs := make(map[string]bool, len(expectedBlobs))
 		if err := filepath.WalkDir(blobsSrcDir, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
 			}
 			if d.IsDir() {
+				if filepath.Clean(path) == variantsSrcDir {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			rel, rerr := filepath.Rel(blobsSrcDir, path)
@@ -571,6 +576,9 @@ func RestoreWithOptions(dbBackupPath, blobsSrcDir, targetDataDir string, opts Re
 				return rerr
 			}
 			relSlash := filepath.ToSlash(rel)
+			if strings.HasPrefix(relSlash, "variants/") {
+				return nil
+			}
 			expected, ok := expectedBlobs[relSlash]
 			if !ok {
 				return fmt.Errorf("unexpected unmanifested blob %q in %s", relSlash, blobsSrcDir)
@@ -634,6 +642,7 @@ func RestoreWithOptions(dbBackupPath, blobsSrcDir, targetDataDir string, opts Re
 	cleanupStagedDB = false
 	_ = os.Remove(targetDB + "-wal")
 	_ = os.Remove(targetDB + "-shm")
+	_ = os.RemoveAll(filepath.Join(targetDataDir, "blobs", "variants"))
 
 	return nil
 }
@@ -752,6 +761,18 @@ func fileHasEncryptedMagic(path string) bool {
 		bytes.HasPrefix(head, []byte("age-encryption.org/"))
 }
 
+func fileHasSQLiteMagic(path string) bool {
+	// #nosec G304 -- path is operator-supplied backup snapshot
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [16]byte
+	n, _ := io.ReadFull(f, hdr[:])
+	return bytes.HasPrefix(hdr[:n], []byte("SQLite format 3\x00"))
+}
+
 type DoctorReport struct {
 	IntegrityOK  bool             `json:"integrity_ok"`
 	ChecksumsOK  bool             `json:"checksums_ok"`
@@ -862,12 +883,16 @@ func buildBlobManifest(blobsDir string) ([]BlobManifestEntry, error) {
 		return nil, fmt.Errorf("%s is not a directory", blobsDir)
 	}
 
+	variantsDir := filepath.Clean(filepath.Join(blobsDir, "variants"))
 	var entries []BlobManifestEntry
 	err = filepath.WalkDir(blobsDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if d.IsDir() {
+			if filepath.Clean(path) == variantsDir {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		sum, size, err := hashFile(path)

@@ -507,3 +507,71 @@ func TestBackupIdleSkipAndDesktopRetentionCadence(t *testing.T) {
 		t.Fatalf("expected 1 full metis-*.db under DesktopRetentionPolicy, got dbCount=%d deltaCount=%d files=%v", dbCount, deltaCount, names)
 	}
 }
+
+func TestDailyMaintenanceCompactsSQLiteAndPrunesOAuthAliasesLeases(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx := context.Background()
+	st, err := store.Open(ctx, tmpDir, filepath.Join(tmpDir, "maint-compact.db"), store.Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	owner, ws, err := st.EnsureStandaloneOwner(ctx, "maint@local.metis", "hash", "Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := st.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: "Maint Page", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blkID := ids.New()
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := st.InsertBlockTx(ctx, tx, store.Block{
+			ID: blkID, WorkspaceID: ws.ID, PageID: pg.ID, Depth: 0, OrderKey: "V",
+			Type: "paragraph", Props: `{}`, Version: 1, CreatedBy: owner.ID, UpdatedBy: owner.ID, CreatedAt: now, UpdatedAt: now,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertLease(ctx, store.LeaseRow{
+		ID: ids.New(), WorkspaceID: ws.ID, PageID: pg.ID, BlockID: blkID, Field: "text",
+		HolderID: owner.ID, ExpiresAt: now.Add(-2 * time.Minute), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Writer().ExecContext(ctx, `INSERT INTO page_slug_alias (id, workspace_id, slug, page_id, created_at, expires_at) VALUES (?, ?, 'expired-alias', ?, ?, ?);`,
+		ids.New(), ws.ID, pg.ID, now.Format("2006-01-02T15:04:05.000Z"), now.Add(-time.Hour).Format("2006-01-02T15:04:05.000Z")); err != nil {
+		t.Fatal(err)
+	}
+
+	pool := NewPool(st, mailer.NewNoopMailer(), Options{
+		BackupDir: filepath.Join(tmpDir, "backups"),
+		ExportDir: filepath.Join(tmpDir, "exports"),
+		Clock:     func() time.Time { return now },
+	})
+	if _, err := st.EnqueueJob(ctx, nil, KindPruneRevisions, `{}`, now, 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnqueueJob(ctx, nil, KindPruneTokens, `{}`, now, 5); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		claimed, err := pool.RunOnce(ctx, "maint-worker")
+		if err != nil {
+			t.Fatalf("RunOnce: %v", err)
+		}
+		if !claimed {
+			break
+		}
+	}
+
+	var remLeases, remAliases int
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM lease;`).Scan(&remLeases)
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM page_slug_alias;`).Scan(&remAliases)
+	if remLeases != 0 || remAliases != 0 {
+		t.Fatalf("expected expired lease & alias pruned by KindPruneTokens, got leases=%d aliases=%d", remLeases, remAliases)
+	}
+}

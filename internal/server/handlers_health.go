@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,8 +20,10 @@ import (
 
 type staticAsset struct {
 	data        []byte
+	gzipData    []byte
 	contentType string
 	etag        string
+	hash        string
 	immutable   bool
 }
 
@@ -37,12 +41,27 @@ func loadStaticAssets() (map[string]staticAsset, error) {
 			return err
 		}
 		sum := sha256.Sum256(data)
-		etag := `"` + hex.EncodeToString(sum[:]) + `"`
+		hashHex := hex.EncodeToString(sum[:])
+		etag := `"` + hashHex + `"`
+		ct := detectStaticContentType(p)
+		var gzData []byte
+		if len(data) > gzipMinBytes && isGzipContentType(ct) {
+			var buf bytes.Buffer
+			if gw, gerr := gzip.NewWriterLevel(&buf, gzip.BestCompression); gerr == nil {
+				if _, werr := gw.Write(data); werr == nil {
+					if cerr := gw.Close(); cerr == nil && buf.Len() < len(data) {
+						gzData = buf.Bytes()
+					}
+				}
+			}
+		}
 		urlPath := "/" + p
 		assets[urlPath] = staticAsset{
 			data:        data,
-			contentType: detectStaticContentType(p),
+			gzipData:    gzData,
+			contentType: ct,
 			etag:        etag,
+			hash:        hashHex[:12],
 			immutable:   strings.HasPrefix(urlPath, "/static/fonts/"),
 		}
 		return nil
@@ -92,8 +111,22 @@ func (s *Server) serveStaticAsset(w http.ResponseWriter, r *http.Request, cleane
 		return
 	}
 
-	w.Header().Set("ETag", asset.etag)
-	if asset.immutable {
+	v := r.URL.Query().Get("v")
+	isVersionedImmutable := asset.immutable || (v != "" && v != "dev" && (v == asset.hash || (s.build != "" && s.build != "dev" && v == s.build)))
+	useGzip := len(asset.gzipData) > 0 && acceptsGzip(r.Header.Get("Accept-Encoding")) && r.Header.Get("Range") == ""
+
+	etag := asset.etag
+	if useGzip {
+		if !strings.HasPrefix(etag, "W/") {
+			etag = "W/" + etag
+		}
+		w.Header().Set("Vary", "Accept-Encoding")
+	} else if len(asset.gzipData) > 0 {
+		w.Header().Set("Vary", "Accept-Encoding")
+	}
+
+	w.Header().Set("ETag", etag)
+	if isVersionedImmutable {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
@@ -105,6 +138,12 @@ func (s *Server) serveStaticAsset(w http.ResponseWriter, r *http.Request, cleane
 	}
 
 	w.Header().Set("Content-Type", asset.contentType)
+	if useGzip {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(asset.gzipData)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(asset.data)
 }

@@ -30,7 +30,7 @@ const (
 	MaxImagePixels          int64 = 40_000_000              // 40 MP
 	MaxImageSide            int   = 8192                    // 8192 px
 	sniffBufferSize               = 4096
-	defaultJPEGReencodeQual       = 90
+	defaultJPEGReencodeQual       = 85
 	blobFilePerm                  = 0o600
 	blobDirPerm                   = 0o700
 )
@@ -642,7 +642,7 @@ func sanitizeImage(f *os.File, mimeType string) ([]byte, int, int, error) {
 		if err != nil {
 			return nil, 0, 0, ErrInvalidImage
 		}
-		if err := png.Encode(&out, img); err != nil {
+		if err := (&png.Encoder{CompressionLevel: png.BestCompression}).Encode(&out, img); err != nil {
 			return nil, 0, 0, ErrInvalidImage
 		}
 	case "image/jpeg":

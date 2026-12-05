@@ -52,11 +52,12 @@ type BatchRequest struct {
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	RawBody        []byte `json:"-"`
 
-	BaseVersion int64  `json:"base_version"`
-	Atomic      *bool  `json:"atomic,omitempty"`
-	ClientID    string `json:"client_id,omitempty"`
-	ConnID      string `json:"conn_id,omitempty"`
-	Ops         []Op   `json:"ops"`
+	BaseVersion         int64  `json:"base_version"`
+	Atomic              *bool  `json:"atomic,omitempty"`
+	ClientID            string `json:"client_id,omitempty"`
+	ConnID              string `json:"conn_id,omitempty"`
+	Ops                 []Op   `json:"ops"`
+	SkipInsertRevisions bool   `json:"-"`
 }
 
 func (r BatchRequest) isAtomic() bool {
@@ -301,10 +302,24 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 		rejected := make([]RejectedOp, 0)
 		var batchMentions []pendingMention
 		var batchDeleted []string
-		touchedContent := false
 		batchState := &batchExecState{
 			createdInBatch:      make(map[string]bool),
 			firstVersionInBatch: make(map[string]int64),
+		}
+		if req.SkipInsertRevisions && batchAllInserts(req.Ops) {
+			liveCount, cerr := s.store.CountLiveBlocksTx(ctx, tx, req.PageID)
+			if cerr != nil {
+				return cerr
+			}
+			if liveCount == 0 {
+				revCount, rerr := s.store.CountPageRevisionsTx(ctx, tx, req.PageID)
+				if rerr != nil {
+					return rerr
+				}
+				if revCount == 0 {
+					batchState.skipInsertRevisions = true
+				}
+			}
 		}
 
 		for i := range req.Ops {
@@ -339,9 +354,6 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 			applied = append(applied, a)
 			batchMentions = append(batchMentions, mentions...)
 			batchDeleted = append(batchDeleted, delIDs...)
-			if kind != "set_row_value" {
-				touchedContent = true
-			}
 		}
 
 		if len(applied) == 0 && len(rejected) > 0 {
@@ -354,12 +366,6 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 			}
 			conflictErr = ErrBatchRejected
 			return ErrBatchRejected
-		}
-
-		if touchedContent {
-			if err := s.store.RebuildPageFTSBodyTx(ctx, tx, req.WorkspaceID, req.PageID); err != nil {
-				return err
-			}
 		}
 
 		expected := pageVersion
@@ -614,6 +620,18 @@ func batchHasStructuralOp(ops []Op) bool {
 	return false
 }
 
+func batchAllInserts(ops []Op) bool {
+	if len(ops) == 0 {
+		return false
+	}
+	for _, op := range ops {
+		if op.canonicalKind() != "insert" {
+			return false
+		}
+	}
+	return true
+}
+
 func computeBatchHash(req BatchRequest) (string, error) {
 	canonicalOps := make([]json.RawMessage, len(req.Ops))
 	for i, op := range req.Ops {
@@ -686,6 +704,7 @@ func canonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
 type batchExecState struct {
 	createdInBatch      map[string]bool
 	firstVersionInBatch map[string]int64
+	skipInsertRevisions bool
 }
 
 func (bs *batchExecState) recordStartVersion(blockID string, version int64) {
@@ -1044,21 +1063,23 @@ func (s *Service) applyInsertTx(
 		bs.createdInBatch[inserted.ID] = true
 	}
 
-	if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
-		WorkspaceID:  req.WorkspaceID,
-		PageID:       req.PageID,
-		BlockID:      inserted.ID,
-		PageVersion:  newPageVersion,
-		BlockVersion: inserted.Version,
-		Op:           "insert",
-		OpID:         op.OpID,
-		BatchID:      batchID,
-		ActorID:      req.ActorID,
-		Before:       nil,
-		After:        nil,
-		CreatedAt:    now,
-	}); err != nil {
-		return AppliedOp{}, nil, nil, nil, err
+	if bs == nil || !bs.skipInsertRevisions {
+		if _, err := s.store.AppendBlockRevisionTx(ctx, tx, store.BlockRevision{
+			WorkspaceID:  req.WorkspaceID,
+			PageID:       req.PageID,
+			BlockID:      inserted.ID,
+			PageVersion:  newPageVersion,
+			BlockVersion: inserted.Version,
+			Op:           "insert",
+			OpID:         op.OpID,
+			BatchID:      batchID,
+			ActorID:      req.ActorID,
+			Before:       nil,
+			After:        nil,
+			CreatedAt:    now,
+		}); err != nil {
+			return AppliedOp{}, nil, nil, nil, err
+		}
 	}
 
 	mentions, err := s.syncBlockIndexesTx(ctx, tx, inserted, pageTitle, nil)

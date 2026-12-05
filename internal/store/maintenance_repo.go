@@ -221,12 +221,8 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			if _, err := tx.ExecContext(ctx, `UPDATE share_link SET revoked_at = COALESCE(revoked_at, ?), page_id = NULL WHERE page_id IN (`+ph+`);`, revokeArgs...); err != nil {
 				return err
 			}
-			// FTS cleanup (SQLite FTS5 only; Postgres cascades page/block deletions automatically)
+			// FTS cleanup (SQLite page_fts only; block_fts triggers run on step 7 DELETE FROM block; Postgres cascades automatically)
 			if !s.isPostgres() {
-				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-				if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
-					return err
-				}
 				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 				if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
 					return err
@@ -307,12 +303,6 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
 			if _, err := tx.ExecContext(ctx, `DELETE FROM block_revision WHERE block_id IN (`+bph+`);`, bArgs...); err != nil {
 				return err
-			}
-			if !s.isPostgres() {
-				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-				if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id IN (`+bph+`);`, bArgs...); err != nil {
-					return err
-				}
 			}
 			for d := 4; d >= 0; d-- {
 				dArgs := append([]any{d}, bArgs...)
@@ -402,6 +392,58 @@ func (s *Store) PruneOldNotifications(ctx context.Context, olderThan time.Time) 
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// PruneExpiredOAuthAndAliasesAndLeases removes expired/used OAuth auth codes, expired/revoked OAuth tokens
+// past a 7-day grace window, expired page/publish slug aliases, and expired SQL lease rows.
+func (s *Store) PruneExpiredOAuthAndAliasesAndLeases(ctx context.Context, now time.Time) (int64, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowUTC := now.UTC()
+	nowStr := formatTime(nowUTC)
+	oauthTokenCutoffStr := formatTime(nowUTC.Add(-7 * 24 * time.Hour))
+	leaseCutoffStr := formatTime(nowUTC.Add(-1 * time.Minute))
+
+	var total int64
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		stmts := []struct {
+			query string
+			args  []any
+		}{
+			{
+				query: `DELETE FROM oauth_auth_code WHERE expires_at <= ? OR used_at IS NOT NULL;`,
+				args:  []any{nowStr},
+			},
+			{
+				query: `DELETE FROM oauth_token WHERE (revoked_at IS NOT NULL AND revoked_at <= ?) OR (access_expires_at <= ? AND (refresh_expires_at IS NULL OR refresh_expires_at <= ?));`,
+				args:  []any{oauthTokenCutoffStr, oauthTokenCutoffStr, oauthTokenCutoffStr},
+			},
+			{
+				query: `DELETE FROM page_slug_alias WHERE expires_at IS NOT NULL AND expires_at <= ?;`,
+				args:  []any{nowStr},
+			},
+			{
+				query: `DELETE FROM publish_slug_alias WHERE expires_at IS NOT NULL AND expires_at <= ?;`,
+				args:  []any{nowStr},
+			},
+			{
+				query: `DELETE FROM lease WHERE expires_at <= ?;`,
+				args:  []any{leaseCutoffStr},
+			},
+		}
+		for _, st := range stmts {
+			res, err := tx.ExecContext(ctx, st.query, st.args...)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				total += n
+			}
+		}
+		return nil
+	})
+	return total, err
 }
 
 func (s *Store) HardDeleteFileRecords(ctx context.Context, fileIDs []string) (int64, error) {

@@ -188,7 +188,7 @@ func TestD2BlockRepoCRUDSubtreeFTSRevisionsIdempotencyLeases(t *testing.T) {
 	}
 
 	var matchedPageID string
-	if err := st.Reader().QueryRowContext(ctx, `SELECT page_id FROM block_fts WHERE block_fts MATCH 'Metis';`).Scan(&matchedPageID); err != nil || matchedPageID != page1.ID {
+	if err := st.Reader().QueryRowContext(ctx, `SELECT b.page_id FROM block_fts f JOIN block b ON b.rowid = f.rowid WHERE block_fts MATCH 'Metis';`).Scan(&matchedPageID); err != nil || matchedPageID != page1.ID {
 		t.Fatalf("expected FTS5 match for Metis, got %q err=%v", matchedPageID, err)
 	}
 

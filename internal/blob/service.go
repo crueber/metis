@@ -166,17 +166,28 @@ func (s *Service) OpenVariant(ctx context.Context, workspaceID, fileID, size str
 		return store.FileRecord{}, nil, time.Time{}, "", "", oerr
 	}
 
+	fallbackOriginal := func() (store.FileRecord, io.ReadSeekCloser, time.Time, string, string, error) {
+		if _, serr := origRC.Seek(0, io.SeekStart); serr == nil {
+			return rec, origRC, origInfo.ModTime, rec.MIME, rec.SHA256, nil
+		}
+		_ = origRC.Close()
+		return s.openOriginalStream(ctx, rec)
+	}
+
 	variantBytes, variantMIME, genErr := GenerateImageVariant(origRC, rec.MIME, maxEdge)
 	if genErr != nil {
 		if errors.Is(genErr, ErrVariantNotNeeded) || errors.Is(genErr, image.ErrFormat) || errors.Is(genErr, ErrUnsupportedMediaType) {
-			if _, serr := origRC.Seek(0, io.SeekStart); serr == nil {
-				return rec, origRC, origInfo.ModTime, rec.MIME, rec.SHA256, nil
-			}
-			_ = origRC.Close()
-			return s.openOriginalStream(ctx, rec)
+			return fallbackOriginal()
 		}
 		_ = origRC.Close()
 		return store.FileRecord{}, nil, time.Time{}, "", "", genErr
+	}
+	origSize := origInfo.Size
+	if origSize <= 0 {
+		origSize = rec.SizeBytes
+	}
+	if origSize > 0 && int64(len(variantBytes)) >= origSize {
+		return fallbackOriginal()
 	}
 	_ = origRC.Close()
 

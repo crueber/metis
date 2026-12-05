@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
@@ -130,6 +131,57 @@ func timePtrEqual(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
+func jsonRawValuesEqual(a, b json.RawMessage) bool {
+	ta := bytes.TrimSpace(a)
+	tb := bytes.TrimSpace(b)
+	if bytes.Equal(ta, tb) {
+		return true
+	}
+	var va, vb any
+	if err := json.Unmarshal(ta, &va); err != nil {
+		return false
+	}
+	if err := json.Unmarshal(tb, &vb); err != nil {
+		return false
+	}
+	ca, err := json.Marshal(va)
+	if err != nil {
+		return false
+	}
+	cb, err := json.Marshal(vb)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(ca, cb)
+}
+
+func reversePropsPatch(prevProps, nextProps string) (map[string]json.RawMessage, []string, bool) {
+	var prevMap, nextMap map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(prevProps), &prevMap); err != nil || prevMap == nil {
+		return nil, nil, false
+	}
+	if err := json.Unmarshal([]byte(nextProps), &nextMap); err != nil || nextMap == nil {
+		return nil, nil, false
+	}
+	patch := make(map[string]json.RawMessage)
+	for k, pv := range prevMap {
+		if nv, ok := nextMap[k]; !ok || !jsonRawValuesEqual(pv, nv) {
+			patch[k] = pv
+		}
+	}
+	var del []string
+	for k := range nextMap {
+		if _, ok := prevMap[k]; !ok {
+			del = append(del, k)
+		}
+	}
+	sort.Strings(del)
+	if len(patch) == 0 && len(del) == 0 {
+		return nil, nil, false
+	}
+	return patch, del, true
+}
+
 // reverseBlockDelta encodes a compact backwards differential JSON object ("_rd": 1)
 // containing only mutable fields that changed from prev to next so applying it
 // to next restores prev cleanly.
@@ -153,10 +205,38 @@ func reverseBlockDelta(prev, next store.Block) *string {
 	if prev.Type != next.Type {
 		delta["type"] = prev.Type
 	}
+	hasPropsDelta := false
 	if prev.Props != next.Props {
-		delta["props"] = prev.Props
+		hasPropsDelta = true
+		usedPatch := false
+		if prev.Type == next.Type {
+			if patch, del, ok := reversePropsPatch(prev.Props, next.Props); ok {
+				patchCand := make(map[string]any, 2)
+				if len(patch) > 0 {
+					patchCand["props_patch"] = patch
+				}
+				if len(del) > 0 {
+					patchCand["props_del"] = del
+				}
+				patchRaw, perr := json.Marshal(patchCand)
+				fullRaw, ferr := json.Marshal(map[string]string{"props": prev.Props})
+				if perr == nil && ferr == nil && len(patchRaw) < len(fullRaw) {
+					for k, v := range patchCand {
+						delta[k] = v
+					}
+					usedPatch = true
+				}
+			}
+		}
+		if !usedPatch {
+			delta["props"] = prev.Props
+		}
+		// Omit plain_text when props is included and block.Validate derives the exact same PlainText.
+		if _, derivedPT, err := block.Validate(prev.Type, []byte(prev.Props)); err != nil || derivedPT != prev.PlainText {
+			delta["plain_text"] = prev.PlainText
+		}
 	}
-	if prev.PlainText != next.PlainText {
+	if !hasPropsDelta && prev.PlainText != next.PlainText {
 		delta["plain_text"] = prev.PlainText
 	}
 	if !timePtrEqual(prev.DeletedAt, next.DeletedAt) {
@@ -224,10 +304,56 @@ func applyReverseBlockDelta(cur store.Block, hasCur bool, rawBefore string, wsID
 				cur.Type = typ
 			}
 		}
+		propsApplied := false
+		propsPatched := false
 		if raw, ok := m["props"]; ok {
 			var props string
 			if err := json.Unmarshal(raw, &props); err == nil {
 				cur.Props = props
+				propsApplied = true
+			}
+		} else {
+			_, hasPatch := m["props_patch"]
+			_, hasDel := m["props_del"]
+			if hasPatch || hasDel {
+				propsMap := make(map[string]json.RawMessage)
+				if strings.TrimSpace(cur.Props) != "" {
+					_ = json.Unmarshal([]byte(cur.Props), &propsMap)
+					if propsMap == nil {
+						propsMap = make(map[string]json.RawMessage)
+					}
+				}
+				if rawDel, ok := m["props_del"]; ok {
+					var delKeys []string
+					if err := json.Unmarshal(rawDel, &delKeys); err == nil {
+						for _, k := range delKeys {
+							delete(propsMap, k)
+						}
+					}
+				}
+				if rawPatch, ok := m["props_patch"]; ok {
+					var patchMap map[string]json.RawMessage
+					if err := json.Unmarshal(rawPatch, &patchMap); err == nil {
+						for k, v := range patchMap {
+							propsMap[k] = v
+						}
+					}
+				}
+				if rawMerged, err := json.Marshal(propsMap); err == nil {
+					cur.Props = string(rawMerged)
+					propsApplied = true
+					propsPatched = true
+				}
+			}
+		}
+		if propsApplied {
+			if norm, pt, err := block.Validate(cur.Type, []byte(cur.Props)); err == nil {
+				if propsPatched {
+					cur.Props = string(norm)
+				}
+				if _, hasPT := m["plain_text"]; !hasPT {
+					cur.PlainText = pt
+				}
 			}
 		}
 		if raw, ok := m["plain_text"]; ok {

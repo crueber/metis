@@ -542,3 +542,365 @@ func TestMigration0013CompactsRevisionsAndPageFTSAndVacuums(t *testing.T) {
 		t.Fatalf("DoctorVerify failed after Migration 0013: %+v", rep)
 	}
 }
+
+func TestMigration0014ExternalContentBlockFTSAutoVacuumAndMultiWorkspaceSearch(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "pre0014.db")
+	ctx := context.Background()
+
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	mFiles, err := loadEmbeddedSQLiteMigrations()
+	if err != nil {
+		rawDB.Close()
+		t.Fatalf("load migrations: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migration (
+			version    INTEGER PRIMARY KEY,
+			name       TEXT NOT NULL,
+			checksum   TEXT NOT NULL,
+			applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+		);
+	`); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	for _, m := range mFiles {
+		if m.version >= 14 {
+			continue
+		}
+		if _, err := rawDB.ExecContext(ctx, m.content); err != nil {
+			rawDB.Close()
+			t.Fatalf("apply migration %d: %v", m.version, err)
+		}
+		if _, err := rawDB.ExecContext(ctx, "INSERT INTO schema_migration (version, name, checksum) VALUES (?, ?, ?);", m.version, m.name, m.checksum); err != nil {
+			rawDB.Close()
+			t.Fatalf("record migration %d: %v", m.version, err)
+		}
+	}
+
+	nowStr := "2026-12-01T12:00:00.000Z"
+	userID := ids.New()
+	wsID := ids.New()
+	insertOnlyPageID := ids.New()
+	editedPageID := ids.New()
+	blkInsertOnlyID := ids.New()
+	blkEditedID := ids.New()
+
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO app_user (id, email, display_name, oidc_tier) VALUES (?, 'm14@acme.test', 'Owner', 'metis_admin');`, userID); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO workspace (id, slug, name, kind, owner_user_id) VALUES (?, 'm14', 'M14', 'private', ?);`, wsID, userID); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'owner', ?, ?);`, ids.New(), wsID, userID, nowStr, nowStr); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO page (id, workspace_id, kind, title, slug, depth, order_key, version, created_by, updated_by, created_at, updated_at) VALUES
+		(?, ?, 'doc', 'InsertOnlyPage', 'insert-only', 0, 'V', 2, ?, ?, ?, ?),
+		(?, ?, 'doc', 'EditedPage', 'edited-page', 0, 'W', 3, ?, ?, ?, ?);`,
+		insertOnlyPageID, wsID, userID, userID, nowStr, nowStr,
+		editedPageID, wsID, userID, userID, nowStr, nowStr,
+	); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES
+		(?, ?, 'InsertOnlyPage', ''),
+		(?, ?, 'EditedPage', '');`, insertOnlyPageID, wsID, editedPageID, wsID); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO block (id, workspace_id, page_id, depth, order_key, type, props, plain_text, version, created_by, updated_by, created_at, updated_at) VALUES
+		(?, ?, ?, 0, 'V', 'paragraph', '{"text":[{"t":"text","v":"UniqueMigration14Alpha"}]}', 'UniqueMigration14Alpha', 1, ?, ?, ?, ?),
+		(?, ?, ?, 0, 'V', 'paragraph', '{"text":[{"t":"text","v":"UniqueMigration14Beta"}]}', 'UniqueMigration14Beta', 2, ?, ?, ?, ?);`,
+		blkInsertOnlyID, wsID, insertOnlyPageID, userID, userID, nowStr, nowStr,
+		blkEditedID, wsID, editedPageID, userID, userID, nowStr, nowStr,
+	); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO block_revision (id, workspace_id, page_id, block_id, page_version, block_version, op, batch_id, actor_id, before, after, created_at) VALUES
+		(?, ?, ?, ?, 2, 1, 'insert', ?, ?, NULL, NULL, ?),
+		(?, ?, ?, ?, 2, 1, 'insert', ?, ?, NULL, NULL, ?),
+		(?, ?, ?, ?, 3, 2, 'update_text', ?, ?, '{"_rd":1}', NULL, ?);`,
+		ids.New(), wsID, insertOnlyPageID, blkInsertOnlyID, ids.New(), userID, nowStr,
+		ids.New(), wsID, editedPageID, blkEditedID, ids.New(), userID, nowStr,
+		ids.New(), wsID, editedPageID, blkEditedID, ids.New(), userID, nowStr,
+	); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	if err := rawDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := Open(ctx, tmpDir, dbPath, Options{NoLock: true})
+	if err != nil {
+		t.Fatalf("store.Open applying 0014: %v", err)
+	}
+	defer st.Close()
+
+	// 1. PRAGMA auto_vacuum == 2 (INCREMENTAL)
+	var autoVacuum int
+	if err := st.Reader().QueryRowContext(ctx, `PRAGMA auto_vacuum;`).Scan(&autoVacuum); err != nil {
+		t.Fatal(err)
+	}
+	if autoVacuum != 2 {
+		t.Fatalf("expected PRAGMA auto_vacuum = 2 (INCREMENTAL), got %d", autoVacuum)
+	}
+
+	// 2. page_link_source_block_idx exists
+	var idxCount int
+	if err := st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'page_link_source_block_idx';`).Scan(&idxCount); err != nil {
+		t.Fatal(err)
+	}
+	if idxCount != 1 {
+		t.Fatalf("expected page_link_source_block_idx to exist")
+	}
+
+	// 3. Insert-only page's revisions deleted; edited page's revisions preserved.
+	var ioRevs, edRevs int
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM block_revision WHERE page_id = ?;`, insertOnlyPageID).Scan(&ioRevs)
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM block_revision WHERE page_id = ?;`, editedPageID).Scan(&edRevs)
+	if ioRevs != 0 || edRevs != 2 {
+		t.Fatalf("unexpected revision counts after 0014: insertOnly=%d (want 0), edited=%d (want 2)", ioRevs, edRevs)
+	}
+
+	// 4. External-content block_fts populated & triggers maintain it automatically on soft-delete/restore/archive.
+	hits, err := st.SearchWorkspaceFTS(ctx, SearchQuery{WorkspaceID: wsID, Query: "UniqueMigration14Alpha"})
+	if err != nil || len(hits.Hits) != 1 || hits.Hits[0].PageID != insertOnlyPageID {
+		t.Fatalf("expected block_fts hit for UniqueMigration14Alpha, got %+v err=%v", hits, err)
+	}
+
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := st.SoftDeleteBlockSubtreeTx(ctx, tx, wsID, insertOnlyPageID, blkInsertOnlyID, userID, time.Now().UTC())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hitsAfterDel, err := st.SearchWorkspaceFTS(ctx, SearchQuery{WorkspaceID: wsID, Query: "UniqueMigration14Alpha"})
+	if err != nil || len(hitsAfterDel.Hits) != 0 {
+		t.Fatalf("expected 0 hits after block soft-delete trigger, got %+v err=%v", hitsAfterDel, err)
+	}
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := st.RestoreBlockSubtreeTx(ctx, tx, wsID, insertOnlyPageID, blkInsertOnlyID, userID, time.Now().UTC())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hitsAfterRestore, err := st.SearchWorkspaceFTS(ctx, SearchQuery{WorkspaceID: wsID, Query: "UniqueMigration14Alpha"})
+	if err != nil || len(hitsAfterRestore.Hits) != 1 {
+		t.Fatalf("expected 1 hit after block restore trigger, got %+v err=%v", hitsAfterRestore, err)
+	}
+
+	// 5. Multi-workspace saturation does not starve a second workspace's search results.
+	wsB, err := st.CreateWorkspace(ctx, "ws-b", "Workspace B", userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageB, err := st.CreatePage(ctx, CreatePageInput{WorkspaceID: wsB.ID, Title: "B Target", CreatedBy: userID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		now := time.Now().UTC()
+		// 350 matching blocks in wsA with higher term frequency so they outrank wsB in global top-250.
+		for i := 0; i < 350; i++ {
+			if _, err := st.InsertBlockTx(ctx, tx, Block{
+				ID: ids.New(), WorkspaceID: wsID, PageID: editedPageID, Depth: 0, OrderKey: ids.New(),
+				Type: "paragraph", Props: `{}`, PlainText: "StarveToken StarveToken StarveToken", Version: 1,
+				CreatedBy: userID, UpdatedBy: userID, CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				return err
+			}
+		}
+		_, err := st.InsertBlockTx(ctx, tx, Block{
+			ID: ids.New(), WorkspaceID: wsB.ID, PageID: pageB.ID, Depth: 0, OrderKey: "V",
+			Type: "paragraph", Props: `{}`, PlainText: "StarveToken once in workspace B", Version: 1,
+			CreatedBy: userID, UpdatedBy: userID, CreatedAt: now, UpdatedAt: now,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wsBHits, err := st.SearchWorkspaceFTS(ctx, SearchQuery{WorkspaceID: wsB.ID, Query: "StarveToken", Limit: 10})
+	if err != nil || len(wsBHits.Hits) != 1 || wsBHits.Hits[0].PageID != pageB.ID {
+		t.Fatalf("expected wsB hit without multi-workspace starvation, got %+v err=%v", wsBHits, err)
+	}
+
+	// 6. CompactSQLite, post-compaction search, & DoctorVerify succeed cleanly.
+	if err := st.CompactSQLite(ctx); err != nil {
+		t.Fatalf("CompactSQLite: %v", err)
+	}
+	if postHits, serr := st.SearchWorkspaceFTS(ctx, SearchQuery{WorkspaceID: wsB.ID, Query: "StarveToken", Limit: 10}); serr != nil || len(postHits.Hits) != 1 {
+		t.Fatalf("SearchWorkspaceFTS after CompactSQLite failed: hits=%+v err=%v", postHits, serr)
+	}
+	rep, err := st.DoctorVerify(ctx)
+	if err != nil {
+		t.Fatalf("DoctorVerify: %v", err)
+	}
+	if !rep.IntegrityOK || !rep.ChecksumsOK || !rep.SchemaOK || !rep.FTS5OK || !rep.AuditChainOK {
+		t.Fatalf("DoctorVerify failed after 0014: %+v", rep)
+	}
+}
+
+func TestPruneInsertOnlyRevisions24hAndOperationalArtifacts(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx := context.Background()
+	st, err := Open(ctx, tmpDir, filepath.Join(tmpDir, "prune.db"), Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	owner, ws, err := st.EnsureStandaloneOwner(ctx, "prune@local.metis", "hash", "Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgOldInsert, err := st.CreatePage(ctx, CreatePageInput{WorkspaceID: ws.ID, Title: "Old Insert Only", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgFreshInsert, err := st.CreatePage(ctx, CreatePageInput{WorkspaceID: ws.ID, Title: "Fresh Insert Only", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgEdited, err := st.CreatePage(ctx, CreatePageInput{WorkspaceID: ws.ID, Title: "Edited Page", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	oldTime := now.Add(-25 * time.Hour)
+	freshTime := now.Add(-1 * time.Hour)
+
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		b1 := ids.New()
+		b2 := ids.New()
+		b3 := ids.New()
+		for _, rev := range []BlockRevision{
+			{WorkspaceID: ws.ID, PageID: pgOldInsert.ID, BlockID: b1, PageVersion: 2, BlockVersion: 1, Op: "insert", BatchID: ids.New(), ActorID: owner.ID, CreatedAt: oldTime},
+			{WorkspaceID: ws.ID, PageID: pgFreshInsert.ID, BlockID: b2, PageVersion: 2, BlockVersion: 1, Op: "insert", BatchID: ids.New(), ActorID: owner.ID, CreatedAt: freshTime},
+			{WorkspaceID: ws.ID, PageID: pgEdited.ID, BlockID: b3, PageVersion: 2, BlockVersion: 1, Op: "insert", BatchID: ids.New(), ActorID: owner.ID, CreatedAt: oldTime},
+			{WorkspaceID: ws.ID, PageID: pgEdited.ID, BlockID: b3, PageVersion: 3, BlockVersion: 2, Op: "update_text", BatchID: ids.New(), ActorID: owner.ID, CreatedAt: oldTime.Add(time.Minute)},
+		} {
+			if _, err := st.AppendBlockRevisionTx(ctx, tx, rev); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := st.PruneBlockRevisionsBatched(ctx, now.Add(-90*24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("PruneBlockRevisionsBatched: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("expected 1 old insert-only revision deleted, got %d", deleted)
+	}
+
+	var oldCnt, freshCnt, edCnt int
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM block_revision WHERE page_id = ?;`, pgOldInsert.ID).Scan(&oldCnt)
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM block_revision WHERE page_id = ?;`, pgFreshInsert.ID).Scan(&freshCnt)
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM block_revision WHERE page_id = ?;`, pgEdited.ID).Scan(&edCnt)
+	if oldCnt != 0 || freshCnt != 1 || edCnt != 2 {
+		t.Fatalf("unexpected remaining revisions: old=%d fresh=%d edited=%d", oldCnt, freshCnt, edCnt)
+	}
+
+	// Seed expired & active OAuth codes/tokens, slug aliases, and SQL leases.
+	clientID := "cli-" + ids.New()
+	if _, err := st.Writer().ExecContext(ctx, `INSERT INTO oauth_client (client_id, client_name, created_at) VALUES (?, 'Test', ?);`, clientID, formatTime(now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Writer().ExecContext(ctx, `INSERT INTO oauth_auth_code (code_hash, client_id, user_id, redirect_uri, code_challenge, expires_at, used_at, created_at) VALUES
+		('c_exp', ?, ?, 'http://localhost/cb', 'ch', ?, NULL, ?),
+		('c_used', ?, ?, 'http://localhost/cb', 'ch', ?, ?, ?),
+		('c_live', ?, ?, 'http://localhost/cb', 'ch', ?, NULL, ?);`,
+		clientID, owner.ID, formatTime(now.Add(-time.Minute)), formatTime(now),
+		clientID, owner.ID, formatTime(now.Add(time.Hour)), formatTime(now.Add(-time.Second)), formatTime(now),
+		clientID, owner.ID, formatTime(now.Add(time.Hour)), formatTime(now),
+	); err != nil {
+		t.Fatal(err)
+	}
+	old8d := formatTime(now.Add(-8 * 24 * time.Hour))
+	old2d := formatTime(now.Add(-2 * 24 * time.Hour))
+	fut1d := formatTime(now.Add(24 * time.Hour))
+	if _, err := st.Writer().ExecContext(ctx, `INSERT INTO oauth_token (id, client_id, user_id, access_token_hash, refresh_token_hash, access_expires_at, refresh_expires_at, revoked_at, created_at) VALUES
+		(?, ?, ?, 'at_exp', 'rt_exp', ?, ?, NULL, ?),
+		(?, ?, ?, 'at_rev_old', 'rt_rev_old', ?, ?, ?, ?),
+		(?, ?, ?, 'at_rev_recent', 'rt_rev_recent', ?, ?, ?, ?),
+		(?, ?, ?, 'at_refresh_live', 'rt_refresh_live', ?, ?, NULL, ?);`,
+		ids.New(), clientID, owner.ID, old8d, old8d, old8d,
+		ids.New(), clientID, owner.ID, fut1d, fut1d, old8d, old8d,
+		ids.New(), clientID, owner.ID, fut1d, fut1d, old2d, old2d,
+		ids.New(), clientID, owner.ID, old8d, fut1d, old8d,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Writer().ExecContext(ctx, `INSERT INTO page_slug_alias (id, workspace_id, slug, page_id, created_at, expires_at) VALUES
+		(?, ?, 'old-slug', ?, ?, ?),
+		(?, ?, 'live-slug', ?, ?, ?);`,
+		ids.New(), ws.ID, pgOldInsert.ID, formatTime(now), formatTime(now.Add(-time.Minute)),
+		ids.New(), ws.ID, pgOldInsert.ID, formatTime(now), fut1d,
+	); err != nil {
+		t.Fatal(err)
+	}
+	shID := ids.New()
+	if _, err := st.Writer().ExecContext(ctx, `INSERT INTO share_link (id, workspace_id, page_id, kind, slug, token_hash, role, created_by, created_at) VALUES (?, ?, ?, 'publish', 'shslug', 'shhash', 'view', ?, ?);`,
+		shID, ws.ID, pgOldInsert.ID, owner.ID, formatTime(now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Writer().ExecContext(ctx, `INSERT INTO publish_slug_alias (id, old_workspace_id, old_slug, share_link_id, created_at, expires_at) VALUES
+		(?, ?, 'pub-exp', ?, ?, ?),
+		(?, ?, 'pub-live', ?, ?, ?);`,
+		ids.New(), ws.ID, shID, formatTime(now), formatTime(now.Add(-time.Minute)),
+		ids.New(), ws.ID, shID, formatTime(now), fut1d,
+	); err != nil {
+		t.Fatal(err)
+	}
+	blkID := ids.New()
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := st.InsertBlockTx(ctx, tx, Block{
+			ID: blkID, WorkspaceID: ws.ID, PageID: pgOldInsert.ID, Depth: 0, OrderKey: "V",
+			Type: "paragraph", Props: `{}`, Version: 1, CreatedBy: owner.ID, UpdatedBy: owner.ID, CreatedAt: now, UpdatedAt: now,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertLease(ctx, LeaseRow{
+		ID: ids.New(), WorkspaceID: ws.ID, PageID: pgOldInsert.ID, BlockID: blkID, Field: "text",
+		HolderID: owner.ID, ExpiresAt: now.Add(-2 * time.Minute), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pruned, err := st.PruneExpiredOAuthAndAliasesAndLeases(ctx, now)
+	if err != nil {
+		t.Fatalf("PruneExpiredOAuthAndAliasesAndLeases: %v", err)
+	}
+	// 2 auth codes + 2 oauth tokens + 1 page_slug_alias + 1 publish_slug_alias + 1 lease = 7
+	if pruned != 7 {
+		t.Fatalf("expected 7 pruned operational rows, got %d", pruned)
+	}
+
+	var remCodes, remTokens, remPageAliases, remPubAliases, remLeases int
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM oauth_auth_code;`).Scan(&remCodes)
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM oauth_token;`).Scan(&remTokens)
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM page_slug_alias;`).Scan(&remPageAliases)
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM publish_slug_alias;`).Scan(&remPubAliases)
+	_ = st.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM lease;`).Scan(&remLeases)
+	if remCodes != 1 || remTokens != 2 || remPageAliases != 1 || remPubAliases != 1 || remLeases != 0 {
+		t.Fatalf("unexpected remaining counts: codes=%d tokens=%d pageAliases=%d pubAliases=%d leases=%d",
+			remCodes, remTokens, remPageAliases, remPubAliases, remLeases)
+	}
+}

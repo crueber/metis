@@ -346,7 +346,8 @@ export function registerCoreBlocks() {
     render: (content, props, { canEdit }) => {
       const fig = el('figure', 'doc-figure');
       if (props.file_id) {
-        const img = el('img', { className: 'doc-image', src: scopeUrl(`/f/${props.file_id}`), alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' });
+        const f = scopeUrl(`/f/${props.file_id}`), prev = `${f}?size=preview`;
+        const img = el('img', { className: 'doc-image', src: prev, srcset: `${f}?size=thumb 400w, ${prev} 1280w`, sizes: '(max-width: 760px) 100vw, 720px', alt: props.alt || '', width: props.width || null, height: props.height || null, loading: 'lazy' });
         if (canEdit) {
           fig.append(
             el('span', 'doc-img-wrap', img, el('button', { className: 'img-resize-handle', type: 'button', 'aria-label': 'Resize image', dataset: { imgResize: '' } })),

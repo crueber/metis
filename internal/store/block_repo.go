@@ -296,21 +296,6 @@ func (s *Store) SoftDeleteBlockSubtreeTx(ctx context.Context, tx *sql.Tx, worksp
 		return nil, ErrNotFound
 	}
 
-	if !s.isPostgres() {
-		if _, err := tx.ExecContext(ctx, `
-			WITH RECURSIVE sub(id, lvl) AS (
-				SELECT id, 0 FROM block WHERE workspace_id = ? AND page_id = ? AND id = ? AND deleted_at IS NULL
-				UNION ALL
-				SELECT b.id, s.lvl + 1 FROM block b
-				JOIN sub s ON b.parent_block_id = s.id AND b.page_id = ?
-				WHERE b.deleted_at IS NULL AND s.lvl < 5
-			)
-			DELETE FROM block_fts WHERE page_id = ? AND block_id IN (SELECT id FROM sub);`,
-			workspaceID, pageID, blockID, pageID, pageID); err != nil {
-			return nil, err
-		}
-	}
-
 	if _, err := tx.ExecContext(ctx, `
 		WITH RECURSIVE sub(id, lvl) AS (
 			SELECT id, 0 FROM block WHERE workspace_id = ? AND page_id = ? AND id = ? AND deleted_at IS NULL
@@ -444,6 +429,12 @@ func (s *Store) CountLiveChildrenTx(ctx context.Context, tx *sql.Tx, pageID stri
 	} else {
 		err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block WHERE page_id = ? AND parent_block_id = ? AND deleted_at IS NULL;`, pageID, *parentBlockID).Scan(&count)
 	}
+	return count, err
+}
+
+func (s *Store) CountPageRevisionsTx(ctx context.Context, tx *sql.Tx, pageID string) (int, error) {
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM block_revision WHERE page_id = ?;`, pageID).Scan(&count)
 	return count, err
 }
 
@@ -614,26 +605,19 @@ func (s *Store) UpsertBlockFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, p
 		_, err := tx.ExecContext(ctx, `UPDATE block SET search = to_tsvector('english', coalesce(plain_text, '')) WHERE id = ?;`, blockID)
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id = ?;`, blockID); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES (?, ?, ?, ?, ?);`,
-		blockID, pageID, workspaceID, pageTitle, plainText)
-	return err
+	// SQLite external-content block_fts is maintained automatically by triggers on block.
+	return nil
 }
 
 func (s *Store) DeleteBlockFTSTx(ctx context.Context, tx *sql.Tx, blockID string) error {
-	if s.isPostgres() {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE block_id = ?;`, blockID)
-	return err
+	// SQLite external-content block_fts is maintained automatically by triggers on block.
+	return nil
 }
 
 func (s *Store) UpsertPageFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID, title, body string) error {
 	if s.isPostgres() {
-		_, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(?, '')), 'A') || setweight(to_tsvector('english', coalesce(?, '')), 'B') WHERE workspace_id = ? AND id = ?;`,
-			title, body, workspaceID, pageID)
+		_, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(?, '')), 'A') WHERE workspace_id = ? AND id = ?;`,
+			title, workspaceID, pageID)
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id = ?;`, pageID); err != nil {
@@ -652,34 +636,15 @@ func (s *Store) RebuildPageFTSBodyTx(ctx context.Context, tx *sql.Tx, workspaceI
 		}
 		return err
 	}
-	if !s.isPostgres() {
-		return s.UpsertPageFTSTx(ctx, tx, workspaceID, pageID, title, "")
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT plain_text FROM block WHERE page_id = ? AND deleted_at IS NULL AND plain_text != '' ORDER BY order_key ASC, id ASC;`, pageID)
-	if err != nil {
-		return err
-	}
-	var parts []string
-	for rows.Next() {
-		var pt string
-		if err := rows.Scan(&pt); err != nil {
-			_ = rows.Close()
-			return err
-		}
-		parts = append(parts, pt)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	return s.UpsertPageFTSTx(ctx, tx, workspaceID, pageID, title, strings.Join(parts, "\n"))
+	return s.UpsertPageFTSTx(ctx, tx, workspaceID, pageID, title, "")
 }
 
 func (s *Store) ReplaceBlockPageLinksTx(ctx context.Context, tx *sql.Tx, workspaceID, sourcePageID, blockID string, targetPageIDs []string) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM page_link WHERE workspace_id = ? AND source_page_id = ? AND block_id = ?;`, workspaceID, sourcePageID, blockID); err != nil {
 		return err
+	}
+	if len(targetPageIDs) == 0 {
+		return nil
 	}
 	nowStr := formatTime(time.Now().UTC())
 	seen := make(map[string]struct{}, len(targetPageIDs))

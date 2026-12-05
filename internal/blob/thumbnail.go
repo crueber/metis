@@ -68,8 +68,8 @@ func VariantStorageKey(size, sha256Hex string) string {
 
 // GenerateImageVariant decodes src, validates pixel bounds against MaxImageSide and
 // MaxImagePixels, downscales preserving aspect ratio via bilinear interpolation when
-// max(width, height) > maxEdge, and encodes a metadata-stripped PNG (when source is PNG
-// or contains alpha transparency) or JPEG (quality 85).
+// max(width, height) > maxEdge, and encodes a metadata-stripped PNG (when the image
+// contains alpha transparency) or JPEG (quality 85).
 //
 // If max(width, height) <= maxEdge or the image is a multi-frame animated GIF, it
 // returns ErrVariantNotNeeded so callers can serve the original blob without upscaling.
@@ -108,15 +108,10 @@ func GenerateImageVariant(src io.Reader, mimeType string, maxEdge int) ([]byte, 
 			return nil, "", ErrVariantNotNeeded
 		}
 		img = g.Image[0]
-		format = "gif"
 	} else {
-		var decFmt string
-		img, decFmt, err = image.Decode(fullSrc)
+		img, _, err = image.Decode(fullSrc)
 		if err != nil {
 			return nil, "", err
-		}
-		if format == "" {
-			format = decFmt
 		}
 	}
 
@@ -134,11 +129,11 @@ func GenerateImageVariant(src io.Reader, mimeType string, maxEdge int) ([]byte, 
 	dst := downscaleBilinear(img, dstW, dstH)
 
 	hasAlpha := imageHasAlpha(img)
-	usePNG := normMIME == "image/png" || strings.EqualFold(format, "png") || hasAlpha
+	usePNG := hasAlpha
 
 	var out bytes.Buffer
 	if usePNG {
-		if err := png.Encode(&out, dst); err != nil {
+		if err := (&png.Encoder{CompressionLevel: png.BestCompression}).Encode(&out, dst); err != nil {
 			return nil, "", err
 		}
 		return out.Bytes(), "image/png", nil

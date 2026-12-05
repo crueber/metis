@@ -78,6 +78,30 @@ function nextElId(elements) {
 
 const hasMalformedProps = (raw) => raw != null && (typeof raw !== 'object' || Array.isArray(raw) || (raw.elements != null && !Array.isArray(raw.elements)));
 
+function renderPreviewPNG(elements, palette, grid = false) {
+  return new Promise((resolve, reject) => {
+    try {
+      const sb = getSceneBounds(elements);
+      const pad = 28;
+      const w = Math.max(320, Math.min(2400, Math.ceil(sb.w + pad * 2)));
+      const h = Math.max(200, Math.min(2400, Math.ceil(sb.h + pad * 2)));
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const g = c.getContext('2d');
+      if (!g) { reject(new Error('Canvas 2D unavailable')); return; }
+      renderWhiteboardCanvas(g, w, h, {
+        elements,
+        grid,
+        view: { x: pad - sb.x, y: pad - sb.y, zoom: 1 },
+      }, { palette, selectedIds: new Set() });
+      c.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG export failed'))), 'image/png');
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
 function makeEnvelope(elements, caption, previewFileId, sceneFileId) {
   const hasEls = Array.isArray(elements) && elements.length > 0;
   const cap = String(caption || '').trim();
@@ -169,6 +193,12 @@ export default {
     let undoStack = [];
     let redoStack = [];
     let previewTimer = null;
+    let overflowTimer = null;
+    let overflowSeq = 0;
+    let overflowDirty = false;
+    let pendingOverflowOpts = null;
+    let lastPreviewHash = state._preview_file_id ? state.preview_hash : '';
+    let inFlightPreviewHash = '';
     let activeCleanup = null;
     let textEditEl = null;
     let resizeObs = null;
@@ -234,19 +264,22 @@ export default {
 
     const schedulePreviewUpload = (delayMs) => {
       if (readOnly || destroyed || !elements.length || !ctx.files?.upload) return;
+      if (overflowDirty || (JSON.stringify(elements).length > OVERFLOW_BYTES && !state.scene_file_id)) return;
       const curH = sceneHash();
-      if (curH === state.preview_hash && state._preview_file_id) return;
+      if (state._preview_file_id && (curH === state.preview_hash || curH === lastPreviewHash || curH === inFlightPreviewHash)) return;
       clearTimeout(previewTimer);
-      const wait = typeof delayMs === 'number' ? delayMs : (state._preview_file_id ? 1100 : 250);
+      const wait = typeof delayMs === 'number' ? delayMs : 2500;
       previewTimer = setTimeout(async () => {
-        if (destroyed || readOnly || !elements.length) return;
+        if (destroyed || readOnly || !elements.length || overflowDirty) return;
         const h = sceneHash();
-        if (h === state.preview_hash && state._preview_file_id) return;
+        if (state._preview_file_id && (h === state.preview_hash || h === lastPreviewHash || h === inFlightPreviewHash)) return;
+        inFlightPreviewHash = h;
         try {
-          const blob = await exportWhiteboardPNG(elements, resolvePalette(false), state.grid);
+          const blob = await renderPreviewPNG(elements, resolvePalette(false), state.grid);
           if (destroyed || !blob) return;
           const up = await ctx.files.upload(blob, 'whiteboard-preview.png');
           if (destroyed || !up?.id) return;
+          lastPreviewHash = h;
           const next = buildProps({ ...state, _preview_file_id: up.id, preview_hash: h }, elements);
           state = next;
           ctx.commit(next, {
@@ -258,32 +291,71 @@ export default {
           });
         } catch {
           // Best-effort preview upload.
+        } finally {
+          if (inFlightPreviewHash === h) inFlightPreviewHash = '';
         }
       }, wait);
     };
 
-    const commitScene = async (opts = {}) => {
+    const uploadOverflowScene = async (force = false) => {
+      clearTimeout(overflowTimer);
+      overflowTimer = null;
+      if (!overflowDirty || readOnly || (destroyed && !force) || !elements.length || !ctx.files?.upload) return;
+      const rawJSON = JSON.stringify(elements);
+      if (rawJSON.length <= OVERFLOW_BYTES) {
+        overflowDirty = false;
+        commitScene(pendingOverflowOpts || {});
+        return;
+      }
+      const seq = ++overflowSeq;
+      const opts = pendingOverflowOpts || {};
+      try {
+        const blob = new Blob([rawJSON], { type: 'text/plain' });
+        const up = await ctx.files.upload(blob, 'whiteboard-scene.txt');
+        if ((destroyed && !force) || seq !== overflowSeq) return;
+        if (!up?.id) return;
+        overflowDirty = false;
+        const next = buildProps({ ...state, scene_file_id: up.id }, elements);
+        state = next;
+        ctx.commit(next, {
+          searchText: next._search_text,
+          markdown: next._markdown,
+          previewFileId: next._preview_file_id,
+          fileIds: next._file_ids,
+          coalesce: !!opts.coalesce,
+          undo: opts.undo !== false,
+        });
+        if (!destroyed && elements.length && opts.preview !== false) schedulePreviewUpload();
+      } catch {
+        if (!destroyed) ctx.toast?.('Whiteboard scene is very large; unable to offload to blob storage');
+      }
+    };
+
+    const commitScene = (opts = {}) => {
       if (readOnly) return;
       if (sceneError) { sceneError = ''; wrap.querySelector('.wb-error')?.remove(); }
       if (!elements.length) {
         clearTimeout(previewTimer);
         previewTimer = null;
+        clearTimeout(overflowTimer);
+        overflowTimer = null;
+        overflowDirty = false;
+        lastPreviewHash = '';
       }
       const rawJSON = JSON.stringify(elements);
-      let sceneFileId = '';
       if (elements.length && rawJSON.length > OVERFLOW_BYTES && ctx.files?.upload) {
-        try {
-          const blob = new Blob([rawJSON], { type: 'text/plain' });
-          const up = await ctx.files.upload(blob, 'whiteboard-scene.txt');
-          if (destroyed) return;
-          if (up?.id) sceneFileId = up.id;
-        } catch {
-          ctx.toast?.('Whiteboard scene is very large; unable to offload to blob storage');
-          return;
-        }
+        overflowDirty = true;
+        overflowSeq++;
+        pendingOverflowOpts = opts;
+        clearTimeout(overflowTimer);
+        overflowTimer = setTimeout(() => uploadOverflowScene(), 1200);
+        return;
       }
+      overflowDirty = false;
+      clearTimeout(overflowTimer);
+      overflowTimer = null;
       const clearMeta = elements.length ? {} : { _preview_file_id: '', preview_hash: '' };
-      const next = buildProps({ ...state, ...clearMeta, scene_file_id: sceneFileId }, elements);
+      const next = buildProps({ ...state, ...clearMeta, scene_file_id: '' }, elements);
       state = next;
       ctx.commit(next, {
         searchText: next._search_text,
@@ -298,6 +370,10 @@ export default {
 
     const commitMeta = (patch, opts = {}) => {
       if (readOnly) return;
+      if (overflowDirty && !state.scene_file_id) {
+        state = { ...state, ...patch };
+        return;
+      }
       const next = buildProps({ ...state, ...patch }, elements);
       state = next;
       ctx.commit(next, {
@@ -1305,6 +1381,11 @@ export default {
       }
     };
 
+    const flushOnLeave = () => { if (overflowDirty) uploadOverflowScene(true); };
+    const onVisHide = () => { if (document.visibilityState === 'hidden') flushOnLeave(); };
+    document.addEventListener('visibilitychange', onVisHide);
+    window.addEventListener('pagehide', flushOnLeave);
+
     ctx.el.append(wrap);
     render();
     if (state.scene_file_id) loadOverflowScene(state.scene_file_id);
@@ -1348,8 +1429,12 @@ export default {
         return true;
       },
       destroy() {
-        destroyed = true;
         clearTimeout(previewTimer);
+        clearTimeout(overflowTimer);
+        if (overflowDirty && !readOnly) uploadOverflowScene(true);
+        destroyed = true;
+        document.removeEventListener('visibilitychange', onVisHide);
+        window.removeEventListener('pagehide', flushOnLeave);
         detachExpandTrap();
         closeTextEditor(false);
         if (resizeObs) resizeObs.disconnect();

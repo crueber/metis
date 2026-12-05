@@ -124,8 +124,10 @@ func (p *Pool) handlePurgeTrash(ctx context.Context, job store.Job) error {
 
 func (p *Pool) handlePruneRevisions(ctx context.Context, job store.Job) error {
 	cutoff := p.clock().UTC().Add(-RevisionRetention)
-	_, err := p.store.PruneBlockRevisionsBatched(ctx, cutoff, 1000)
-	return err
+	if _, err := p.store.PruneBlockRevisionsBatched(ctx, cutoff, 1000); err != nil {
+		return err
+	}
+	return p.store.CompactSQLite(ctx)
 }
 
 func (p *Pool) handlePruneSessions(ctx context.Context, job store.Job) error {
@@ -152,7 +154,11 @@ func (p *Pool) handlePruneNotifications(ctx context.Context, job store.Job) erro
 }
 
 func (p *Pool) handlePruneTokens(ctx context.Context, job store.Job) error {
-	_, err := p.store.PruneExpiredTokens(ctx, p.clock().UTC())
+	now := p.clock().UTC()
+	if _, err := p.store.PruneExpiredTokens(ctx, now); err != nil {
+		return err
+	}
+	_, err := p.store.PruneExpiredOAuthAndAliasesAndLeases(ctx, now)
 	return err
 }
 

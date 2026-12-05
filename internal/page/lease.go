@@ -74,10 +74,31 @@ type LeaseManager struct {
 	Now   func() time.Time
 	store *store.Store
 
-	mu       sync.Mutex
-	broker   realtime.Broker
-	leases   map[leaseKey]Lease
-	onExpire func(Lease)
+	mu             sync.Mutex
+	broker         realtime.Broker
+	skipSQLPersist bool
+	leases         map[leaseKey]Lease
+	onExpire       func(Lease)
+}
+
+// SetSkipSQLPersist disables SQL lease persistence/deletion (for single-process standalone mode).
+func (m *LeaseManager) SetSkipSQLPersist(skip bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.skipSQLPersist = skip
+	m.mu.Unlock()
+}
+
+func (m *LeaseManager) shouldSkipSQLPersist() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	skip := m.skipSQLPersist
+	m.mu.Unlock()
+	return skip
 }
 
 // SetBroker attaches or replaces the distributed realtime.Broker used for cross-replica mutual exclusion.
@@ -141,9 +162,7 @@ func (m *LeaseManager) SweepExpired(ctx context.Context) []Lease {
 	m.mu.Unlock()
 
 	for _, l := range expired {
-		if m.store != nil {
-			_ = m.store.DeleteExpiredLease(ctx, l.PageID, l.BlockID, l.Field, l.ID, now)
-		}
+		_ = m.deleteExpiredPersistedLease(ctx, l.PageID, l.BlockID, l.Field, l.ID, now)
 		if broker != nil && !now.Before(l.ExpiresAt.Add(LeaseGrace)) {
 			_ = broker.ReleaseLease(ctx, brokerLeaseKey(l.PageID, l.BlockID, l.Field), brokerLeaseOwner(l.HolderID, l.ConnID))
 		}
@@ -287,7 +306,7 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 
 	var cur Lease
 	var found bool
-	if m.store != nil {
+	if m.store != nil && !m.shouldSkipSQLPersist() {
 		var err error
 		cur, found, err = m.lookupAuthoritative(ctx, key, now)
 		if err != nil {
@@ -330,6 +349,7 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 			reacquired = true
 		}
 
+		prevSQLExpiresAt := cur.ExpiresAt
 		cur.WorkspaceID = wsID
 		if holderName != "" {
 			cur.HolderName = holderName
@@ -339,14 +359,17 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 		if reacquired {
 			cur.ID = ids.New()
 		}
-		if err := m.persistLease(ctx, cur); err != nil {
-			if reacquired {
-				_ = broker.ReleaseLease(context.Background(), bKey, bOwner)
+		// Skip redundant SQL upsert on routine broker renewals while SQL expiry still has headroom.
+		if reacquired || !prevSQLExpiresAt.After(now.Add(LeaseGrace)) {
+			if err := m.persistLease(ctx, cur); err != nil {
+				if reacquired {
+					_ = broker.ReleaseLease(context.Background(), bKey, bOwner)
+				}
+				if errors.Is(err, store.ErrConflict) {
+					return Lease{}, m.buildConflictError(ctx, key, holderID, connID, now)
+				}
+				return Lease{}, err
 			}
-			if errors.Is(err, store.ErrConflict) {
-				return Lease{}, m.buildConflictError(ctx, key, holderID, connID, now)
-			}
-			return Lease{}, err
 		}
 		m.mu.Lock()
 		m.leases[key] = cur
@@ -397,7 +420,7 @@ func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, hold
 
 	var cur Lease
 	var found bool
-	if broker != nil && m.store != nil {
+	if broker != nil && m.store != nil && !m.shouldSkipSQLPersist() {
 		var err error
 		cur, found, err = m.lookupAuthoritative(ctx, key, now)
 		if err != nil {
@@ -431,10 +454,8 @@ func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, hold
 	m.mu.Lock()
 	delete(m.leases, key)
 	m.mu.Unlock()
-	if m.store != nil {
-		if err := m.store.DeleteLease(ctx, pageID, blockID, field, cur.HolderID); err != nil {
-			return err
-		}
+	if err := m.deletePersistedLease(ctx, pageID, blockID, field, cur.HolderID); err != nil {
+		return err
 	}
 	if broker != nil {
 		return broker.ReleaseLease(ctx, brokerLeaseKey(pageID, blockID, field), brokerLeaseOwner(cur.HolderID, cur.ConnID))
@@ -457,7 +478,7 @@ func (m *LeaseManager) ReleaseByBlock(ctx context.Context, pageID, blockID strin
 	}
 	m.mu.Unlock()
 
-	if m.store != nil {
+	if m.store != nil && !m.shouldSkipSQLPersist() {
 		if rows, err := m.store.ListActiveLeases(ctx, pageID, now.Add(-LeaseGrace)); err == nil {
 			for _, r := range rows {
 				if r.BlockID != blockID {
@@ -470,7 +491,7 @@ func (m *LeaseManager) ReleaseByBlock(ctx context.Context, pageID, blockID strin
 			}
 		}
 		for _, l := range byKey {
-			_ = m.store.DeleteLease(ctx, l.PageID, l.BlockID, l.Field, l.HolderID)
+			_ = m.deletePersistedLease(ctx, l.PageID, l.BlockID, l.Field, l.HolderID)
 		}
 	}
 	if broker != nil {
@@ -495,7 +516,7 @@ func (m *LeaseManager) ValidateHeldForConn(ctx context.Context, pageID, blockID,
 
 	var cur Lease
 	var found bool
-	if broker != nil && m.store != nil {
+	if broker != nil && m.store != nil && !m.shouldSkipSQLPersist() {
 		var err error
 		cur, found, err = m.lookupAuthoritative(ctx, key, now)
 		if err != nil {
@@ -543,17 +564,18 @@ func (m *LeaseManager) ValidateHeldForConn(ctx context.Context, pageID, blockID,
 // ListActive returns all currently live (non-expired) leases on pageID.
 func (m *LeaseManager) ListActive(ctx context.Context, pageID string) []Lease {
 	now := m.nowUTC()
+	useStore := m.store != nil && !m.shouldSkipSQLPersist()
 
 	var rows []store.LeaseRow
 	var rowsErr error
-	if m.store != nil {
+	if useStore {
 		rows, rowsErr = m.store.ListActiveLeases(ctx, pageID, now)
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.store != nil && rowsErr == nil {
+	if useStore && rowsErr == nil {
 		liveKeys := make(map[leaseKey]bool, len(rows))
 		for _, r := range rows {
 			k := leaseKey{pageID: r.PageID, blockID: r.BlockID, field: r.Field}
@@ -611,7 +633,7 @@ func (m *LeaseManager) lookupAuthoritative(ctx context.Context, key leaseKey, no
 }
 
 func (m *LeaseManager) buildConflictError(ctx context.Context, key leaseKey, holderID, connID string, now time.Time) error {
-	if m.store != nil {
+	if m.store != nil && !m.shouldSkipSQLPersist() {
 		if cur, found, err := m.lookupAuthoritative(ctx, key, now); err == nil && found {
 			return &LeaseConflictError{
 				HolderID:         cur.HolderID,
@@ -645,7 +667,7 @@ func (m *LeaseManager) lookupLocked(ctx context.Context, key leaseKey, now time.
 		}
 		delete(m.leases, key)
 	}
-	if m.store == nil {
+	if m.store == nil || m.skipSQLPersist {
 		return Lease{}, false
 	}
 	// Query DB including the 3s post-expiry grace window.
@@ -672,7 +694,7 @@ func (m *LeaseManager) lookupLocked(ctx context.Context, key leaseKey, now time.
 }
 
 func (m *LeaseManager) persistLease(ctx context.Context, l Lease) error {
-	if m.store == nil {
+	if m.store == nil || m.shouldSkipSQLPersist() {
 		return nil
 	}
 	var connPtr *string
@@ -692,6 +714,20 @@ func (m *LeaseManager) persistLease(ctx context.Context, l Lease) error {
 		CreatedAt:   l.CreatedAt,
 		UpdatedAt:   l.UpdatedAt,
 	})
+}
+
+func (m *LeaseManager) deletePersistedLease(ctx context.Context, pageID, blockID, field, holderID string) error {
+	if m.store == nil || m.shouldSkipSQLPersist() {
+		return nil
+	}
+	return m.store.DeleteLease(ctx, pageID, blockID, field, holderID)
+}
+
+func (m *LeaseManager) deleteExpiredPersistedLease(ctx context.Context, pageID, blockID, field, leaseID string, now time.Time) error {
+	if m.store == nil || m.shouldSkipSQLPersist() {
+		return nil
+	}
+	return m.store.DeleteExpiredLease(ctx, pageID, blockID, field, leaseID, now)
 }
 
 func leaseFromRow(r store.LeaseRow) Lease {

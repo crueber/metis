@@ -322,17 +322,11 @@ func (s *Store) RenamePage(ctx context.Context, workspaceID, pageID, newTitle, u
 			if _, err := tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, cur.Title, pageID, workspaceID); err != nil {
 				return err
 			}
-			_, _ = tx.ExecContext(ctx, `UPDATE block_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, cur.Title, pageID, workspaceID)
 		} else {
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE page p
-				SET search = setweight(to_tsvector('english', coalesce(p.title, '')), 'A') ||
-					setweight(to_tsvector('english', coalesce((
-						SELECT string_agg(b.plain_text, E'\n')
-						FROM block b
-						WHERE b.page_id = p.id AND b.deleted_at IS NULL AND b.plain_text <> ''
-					), '')), 'B')
-				WHERE p.workspace_id = ? AND p.id = ?;`, workspaceID, pageID); err != nil {
+				UPDATE page
+				SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A')
+				WHERE workspace_id = ? AND id = ?;`, workspaceID, pageID); err != nil {
 				return err
 			}
 		}
@@ -1667,14 +1661,10 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			return err
 		}
 
-		// Delete old FTS5 index entries before mutating workspace_id (SQLite only; Postgres uses search tsvector on page/block rows).
+		// Delete old page_fts entries before mutating workspace_id (SQLite only; block_fts joins block.workspace_id directly).
 		if !s.isPostgres() {
 			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
 			if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`, append([]any{srcWorkspaceID}, pageArgs...)...); err != nil {
-				return err
-			}
-			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
-			if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`, append([]any{srcWorkspaceID}, pageArgs...)...); err != nil {
 				return err
 			}
 		}
@@ -1756,7 +1746,7 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			return err
 		}
 
-		// Rebuild FTS5 entries under dstWorkspaceID for live moved pages & blocks (SQLite only).
+		// Rebuild page_fts entries under dstWorkspaceID for live moved pages (SQLite only; block_fts joins block.workspace_id).
 		if !s.isPostgres() {
 			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
 			if _, err := tx.ExecContext(ctx, `
@@ -1764,17 +1754,6 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 				SELECT id, workspace_id, title, ''
 				FROM page
 				WHERE workspace_id = ? AND id IN (`+pagePH+`) AND deleted_at IS NULL AND archived_at IS NULL;`,
-				append([]any{dstWorkspaceID}, pageArgs...)...); err != nil {
-				return err
-			}
-			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO block_fts (block_id, page_id, workspace_id, title, body)
-				SELECT b.id, b.page_id, b.workspace_id, p.title, b.plain_text
-				FROM block b
-				JOIN page p ON p.workspace_id = b.workspace_id AND p.id = b.page_id
-				WHERE b.workspace_id = ? AND b.page_id IN (`+pagePH+`)
-				  AND b.deleted_at IS NULL AND p.deleted_at IS NULL AND p.archived_at IS NULL;`,
 				append([]any{dstWorkspaceID}, pageArgs...)...); err != nil {
 				return err
 			}
@@ -1863,12 +1842,6 @@ func (s *Store) DeletePageSoft(ctx context.Context, workspaceID, pageID, updated
 		if !s.isPostgres() {
 			if _, err := tx.ExecContext(ctx, targetCTE+`
 				DELETE FROM page_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM affected);`,
-				workspaceID, pageID, workspaceID, workspaceID, workspaceID); err != nil {
-				return err
-			}
-
-			if _, err := tx.ExecContext(ctx, targetCTE+`
-				DELETE FROM block_fts WHERE workspace_id = ? AND page_id IN (SELECT id FROM affected);`,
 				workspaceID, pageID, workspaceID, workspaceID, workspaceID); err != nil {
 				return err
 			}
@@ -2175,47 +2148,13 @@ func (s *Store) RestorePage(ctx context.Context, workspaceID, pageID, updatedBy 
 			}
 		}
 
-		// Rebuild page_fts and block_fts (or Postgres search tsvector) for every restored page from live block plain_text.
+		// Rebuild page_fts (or Postgres search tsvector) for every restored page.
+		// SQLite block_fts entries stay linked via block.rowid and reappear once page.deleted_at is cleared.
 		for _, pid := range restoredIDs {
 			if err := s.RebuildPageFTSBodyTx(ctx, tx, workspaceID, pid); err != nil {
 				return err
 			}
-			if !s.isPostgres() {
-				var pTitle string
-				if err := tx.QueryRowContext(ctx, `SELECT title FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, pid).Scan(&pTitle); err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE page_id = ? AND workspace_id = ?;`, pid, workspaceID); err != nil {
-					return err
-				}
-				bRows, berr := tx.QueryContext(ctx, `SELECT id, plain_text FROM block WHERE page_id = ? AND deleted_at IS NULL AND plain_text != '' ORDER BY order_key ASC;`, pid)
-				if berr != nil {
-					return berr
-				}
-				type blkTxt struct {
-					id  string
-					txt string
-				}
-				var blks []blkTxt
-				for bRows.Next() {
-					var bt blkTxt
-					if err := bRows.Scan(&bt.id, &bt.txt); err != nil {
-						_ = bRows.Close()
-						return err
-					}
-					blks = append(blks, bt)
-				}
-				_ = bRows.Close()
-				for _, bt := range blks {
-					if strings.TrimSpace(bt.txt) == "" {
-						continue
-					}
-					if _, err := tx.ExecContext(ctx, `INSERT INTO block_fts (block_id, page_id, workspace_id, title, body) VALUES (?, ?, ?, ?, ?);`,
-						bt.id, pid, workspaceID, pTitle, bt.txt); err != nil {
-						return err
-					}
-				}
-			} else {
+			if s.isPostgres() {
 				if _, err := tx.ExecContext(ctx, `UPDATE block SET search = to_tsvector('english', coalesce(plain_text, '')) WHERE workspace_id = ? AND page_id = ? AND deleted_at IS NULL;`, workspaceID, pid); err != nil {
 					return err
 				}
@@ -3725,9 +3664,6 @@ func (s *Store) SetPageArchived(ctx context.Context, workspaceID, pageID string,
 		if !s.isPostgres() {
 			if archived {
 				if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE workspace_id = ? AND page_id = ?;`, workspaceID, pageID); err != nil {
-					return err
-				}
-				if _, err := tx.ExecContext(ctx, `DELETE FROM block_fts WHERE workspace_id = ? AND page_id = ?;`, workspaceID, pageID); err != nil {
 					return err
 				}
 			} else {

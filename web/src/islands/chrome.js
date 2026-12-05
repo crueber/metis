@@ -6,7 +6,7 @@ import { $, $$, aria, ask, btn, clearChildren, copyText, el, emit, enc, focusEle
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
-const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m)), fed = () => import('/static/blocks/federation/index.js'), cov = (fn, ...a) => import('/static/blocks/cover/index.js').then((m) => m.default[fn](...a)).catch(fail), ico = (fn, ...a) => import('/static/blocks/emoji/index.js').then((m) => m.default[fn](...a)).catch(fail);
+const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m)), fed = () => import('/static/blocks/federation/index.js'), tree = (fn, ...a) => import('/static/blocks/sidebar/tree.js').then((m) => m.default[fn](...a)), exp = () => import('/static/blocks/export/page-png.js'), cov = (fn, ...a) => import('/static/blocks/cover/index.js').then((m) => m.default[fn](...a)).catch(fail), ico = (fn, ...a) => import('/static/blocks/emoji/index.js').then((m) => m.default[fn](...a)).catch(fail);
 const pageHref = (slug, id) => scopeUrl(`/w/${enc(slug)}/p/${enc(id)}`), goHome = (s) => location.assign(scopeUrl(`/w/${enc(s || '')}/home`)), pg = (id, s = '') => `/api/v1/pages/${enc(id)}${s}`, pageSel = (id) => `.nav-item[data-page-id="${CSS.escape(id)}"]`, isOn = (b, a = 'aria-pressed') => b?.getAttribute(a) === 'true', patchPref = (p) => patch('/api/v1/me/preferences', p);
 const goPage = (p) => p.then((r) => { const id = r?.page?.id || r?.id; if (id && bootstrap.workspace_slug) location.assign(pageHref(bootstrap.workspace_slug, id)); else showToast('Created'); }).catch(fail);
 const mkPage = (extra = {}, btnEl = null) => {
@@ -44,22 +44,21 @@ function applyTheme(pref) {
   if (label) label.textContent = dark ? 'Dark' : 'Light';
 }
 
-const bindPref = (key, off, on, apply) => () => {
-  const prev = htmlEl.dataset[key] === on ? on : off, next = prev === on ? off : on;
-  const set = (v) => { htmlEl.dataset[key] = v; apply(v === on); };
+const toggleWidth = () => {
+  const prev = htmlEl.dataset.width === 'fluid' ? 'fluid' : 'fixed', next = prev === 'fluid' ? 'fixed' : 'fluid';
+  const set = (v) => {
+    htmlEl.dataset.width = v;
+    const f = v === 'fluid';
+    aria($('#toggle-width'), 'pressed', f);
+    const m = $('[data-paction="width"]');
+    if (m) m.textContent = f ? 'Fixed width' : 'Full width';
+  };
   set(next);
-  patchPref({ [key]: next }).catch((err) => { set(prev); fail(err); });
+  patchPref({ width: next }).catch((err) => { set(prev); fail(err); });
 };
-
-const toggleWidth = bindPref('width', 'fixed', 'fluid', (f) => {
-  aria($('#toggle-width'), 'pressed', f);
-  const m = $('[data-paction="width"]');
-  if (m) m.textContent = f ? 'Fixed width' : 'Full width';
-});
 
 function boot() {
   htmlEl.classList.add('js');
-  window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
   // Theme, density, and editor width toggles
   const initialPref = bootstrap.theme || htmlEl.dataset.theme || 'system';
   bootstrap.theme = initialPref;
@@ -76,14 +75,13 @@ function boot() {
     const setDOpen = bindMenuToggle(dBtn, dMenu, true);
     const setD = (v) => {
       htmlEl.dataset.density = v;
-      const items = $$('[data-pick-density]', dMenu);
-      items.forEach((b) => {
+      for (const b of $$('[data-pick-density]', dMenu)) {
         const active = b.dataset.pickDensity === v;
         b.classList.toggle('active', active);
         aria(b, 'checked', active);
         if (b.lastElementChild) b.lastElementChild.textContent = active ? '✓' : '';
         if (active && $('#density-label')) $('#density-label').textContent = b.firstElementChild?.textContent || 'Compact';
-      });
+      }
     };
     on(dMenu, 'click', '[data-pick-density]', (_e, it) => {
       setDOpen(false);
@@ -167,33 +165,23 @@ function initWorkspaceSwitcher() {
   if (!trigger || !menu) return;
   const setOpen = bindMenuToggle(trigger, menu, true);
   const wsModal = $('#new-ws-modal'), wsForm = $('#new-ws-form');
-  const connModal = $('#connect-remote-modal');
   let fedPromise = null;
   const loadFed = () => (fedPromise ??= fed()
     .then((m) => m.default.initSwitcher({ get, post, del, fail, goHome, showToast, menu, wsModal, wsForm, bootstrap }))
     .catch((err) => { fedPromise = null; fail(err); }));
 
   trigger.addEventListener('click', loadFed);
-  if (remotePrefix) loadFed();
+  if (remotePrefix && isDesk) $('form[action$="/logout"]', menu)?.remove();
   on(menu, 'click', '[data-switch-ws-id]', (_e, btn) => {
     const { switchWsId: id, switchWsSlug: slug } = btn.dataset;
     if (!id || !slug) return;
     if (id === bootstrap.workspace_id) return setOpen(false);
     post('/api/v1/session/workspace', { workspace_id: id }).then(() => goHome(slug)).catch(fail);
   });
-  $('#btn-new-workspace', menu)?.addEventListener('click', () => {
-    setOpen(false);
-    wsModal?.showModal?.();
-    focusElement($('#new-ws-name', wsModal));
-    loadFed();
-  });
-  $('#btn-connect-remote', menu)?.addEventListener('click', () => {
-    setOpen(false);
-    connModal?.showModal?.();
-    focusElement($('#remote-server-url', connModal));
-    loadFed();
-  });
-  for (const [m, s] of [[wsModal, '#close-new-ws,#cancel-new-ws'], [connModal, '#close-connect-remote,#cancel-connect-remote']]) if (m) on(m, 'click', s, () => m.close());
+  for (const [id, m, f, s] of [['#btn-new-workspace', wsModal, '#new-ws-name', '#close-new-ws,#cancel-new-ws'], ['#btn-connect-remote', $('#connect-remote-modal'), '#remote-server-url', '#close-connect-remote,#cancel-connect-remote']]) {
+    $(id, menu)?.addEventListener('click', () => { setOpen(false); m?.showModal?.(); focusElement($(f, m)); loadFed(); });
+    if (m) on(m, 'click', s, () => m.close());
+  }
   wsForm?.addEventListener('submit', (e) => {
     if ($('#new-ws-host', wsForm)?.value) return;
     e.preventDefault();
@@ -203,8 +191,7 @@ function initWorkspaceSwitcher() {
   });
   const dirPanel = $('#oidc-directory-panel');
   if (dirPanel) fed().then((m) => m.default.initDirectory(dirPanel, { get, post, fail, showToast })).catch(fail);
-  const srvPanel = $('#settings-remotes-panel');
-  if (srvPanel) fed().then((m) => m.default.initServersSettings({ get, post, del, fail, goHome, showToast })).catch(fail);
+  if ($('#settings-remotes-panel')) fed().then((m) => m.default.initServersSettings({ get, post, del, fail, goHome, showToast })).catch(fail);
 }
 
 function initInlineTitleRename() {
@@ -238,15 +225,16 @@ function initInlineTitleRename() {
       if (crumb) crumb.textContent = saved;
       for (const lbl of $$(`.sidebar ${pageSel(pageId)} .nav-label`)) lbl.textContent = saved;
       document.title = `${saved} — Metis`;
-      if (res?.page?.version) {
+      const v = res?.page?.version;
+      if (v) {
         const pill = $('#page-version-pill');
         if (pill) {
           pill.textContent = 'Saved';
           pill.className = 'meta-pill sync-synced';
-          pill.dataset.pageVersion = res.page.version;
+          pill.dataset.pageVersion = v;
           pill.dataset.syncState = 'synced';
         }
-        emit('metis:page-version', { pageId, version: res.page.version });
+        emit('metis:page-version', { pageId, version: v });
       }
       showToast('Renamed page');
     } catch (err) { h1.textContent = prevTitle; fail(err); }
@@ -294,10 +282,7 @@ function initSettingsEnhancements() {
     sel.disabled = true;
     patch(`/api/v1/memberships/${enc(id)}`, { role: next }).then(() => { sel.dataset.currentRole = next; showToast('Role updated'); }).catch((err) => { sel.value = prev; fail(err); }).finally(() => { sel.disabled = false; });
   });
-  $('#btn-export-workspace')?.addEventListener('click', (e) => {
-    const b = e.currentTarget;
-    import('/static/blocks/export/page-png.js').then((m) => m.exportWorkspace({ btn: b, bootstrap, isDesk, post, enc, scopeUrl, showToast, fail })).catch(fail);
-  });
+  $('#btn-export-workspace')?.addEventListener('click', (e) => exp().then((m) => m.exportWorkspace({ btn: e.currentTarget, bootstrap, isDesk, post, enc, scopeUrl, showToast, fail })).catch(fail));
   const importForm = $('#form-import-workspace');
   if (importForm) fed().then((m) => m.default.initWorkspaceImport(importForm, { post, fail, showToast })).catch(fail);
 }
@@ -306,12 +291,11 @@ function initShareModal() {
   const modal = $('#share-modal'), openBtn = $('#open-share');
   if (!modal || !openBtn) return;
   let lastTrigger = null, ready = null;
-  const load = () => (ready ??= import('/static/blocks/export/page-png.js').then((m) => m.initShareModal({
+  const load = () => (ready ??= exp().then((m) => m.initShareModal({
     modal, openBtn, getLastTrigger: () => lastTrigger, clearTrigger: () => { lastTrigger = null; },
     bootstrap, pg, isOn, enc, patch, post, del, fail, showToast, copyMsg,
   })).catch((err) => { ready = null; fail(err); }));
   openBtn.addEventListener('click', () => { lastTrigger = openBtn; if (!modal.open) modal.showModal(); load(); });
-  load();
 }
 
 function initRealtimeChrome() {
@@ -319,7 +303,7 @@ function initRealtimeChrome() {
   if (!uid && !wsId) return;
   const pageTopic = bootstrap.page_id ? `page:${bootstrap.page_id}` : '', treeTopic = wsId ? `tree:${wsId}` : '';
   const topics = [treeTopic, wsId && `presence:${wsId}`, uid && `inbox:${uid}`, pageTopic].filter(Boolean);
-  const stack = $('#topbar-presence-stack'), avPalette = ['av-l', 'av-e', 'av-h', 'av-m'];
+  const stack = $('#topbar-presence-stack'), avPalette = ['av-l', 'av-e', 'av-h', 'av-m'], ping = () => !document.hidden && sendPresence(pageTopic);
   let badgeTimer = null, treeTimer = null;
 
   subscribeRealtime(topics, (f) => {
@@ -343,20 +327,20 @@ function initRealtimeChrome() {
       }, 200);
     } else if (treeTopic && ((f.type === 'inv' && f.topic === treeTopic) || f.type === 'resync')) {
       clearTimeout(treeTimer);
-      treeTimer = setTimeout(() => fed().then((m) => m.default.syncSidebarTree({ bootstrap, get, el, pageHref })).catch(() => {}), 200);
-    } else if (f.type === 'subscribed' && pageTopic && !document.hidden) {
-      sendPresence(pageTopic);
+      treeTimer = setTimeout(() => tree('syncSidebarTree', { bootstrap, get, el, pageHref }).catch(() => {}), 200);
+    } else if (f.type === 'subscribed' && pageTopic) {
+      ping();
     } else if (f.type === 'acl.changed') {
       emit('metis:acl-changed', f);
       if (f.revoked) showToast('Permissions changed — reload');
     }
   });
   document.addEventListener('metis:page-meta', (e) => { if (e.detail) fed().then((m) => m.default.syncPageHeader(e.detail, bootstrap)).catch(() => {}); });
-  if (pageTopic) setInterval(() => { if (!document.hidden) sendPresence(pageTopic); }, 4000);
+  if (pageTopic) { setInterval(ping, 25000); document.addEventListener('visibilitychange', ping); }
 }
 
 function initPageMenu() {
-  const btnEl = $('#page-menu-btn'), menu = $('#page-menu');
+  const btnEl = $('#page-menu-btn'), menu = $('#page-menu'), expPng = () => exp().then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
   const openMove = (pid = bootstrap.page_id) => pid && fed().then((m) => m.default.openTransferModal({ pid }, { bootstrap, get, post, fail, showToast, enc })).catch(fail);
   if (btnEl && menu) {
     const setOpen = bindMenuToggle(btnEl, menu);
@@ -366,7 +350,7 @@ function initPageMenu() {
       if (act === 'width') return toggleWidth();
       if (act === 'history') return emit('metis:open-history');
       if (act === 'print') return window.print();
-      if (act === 'export-png') return import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
+      if (act === 'export-png') return expPng();
       if (act === 'toggle-edit-protect' || act === 'toggle-protect-managers') return fed().then((m) => m.default.togglePageProtection(act, it, { patch, fail, showToast, pageId: pid })).catch(fail);
       if (act === 'copy-link') return copyMsg($('#copy-share-link')?.dataset?.canonicalUrl || location.href);
       if (act === 'move') return openMove();
@@ -377,7 +361,7 @@ function initPageMenu() {
     });
   }
   document.addEventListener('contextmenu', (e) => {
-    const link = hit(e, 'a[data-page-id]') || hit(e, '.nav-row-wrap')?.querySelector('a[data-page-id]');
+    const link = hit(e, 'a[data-page-id]') || $('a[data-page-id]', hit(e, '.nav-row-wrap'));
     let pid = link?.dataset?.pageId || '';
     const href = link?.getAttribute('href') || '';
     if (!pid && bootstrap.page_id && hit(e, '.page-canvas,.page-header,.breadcrumbs') && !hit(e, '[contenteditable="true"],input,textarea,select,pre,code,canvas,.block-plugin-body,a,button') && !String(window.getSelection?.() || '').trim()) {
@@ -390,15 +374,8 @@ function initPageMenu() {
   });
   if (bootstrap.page_id && new URLSearchParams(location.search).get('export') === 'png') {
     history.replaceState(null, '', location.pathname + location.hash);
-    setTimeout(() => import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail), 450);
+    setTimeout(expPng, 450);
   }
-  const movePage = (pid, payload) => patch(pg(pid), payload).then((res) => {
-    if (res?.workspace_id && res.workspace_id !== bootstrap.workspace_id && res.workspace_slug) {
-      location.assign(pageHref(res.workspace_slug, pid));
-      return;
-    }
-    location.reload();
-  }).catch(fail);
   const iconBtn = $('#page-icon-btn'), iconPop = $('#page-icon-picker'), pageHdr = $('#page-header');
   if (pageHdr) on(pageHdr, 'click', '#btn-page-cover,#btn-cover-repos,#btn-cover-remove', (_e, b) => cov(b.id === 'btn-cover-repos' ? 'openReposition' : b.id === 'btn-cover-remove' ? 'removeCover' : 'openPicker'));
   if (iconBtn && iconPop) {
@@ -409,28 +386,30 @@ function initPageMenu() {
   }
   const sb = $('#sidebar');
   if (sb) {
-    fed().then((m) => m.default.initSidebarTree({ sb, bootstrap, get, el, fail, pageHref })).catch(() => {});
+    const stop = (e) => { e.preventDefault(); e.stopPropagation(); };
+    tree('initSidebarTree', { sb, bootstrap, get, el, fail, pageHref }).catch(() => {});
     on(sb, 'click', '[data-lazy-expand],[data-lazy-more-root],[data-lazy-more-parent],[data-tree-collapse-all]', (e, b) => {
-      e.preventDefault(); e.stopPropagation();
-      fed().then((m) => m.default.handleSidebarLazy(b, { bootstrap, get, el, fail, pageHref })).catch(fail);
+      stop(e);
+      tree('handleSidebarLazy', b, { bootstrap, get, el, fail, pageHref }).catch(fail);
     });
     on(sb, 'click', '[data-quick-new-root],[data-quick-new-parent]', (e, b) => {
-      e.preventDefault(); e.stopPropagation();
+      stop(e);
       mkPage('quickNewParent' in b.dataset ? { parent_page_id: b.dataset.quickNewParent } : {});
     });
     let dragPid = '';
-    const dropSel = '[data-drop-parent],[data-drop-root]';
+    const dropSel = '[data-drop-parent],[data-drop-root]', dropTarget = (e) => { const t = dragPid && hit(e, dropSel); return t && t.dataset.dropParent !== dragPid ? t : null; };
     sb.addEventListener('dragstart', (e) => { const a = hit(e, 'a[data-page-id]'); if (a) { dragPid = a.dataset.pageId; e.dataTransfer?.setData('text/plain', dragPid); } });
     sb.addEventListener('dragend', () => { dragPid = ''; $$('.nav-drop-over', sb).forEach((x) => x.classList.remove('nav-drop-over')); });
-    sb.addEventListener('dragover', (e) => { const t = dragPid && hit(e, dropSel); if (t && t.dataset.dropParent !== dragPid) { e.preventDefault(); t.classList.add('nav-drop-over'); } });
+    sb.addEventListener('dragover', (e) => { const t = dropTarget(e); if (t) { e.preventDefault(); t.classList.add('nav-drop-over'); } });
     sb.addEventListener('dragleave', (e) => { hit(e, dropSel)?.classList.remove('nav-drop-over'); });
     sb.addEventListener('drop', (e) => {
-      const t = dragPid && hit(e, dropSel);
-      if (!t || t.dataset.dropParent === dragPid) return;
+      const t = dropTarget(e);
+      if (!t) return;
       e.preventDefault();
       t.classList.remove('nav-drop-over');
       const pid = dragPid; dragPid = '';
-      movePage(pid, 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { parent_page_id: null });
+      patch(pg(pid), 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { parent_page_id: null })
+        .then((r) => (r?.workspace_id && r.workspace_id !== bootstrap.workspace_id && r.workspace_slug ? location.assign(pageHref(r.workspace_slug, pid)) : location.reload())).catch(fail);
     });
   }
 }
