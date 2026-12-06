@@ -7,6 +7,10 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+### Fixed
+- **Release Packaging (`deploy/nfpm.yaml`)**: Replaced unsupported `:-default` bash modifiers with plain `${METIS_ARCH}`, `${METIS_VERSION}`, and `${METIS_BIN}` placeholders required by `nfpm` so `.deb` and `.rpm` packages build reliably across `amd64` and `arm64`.
+
 ## [0.2.0] - 2026-12-06
 ### Added
 - **Local-Install Self-Updater (`internal/updater`, `cmd/metis`, `cmd/metis-desktop`, `internal/server`, `web/src/blocks/updater/`, `.github/workflows/release.yml`, `.forgejo/workflows/release.yml`, ADR-035)**:

@@ -77,10 +77,16 @@ if command -v nfpm >/dev/null 2>&1; then
   for arch in amd64 arm64; do
     for pkg in deb rpm; do
       echo "  -> packaging ${pkg} (${arch}) via nfpm"
-      METIS_ARCH="$arch" \
-      METIS_VERSION="$CLEAN_VERSION" \
-      METIS_BIN="dist/metis-linux-${arch}" \
-      nfpm package -f deploy/nfpm.yaml -p "$pkg" -t "dist/"
+      nfpm_cfg="$(mktemp -t metis-nfpm-XXXXXX.yaml)"
+      python3 - "$arch" "$CLEAN_VERSION" "dist/metis-linux-${arch}" "$nfpm_cfg" <<'PY'
+import pathlib, sys
+arch, ver, bin_path, out_path = sys.argv[1:5]
+text = pathlib.Path("deploy/nfpm.yaml").read_text(encoding="utf-8")
+text = text.replace("${METIS_ARCH}", arch).replace("${METIS_VERSION}", ver).replace("${METIS_BIN}", bin_path)
+pathlib.Path(out_path).write_text(text, encoding="utf-8")
+PY
+      nfpm package -f "$nfpm_cfg" -p "$pkg" -t "dist/"
+      rm -f "$nfpm_cfg"
     done
   done
 elif [ "$REQUIRE_NFPM" = "1" ]; then

@@ -1,7 +1,7 @@
 name: metis
-arch: ${METIS_ARCH:-amd64}
+arch: ${METIS_ARCH}
 platform: linux
-version: ${METIS_VERSION:-0.1.0}
+version: ${METIS_VERSION}
 section: web
 priority: optional
 maintainer: Christopher Rueber <chris@packden.us>
@@ -27,7 +27,7 @@ contents:
       owner: metis
       group: metis
       mode: 0700
-  - src: ${METIS_BIN:-dist/metis-linux-amd64}
+  - src: ${METIS_BIN}
     dst: /usr/local/bin/metis
     file_info:
       mode: 0755
