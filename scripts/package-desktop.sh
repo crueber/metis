@@ -57,5 +57,37 @@ fi
 cp LICENSE NOTICE README.md "${desktop_dir}/"
 archive="dist/metis-desktop-${VERSION}-${host_os}-${host_arch}.tar.gz"
 tar -czf "${archive}" -C dist "metis-desktop-${VERSION}-${host_os}-${host_arch}"
+
+if [ "$host_os" = "darwin" ]; then
+  dmg_stage="dist/metis-desktop-${VERSION}-${host_os}-${host_arch}-dmg"
+  dmg_path="dist/metis-desktop-${VERSION}-${host_os}-${host_arch}.dmg"
+  rm -rf "${dmg_stage}" "${dmg_path}"
+  mkdir -p "${dmg_stage}"
+  cp -R "${app_bundle}" "${dmg_stage}/Metis.app"
+  ln -s /Applications "${dmg_stage}/Applications"
+
+  dmg_attempt=1
+  dmg_created=0
+  while [ "$dmg_attempt" -le 3 ]; do
+    if hdiutil create -volname "Metis ${CLEAN_VERSION}" -srcfolder "${dmg_stage}" -ov -format UDZO "${dmg_path}"; then
+      dmg_created=1
+      break
+    fi
+    if [ "$dmg_attempt" -lt 3 ]; then
+      echo "  -> hdiutil create attempt ${dmg_attempt} failed, retrying in 3s..." >&2
+      sleep 3
+    fi
+    dmg_attempt=$((dmg_attempt + 1))
+  done
+  if [ "$dmg_created" -ne 1 ]; then
+    rm -rf "${dmg_stage}"
+    echo "ERROR: failed to create ${dmg_path} after 3 attempts" >&2
+    exit 1
+  fi
+  hdiutil verify "${dmg_path}"
+  rm -rf "${dmg_stage}"
+  echo "  -> packaged ${dmg_path}"
+fi
+
 rm -rf "${desktop_dir}"
 echo "  -> packaged ${archive}"

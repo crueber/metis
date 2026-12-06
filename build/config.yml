@@ -7,7 +7,7 @@ info:
   description: "Local-first personal knowledge management and workspace app"
   copyright: "Copyright (c) 2026 Christopher Rueber"
   comments: "Zero-port Wails v3 desktop wrapper over internal/server"
-  version: "0.2.3"
+  version: "0.2.4"
 
 dev_mode:
   root_path: .

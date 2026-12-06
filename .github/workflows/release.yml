@@ -156,7 +156,11 @@ jobs:
         run: |
           host_os="$(go env GOOS)"
           host_arch="$(go env GOARCH)"
-          gh release upload "$GITHUB_REF_NAME" "dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.tar.gz" --clobber
+          assets=("dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.tar.gz")
+          if [ "$host_os" = "darwin" ]; then
+            assets+=("dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.dmg")
+          fi
+          gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
 
   publish:
     needs: desktop
@@ -199,7 +203,7 @@ jobs:
           (
             cd dist
             shopt -s nullglob
-            raw_artifacts=(metis-* *.deb *.rpm *.sbom.json)
+            raw_artifacts=(metis-* *.dmg *.deb *.rpm *.sbom.json)
             if [ "${#raw_artifacts[@]}" -eq 0 ]; then
               echo "ERROR: no release artifacts found in dist/" >&2
               exit 1
@@ -246,15 +250,19 @@ jobs:
           if missing:
               sys.exit(f"ERROR: release {tag} is missing checksummed assets: {missing}")
           desktop = [name for name in names if name.startswith(f"metis-desktop-{tag}-")]
-          if len(desktop) != 3:
-              sys.exit(f"ERROR: expected 3 desktop bundles, found {len(desktop)}: {sorted(desktop)}")
+          desktop_tarballs = [name for name in desktop if name.endswith(".tar.gz")]
+          desktop_dmgs = [name for name in desktop if name.endswith(".dmg")]
+          if len(desktop_tarballs) != 3:
+              sys.exit(f"ERROR: expected 3 desktop .tar.gz bundles, found {len(desktop_tarballs)}: {sorted(desktop_tarballs)}")
+          if len(desktop_dmgs) < 1:
+              sys.exit(f"ERROR: expected at least 1 macOS .dmg installer, found {len(desktop_dmgs)}: {sorted(desktop_dmgs)}")
           missing_desktop = [name for name in desktop if name not in checksummed]
           if missing_desktop:
-              sys.exit(f"ERROR: desktop bundles missing from SHA256SUMS: {missing_desktop}")
+              sys.exit(f"ERROR: desktop assets missing from SHA256SUMS: {missing_desktop}")
           unexpected = sorted(present - set(checksummed) - {"SHA256SUMS", "SHA256SUMS.sig"})
           if unexpected:
               sys.exit(f"ERROR: unchecksummed assets in draft release: {unexpected}")
-          print(f"verified {len(names)} assets ({len(desktop)} desktop bundles, all checksummed) in the {tag} draft")
+          print(f"verified {len(names)} assets ({len(desktop_tarballs)} desktop tarballs, {len(desktop_dmgs)} macOS DMG(s), all checksummed) in the {tag} draft")
           PY
 
       - name: Publish release

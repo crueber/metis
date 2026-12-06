@@ -30,6 +30,9 @@ tar -xzf metis-desktop-*-linux-*.tar.gz
 
 **macOS** (11 or later):
 
+- **DMG installer (recommended):** Download `metis-desktop-<version>-darwin-<arch>.dmg`, open it, and drag `Metis.app` into **Applications** (use **Open Anyway** in System Settings → Privacy & Security if Gatekeeper prompts).
+- **Archive:** A `.tar.gz` bundle (`metis-desktop-<version>-darwin-<arch>.tar.gz`, also used by the built-in auto-updater) is provided alongside the `.dmg`:
+
 ```sh
 tar -xzf metis-desktop-*-darwin-*.tar.gz
 open metis-desktop-*/Metis.app

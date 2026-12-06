@@ -141,7 +141,7 @@ fi
 (
   cd dist
   shopt -s nullglob
-  raw_artifacts=(metis-* *.deb *.rpm *.sbom.json)
+  raw_artifacts=(metis-* *.dmg *.deb *.rpm *.sbom.json)
   if [ "${#raw_artifacts[@]}" -eq 0 ]; then
     echo "ERROR: no release artifacts produced in dist/" >&2
     exit 1

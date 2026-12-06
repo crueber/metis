@@ -7,6 +7,12 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-06
+### Added
+- **macOS DMG Installer (`scripts/package-desktop.sh`, `.github/workflows/release.yml`, `scripts/release.sh`, `docs/DESKTOP-AND-FEDERATION.md`)**: Packaged `Metis.app` and an `/Applications` drag-and-drop symlink into a compressed `UDZO` disk image (`metis-desktop-<version>-darwin-<arch>.dmg`) alongside the existing `.tar.gz` auto-updater bundle, verified via `hdiutil verify`, checksummed in `SHA256SUMS`, and signed in `SHA256SUMS.sig`.
+### Changed
+- **Dependency Updates (`go.mod`, `e2e/package.json`, `Dockerfile`)**: Merged Dependabot PRs #5 (`@playwright/test` `1.65.2`), #6 (`golang:1.27` digest and `alpine:3.24`), and #7 (`modernc.org/sqlite` `v1.64.0`).
+
 ## [0.2.3] - 2026-12-06
 ### Fixed
 - **Desktop Packaging (`scripts/package-desktop.sh`)**: Guarded empty `build_args` array expansion (`${build_args[@]+"${build_args[@]}"}`) for Bash 3.2 compatibility under `set -u` on macOS runners.
