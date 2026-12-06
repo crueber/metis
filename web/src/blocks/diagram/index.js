@@ -1703,7 +1703,7 @@ export default {
         capWrap = node('div', 'dia-caption-wrap', node('p', 'dia-caption-text', state.caption));
       }
 
-      wrap.replaceChildren(head, paletteEl, kbdHintEl, viewportEl, summaryEl, liveEl, handleEl, capWrap);
+      wrap.replaceChildren(...[head, paletteEl, kbdHintEl, viewportEl, summaryEl, liveEl, handleEl, capWrap].filter(Boolean));
       renderPalette();
       renderSVG();
       requestAnimationFrame(fitCanvas);

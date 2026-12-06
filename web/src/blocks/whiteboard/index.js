@@ -1569,7 +1569,7 @@ export default {
         !readOnly ? node('button', { type: 'button', className: 'btn btn-ghost btn-xs', onClick: () => { sceneError = ''; render(); } }, 'Dismiss') : null
       ) : null;
 
-      wrap.replaceChildren(errBanner, headEl, styleBarEl, kbdHintEl, viewportEl, summaryEl, liveEl, handleEl, capWrap);
+      wrap.replaceChildren(...[errBanner, headEl, styleBarEl, kbdHintEl, viewportEl, summaryEl, liveEl, handleEl, capWrap].filter(Boolean));
       syncAccessibleSummary();
       if (typeof ResizeObserver !== 'undefined') {
         resizeObs = new ResizeObserver(() => draw());

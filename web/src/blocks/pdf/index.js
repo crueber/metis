@@ -387,7 +387,7 @@ export default {
       }
 
       primaryFocusEl = openBtn;
-      wrap.replaceChildren(fileInput, head, viewportEl, handleEl, capWrap);
+      wrap.replaceChildren(...[fileInput, head, viewportEl, handleEl, capWrap].filter(Boolean));
     };
 
     ctx.el.append(wrap);

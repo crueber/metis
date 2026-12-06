@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Fixed
+- **Block Plugin `replaceChildren` Null Guard (`web/src/blocks/whiteboard/index.js`, `web/src/blocks/diagram/index.js`, `web/src/blocks/pdf/index.js`)**: Filtered falsy entries out of `wrap.replaceChildren(...)` calls so `Element.replaceChildren()` no longer stringifies unset banners, read-only handles, or empty captions into literal `"null"` text nodes.
 
 ## [0.2.7] - 2026-12-06
 

@@ -51,6 +51,10 @@ test.describe('Built-in Whiteboard Block Plugin (ADR-030)', () => {
       await expect(canvas).toBeVisible({ timeout: 10_000 });
       const box = await canvas.boundingBox();
       expect(box && box.width > 200 && box.height >= 400).toBeTruthy();
+      const bareWbText = await wbBlock.locator('.wb-block').evaluate((el) =>
+        [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim()).map((n) => n.textContent.trim())
+      );
+      expect(bareWbText).toEqual([]);
 
       // Track any unintended HTML5 dragstart on ancestor .block during canvas drags.
       await page.evaluate(() => {
@@ -158,14 +162,18 @@ test.describe('Built-in Whiteboard Block Plugin (ADR-030)', () => {
       await capInput.fill('UniqueWbCaption55');
       await capInput.blur();
 
-      // Wait for debounced PNG preview upload (~1.1s) + synced state.
-      await page.waitForTimeout(1600);
+      // Wait for debounced PNG preview upload (2.5s) + synced state.
+      await page.waitForTimeout(2900);
       await expect(page.locator('#page-version-pill')).toHaveAttribute('data-sync-state', 'synced', { timeout: 10_000 });
 
       // 9. Reload and verify elements (pen sw=7, hi sw=12, snapped arrow with from/to, unsnapped line without from/to, sticky, height, caption).
       await page.reload({ waitUntil: 'networkidle' });
       const reloadedWb = page.locator('#page-blocks .block[data-block-type="whiteboard"]').first();
       await expect(reloadedWb.locator('canvas.wb-canvas')).toBeVisible({ timeout: 10_000 });
+      const bareReloadedWbText = await reloadedWb.locator('.wb-block').evaluate((el) =>
+        [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim()).map((n) => n.textContent.trim())
+      );
+      expect(bareReloadedWbText).toEqual([]);
       const reloadedH = await reloadedWb.locator('.wb-viewport').evaluate((n) => Math.round(n.getBoundingClientRect().height));
       expect(reloadedH).toBe(kbHeight);
       await expect(reloadedWb.locator('.wb-caption-input')).toHaveValue('UniqueWbCaption55');
