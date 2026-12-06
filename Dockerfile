@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM docker.io/library/golang:1.27@sha256:01aa404fa56b604b6f48e90c1d6e2c79fe5cd78f9592f78d80303fbe171cdcc0 AS builder
+FROM docker.io/library/golang:1.27@sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5 AS builder
 
 WORKDIR /src
 
@@ -18,7 +18,7 @@ RUN LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" && \
 	fi && \
 	CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="${LDFLAGS}" -o /out/metis ./cmd/metis
 
-FROM docker.io/library/alpine:3.21
+FROM docker.io/library/alpine:3.24
 
 LABEL org.opencontainers.image.title="Metis" \
 	org.opencontainers.image.licenses="MIT"
