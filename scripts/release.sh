@@ -70,7 +70,7 @@ for target in "${TARGETS[@]}"; do
 done
 
 if [ -d "cmd/metis-desktop" ] && [ "${SKIP_DESKTOP:-0}" != "1" ]; then
-  VERSION="$VERSION" COMMIT="$COMMIT" bash scripts/package-desktop.sh
+  VERSION="$VERSION" COMMIT="$COMMIT" RELEASE_SIGNING_PUBKEY="${RELEASE_SIGNING_PUBKEY:-}" bash scripts/package-desktop.sh
 fi
 
 if command -v nfpm >/dev/null 2>&1; then
@@ -135,19 +135,23 @@ fi
 (
   cd dist
   shopt -s nullglob
-  artifacts=(metis-* *.deb *.rpm *.sbom.json)
-  if [ "${#artifacts[@]}" -eq 0 ]; then
+  raw_artifacts=(metis-* *.deb *.rpm *.sbom.json)
+  if [ "${#raw_artifacts[@]}" -eq 0 ]; then
     echo "ERROR: no release artifacts produced in dist/" >&2
     exit 1
   fi
+  artifacts=()
+  while IFS= read -r item; do
+    [ -n "$item" ] && artifacts+=("$item")
+  done < <(printf '%s\n' "${raw_artifacts[@]}" | LC_ALL=C sort -u)
   sha256_write "${artifacts[@]}" > SHA256SUMS
   sha256_verify SHA256SUMS
 )
 
 if [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
   echo "  -> signing dist/SHA256SUMS with ed25519 (RELEASE_SIGNING_KEY)"
-  go run ./scripts/sign_release.go -sign dist/SHA256SUMS
-  go run ./scripts/sign_release.go -verify dist/SHA256SUMS dist/SHA256SUMS.sig
+  go run ./scripts/sign_release.go -sign dist/SHA256SUMS -version "$VERSION"
+  go run ./scripts/sign_release.go -verify -version "$VERSION" dist/SHA256SUMS dist/SHA256SUMS.sig
 else
   echo "WARNING: release is UNSIGNED (RELEASE_SIGNING_KEY is not set)" >&2
 fi

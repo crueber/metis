@@ -1531,6 +1531,9 @@ func shortenInternalExports(rels []string, files map[string]string) {
 			if jsReserved[name] || len(name) < 3 {
 				unsafe[name] = true
 			}
+			if prev == "." || prev == "?." {
+				unsafe[name] = true
+			}
 			if next == ":" && (len(braceIsBlock) == 0 || braceIsBlock[len(braceIsBlock)-1]) && (prev == "" || prev == ";" || prev == "{" || prev == "}") {
 				unsafe[name] = true
 			}

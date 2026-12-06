@@ -47,10 +47,8 @@ make dev              # launches desktop app directly in dev mode
 
 ### Updating Desktop & Local Installs
 
-Updates are **never** polled or downloaded automatically in the background. When you want to check for a new release:
-
-- **Desktop app (`Metis.app` / `metis-desktop`):** Open **Settings → Account → Updates** and click **Check for updates**. If a newer release is available and your install directory is writable, click **Install update** and then **Quit to finish update** (or close and reopen Metis).
-- **CLI / local binary (`metis`):** Run `metis update --check` to inspect the latest release, or `metis update` to install it in place.
+- **Desktop app (`Metis.app` / `metis-desktop`):** Checks GitHub Releases once a day for release metadata only (never auto-downloads or auto-installs; opt out anytime in **Settings → Account → Updates** or by setting `METIS_DISABLE_AUTO_UPDATE_CHECK=1`). When a newer version is available, a bottom-right toast lets you click **Update & Restart** (which verifies, installs, and relaunches Metis automatically) or **Snooze** until the next daily check (or **Details** if the install location is read-only or unsigned). You can also open **Settings → Account → Updates** anytime to click **Check for updates** and **Update & Restart** (or **Install update** / **Quit to finish update**).
+- **CLI / local binary (`metis`):** Runs strictly on demand—run `metis update --check` to inspect the latest release, or `metis update` to install it in place.
 
 Every update download is verified fail-closed before touching your installed app or binary:
 

@@ -109,7 +109,7 @@
       {{if .Shell.User.IsStandalone}}
       <section class="settings-section" aria-labelledby="sec-updates" id="updater-panel" data-updater-panel>
         <h2 class="settings-section-title" id="sec-updates">Updates</h2>
-        <p class="settings-section-desc">Check GitHub Releases for signed Metis updates. Checks and installs only run when you request them.</p>
+        <p class="settings-section-desc">Check GitHub Releases for signed Metis updates. Automatic daily checks only look up release metadata; downloads and installs require your confirmation.</p>
         <div class="settings-card">
           <div class="form-field">
             <div class="settings-inline-row">
@@ -119,6 +119,13 @@
             </div>
           </div>
           <p class="settings-section-desc" id="updater-status-text" role="status" aria-live="polite">Click Check for updates to query signed releases.</p>
+          <p class="settings-section-desc" id="updater-snooze-status" hidden></p>
+          <p class="settings-section-desc">
+            <label class="settings-inline-row" for="updater-auto-check">
+              <input type="checkbox" id="updater-auto-check" checked>
+              <span>Automatically check for updates once a day</span>
+            </label>
+          </p>
           <div class="form-notice" id="updater-notice" role="status" hidden></div>
           <div class="form-error" id="updater-error" role="alert" hidden></div>
           <pre class="code-pre" id="updater-notes" hidden></pre>

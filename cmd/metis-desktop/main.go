@@ -84,6 +84,10 @@ func newDesktopHandlerWithBridges(standaloneApp *app.App, oauthCoord *desktopOAu
 }
 
 func newDesktopHandlerWithBridgesAndQuit(standaloneApp *app.App, oauthCoord *desktopOAuthCoordinator, rtBridge *desktopRemoteRealtimeBridge, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string), quitApp func()) http.Handler {
+	return newDesktopHandlerWithBridgesAndLifecycle(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, onTempDir, quitApp, nil)
+}
+
+func newDesktopHandlerWithBridgesAndLifecycle(standaloneApp *app.App, oauthCoord *desktopOAuthCoordinator, rtBridge *desktopRemoteRealtimeBridge, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string), quitApp func(), armRestart func(string, bool)) http.Handler {
 	var verifyCSRF func(string) bool
 	if standaloneApp != nil {
 		verifyCSRF = standaloneApp.VerifyStandaloneCSRFToken
@@ -91,7 +95,7 @@ func newDesktopHandlerWithBridgesAndQuit(standaloneApp *app.App, oauthCoord *des
 	base := desktopFileOpenHandlerWithCSRF(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, saveFile, onTempDir, verifyCSRF)
 	withOAuth := desktopOAuthMiddleware(base, oauthCoord, verifyCSRF)
 	withRT := desktopRealtimeMiddleware(withOAuth, rtBridge, verifyCSRF)
-	return desktopUpdaterMiddleware(withRT, quitApp, verifyCSRF)
+	return desktopUpdaterMiddleware(withRT, quitApp, armRestart, verifyCSRF)
 }
 
 func desktopOAuthMiddleware(next http.Handler, oauthCoord *desktopOAuthCoordinator, verifyCSRF func(string) bool) http.Handler {
@@ -646,6 +650,10 @@ func newWailsOptionsWithEmit(standaloneApp *app.App, openFile func(string) error
 }
 
 func newWailsOptionsWithHooks(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), emitEvent func(string, any), quitApp func()) application.Options {
+	return newWailsOptionsWithLifecycle(standaloneApp, openFile, openURL, printPage, saveFile, emitEvent, quitApp, nil, nil, nil)
+}
+
+func newWailsOptionsWithLifecycle(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), emitEvent func(string, any), quitApp func(), armRestart func(string, bool), onBeforeShutdown func(), postShutdown func()) application.Options {
 	var tempMu sync.Mutex
 	var tempDirs []string
 	trackTempDir := func(dir string) {
@@ -664,9 +672,12 @@ func newWailsOptionsWithHooks(standaloneApp *app.App, openFile func(string) erro
 			ProgramName:   "metis-desktop",
 		},
 		Assets: application.AssetOptions{
-			Handler: newDesktopHandlerWithBridgesAndQuit(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, trackTempDir, quitApp),
+			Handler: newDesktopHandlerWithBridgesAndLifecycle(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, trackTempDir, quitApp, armRestart),
 		},
 		OnShutdown: func() {
+			if onBeforeShutdown != nil {
+				onBeforeShutdown()
+			}
 			rtBridge.Close()
 			oauthCoord.Close()
 			tempMu.Lock()
@@ -680,6 +691,7 @@ func newWailsOptionsWithHooks(standaloneApp *app.App, openFile func(string) erro
 			defer cancel()
 			_ = standaloneApp.Close(ctx)
 		},
+		PostShutdown: postShutdown,
 	}
 }
 
@@ -698,8 +710,66 @@ func mainWindowOptions(initialURL string) application.WebviewWindowOptions {
 	}
 }
 
+func isTransientDesktopLockError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database locked") ||
+		strings.Contains(msg, "database is locked") ||
+		strings.Contains(msg, "sqlite_busy")
+}
+
+func openDesktopStandaloneAppWithRetry(
+	ctx context.Context,
+	dataDir, buildVersion, buildCommit string,
+	restarted bool,
+	openFn func(context.Context, string, string, string) (*app.App, error),
+	cleanupFn func(string),
+	maxWait, pollInterval time.Duration,
+) (*app.App, error) {
+	if cleanupFn != nil {
+		cleanupFn("")
+	}
+	if !restarted {
+		return openFn(ctx, dataDir, buildVersion, buildCommit)
+	}
+	if maxWait <= 0 {
+		maxWait = 5 * time.Second
+	}
+	if pollInterval <= 0 {
+		pollInterval = 150 * time.Millisecond
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		if cleanupFn != nil {
+			cleanupFn("")
+		}
+		standaloneApp, err := openFn(ctx, dataDir, buildVersion, buildCommit)
+		if err == nil {
+			if cleanupFn != nil {
+				cleanupFn("")
+			}
+			return standaloneApp, nil
+		}
+		if !isTransientDesktopLockError(err) || !time.Now().Before(deadline) {
+			return nil, err
+		}
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func main() {
-	updater.CleanupStaleBackup("")
+	restarted := strings.TrimSpace(os.Getenv(restartFromPIDEnv)) != ""
+	if restarted {
+		_ = os.Unsetenv(restartFromPIDEnv)
+	}
 	dataDir, err := resolveDataDir(os.Getenv, os.UserConfigDir)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "metis-desktop data dir error: %v\n", err)
@@ -707,7 +777,17 @@ func main() {
 	}
 
 	ctx := context.Background()
-	standaloneApp, err := newDesktopStandaloneApp(ctx, dataDir, version, commit)
+	standaloneApp, err := openDesktopStandaloneAppWithRetry(
+		ctx,
+		dataDir,
+		version,
+		commit,
+		restarted,
+		newDesktopStandaloneApp,
+		updater.CleanupStaleBackup,
+		5*time.Second,
+		150*time.Millisecond,
+	)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "metis-desktop startup error: %v\n", err)
 		os.Exit(1)
@@ -772,7 +852,22 @@ func main() {
 			wailsApp.Quit()
 		}
 	}
-	wailsApp = application.New(newWailsOptionsWithHooks(standaloneApp, openFile, openURL, printPage, saveFile, emitEvent, quitApp))
+	restartCoord := newDesktopRestartCoordinator(launchDetachedRestart)
+	schedulerCtx, schedulerCancel := context.WithCancel(context.Background())
+	defer schedulerCancel()
+
+	wailsApp = application.New(newWailsOptionsWithLifecycle(
+		standaloneApp,
+		openFile,
+		openURL,
+		printPage,
+		saveFile,
+		emitEvent,
+		quitApp,
+		restartCoord.Arm,
+		schedulerCancel,
+		restartCoord.Execute,
+	))
 	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		if len(appIcon) > 0 {
 			wailsApp.SetIcon(appIcon)
@@ -783,10 +878,15 @@ func main() {
 	})
 	defer unsubRealtime()
 
+	go startDesktopUpdateScheduler(schedulerCtx, standaloneApp, emitEvent, 5*time.Second, 1*time.Hour)
+
 	mainWin = wailsApp.Window.NewWithOptions(mainWindowOptions(standaloneApp.ResumeHomePath(ctx)))
 
-	if err := wailsApp.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "metis-desktop runtime error: %v\n", err)
+	runErr := wailsApp.Run()
+	schedulerCancel()
+	restartCoord.Execute()
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "metis-desktop runtime error: %v\n", runErr)
 		os.Exit(1)
 	}
 }

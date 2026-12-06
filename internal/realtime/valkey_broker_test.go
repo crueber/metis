@@ -522,16 +522,26 @@ func TestTwoHubsSyncedThroughSharedMultiNodeBroker(t *testing.T) {
 	}
 	_ = readFrame(t, ctx, c2) // subscribed
 
-	// Wait until both nodes have registered their SUBSCRIBE on fakeValkeyServer.
+	// Wait until both nodes have registered all expected SUBSCRIBEs on fakeValkeyServer.
 	deadline := time.Now().Add(2 * time.Second)
+	subsReady := false
 	for time.Now().Before(deadline) {
 		srv.mu.Lock()
-		n := len(srv.subs["hubtest:page:p1"])
+		pageSubs := len(srv.subs["hubtest:page:p1"])
+		inboxSubs := len(srv.subs["hubtest:inbox:u1"])
 		srv.mu.Unlock()
-		if n == 2 {
+		if pageSubs == 2 && inboxSubs == 1 {
+			subsReady = true
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+	if !subsReady {
+		srv.mu.Lock()
+		pageSubs := len(srv.subs["hubtest:page:p1"])
+		inboxSubs := len(srv.subs["hubtest:inbox:u1"])
+		srv.mu.Unlock()
+		t.Fatalf("timed out waiting for fakeValkeyServer subscriptions: page:p1=%d (want 2), inbox:u1=%d (want 1)", pageSubs, inboxSubs)
 	}
 
 	// PublishInv on hub1 -> delivered once to c1 and once to c2 across broker without echo loop!

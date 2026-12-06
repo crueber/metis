@@ -8,12 +8,22 @@ VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo v
 COMMIT="${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 CLEAN_VERSION="${VERSION#v}"
 LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}"
+if [ -n "${RELEASE_SIGNING_PUBKEY:-}" ]; then
+  LDFLAGS="${LDFLAGS} -X git.packden.us/crueber/metis/internal/updater.DefaultReleasePubKey=${RELEASE_SIGNING_PUBKEY}"
+fi
 
 host_os="$(go env GOOS)"
 host_arch="$(go env GOARCH)"
 ext=""
+build_args=()
 if [ "$host_os" = "windows" ]; then
   ext=".exe"
+  LDFLAGS="${LDFLAGS} -H=windowsgui"
+elif [ "$host_os" = "linux" ]; then
+  case "${GOFLAGS:-}" in
+    *gtk3*) ;;
+    *) build_args+=(-tags=gtk3) ;;
+  esac
 fi
 
 mkdir -p dist
@@ -22,7 +32,7 @@ rm -rf "${desktop_dir}"
 mkdir -p "${desktop_dir}"
 
 echo "  -> building metis-desktop (${host_os}/${host_arch})"
-go build -trimpath -ldflags="$LDFLAGS" -o "${desktop_dir}/metis-desktop${ext}" ./cmd/metis-desktop
+go build -trimpath "${build_args[@]}" -ldflags="$LDFLAGS" -o "${desktop_dir}/metis-desktop${ext}" ./cmd/metis-desktop
 
 if [ "$host_os" = "darwin" ]; then
   app_bundle="${desktop_dir}/Metis.app"

@@ -33,9 +33,11 @@ REQUIRED_FILES=(
   "scripts/check-repo.sh"
   "scripts/check-licenses.sh"
   "scripts/release.sh"
+  "scripts/package-desktop.sh"
   ".forgejo/workflows/ci.yml"
   ".forgejo/workflows/nightly.yml"
   ".forgejo/workflows/release.yml"
+  ".forgejo/workflows/docker-image.yml"
   ".forgejo/workflows/publish-github.yml"
   ".github/workflows/ci.yml"
   ".github/workflows/nightly.yml"
@@ -60,7 +62,7 @@ for f in "${REQUIRED_FILES[@]}"; do
 done
 
 # 2. Shell scripts must be executable
-for s in scripts/check-repo.sh scripts/check-licenses.sh scripts/release.sh scripts/install-smoke.sh; do
+for s in scripts/check-repo.sh scripts/check-licenses.sh scripts/release.sh scripts/package-desktop.sh scripts/install-smoke.sh; do
   [ -x "$s" ] || fail "script is not executable: $s"
 done
 

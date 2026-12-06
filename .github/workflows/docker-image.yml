@@ -22,7 +22,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request') }}
     env:
       TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
@@ -31,50 +31,60 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      - name: Build container image
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image metadata
+        id: meta
         run: |
           set -euo pipefail
           SHORT_SHA="${TARGET_SHA:0:7}"
           IMG="ghcr.io/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          case "${GITHUB_REF}" in
-            refs/tags/v*) VERSION="${GITHUB_REF#refs/tags/}" ;;
-            *) VERSION="dev-${SHORT_SHA}" ;;
-          esac
-          docker build \
-            --build-arg "VERSION=${VERSION}" \
-            --build-arg "COMMIT=${SHORT_SHA}" \
-            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.revision=${TARGET_SHA}" \
-            --label "org.opencontainers.image.version=${VERSION}" \
-            -t "${IMG}:${TARGET_SHA}" \
-            .
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
-            docker tag "${IMG}:${TARGET_SHA}" "${IMG}:latest"
-          fi
-          case "${GITHUB_REF}" in
-            refs/tags/v*)
-              SEMVER="${VERSION#v}"
-              docker tag "${IMG}:${TARGET_SHA}" "${IMG}:${VERSION}"
-              docker tag "${IMG}:${TARGET_SHA}" "${IMG}:${SEMVER}"
-              ;;
-          esac
-
-      - name: Push container image to GHCR
-        env:
-          GHCR_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          IMG="ghcr.io/$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "${IMG}:${TARGET_SHA}"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ "${GITHUB_EVENT_NAME}" = "workflow_run" ]; then
-            docker push "${IMG}:latest"
-          fi
+          TAGS="${IMG}:${TARGET_SHA}"
           case "${GITHUB_REF}" in
             refs/tags/v*)
               VERSION="${GITHUB_REF#refs/tags/}"
               SEMVER="${VERSION#v}"
-              docker push "${IMG}:${VERSION}"
-              docker push "${IMG}:${SEMVER}"
+              TAGS="${TAGS},${IMG}:${VERSION},${IMG}:${SEMVER},${IMG}:latest"
+              ;;
+            refs/heads/main|refs/heads/master)
+              VERSION="dev-${SHORT_SHA}"
+              TAGS="${TAGS},${IMG}:edge"
+              ;;
+            *)
+              VERSION="dev-${SHORT_SHA}"
               ;;
           esac
+          {
+            echo "version=${VERSION}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "tags=${TAGS}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Build and push multi-arch container image to GHCR
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ steps.meta.outputs.short_sha }}
+            RELEASE_SIGNING_PUBKEY=${{ secrets.RELEASE_SIGNING_PUBKEY || vars.RELEASE_SIGNING_PUBKEY }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.TARGET_SHA }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

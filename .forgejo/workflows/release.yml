@@ -41,7 +41,12 @@ jobs:
           $SUDO apt-get install -y -qq --no-install-recommends \
             libgtk-3-dev libwebkit2gtk-4.1-dev libx11-dev pkg-config python3-yaml
 
+      - name: Install staticcheck
+        run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+
       - name: Gate release on full make check
+        env:
+          REQUIRE_STATICCHECK: "1"
         run: make check
 
       - name: Install nfpm and tea
@@ -53,7 +58,7 @@ jobs:
       - name: Build release artifacts, Linux packages, SBOM, and optional ed25519 signature
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY }}
+          RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY || vars.RELEASE_SIGNING_PUBKEY }}
           RELEASE_VERSION: ${{ github.ref_name }}
         run: make release
 
@@ -83,7 +88,7 @@ jobs:
 
       - name: Verify optional ed25519 signature
         env:
-          RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY }}
+          RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY || vars.RELEASE_SIGNING_PUBKEY }}
           RELEASE_VERSION: ${{ github.ref_name }}
         run: |
           if [ ! -f dist/SHA256SUMS.sig ]; then

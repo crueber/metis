@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"git.packden.us/crueber/metis/internal/updater"
 )
@@ -79,6 +80,30 @@ func TestUpdaterRoutesDisabledInHostedServerMode(t *testing.T) {
 	getReq.AddCookie(&http.Cookie{Name: "__Host-metis_session", Value: rawTok})
 	if rec := env.serve(getReq); rec.Code != http.StatusForbidden {
 		t.Fatalf("hosted GET /api/v1/updates/status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+
+	// Hosted snooze & preferences endpoints -> 403 Forbidden (disabled in ModeServer)
+	csrfCookie := "test-csrf-token"
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/v1/updates/snooze", `{"version":"v0.4.0"}`},
+		{"/api/v1/updates/preferences", `{"auto_check_disabled":true}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("X-CSRF-Token", csrfCookie)
+		req.AddCookie(&http.Cookie{Name: "__Host-metis_session", Value: rawTok})
+		req.AddCookie(&http.Cookie{Name: "__Host-metis_csrf", Value: csrfCookie})
+		if rec := env.serve(req); rec.Code != http.StatusForbidden {
+			t.Fatalf("hosted POST %s = %d, want 403 (body=%s)", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	if _, _, derr := env.server.RunDailyUpdateCheck(ctx); derr == nil {
+		t.Fatal("expected RunDailyUpdateCheck to fail closed in ModeServer")
 	}
 
 	// Hosted settings_account HTML must NOT render updater section or script
@@ -260,4 +285,194 @@ func extractStandaloneCSRF(t *testing.T, html string) string {
 		t.Fatalf("malformed csrf-token meta tag")
 	}
 	return rest[:end]
+}
+
+func TestUpdaterDailyCheckSnoozePreferencesAndVersionBump(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+
+	latestTag := "v0.4.0"
+	var releaseRequests int
+	var ghSrv *httptest.Server
+	ghSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/crueber/metis/releases/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		releaseRequests++
+		assetName := fmt.Sprintf("metis-desktop-%s-darwin-arm64.tar.gz", latestTag)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tag_name":     latestTag,
+			"published_at": "2026-12-05T00:00:00Z",
+			"html_url":     "https://github.com/crueber/metis/releases/tag/" + latestTag,
+			"body":         "Desktop release",
+			"assets": []map[string]any{
+				{"name": assetName, "size": 1024, "browser_download_url": ghSrv.URL + "/dl/" + assetName},
+				{"name": "SHA256SUMS", "size": 64, "browser_download_url": ghSrv.URL + "/dl/SHA256SUMS"},
+				{"name": "SHA256SUMS.sig", "size": 64, "browser_download_url": ghSrv.URL + "/dl/SHA256SUMS.sig"},
+			},
+		})
+	}))
+	defer ghSrv.Close()
+
+	appsDir := t.TempDir()
+	exePath := filepath.Join(appsDir, "Metis.app", "Contents", "MacOS", "metis-desktop")
+	if err := os.MkdirAll(filepath.Dir(exePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exePath, []byte("desktop-bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	statePath := filepath.Join(t.TempDir(), "updater_state.json")
+	env := newTestEnv(t, true, true)
+	env.server.RegisterUpdaterRoutes(nil)
+
+	cfg := UpdaterConfig{
+		Kind:             updater.KindDesktop,
+		CurrentVersion:   "v0.3.0",
+		ExePath:          exePath,
+		APIBaseURL:       ghSrv.URL,
+		PubKeyOverride:   pubB64,
+		GOOS:             "darwin",
+		GOARCH:           "arm64",
+		AllowLoopbackFor: true,
+		StatePath:        statePath,
+		CanRestart:       true,
+	}
+	env.server.SetUpdaterConfig(cfg)
+
+	accRec := env.serve(httptest.NewRequest(http.MethodGet, "/w/local/settings/account", nil))
+	if accRec.Code != http.StatusOK {
+		t.Fatalf("GET settings/account = %d", accRec.Code)
+	}
+	csrf := extractStandaloneCSRF(t, accRec.Body.String())
+
+	// Snooze before any update is known -> 409 Conflict
+	emptySnooze := httptest.NewRequest(http.MethodPost, "/api/v1/updates/snooze", strings.NewReader("{}"))
+	emptySnooze.Header.Set("Content-Type", "application/json")
+	emptySnooze.Header.Set("X-CSRF-Token", csrf)
+	if rec := env.serve(emptySnooze); rec.Code != http.StatusConflict {
+		t.Fatalf("snooze with no pending update = %d, want 409", rec.Code)
+	}
+
+	// First daily check queries GitHub once and surfaces ShouldNotify=true
+	ctx := context.Background()
+	st, notify, err := env.server.RunDailyUpdateCheck(ctx)
+	if err != nil {
+		t.Fatalf("RunDailyUpdateCheck 1: %v", err)
+	}
+	if !notify || !st.ShouldNotify || !st.CanRestart || st.NextCheckAt == nil {
+		t.Fatalf("unexpected daily check result: notify=%v st=%+v", notify, st)
+	}
+	if releaseRequests != 1 {
+		t.Fatalf("releaseRequests = %d, want 1", releaseRequests)
+	}
+
+	// Second daily check within 24h makes zero outbound requests
+	env.advance(12 * time.Hour)
+	_, notify2, err := env.server.RunDailyUpdateCheck(ctx)
+	if err != nil {
+		t.Fatalf("RunDailyUpdateCheck 2: %v", err)
+	}
+	if notify2 || releaseRequests != 1 {
+		t.Fatalf("expected second check within 24h to be skipped (notify=%v requests=%d)", notify2, releaseRequests)
+	}
+
+	// POST /api/v1/updates/snooze suppresses notification until next check
+	snoozeReq := httptest.NewRequest(http.MethodPost, "/api/v1/updates/snooze", strings.NewReader("{}"))
+	snoozeReq.Header.Set("Content-Type", "application/json")
+	snoozeReq.Header.Set("X-CSRF-Token", csrf)
+	snoozeRec := env.serve(snoozeReq)
+	if snoozeRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/updates/snooze = %d (%s)", snoozeRec.Code, snoozeRec.Body.String())
+	}
+	var snoozedStatus UpdateStatus
+	if err := json.Unmarshal(snoozeRec.Body.Bytes(), &snoozedStatus); err != nil {
+		t.Fatal(err)
+	}
+	if snoozedStatus.ShouldNotify || snoozedStatus.SnoozedVersion != "v0.4.0" || snoozedStatus.SnoozedUntil == nil {
+		t.Fatalf("expected active snooze, got %+v", snoozedStatus)
+	}
+
+	// Reloading SetUpdaterConfig with same version preserves persisted snooze
+	env.server.SetUpdaterConfig(cfg)
+	statusRec := env.serve(httptest.NewRequest(http.MethodGet, "/api/v1/updates/status", nil))
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/updates/status = %d", statusRec.Code)
+	}
+	var reloadedStatus UpdateStatus
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &reloadedStatus); err != nil {
+		t.Fatal(err)
+	}
+	if reloadedStatus.ShouldNotify || reloadedStatus.SnoozedVersion != "v0.4.0" {
+		t.Fatalf("expected persisted snooze after reload, got %+v", reloadedStatus)
+	}
+
+	// Manual POST /api/v1/updates/check clears snooze and re-surfaces notification
+	checkReq := httptest.NewRequest(http.MethodPost, "/api/v1/updates/check", strings.NewReader("{}"))
+	checkReq.Header.Set("Content-Type", "application/json")
+	checkReq.Header.Set("X-CSRF-Token", csrf)
+	checkRec := env.serve(checkReq)
+	if checkRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/updates/check = %d (%s)", checkRec.Code, checkRec.Body.String())
+	}
+	var manualStatus UpdateStatus
+	if err := json.Unmarshal(checkRec.Body.Bytes(), &manualStatus); err != nil {
+		t.Fatal(err)
+	}
+	if !manualStatus.ShouldNotify || manualStatus.SnoozedVersion != "" || manualStatus.SnoozedUntil != nil {
+		t.Fatalf("expected manual check to clear snooze and notify, got %+v", manualStatus)
+	}
+
+	// Re-snooze v0.4.0, then simulate restart into v0.4.0 -> stale update & snooze cleared
+	snoozeReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/updates/snooze", strings.NewReader("{}"))
+	snoozeReq2.Header.Set("Content-Type", "application/json")
+	snoozeReq2.Header.Set("X-CSRF-Token", csrf)
+	if rec := env.serve(snoozeReq2); rec.Code != http.StatusOK {
+		t.Fatalf("re-snooze = %d", rec.Code)
+	}
+
+	bumpedCfg := cfg
+	bumpedCfg.CurrentVersion = "v0.4.0"
+	env.server.SetUpdaterConfig(bumpedCfg)
+	bumpedRec := env.serve(httptest.NewRequest(http.MethodGet, "/api/v1/updates/status", nil))
+	var bumpedStatus UpdateStatus
+	if err := json.Unmarshal(bumpedRec.Body.Bytes(), &bumpedStatus); err != nil {
+		t.Fatal(err)
+	}
+	if bumpedStatus.ShouldNotify || (bumpedStatus.LastCheck != nil && bumpedStatus.LastCheck.UpdateAvailable) || bumpedStatus.SnoozedVersion != "" {
+		t.Fatalf("expected version bump to clear stale update availability & snooze, got %+v", bumpedStatus)
+	}
+
+	// Disable automatic daily checks via POST /api/v1/updates/preferences
+	prefReq := httptest.NewRequest(http.MethodPost, "/api/v1/updates/preferences", strings.NewReader(`{"auto_check_disabled":true}`))
+	prefReq.Header.Set("Content-Type", "application/json")
+	prefReq.Header.Set("X-CSRF-Token", csrf)
+	prefRec := env.serve(prefReq)
+	if prefRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/updates/preferences = %d (%s)", prefRec.Code, prefRec.Body.String())
+	}
+	var prefStatus UpdateStatus
+	if err := json.Unmarshal(prefRec.Body.Bytes(), &prefStatus); err != nil {
+		t.Fatal(err)
+	}
+	if !prefStatus.AutoCheckDisabled || prefStatus.NextCheckAt != nil {
+		t.Fatalf("expected auto_check_disabled=true and nil next_check_at, got %+v", prefStatus)
+	}
+
+	// Even after advancing 48h, RunDailyUpdateCheck skips outbound requests
+	beforeCalls := releaseRequests
+	env.advance(48 * time.Hour)
+	_, notifyAfterDisable, err := env.server.RunDailyUpdateCheck(ctx)
+	if err != nil {
+		t.Fatalf("RunDailyUpdateCheck disabled: %v", err)
+	}
+	if notifyAfterDisable || releaseRequests != beforeCalls {
+		t.Fatalf("expected daily check skipped when disabled (notify=%v calls=%d->%d)", notifyAfterDisable, beforeCalls, releaseRequests)
+	}
 }

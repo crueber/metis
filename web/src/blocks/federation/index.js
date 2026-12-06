@@ -387,6 +387,7 @@ export default {
         post('/_desktop/open-file', { path: u.pathname + u.search, filename: link.getAttribute('download') || '' }).then((r) => showToast(`Opened ${r?.name || 'file'}`)).catch(fail);
       }
     });
+    import('../updater/index.js').then((m) => m.initDesktopUpdateNotifier?.({ showToast, fail })).catch(() => {});
   },
   initSwitcher({ get, post, fail, goHome, showToast, trigger, menu, setOpen, wsModal, wsForm, bootstrap, skipProbe = false }) {
     const localList = document.getElementById('ws-local-list');

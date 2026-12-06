@@ -11,7 +11,12 @@ COPY . .
 
 ARG VERSION=dev
 ARG COMMIT=unknown
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" -o /out/metis ./cmd/metis
+ARG RELEASE_SIGNING_PUBKEY=""
+RUN LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" && \
+	if [ -n "${RELEASE_SIGNING_PUBKEY}" ]; then \
+		LDFLAGS="${LDFLAGS} -X git.packden.us/crueber/metis/internal/updater.DefaultReleasePubKey=${RELEASE_SIGNING_PUBKEY}"; \
+	fi && \
+	CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="${LDFLAGS}" -o /out/metis ./cmd/metis
 
 FROM docker.io/library/alpine:3.21
 

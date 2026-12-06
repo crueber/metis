@@ -8,7 +8,8 @@ and this project adheres to Semantic Versioning.
 ## [Unreleased]
 ### Added
 - **Local-Install Self-Updater (`internal/updater`, `cmd/metis`, `cmd/metis-desktop`, `internal/server`, `web/src/blocks/updater/`, `.github/workflows/release.yml`, `.forgejo/workflows/release.yml`, ADR-035)**:
-  - Added user-triggered Ed25519 + SHA-256 verified self-updater (`internal/updater`) enforcing HTTPS + host pinning (`api.github.com`, `github.com`, `*.githubusercontent.com`) and fail-closed `metis-release-v2` verification over `SHA256SUMS` / `SHA256SUMS.sig`, with CLI command `metis update` and standalone desktop Settings UI (`/api/v1/updates/{status,check,apply}`, `/_desktop/updates/quit`; fail-closed `403` in hosted `ModeServer`).
+  - Added Ed25519 + SHA-256 verified self-updater (`internal/updater`) enforcing HTTPS + host pinning (`api.github.com`, `github.com`, `*.githubusercontent.com`) and fail-closed `metis-release-v2` verification over `SHA256SUMS` / `SHA256SUMS.sig`, with CLI command `metis update` and standalone desktop Settings UI (`/api/v1/updates/{status,check,apply,snooze,preferences}`, `/_desktop/updates/{restart,quit}`; fail-closed `403 updates_disabled` with zero update egress in hosted `ModeServer`).
+  - Added standalone desktop opt-outable daily release-metadata checks (toggle in **Settings → Account** `#updater-auto-check` or `METIS_DISABLE_AUTO_UPDATE_CHECK=1`), snoozable `#update-toast` action toast (driven by startup status and `metis:update-available` Wails/DOM events), and detached `PostShutdown` automatic restart (`/_desktop/updates/restart`).
   - Updated release workflows (`release.yml`) and build ldflags (`RELEASE_SIGNING_PUBKEY`) so desktop `.tar.gz` bundles are merged into `dist/SHA256SUMS` and signed in `dist/SHA256SUMS.sig`.
 ### Fixed
 - **Windowed Soft-Nav Ancestor Restoration & Realtime Keepalive (`internal/realtime`, `internal/server`, `internal/view`, `web/`)**:

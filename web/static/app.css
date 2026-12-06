@@ -2424,6 +2424,27 @@ html[data-width="fluid"] .home-inner {
   transform: translateY(0);
 }
 
+.toast-action {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  max-width: min(26rem, calc(100vw - 32px));
+  padding: 8px 12px;
+  pointer-events: auto;
+}
+
+.toast-action-msg {
+  min-width: 0;
+}
+
+.toast-action-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
 body.drawer-open .toast {
   right: calc(var(--drawer-w) + 16px);
 }
