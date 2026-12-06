@@ -60,21 +60,45 @@ func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext,
 		breadcrumb := wctx.ws.Name
 		pageHref := ""
 		canViewTarget := true
+		unavailablePreview := ""
 		if pageID != "" {
-			pageHref = fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, pageID)
+			targetHref := fmt.Sprintf("/w/%s/p/%s", wctx.ws.Slug, pageID)
 			if blockID != "" {
-				pageHref += "#b-" + blockID
+				targetHref += "#b-" + blockID
 			}
 			pg, perr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID)
-			canViewTarget = perr == nil && pg.DeletedAt == nil && s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, pg)
-			if canViewTarget {
+			canViewLive := false
+			if perr == nil {
+				livePg := pg
+				livePg.DeletedAt = nil
+				canViewLive = s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, livePg)
+			}
+			switch {
+			case perr == nil && pg.DeletedAt == nil && canViewLive:
+				canViewTarget = true
 				if pageTitle == "" {
 					pageTitle = fallbackTitle(pg.Title)
 				}
 				breadcrumb = wctx.ws.Name + " / " + pageTitle
-			} else {
+				pageHref = targetHref
+			case perr == nil && pg.DeletedAt != nil && canViewLive:
+				canViewTarget = false
+				pageTitle = "Deleted page"
+				breadcrumb = wctx.ws.Name + " / Deleted page"
+				unavailablePreview = "This page was moved to trash."
+			case errors.Is(perr, store.ErrNotFound):
+				canViewTarget = false
+				pageTitle = "Deleted page"
+				breadcrumb = wctx.ws.Name + " / Deleted page"
+				unavailablePreview = "This page is no longer available."
+			default:
+				canViewTarget = false
 				pageTitle = "Restricted page"
 				breadcrumb = wctx.ws.Name + " / Restricted page"
+				unavailablePreview = "Access to this page is restricted."
+				if perr == nil && pg.DeletedAt == nil && !wctx.principal.IsStandalone {
+					pageHref = targetHref
+				}
 			}
 		}
 		if pageTitle == "" {
@@ -129,9 +153,8 @@ func (s *Server) buildInboxItemViews(ctx context.Context, wctx workspaceContext,
 			IsSelected:      isSel,
 		}
 		if isSel && loadExcerpt && pageID != "" {
-			targetPg, pErr := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID)
-			if pErr != nil || targetPg.DeletedAt != nil || !s.canViewPageACL(ctx, nil, nil, wctx.ws, wctx.mem, targetPg) {
-				v.BlockPreview = "Access to this page is restricted."
+			if !canViewTarget {
+				v.BlockPreview = unavailablePreview
 			} else if ex, exErr := s.notifySvc.LoadBlockExcerpt(ctx, wctx.ws.ID, pageID, blockID); exErr == nil {
 				if ex.Orphaned {
 					v.BlockPreview = "Original block is no longer available."

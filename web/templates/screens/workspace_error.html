@@ -1,0 +1,20 @@
+{{define "title"}}{{.Title}} — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="screen-scroll">
+  <div class="page-canvas">
+    <div class="denied-panel" role="status">
+      <div class="section-kicker">{{.Status}}</div>
+      <h1>{{.Title}}</h1>
+      <p>{{.Message}}</p>
+      <div class="settings-inline-row">
+        {{if .ShowTrashLink}}
+        <a class="btn btn-primary" href="/w/{{.Shell.Workspace.Slug}}/trash">Open Trash</a>
+        <a class="btn btn-secondary" href="/w/{{.Shell.Workspace.Slug}}/home">Back to Home</a>
+        {{else}}
+        <a class="btn btn-primary" href="/w/{{.Shell.Workspace.Slug}}/home">Back to Home</a>
+        {{end}}
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

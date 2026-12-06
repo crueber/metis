@@ -984,6 +984,42 @@ func TestD5ScreensAndPublicIsolation(t *testing.T) {
 		t.Error("access_denied missing Request access button")
 	}
 
+	// Workspace error (410 Gone with Open Trash + 404 Not Found without Open Trash)
+	goneRec := httptest.NewRecorder()
+	if err := renderer.Render(goneRec, http.StatusGone, "workspace_error", WorkspaceErrorData{
+		Shell:         sampleShell("workspace_error", false),
+		Status:        http.StatusGone,
+		Title:         "Page Deleted",
+		Message:       "This page was moved to trash.",
+		ShowTrashLink: true,
+	}); err != nil {
+		t.Fatalf("Render workspace_error 410 failed: %v", err)
+	}
+	assertNoInlineExecutableScriptOrStyle(t, "workspace_error_410", goneRec.Body.String())
+	for _, want := range []string{`id="sidebar"`, "Page Deleted", "This page was moved to trash.", "Open Trash", "Back to Home", "/w/acme/trash"} {
+		if !strings.Contains(goneRec.Body.String(), want) {
+			t.Errorf("workspace_error 410 missing %q", want)
+		}
+	}
+
+	notFoundRec := httptest.NewRecorder()
+	if err := renderer.Render(notFoundRec, http.StatusNotFound, "workspace_error", WorkspaceErrorData{
+		Shell:         sampleShell("workspace_error", false),
+		Status:        http.StatusNotFound,
+		Title:         "Not Found",
+		Message:       "Page not found.",
+		ShowTrashLink: false,
+	}); err != nil {
+		t.Fatalf("Render workspace_error 404 failed: %v", err)
+	}
+	assertNoInlineExecutableScriptOrStyle(t, "workspace_error_404", notFoundRec.Body.String())
+	if !strings.Contains(notFoundRec.Body.String(), "Back to Home") {
+		t.Error("workspace_error 404 missing Back to Home button")
+	}
+	if strings.Contains(notFoundRec.Body.String(), "Open Trash") {
+		t.Error("workspace_error 404 unexpectedly rendered Open Trash button")
+	}
+
 	invRec := httptest.NewRecorder()
 	if err := renderer.Render(invRec, http.StatusOK, "invite_accept", InviteAcceptData{
 		Token:         "tok123",
@@ -1569,6 +1605,32 @@ func TestRenderPartialAndAppTreeSrc(t *testing.T) {
 	deniedRec := httptest.NewRecorder()
 	if err := r.RenderPartial(deniedRec, http.StatusForbidden, "access_denied", AccessDeniedData{Shell: sampleShell("access_denied", false), PageTitle: "Secret"}); err != nil {
 		t.Fatalf("RenderPartial access_denied: %v", err)
+	}
+	gonePartial := httptest.NewRecorder()
+	if err := r.RenderPartial(gonePartial, http.StatusGone, "workspace_error", WorkspaceErrorData{
+		Shell:         sampleShell("workspace_error", false),
+		Status:        http.StatusGone,
+		Title:         "Page Deleted",
+		Message:       "This page was moved to trash.",
+		ShowTrashLink: true,
+	}); err != nil {
+		t.Fatalf("RenderPartial workspace_error 410: %v", err)
+	}
+	if !strings.Contains(gonePartial.Body.String(), `id="main-content"`) || !strings.Contains(gonePartial.Body.String(), "Open Trash") {
+		t.Fatalf("RenderPartial workspace_error 410 missing main-content or Open Trash")
+	}
+	notFoundPartial := httptest.NewRecorder()
+	if err := r.RenderPartial(notFoundPartial, http.StatusNotFound, "workspace_error", WorkspaceErrorData{
+		Shell:         sampleShell("workspace_error", false),
+		Status:        http.StatusNotFound,
+		Title:         "Not Found",
+		Message:       "Page not found.",
+		ShowTrashLink: false,
+	}); err != nil {
+		t.Fatalf("RenderPartial workspace_error 404: %v", err)
+	}
+	if !strings.Contains(notFoundPartial.Body.String(), `id="main-content"`) || !strings.Contains(notFoundPartial.Body.String(), "Back to Home") || strings.Contains(notFoundPartial.Body.String(), "Open Trash") {
+		t.Fatalf("RenderPartial workspace_error 404 unexpected output: %s", notFoundPartial.Body.String())
 	}
 
 	missRec := httptest.NewRecorder()

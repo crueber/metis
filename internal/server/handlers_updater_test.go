@@ -114,7 +114,7 @@ func TestUpdaterRoutesDisabledInHostedServerMode(t *testing.T) {
 		t.Fatalf("GET /w/%s/settings/account = %d, want 200", ws.Slug, pageRec.Code)
 	}
 	body := pageRec.Body.String()
-	if strings.Contains(body, `id="updater-panel"`) || strings.Contains(body, `blocks/updater/index.js`) {
+	if strings.Contains(body, `id="updater-panel"`) || strings.Contains(body, `blocks/updater/index.js`) || strings.Contains(body, `id="updater-install-btn"`) {
 		t.Fatalf("hosted settings_account unexpectedly rendered updater UI")
 	}
 	if !strings.Contains(body, `autocomplete="name"`) {
@@ -224,8 +224,8 @@ func TestUpdaterRoutesStandaloneCheckAndApply(t *testing.T) {
 		t.Fatalf("GET /w/local/settings/account = %d (%s)", accRec.Code, accRec.Body.String())
 	}
 	accHTML := accRec.Body.String()
-	if !strings.Contains(accHTML, `id="updater-panel"`) || !strings.Contains(accHTML, `blocks/updater/index.js`) || !strings.Contains(accHTML, `autocomplete="name"`) {
-		t.Fatalf("standalone settings_account missing updater panel/script or autocomplete=\"name\"")
+	if !strings.Contains(accHTML, `id="updater-panel"`) || !strings.Contains(accHTML, `blocks/updater/index.js`) || !strings.Contains(accHTML, `autocomplete="name"`) || !strings.Contains(accHTML, `id="updater-install-btn">Update now</button>`) {
+		t.Fatalf("standalone settings_account missing updater panel/Update now button/script or autocomplete=\"name\"")
 	}
 	csrf := extractStandaloneCSRF(t, accHTML)
 

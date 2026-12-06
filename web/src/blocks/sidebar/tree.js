@@ -729,7 +729,8 @@ function initSoftNav({ sb, bootstrap, get, el, fail, pageHref }) {
       location.assign(targetUrl);
       return;
     }
-    if (!resp.ok || !ct.includes('text/html') || finalParsed.origin !== location.origin || !isSoftRoute(finalParsed.pathname)) {
+    const okSoftStatus = resp.ok || resp.status === 403 || resp.status === 404 || resp.status === 410;
+    if (!okSoftStatus || !ct.includes('text/html') || finalParsed.origin !== location.origin || !isSoftRoute(finalParsed.pathname)) {
       location.assign(finalUrl);
       return;
     }
@@ -745,6 +746,11 @@ function initSoftNav({ sb, bootstrap, get, el, fail, pageHref }) {
     const curMain = document.getElementById('main-content');
     const curBoot = document.getElementById('page-bootstrap');
     if (!newTopbar || !newMain || !newBoot || !curTopbar || !curMain || !curBoot) {
+      if (resp.status === 404 || resp.status === 410) {
+        const msg = (doc.querySelector('.error-message')?.textContent || '').trim() || (resp.status === 410 ? 'This page was moved to trash.' : 'Page not found.');
+        fail(msg);
+        return;
+      }
       location.assign(finalUrl);
       return;
     }

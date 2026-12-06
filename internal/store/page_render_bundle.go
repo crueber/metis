@@ -89,7 +89,9 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 		SELECT 'unread',
 			json_object('cnt', COUNT(*))
 		FROM notification n
+		LEFT JOIN page p ON p.id = n.page_id AND p.workspace_id = n.workspace_id
 		WHERE n.workspace_id = ? AND n.user_id = ? AND n.read_at IS NULL
+		  AND (n.page_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL))
 		UNION ALL
 		SELECT 'thread',
 			json_object(
@@ -637,8 +639,11 @@ func (s *Store) loadPageRenderBundlePostgres(ctx context.Context, workspaceID, u
 	}
 
 	if err := s.reader.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM notification
-		WHERE workspace_id = ? AND user_id = ? AND read_at IS NULL;`, workspaceID, userID).Scan(&bundle.UnreadCount); err != nil {
+		SELECT COUNT(*)
+		FROM notification n
+		LEFT JOIN page p ON p.id = n.page_id AND p.workspace_id = n.workspace_id
+		WHERE n.workspace_id = ? AND n.user_id = ? AND n.read_at IS NULL
+		  AND (n.page_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL));`, workspaceID, userID).Scan(&bundle.UnreadCount); err != nil {
 		return PageRenderBundle{}, err
 	}
 

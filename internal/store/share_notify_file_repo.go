@@ -909,7 +909,12 @@ func (s *Store) ListNotifications(ctx context.Context, workspaceID, userID, filt
 	}
 
 	var unreadCount int
-	if err := s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE workspace_id = ? AND user_id = ? AND read_at IS NULL;`,
+	if err := s.reader.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM notification n
+		LEFT JOIN page p ON p.id = n.page_id AND p.workspace_id = n.workspace_id
+		WHERE n.workspace_id = ? AND n.user_id = ? AND n.read_at IS NULL
+		  AND (n.page_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL));`,
 		workspaceID, userID).Scan(&unreadCount); err != nil {
 		return NotificationPageResult{}, err
 	}
@@ -921,9 +926,9 @@ func (s *Store) ListNotifications(ctx context.Context, workspaceID, userID, filt
 	var filterClause string
 	switch filter {
 	case "unread":
-		filterClause = ` AND read_at IS NULL`
+		filterClause = ` AND n.read_at IS NULL`
 	case "mentions":
-		filterClause = ` AND (type = 'mention' OR is_mention = ` + mentionFilter + `)`
+		filterClause = ` AND (n.type = 'mention' OR n.is_mention = ` + mentionFilter + `)`
 	default:
 		filterClause = ``
 	}
@@ -932,15 +937,19 @@ func (s *Store) ListNotifications(ctx context.Context, workspaceID, userID, filt
 	var err error
 	if afterCreatedAt != nil {
 		afterStr := formatTime(*afterCreatedAt)
-		rows, err = s.reader.QueryContext(ctx, selectNotificationCols+`
-			WHERE workspace_id = ? AND user_id = ?`+filterClause+`
-			AND (created_at < ? OR (created_at = ? AND id < ?))
-			ORDER BY created_at DESC, id DESC LIMIT ?;`,
+		rows, err = s.reader.QueryContext(ctx, selectNotificationColsJoined+`
+			LEFT JOIN page p ON p.id = n.page_id AND p.workspace_id = n.workspace_id
+			WHERE n.workspace_id = ? AND n.user_id = ?
+			  AND (n.page_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL))`+filterClause+`
+			AND (n.created_at < ? OR (n.created_at = ? AND n.id < ?))
+			ORDER BY n.created_at DESC, n.id DESC LIMIT ?;`,
 			workspaceID, userID, afterStr, afterStr, afterID, limit+1)
 	} else {
-		rows, err = s.reader.QueryContext(ctx, selectNotificationCols+`
-			WHERE workspace_id = ? AND user_id = ?`+filterClause+`
-			ORDER BY created_at DESC, id DESC LIMIT ?;`,
+		rows, err = s.reader.QueryContext(ctx, selectNotificationColsJoined+`
+			LEFT JOIN page p ON p.id = n.page_id AND p.workspace_id = n.workspace_id
+			WHERE n.workspace_id = ? AND n.user_id = ?
+			  AND (n.page_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL))`+filterClause+`
+			ORDER BY n.created_at DESC, n.id DESC LIMIT ?;`,
 			workspaceID, userID, limit+1)
 	}
 	if err != nil {
@@ -1286,6 +1295,7 @@ const selectShareLinkCols = `SELECT id, workspace_id, page_id, kind, slug, token
 const selectShareLinkColsJoined = `SELECT sl.id, sl.workspace_id, sl.page_id, sl.kind, sl.slug, sl.token_hash, sl.role, sl.password_hash, sl.allow_index, sl.max_uses, sl.use_count, sl.expires_at, sl.revoked_at, sl.created_by, sl.created_at, sl.last_used_at FROM share_link sl`
 const selectInviteCols = `SELECT id, workspace_id, email, workspace_role, page_id, page_role, token_hash, invited_by, expires_at, accepted_at, revoked_at, created_at FROM workspace_invite`
 const selectNotificationCols = `SELECT id, workspace_id, user_id, type, actor_id, page_id, thread_id, comment_id, access_request_id, is_mention, payload, read_at, created_at, expires_at FROM notification`
+const selectNotificationColsJoined = `SELECT n.id, n.workspace_id, n.user_id, n.type, n.actor_id, n.page_id, n.thread_id, n.comment_id, n.access_request_id, n.is_mention, n.payload, n.read_at, n.created_at, n.expires_at FROM notification n`
 const selectFileCols = `SELECT id, workspace_id, page_id, block_id, uploader_id, name, mime, size_bytes, sha256, storage_key, width, height, status, created_at, deleted_at FROM file`
 
 func scanPageACL(row rowScanner) (PageACL, error) {

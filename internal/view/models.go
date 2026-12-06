@@ -643,6 +643,15 @@ type AccessDeniedData struct {
 	Error            string
 }
 
+// WorkspaceErrorData is the ViewModel for screens/workspace_error.html.
+type WorkspaceErrorData struct {
+	Shell         ShellData
+	Status        int
+	Title         string
+	Message       string
+	ShowTrashLink bool
+}
+
 // InviteAcceptData is the ViewModel for screens/invite_accept.html (H22).
 type InviteAcceptData struct {
 	Token         string

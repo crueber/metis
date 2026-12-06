@@ -217,6 +217,7 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"trash",
 		"inbox",
 		"access_denied",
+		"workspace_error",
 		"settings_account",
 		"settings_servers",
 		"settings_mcp",

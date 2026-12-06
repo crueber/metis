@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Added
+- **Settings `Update now` Button (`web/templates/screens/settings_account.html`, `web/src/blocks/updater/index.js`, `docs/DESKTOP-AND-FEDERATION.md`)**: Kept a single-click **Update now** button visible in **Settings → Account → Updates** (automatically checking GitHub Releases if needed before applying and restarting) and mounted the local desktop Updates panel in **Settings → Account** even when viewing a federated remote workspace inside `Metis.app`.
+### Fixed
+- **Inbox Deleted-Page Filtering & In-Shell `410`/`404` Error Handling (`internal/store`, `internal/server`, `internal/view`, `web/`)**: Excluded notifications for soft-deleted (`deleted_at IS NOT NULL`) or missing pages from Inbox queries and unread counts (auto-restoring them if restored from Trash), cleared dead `Open page ↗` links and distinguished trashed vs restricted targets in `buildInboxItemViews`, added `workspace_error.html` to render `410 Gone` (with **Open Trash**) and `404 Not Found` page errors inside the workspace UI shell, and updated `navigateSoft` (`web/src/blocks/sidebar/tree.js`) to swap `403`/`404`/`410` partial HTML in-place or show a non-destructive toast on bare error responses from older federated servers.
 
 ## [0.2.5] - 2026-12-06
 ### Fixed

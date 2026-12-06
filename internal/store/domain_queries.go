@@ -154,7 +154,12 @@ func (s *Store) GetWorkspaceTreeVersion(ctx context.Context, workspaceID string)
 // CountUnreadNotificationsForUser returns total unread notifications across workspaces for a user.
 func (s *Store) CountUnreadNotificationsForUser(ctx context.Context, userID string) int64 {
 	var cnt int64
-	_ = s.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM notification WHERE user_id = ? AND read_at IS NULL;`, userID).Scan(&cnt)
+	_ = s.reader.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM notification n
+		LEFT JOIN page p ON p.id = n.page_id AND p.workspace_id = n.workspace_id
+		WHERE n.user_id = ? AND n.read_at IS NULL
+		  AND (n.page_id IS NULL OR (p.id IS NOT NULL AND p.deleted_at IS NULL));`, userID).Scan(&cnt)
 	return cnt
 }
 

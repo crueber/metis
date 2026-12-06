@@ -1901,6 +1901,7 @@ html[data-width="fluid"] .home-inner {
   background-color: var(--bg-elevated);
 }
 
+.denied-panel h1,
 .denied-panel h2 {
   margin: 0 0 8px;
   font-family: var(--font-serif);
@@ -1911,6 +1912,10 @@ html[data-width="fluid"] .home-inner {
   margin: 0;
   font-size: var(--fs-chrome);
   color: var(--ink-secondary);
+}
+
+.denied-panel .settings-inline-row {
+  margin-top: 16px;
 }
 
 .right-drawer {

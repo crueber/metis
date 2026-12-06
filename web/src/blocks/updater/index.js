@@ -166,10 +166,43 @@ function syncToastFromStatus(st, hooks = {}) {
   else document.body.append(toastEl);
 }
 
+function mountDesktopUpdaterPanelIfNeeded() {
+  if (!isDesktopWebview() || document.getElementById('updater-panel')) return;
+  const secAppearance = document.getElementById('sec-appearance')?.closest('section');
+  const container = secAppearance?.closest('.settings-content');
+  if (!secAppearance || !container) return;
+  const panel = el('section', { className: 'settings-section', 'aria-labelledby': 'sec-updates', id: 'updater-panel', dataset: { updaterPanel: '' } },
+    el('h2', { className: 'settings-section-title', id: 'sec-updates' }, 'Updates'),
+    el('p', { className: 'settings-section-desc' }, 'Check GitHub Releases for signed Metis updates. Automatic daily checks only look up release metadata; downloads and installs require your confirmation.'),
+    el('div', { className: 'settings-card' },
+      el('div', { className: 'form-field' },
+        el('div', { className: 'settings-inline-row' },
+          el('span', null, 'Installed version'),
+          el('span', { className: 'badge-neutral', id: 'updater-current-version' }, 'Loading…'),
+          el('span', { className: 'badge-verified', id: 'updater-badge', hidden: true }, 'Update available'))),
+      el('p', { className: 'settings-section-desc', id: 'updater-status-text', role: 'status', 'aria-live': 'polite' }, 'Click Check for updates to query signed releases.'),
+      el('p', { className: 'settings-section-desc', id: 'updater-snooze-status', hidden: true }),
+      el('p', { className: 'settings-section-desc' },
+        el('label', { className: 'settings-inline-row', htmlFor: 'updater-auto-check' },
+          el('input', { type: 'checkbox', id: 'updater-auto-check', checked: true }),
+          el('span', null, 'Automatically check for updates once a day'))),
+      el('div', { className: 'form-notice', id: 'updater-notice', role: 'status', hidden: true }),
+      el('div', { className: 'form-error', id: 'updater-error', role: 'alert', hidden: true }),
+      el('pre', { className: 'code-pre', id: 'updater-notes', hidden: true }),
+      el('div', { className: 'settings-actions' },
+        el('button', { className: 'btn btn-secondary', type: 'button', id: 'updater-check-btn' }, 'Check for updates'),
+        el('button', { className: 'btn btn-primary', type: 'button', id: 'updater-install-btn' }, 'Update now'),
+        el('button', { className: 'btn btn-primary', type: 'button', id: 'updater-quit-btn', hidden: true }, 'Quit to finish update'))));
+  secAppearance.after(panel);
+  initUpdaterPanel();
+}
+
 export function initDesktopUpdateNotifier({ showToast: notify, fail } = {}) {
   const root = document.documentElement;
   if (root.dataset.updaterNotifierBound === '1') return;
   root.dataset.updaterNotifierBound = '1';
+
+  mountDesktopUpdaterPanelIfNeeded();
 
   const hooks = { showToast: notify || showToast, fail };
   const handleStatus = (st) => {
@@ -235,7 +268,7 @@ export function initUpdaterPanel() {
     }
     if (installBtn) {
       installBtn.disabled = on || !canInstall;
-      const idleLabel = canRestart ? 'Update & Restart' : (latestTag ? `Install ${latestTag}` : 'Install update');
+      const idleLabel = 'Update now';
       installBtn.textContent = on && activeBtn === installBtn ? (label || 'Updating…') : idleLabel;
     }
     if (quitBtn) {
@@ -257,7 +290,7 @@ export function initUpdaterPanel() {
     const rel = st.last_check || null;
     const applied = st.applied || null;
     latestTag = rel?.update_available ? (rel.tag_name || '') : '';
-    canInstall = Boolean(rel?.update_available && st.writable && st.signing_key_configured && !applied);
+    canInstall = Boolean(st.writable && st.signing_key_configured && !applied);
 
     setVisible(badgeEl, Boolean(rel?.update_available && !applied));
     if (badgeEl && rel?.tag_name) badgeEl.textContent = `${rel.tag_name} available`;
@@ -287,6 +320,14 @@ export function initUpdaterPanel() {
     }
 
     setVisible(quitBtn, false);
+    setVisible(installBtn, true);
+    if (!st.signing_key_configured) {
+      setError('In-app install unavailable: no release signing public key is embedded or configured.');
+    } else if (!st.writable) {
+      setError(st.writable_error || 'Install location is not writable by the current user.');
+    } else {
+      setError('');
+    }
     if (rel) {
       if (rel.update_available) {
         if (statusEl) statusEl.textContent = `Version ${rel.tag_name} is available (${rel.asset_name}).`;
@@ -294,25 +335,15 @@ export function initUpdaterPanel() {
           notesEl.textContent = rel.release_notes || '';
           setVisible(notesEl, Boolean(rel.release_notes));
         }
-        if (!st.signing_key_configured) {
-          setError('In-app install unavailable: no release signing public key is embedded or configured.');
-        } else if (!st.writable) {
-          setError(st.writable_error || 'Install location is not writable by the current user.');
-        } else {
-          setError('');
-        }
       } else {
         if (statusEl) statusEl.textContent = `You are up to date (latest release: ${rel.tag_name}).`;
         setVisible(notesEl, false);
-        setError('');
       }
-      setVisible(installBtn, Boolean(rel.update_available));
     } else {
-      setVisible(installBtn, false);
       setVisible(notesEl, false);
       if (statusEl) {
         statusEl.textContent = st.signing_key_configured
-          ? 'Click Check for updates to query signed releases.'
+          ? 'Click Check for updates or Update now to query signed releases.'
           : 'Click Check for updates to check release availability (set METIS_UPDATE_PUBKEY or build with RELEASE_SIGNING_PUBKEY to enable verified installs).';
       }
     }
@@ -371,9 +402,23 @@ export function initUpdaterPanel() {
     if (busy || !canInstall) return;
     setError('');
     setNotice('');
-    syncBusy(true, installBtn, canRestart ? 'Updating…' : 'Verifying & installing…');
+    syncBusy(true, installBtn, latestTag ? (canRestart ? 'Updating…' : 'Verifying & installing…') : 'Checking…');
     try {
-      const out = await post('/api/v1/updates/apply', latestTag ? { version: latestTag } : {}, { local: true });
+      let targetTag = latestTag;
+      if (!targetTag) {
+        const checked = await post('/api/v1/updates/check', {}, { local: true });
+        renderStatus(checked);
+        if (!checked?.last_check?.update_available) {
+          showToast('Metis is up to date');
+          return;
+        }
+        targetTag = checked.last_check.tag_name || '';
+        if (!checked.writable || !checked.signing_key_configured) {
+          return;
+        }
+        syncBusy(true, installBtn, checked.can_restart ? 'Updating…' : 'Verifying & installing…');
+      }
+      const out = await post('/api/v1/updates/apply', targetTag ? { version: targetTag } : {}, { local: true });
       dismissUpdateToast();
       const nextStatus = statusFromResp(out);
       if (nextStatus) renderStatus(nextStatus);

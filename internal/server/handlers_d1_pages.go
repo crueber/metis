@@ -487,6 +487,26 @@ func (s *Server) handleWorkspaceHomePinPost(w http.ResponseWriter, r *http.Reque
 	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
+func (s *Server) renderWorkspacePageError(w http.ResponseWriter, r *http.Request, wctx workspaceContext, sidebarPages []store.Page, status int, code, title, detail string, showTrashLink bool) {
+	if wantsJSON(r) {
+		writeProblem(w, r, status, code, title, detail, false, nil)
+		return
+	}
+	ctx := r.Context()
+	crumbs := []view.Breadcrumb{
+		{Label: wctx.ws.Name, Href: fmt.Sprintf("/w/%s/home", wctx.ws.Slug)},
+		{Label: title, IsCurrent: true},
+	}
+	shell := s.buildShellData(ctx, w, r, wctx, "workspace_error", title, "", crumbs, nil, sidebarPages, nil)
+	s.renderScreenHTML(w, r, status, "workspace_error", view.WorkspaceErrorData{
+		Shell:         shell,
+		Status:        status,
+		Title:         title,
+		Message:       detail,
+		ShowTrashLink: showTrashLink,
+	})
+}
+
 // handleWorkspacePage implements H7 (GET /w/{ws}/p/{pageID}) with <= 6 page-render SQL queries.
 func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	wctx, ok := s.resolveWorkspace(w, r)
@@ -520,7 +540,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		// Fallback query only when page is archived, deleted, private to another user, or missing.
 		page, err = s.deps.Store.GetPageByID(ctx, wctx.ws.ID, pageID)
 		if errors.Is(err, store.ErrNotFound) {
-			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+			s.renderWorkspacePageError(w, r, wctx, sidebarPages, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
 			return
 		}
 		if err != nil {
@@ -530,7 +550,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if page.DeletedAt != nil {
-		s.writeErrorResponse(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false)
+		s.renderWorkspacePageError(w, r, wctx, sidebarPages, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", true)
 		return
 	}
 
