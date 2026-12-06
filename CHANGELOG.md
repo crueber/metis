@@ -7,6 +7,10 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-06
+### Fixed
+- **macOS App Bundle Signing (`scripts/package-desktop.sh`, `Makefile`, `docs/DESKTOP-AND-FEDERATION.md`)**: Stripped extended attributes (`xattr -cr`), ad-hoc signed `Metis.app` (`codesign --force --deep --sign -`), verified with `codesign --verify --deep --strict`, and set `COPYFILE_DISABLE=1` when creating `.tar.gz` archives so downloaded macOS bundles bind `Info.plist` and seal resources cleanly without triggering Gatekeeper's `"Metis" is damaged` error.
+
 ## [0.2.4] - 2026-12-06
 ### Added
 - **macOS DMG Installer (`scripts/package-desktop.sh`, `.github/workflows/release.yml`, `scripts/release.sh`, `docs/DESKTOP-AND-FEDERATION.md`)**: Packaged `Metis.app` and an `/Applications` drag-and-drop symlink into a compressed `UDZO` disk image (`metis-desktop-<version>-darwin-<arch>.dmg`) alongside the existing `.tar.gz` auto-updater bundle, verified via `hdiutil verify`, checksummed in `SHA256SUMS`, and signed in `SHA256SUMS.sig`.

@@ -124,6 +124,9 @@ build-desktop: ## Build Wails v3 standalone desktop binary (and Metis.app on mac
 		cp build/darwin/icon.icns dist/Metis.app/Contents/Resources/icon.icns; \
 		sed "s/__VERSION__/$(patsubst v%,%,$(VERSION))/g" build/darwin/Info.plist > dist/Metis.app/Contents/Info.plist; \
 		touch dist/Metis.app; \
+		xattr -cr dist/Metis.app; \
+		codesign --force --deep --sign - dist/Metis.app; \
+		codesign --verify --deep --strict dist/Metis.app; \
 	fi
 
 docker-build: ## Build Metis container image

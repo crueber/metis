@@ -42,6 +42,9 @@ if [ "$host_os" = "darwin" ]; then
   cp build/darwin/icon.icns "${app_bundle}/Contents/Resources/icon.icns"
   sed "s/__VERSION__/${CLEAN_VERSION}/g" build/darwin/Info.plist > "${app_bundle}/Contents/Info.plist"
   touch "${app_bundle}"
+  xattr -cr "${app_bundle}"
+  codesign --force --deep --sign - "${app_bundle}"
+  codesign --verify --deep --strict --verbose=2 "${app_bundle}"
 elif [ "$host_os" = "linux" ]; then
   mkdir -p "${desktop_dir}/share/applications" "${desktop_dir}/share/icons/hicolor/scalable/apps"
   cp build/linux/metis-desktop.desktop "${desktop_dir}/share/applications/metis-desktop.desktop"
@@ -56,7 +59,7 @@ fi
 
 cp LICENSE NOTICE README.md "${desktop_dir}/"
 archive="dist/metis-desktop-${VERSION}-${host_os}-${host_arch}.tar.gz"
-tar -czf "${archive}" -C dist "metis-desktop-${VERSION}-${host_os}-${host_arch}"
+COPYFILE_DISABLE=1 tar -czf "${archive}" -C dist "metis-desktop-${VERSION}-${host_os}-${host_arch}"
 
 if [ "$host_os" = "darwin" ]; then
   dmg_stage="dist/metis-desktop-${VERSION}-${host_os}-${host_arch}-dmg"
@@ -64,6 +67,8 @@ if [ "$host_os" = "darwin" ]; then
   rm -rf "${dmg_stage}" "${dmg_path}"
   mkdir -p "${dmg_stage}"
   cp -R "${app_bundle}" "${dmg_stage}/Metis.app"
+  xattr -cr "${dmg_stage}/Metis.app"
+  codesign --verify --deep --strict "${dmg_stage}/Metis.app"
   ln -s /Applications "${dmg_stage}/Applications"
 
   dmg_attempt=1
