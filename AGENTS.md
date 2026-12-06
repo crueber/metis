@@ -24,6 +24,9 @@ Architecture, security, operations, and decision records live under `docs/plan/`
 - `make release` / `make package` — Build cross-platform server/desktop bundles, `.deb`/`.rpm` packages, SBOM, and `dist/SHA256SUMS`.
 - `make verify-release` — Verify `dist/SHA256SUMS.sig` against an explicit public key (`RELEASE_SIGNING_PUBKEY` or `-pubkey`) and tag/version metadata; fails closed without a public key.
 - `make publish` — Dispatch mirror/release publishing on the development forge (`tea`).
+- `./scripts/build-site-assets.sh` — Regenerate the optimized WebP screenshots in `site/assets/shots/` from `docs/screenshots/` and `site/assets/shots/raw/` (`cwebp` required).
+- `cd e2e && node site-og.mjs` — Regenerate `site/assets/og.png` from `scripts/site/og-card.html` with Playwright.
+- `cd e2e && node site-a11y.mjs` — Audit the served marketing site against WCAG 2.2 A/AA (requires `python3 -m http.server 8765 -d site`).
 
 ## Architectural & Product Answers
 - Refer to `docs/plan/05-architecture.md` through `docs/plan/15-ui-design-review.md` (decision log `13-decisions.md` currently through ADR-034) and `docs/` for full specifications.
@@ -50,7 +53,7 @@ Architecture, security, operations, and decision records live under `docs/plan/`
 7. **What is untrusted, where do secrets live, and what may leave the machine?**
    Untrusted: all user content (block props, comments, pasted HTML, uploads, links, remote federation responses) and anything from the network; it is data, escaped and allowlisted, never executed. Secrets (`METIS_SECRET_KEY`, `<DataDir>/secret.key`, `METIS_DB_KEY`, `METIS_OIDC_CLIENT_SECRET`, SMTP credentials, the TLS key, encrypted `remote_connection` tokens, and the backup age/encryption key) live in the environment, a `0600` file, the proxy, or an off-host KMS — never in flags, logs, exports, or commits. Only the configured OIDC IdP, user-configured federated Metis hosts (hosted `ModeServer` enforces default-deny SSRF validation unless `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=1`; standalone desktop and local `metis mcp` default private/split-DNS access to enabled with opt-out via `=0`), configured SMTP relay, configured backup target, and local software updates (`metis update` / standalone desktop Settings installs plus standalone desktop's opt-outable daily release-metadata check via `github.com`/`*.githubusercontent.com`, disabled in Settings or `METIS_DISABLE_AUTO_UPDATE_CHECK=1`; hosted `ModeServer` stays `403 updates_disabled`, ADR-035) may leave the host. Detail: [08-permissions](docs/plan/08-permissions-and-security.md) §5.5, §5.9, [12-operations](docs/plan/12-operations.md) §5, [ADR-035](docs/plan/13-decisions.md).
 8. **Which forge is for development and which is for public release, and who may push, tag, or publish?**
-   Development, CI, nightly, and release candidates run on Forgejo (`git.packden.us/crueber/metis`) via `tea`; GitHub (`github.com/crueber/metis`) is the generated, read-only public release mirror reached via `gh`. The sole maintainer (owner) pushes to `main`, tags, and publishes; agents do so only on an explicit request. Detail: [CONTRIBUTING.md](CONTRIBUTING.md), [11-delivery](docs/plan/11-delivery.md).
+   Development, CI, nightly, and release candidates run on Forgejo (`git.packden.us/crueber/metis`) via `tea`; GitHub (`github.com/crueber/metis`) is the generated, read-only public release mirror reached via `gh`. The sole maintainer (owner) tags and publishes; agents commit and push verified work to `main` directly, and tag or publish only on an explicit request. Detail: [CONTRIBUTING.md](CONTRIBUTING.md), [11-delivery](docs/plan/11-delivery.md).
 9. **What license and code of conduct apply?**
    MIT, copyright 2026 Christopher Rueber, and the owner's standard code of conduct (project spaces are for the project, not for political advocacy). Both are checked by `make repo-check`. Detail: [LICENSE](LICENSE), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 10. **What is the definition of done: platforms, screens, browsers, offline, oldest supported version?**
@@ -102,17 +105,18 @@ This repository deliberately deviates from `REPO-BASELINE.md`: CI job budgets ar
 - Keep the diff to the task: no drive-by refactors, reformatting, or renames.
 - Add a test that fails without the change.
 - Never call a failure flaky. Find the assumption.
-- Do not push to `main`, tag, release, or force-push unless explicitly asked.
+- Commit and push to `main` when the change is complete, verified, and `make check` is green; do not leave finished work uncommitted. Tag, release, or force-push only when explicitly asked.
 - Run `make check` before concluding; it includes the coverage gate.
 
 ## Stop Conditions
-- Stop immediately and ask before deleting/migrating production data, rotating or printing secrets, changing auth/permissions/public contracts, force-pushing/tagging/publishing releases, adding unknown/copyleft dependencies, or weakening/disabling any check.
+- Stop immediately and ask before deleting/migrating production data, rotating or printing secrets, changing auth/permissions/public contracts, force-pushing, tagging or publishing releases without an explicit request, adding unknown/copyleft dependencies, or weakening/disabling any check.
 - Stop if tests fail, `make cover-check` regresses, or `make repo-check` reports errors.
 
 ## Definition Of Done
 - Weave board (`Metis`) card(s) created, labeled (e.g., `Bug`/`Feature`/`Chore`/`Spike`), and tracked via Weave MCP from `In progress` throughout execution and moved to `Review` with verification comments (moved to `Done` when requested).
 - All code implemented, tested, formatted, and linted.
 - `make check` exits 0 with `repo-check: ok` and `coverage-check: ok`.
+- Verified work is committed and pushed to `main` (tagging and publishing remain explicit owner requests).
 - A test fails without the change.
 - It works on the smallest supported screen (360 CSS px), with the keyboard, offline (read-only degradation), and on the oldest supported version (last two stable browsers; N−1 server).
 - The recovery path is exercised if data changed (backup/restore or rollback).
