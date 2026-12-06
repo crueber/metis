@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+
+## [0.2.6] - 2026-12-06
 ### Added
 - **Settings `Update now` Button (`web/templates/screens/settings_account.html`, `web/src/blocks/updater/index.js`, `docs/DESKTOP-AND-FEDERATION.md`)**: Kept a single-click **Update now** button visible in **Settings → Account → Updates** (automatically checking GitHub Releases if needed before applying and restarting) and mounted the local desktop Updates panel in **Settings → Account** even when viewing a federated remote workspace inside `Metis.app`.
 ### Fixed
