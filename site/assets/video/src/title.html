@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Metis — title card</title>
+<style>
+  :root{
+    --paper:#F7F3EB;
+    --ink:#171513;
+    --navy:#1D4E78;
+    --terracotta:#A84320;
+    --sage:#22704D;
+    --serif:'New York','Iowan Old Style',Charter,Georgia,serif;
+    --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+    --mono:ui-monospace,Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;width:1920px;height:1080px;overflow:hidden;background:var(--paper);color:var(--ink)}
+  body{position:relative;font-family:var(--sans);-webkit-font-smoothing:antialiased}
+  .page{position:absolute;inset:0;padding:0 120px}
+  .rule-top{position:absolute;left:120px;right:120px;top:88px;height:1px;background:rgba(23,21,19,.22)}
+  .eyebrow{position:absolute;left:120px;right:120px;top:110px;display:flex;justify-content:space-between;font-size:13px;font-weight:600;letter-spacing:.2em;text-transform:uppercase;color:rgba(23,21,19,.58)}
+  .eyebrow .right{color:rgba(23,21,19,.42)}
+  .lockup{position:absolute;left:120px;top:244px;display:flex;align-items:center;gap:26px}
+  .lockup img{width:92px;height:92px;display:block;filter:drop-shadow(0 10px 22px rgba(23,21,19,.16))}
+  .wordmark{font-family:var(--serif);font-size:76px;line-height:1;font-weight:500;letter-spacing:-.02em}
+  .kicker{position:absolute;left:122px;top:418px;display:flex;align-items:center;gap:16px}
+  .kicker .bar{width:64px;height:3px;background:var(--terracotta)}
+  .kicker .tag{font-size:15px;font-weight:600;letter-spacing:.18em;text-transform:uppercase;color:rgba(23,21,19,.55)}
+  h1{position:absolute;left:116px;top:470px;margin:0;font-family:var(--serif);font-weight:500;font-size:108px;line-height:.98;letter-spacing:-.025em;max-width:1240px}
+  .tour{position:absolute;left:122px;top:790px;display:flex;align-items:center;gap:14px;font-size:30px;font-weight:450;color:rgba(23,21,19,.72)}
+  .tour .dot{width:9px;height:9px;border-radius:50%;background:var(--sage);box-shadow:0 0 0 4px rgba(34,112,77,.12)}
+  .ghost{position:absolute;right:-28px;bottom:-188px;font-family:var(--serif);font-weight:500;font-size:760px;line-height:.8;letter-spacing:-.06em;color:rgba(29,78,120,.055);user-select:none}
+  .rule-bottom{position:absolute;left:120px;right:120px;bottom:78px;height:1px;background:rgba(23,21,19,.18)}
+  .footer{position:absolute;left:120px;right:120px;bottom:42px;display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600;letter-spacing:.19em;text-transform:uppercase;color:rgba(23,21,19,.45)}
+  .swatches{display:flex;gap:8px}
+  .swatches i{display:block;width:26px;height:4px;border-radius:2px}
+  .swatches i:nth-child(1){background:var(--navy)}
+  .swatches i:nth-child(2){background:var(--terracotta)}
+  .swatches i:nth-child(3){background:var(--sage)}
+</style>
+</head>
+<body>
+  <div class="page">
+    <div class="rule-top"></div>
+    <div class="eyebrow"><span>Atelier Press</span><span class="right">Metis · Product tour</span></div>
+
+    <div class="lockup">
+      <img src="metis.svg" alt="">
+      <div class="wordmark">Metis</div>
+    </div>
+
+    <div class="kicker"><div class="bar"></div><div class="tag">Local-first workspace</div></div>
+    <h1>Your workspace,<br>on your machine.</h1>
+    <div class="tour"><span class="dot"></span><span>A 52-second tour</span></div>
+
+    <div class="ghost">52</div>
+
+    <div class="rule-bottom"></div>
+    <div class="footer">
+      <span>Mit · Local-first · Zero-port desktop</span>
+      <div class="swatches"><i></i><i></i><i></i></div>
+    </div>
+  </div>
+</body>
+</html>

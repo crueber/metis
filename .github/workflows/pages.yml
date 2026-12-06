@@ -1,0 +1,77 @@
+# Publishes the static site/ directory to GitHub Pages.
+# One-time setup: Settings -> Pages -> Source: "GitHub Actions".
+name: pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "site/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Verify required site assets exist
+        run: |
+          set -euo pipefail
+          for f in \
+            site/index.html \
+            site/styles.css \
+            site/app.js \
+            site/assets/og.png \
+            site/assets/video/metis-tour.mp4 \
+            site/assets/video/metis-tour.webm \
+            site/assets/video/metis-tour-poster.jpg \
+            site/assets/video/metis-tour.vtt; do
+            if [ ! -s "$f" ]; then
+              echo "::error::$f is missing or empty; refusing to publish"
+              exit 1
+            fi
+          done
+          shots="$(find site/assets/shots -maxdepth 1 -name '*.webp' | wc -l | tr -d ' ')"
+          if [ "$shots" -lt 20 ]; then
+            echo "::error::expected at least 20 optimized screenshots in site/assets/shots, found $shots"
+            exit 1
+          fi
+
+      - name: Trim capture sources from the published artifact
+        run: rm -rf site/assets/shots/raw site/assets/video/src site/README.md
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

@@ -1,0 +1,38 @@
+WEBVTT
+
+00:00:00.500 --> 00:00:04.200
+Your workspace, on your machine.
+A 52-second tour
+
+00:00:05.150 --> 00:00:10.550
+Write in blocks. Build real pages.
+Callouts, checklists, code, and embeds.
+
+00:00:11.650 --> 00:00:16.550
+Turn pages into databases.
+Table, board, and list views with typed properties.
+
+00:00:17.650 --> 00:00:22.550
+Diagram the system, right in the doc.
+Interactive Mermaid-backed diagrams.
+
+00:00:23.650 --> 00:00:27.550
+Sketch the messy part.
+An infinite HTML5 canvas, inside the page.
+
+00:00:28.650 --> 00:00:33.550
+Feedback lands on the exact block.
+Threads, replies, and resolve — anchored in place.
+
+00:00:34.650 --> 00:00:39.550
+Local, shared, and federated.
+One switcher. OAuth 2.1. Zero ports on desktop.
+
+00:00:40.650 --> 00:00:46.050
+Your AI agent inherits your ACLs.
+17 MCP tools over local stdio and hosted OAuth 2.1.
+
+00:00:47.100 --> 00:00:51.200
+Download for macOS, Windows, and Linux.
+github.com/crueber/metis
+MIT · Local-first · Zero-port desktop

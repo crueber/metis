@@ -2,10 +2,16 @@
   <img src="build/linux/icons/scalable/metis.svg" width="64" height="64" alt="Metis emblem">
 </p>
 <h1 align="center">Metis</h1>
-<p align="center"><b>Your calm, local-first workspace — native desktop app, self-hosted team server, and AI agents in one.</b></p>
+<p align="center"><b>Your workspace, on your machine — native desktop app, self-hosted team server, and AI agents in one.</b></p>
 <p align="center">
   Block pages, embedded databases, inline Mermaid diagrams, HTML5 whiteboards, and block-anchored comments.<br>
   Zero-port and offline on desktop; OIDC, cross-host federation, and MCP when you share.
+</p>
+
+<p align="center">
+  <a href="https://crueber.github.io/metis/"><b>Website &amp; product tour</b></a> ·
+  <a href="https://github.com/crueber/metis/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/crueber/metis">GitHub</a>
 </p>
 
 <p align="center">
@@ -57,6 +63,7 @@
 <p align="center">
   <img src="docs/screenshots/comments-dark.png" alt="Block-anchored comment thread drawer with reply and resolve actions" width="49%">
   <img src="docs/screenshots/workspace-switcher-dark.png" alt="Unified workspace switcher grouping local and shared workspaces with quick connect" width="49%">
+  <img src="docs/screenshots/whiteboard-dark.png" alt="Whiteboard block with a hand-drawn onboarding flow on an HTML5 canvas" width="49%">
   <img src="docs/screenshots/collection-light.png" alt="Embedded Collection Table view in light theme" width="49%">
 </p>
 
@@ -110,12 +117,13 @@ Full configuration, tool coverage, and CLI commands live in [MCP for AI Agents &
 | [Architecture Summary](docs/ARCHITECTURE.md) | Package boundaries (`internal/archtest`), dual-topology SQLite/PostgreSQL design, request lifecycle, and trust boundaries |
 | [Operations Runbook](docs/OPERATIONS.md) | Configuration precedence, upgrade/rollback checklists, Prometheus metrics, and backup/restore SLOs |
 | [Design & Decision Records](docs/plan/README.md) | Full design specifications (`00-scope` through `15-ui-design-review`) and ADRs (`001`–`034`) |
+| [Marketing Site](site/README.md) | `site/` layout, screenshot and demo-video regeneration, Pages deployment, and release-asset download mapping |
 
 Additional project docs: [Security Policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 
 ## Status
 
-Metis is **pre-1.0** (`0.1.0-dev`). Core features are backed by automated unit, integration, race, coverage, fuzz, Obscura, and Playwright checks, while macOS/Windows desktop bundles remain unsigned/unnotarized. See [Status & Architecture](docs/DEVELOPMENT.md#status) before deploying in high-stakes environments.
+Metis is **pre-1.0** (`0.2.x`). Core features are backed by automated unit, integration, race, coverage, fuzz, Obscura, and Playwright checks, while macOS/Windows desktop bundles remain unsigned/unnotarized. See [Status & Architecture](docs/DEVELOPMENT.md#status) before deploying in high-stakes environments.
 
 ## License
 

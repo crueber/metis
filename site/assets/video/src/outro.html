@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Metis — outro card</title>
+<style>
+  :root{
+    --paper:#F7F3EB;
+    --ink:#171513;
+    --navy:#1D4E78;
+    --terracotta:#A84320;
+    --sage:#22704D;
+    --serif:'New York','Iowan Old Style',Charter,Georgia,serif;
+    --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+    --mono:ui-monospace,Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;width:1920px;height:1080px;overflow:hidden;background:var(--paper);color:var(--ink)}
+  body{position:relative;font-family:var(--sans);-webkit-font-smoothing:antialiased}
+  .page{position:absolute;inset:0;padding:0 120px}
+  .rule-top{position:absolute;left:120px;right:120px;top:88px;height:1px;background:rgba(23,21,19,.22)}
+  .eyebrow{position:absolute;left:120px;right:120px;top:110px;display:flex;justify-content:space-between;font-size:13px;font-weight:600;letter-spacing:.2em;text-transform:uppercase;color:rgba(23,21,19,.58)}
+  .eyebrow .right{color:rgba(23,21,19,.42)}
+  .lockup{position:absolute;left:120px;top:210px;display:flex;align-items:center;gap:22px}
+  .lockup img{width:78px;height:78px;display:block;filter:drop-shadow(0 8px 18px rgba(23,21,19,.15))}
+  .wordmark{font-family:var(--serif);font-size:62px;line-height:1;font-weight:500;letter-spacing:-.02em}
+  .kicker{position:absolute;left:122px;top:356px;display:flex;align-items:center;gap:16px}
+  .kicker .bar{width:64px;height:3px;background:var(--terracotta)}
+  .kicker .tag{font-size:15px;font-weight:600;letter-spacing:.18em;text-transform:uppercase;color:rgba(23,21,19,.55)}
+  h1{position:absolute;left:116px;top:406px;margin:0;font-family:var(--serif);font-weight:500;font-size:84px;line-height:1.02;letter-spacing:-.025em;max-width:1180px}
+  .url{position:absolute;left:122px;top:704px;display:inline-flex;align-items:center;gap:14px;padding:17px 27px 18px;border-radius:999px;background:var(--navy);color:#F7F3EB;font-family:var(--mono);font-size:29px;letter-spacing:-.02em;text-decoration:none;box-shadow:0 12px 30px rgba(29,78,120,.18)}
+  .url .arrow{font-family:var(--sans);font-size:25px;opacity:.8;transform:translateY(-1px)}
+  .meta{position:absolute;left:122px;top:802px;display:flex;align-items:center;gap:13px;font-size:24px;color:rgba(23,21,19,.68)}
+  .meta .sep{width:4px;height:4px;border-radius:50%;background:rgba(23,21,19,.3)}
+  .meta .sage{width:8px;height:8px;border-radius:50%;background:var(--sage);margin-right:3px;box-shadow:0 0 0 4px rgba(34,112,77,.1)}
+  .ghost-emblem{position:absolute;right:150px;bottom:172px;width:360px;height:360px;opacity:.07;filter:grayscale(1)}
+  .frame{position:absolute;right:136px;bottom:158px;width:388px;height:388px;border:1px solid rgba(29,78,120,.16);border-radius:40px;transform:rotate(2deg)}
+  .rule-bottom{position:absolute;left:120px;right:120px;bottom:78px;height:1px;background:rgba(23,21,19,.18)}
+  .footer{position:absolute;left:120px;right:120px;bottom:42px;display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600;letter-spacing:.19em;text-transform:uppercase;color:rgba(23,21,19,.45)}
+  .swatches{display:flex;gap:8px}
+  .swatches i{display:block;width:26px;height:4px;border-radius:2px}
+  .swatches i:nth-child(1){background:var(--navy)}
+  .swatches i:nth-child(2){background:var(--terracotta)}
+  .swatches i:nth-child(3){background:var(--sage)}
+</style>
+</head>
+<body>
+  <div class="page">
+    <div class="rule-top"></div>
+    <div class="eyebrow"><span>Atelier Press</span><span class="right">Metis · Product tour</span></div>
+
+    <div class="lockup">
+      <img src="metis.svg" alt="">
+      <div class="wordmark">Metis</div>
+    </div>
+
+    <div class="kicker"><div class="bar"></div><div class="tag">Take it with you</div></div>
+    <h1>Download for macOS,<br>Windows, and Linux.</h1>
+
+    <div class="url"><span>github.com/crueber/metis</span><span class="arrow">↗</span></div>
+
+    <div class="meta"><span class="sage"></span><span>MIT</span><span class="sep"></span><span>Local-first</span><span class="sep"></span><span>Zero-port desktop</span></div>
+
+    <div class="frame"></div>
+    <img class="ghost-emblem" src="metis.svg" alt="">
+
+    <div class="rule-bottom"></div>
+    <div class="footer">
+      <span>Built local. Shared when you choose.</span>
+      <div class="swatches"><i></i><i></i><i></i></div>
+    </div>
+  </div>
+</body>
+</html>

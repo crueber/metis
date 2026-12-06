@@ -2,6 +2,7 @@
 .github/
 .forgejo/
 .opencode/
+site/
 dist/
 data/
 reports/

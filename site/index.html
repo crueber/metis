@@ -1,0 +1,711 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metis — a local-first workspace for your machine</title>
+<meta name="description" content="Metis is a native desktop workspace for block pages, databases, diagrams, whiteboards, and block-anchored comments. Zero listening ports, fully offline, self-hosted with OIDC, and built for AI agents with real ACLs.">
+<meta name="author" content="Christopher Rueber">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F7F3EB">
+<link rel="canonical" href="https://crueber.github.io/metis/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Metis">
+<meta property="og:title" content="Metis — a local-first workspace for your machine">
+<meta property="og:description" content="Block pages, databases, diagrams, whiteboards, and block-anchored comments. Zero-port desktop app, self-hosted OIDC server, and 17 ACL-enforced MCP tools.">
+<meta property="og:url" content="https://crueber.github.io/metis/">
+<meta property="og:image" content="https://crueber.github.io/metis/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Metis — a local-first workspace for your machine">
+<meta name="twitter:description" content="Block pages, databases, diagrams, whiteboards, and comments that stay anchored to the work. Native desktop, self-hosted server, open source.">
+<meta name="twitter:image" content="https://crueber.github.io/metis/assets/og.png">
+
+<script>
+(function () {
+  var root = document.documentElement;
+  try {
+    var stored = localStorage.getItem('metis-theme');
+    var dark = stored ? stored === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+  } catch (e) {}
+  var ua = navigator.userAgent || '';
+  var mobile = /Android|iPhone|iPad|iPod|Mobile/.test(ua) ||
+    (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  var os = mobile ? 'other'
+    : /Mac/.test(ua) ? 'mac'
+    : /Win/.test(ua) ? 'win'
+    : /Linux|X11|CrOS/.test(ua) ? 'linux'
+    : 'other';
+  root.setAttribute('data-os', os);
+})();
+</script>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Metis",
+  "applicationCategory": "ProductivityApplication",
+  "operatingSystem": "macOS, Windows, Linux",
+  "description": "A local-first workspace for block pages, databases, diagrams, whiteboards, and block-anchored comments. Native zero-port desktop app, self-hosted OIDC server, and ACL-enforced MCP tools.",
+  "license": "https://opensource.org/licenses/MIT",
+  "codeRepository": "https://github.com/crueber/metis",
+  "downloadUrl": "https://github.com/crueber/metis/releases/latest",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "Christopher Rueber" }
+}
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 20h16"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14" stroke-width="3"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-blocks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="4.5" rx="1.2"/><rect x="4" y="11" width="11" height="3.2" rx="1.1"/><rect x="4" y="16.5" width="7.5" height="3.2" rx="1.1"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/></symbol>
+  <symbol id="i-diagram" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="6" height="5" rx="1"/><rect x="14.5" y="9.5" width="6" height="5" rx="1"/><rect x="3.5" y="16" width="6" height="5" rx="1"/><path d="M9.5 6h2.5a2 2 0 0 1 2 2v1.5M9.5 18.5h2.5a2 2 0 0 0 2-2V15"/></symbol>
+  <symbol id="i-canvas" viewBox="0 0 24 24"><path d="M4 19c3.5 0 3.2-9 7-9 3 0 1.3 6 4.6 6 2.1 0 2.6-3.4 4.4-3.4"/><path d="M14.5 4.5l5 5L11 18H6v-5z"/></symbol>
+  <symbol id="i-comment" viewBox="0 0 24 24"><path d="M20 12.5c0 3.6-3.6 6.5-8 6.5-1 0-2-.2-2.9-.5L4 20l1.4-3.4A6.2 6.2 0 0 1 4 12.5C4 8.9 7.6 6 12 6s8 2.9 8 6.5z"/><path d="M8.5 12h7M8.5 9.5h4.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v6c0 4.4 3.1 7.7 7.5 9 4.4-1.3 7.5-4.6 7.5-9V6z"/><path d="m8.8 12 2.1 2.1 4.4-4.4"/></symbol>
+  <symbol id="i-agent" viewBox="0 0 24 24"><path d="M5 6.5 9.5 12 5 17.5M12 17.5h7"/><path d="M19.5 4.5v3M18 6h3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 6.5"/></symbol>
+  <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.6"/><path d="M9 20h6M12 16v4"/></symbol>
+  <symbol id="i-window" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="1.6"/><path d="M3.5 9h17M8 4.5v15"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="1.8"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15h4.5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="12" rx="1.6"/><path d="M15.5 8.5v-3a1.6 1.6 0 0 0-1.6-1.6H6.1A1.6 1.6 0 0 0 4.5 5.5v9.2a1.6 1.6 0 0 0 1.6 1.6h2.4"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m14.5 5.5-6.5 6.5 6.5 6.5"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9.5 5.5 6.5 6.5-6.5 6.5"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8.5 8.5"/><path d="M18 14v4.4a1.6 1.6 0 0 1-1.6 1.6H5.6A1.6 1.6 0 0 1 4 18.4V7.6A1.6 1.6 0 0 1 5.6 6H10"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 2.2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.6.3-1.1.6-1.3-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.7 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.9-2.4 4.7-4.6 5 .3.3.7.9.7 1.8v2.7c0 .3.2.6.7.5A10 10 0 0 0 12 2.2z" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<header class="masthead" id="header">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="#top" aria-label="Metis home">
+      <img src="assets/logo.svg" width="30" height="30" alt="">
+      <span class="brand-word">Metis</span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a href="#product">Product</a>
+      <a href="#use-cases">Use cases</a>
+      <a href="#gallery">Screenshots</a>
+      <a href="#self-host">Self-host</a>
+      <a href="#agents">Agents</a>
+      <a href="https://github.com/crueber/metis/tree/main/docs" class="nav-ext">Docs <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+    </nav>
+    <div class="masthead-actions">
+      <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch to dark theme">
+        <svg class="icon icon-sun"><use href="#i-sun"/></svg>
+        <svg class="icon icon-moon"><use href="#i-moon"/></svg>
+      </button>
+      <a class="btn btn-sm btn-primary" href="https://github.com/crueber/metis/releases/latest" data-download>
+        <svg class="icon icon-sm"><use href="#i-download"/></svg>
+        <span data-download-label>Download</span>
+      </a>
+      <button class="icon-btn menu-btn" id="menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-nav" aria-label="Open menu">
+        <svg class="icon icon-menu"><use href="#i-menu"/></svg>
+        <svg class="icon icon-close"><use href="#i-close"/></svg>
+      </button>
+    </div>
+  </div>
+  <div class="mobile-nav" id="mobile-nav" hidden>
+    <nav class="wrap" aria-label="Mobile">
+      <a href="#product">Product</a>
+      <a href="#use-cases">Use cases</a>
+      <a href="#gallery">Screenshots</a>
+      <a href="#self-host">Self-host</a>
+      <a href="#agents">Agents</a>
+      <a href="https://github.com/crueber/metis/tree/main/docs">Docs</a>
+      <a class="btn btn-primary" href="https://github.com/crueber/metis/releases/latest" data-download>
+        <svg class="icon icon-sm"><use href="#i-download"/></svg>
+        <span data-download-label>Download</span>
+      </a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" id="top">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="eyebrow-dot"></span> Local-first · Zero-port desktop · Self-hosted</p>
+        <h1>Your workspace.<br><em>On your machine.</em></h1>
+        <p class="lede">Block pages, databases, diagrams, whiteboards, and comments that stay anchored to the work. A native desktop app that opens zero ports and runs fully offline — and a server you own when your team needs one.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary btn-lg" href="https://github.com/crueber/metis/releases/latest" data-download>
+            <svg class="icon"><use href="#i-download"/></svg>
+            <span data-download-label>Download Metis</span>
+          </a>
+          <a class="btn btn-ghost btn-lg" href="#tour">
+            <svg class="icon"><use href="#i-play"/></svg>
+            Watch the tour
+          </a>
+        </div>
+        <p class="cta-meta">
+          <span data-release-version>Free · MIT licensed</span>
+          <span class="meta-extra"><span aria-hidden="true">·</span> macOS, Windows, Linux</span>
+          <span aria-hidden="true">·</span> <a href="https://github.com/crueber/metis">GitHub</a>
+        </p>
+      </div>
+
+      <figure class="tour" id="tour">
+        <div class="tour-frame" id="tour-frame">
+          <div class="tour-chrome" aria-hidden="true">
+            <span class="chrome-dots"><i></i><i></i><i></i></span>
+            <span class="chrome-title">metis — a product tour</span>
+            <span class="chrome-time">0:52</span>
+          </div>
+          <div class="tour-stage">
+            <video id="tour-video" class="tour-video" muted loop playsinline preload="metadata" title="Metis product tour"
+              poster="assets/video/metis-tour-poster.jpg" aria-label="A 52 second tour of Metis: block pages, collections, diagrams, whiteboards, comments, workspace federation, and MCP agents.">
+              <source src="assets/video/metis-tour.webm" type="video/webm">
+              <source src="assets/video/metis-tour.mp4" type="video/mp4">
+              <track kind="captions" src="assets/video/metis-tour.vtt" srclang="en" label="English">
+            </video>
+            <button class="tour-toggle" id="tour-toggle" type="button" aria-label="Play the tour">
+              <span class="tour-toggle-icon"><svg class="icon"><use href="#i-play"/></svg></span>
+              <span class="tour-toggle-text">Play the tour</span>
+            </button>
+            <div class="tour-progress" aria-hidden="true"><i id="tour-progress"></i></div>
+          </div>
+        </div>
+        <noscript><p class="tour-noscript"><a href="assets/video/metis-tour.mp4">Watch the tour (MP4, 52 seconds)</a></p></noscript>
+        <figcaption class="tour-caption">
+          <div class="tour-chapters" id="tour-chapters" aria-label="Tour chapters">
+            <button type="button" data-tour-seek="0" title="Intro — 0:00">Intro</button>
+            <button type="button" data-tour-seek="4.5" title="Write — 0:05">Write</button>
+            <button type="button" data-tour-seek="11" title="Organize — 0:11">Organize</button>
+            <button type="button" data-tour-seek="17" title="Diagram — 0:17">Diagram</button>
+            <button type="button" data-tour-seek="23" title="Sketch — 0:23">Sketch</button>
+            <button type="button" data-tour-seek="28" title="Comments — 0:28">Comments</button>
+            <button type="button" data-tour-seek="34" title="Federate — 0:34">Federate</button>
+            <button type="button" data-tour-seek="40" title="Agents — 0:40">Agents</button>
+          </div>
+        </figcaption>
+        <details class="transcript">
+          <summary>Read the tour transcript</summary>
+          <ol>
+            <li><strong>Write in blocks. Build real pages.</strong> Callouts, checklists, code, and embeds.</li>
+            <li><strong>Turn pages into databases.</strong> Table, board, and list views with typed properties.</li>
+            <li><strong>Diagram the system, right in the doc.</strong> Interactive Mermaid-backed diagrams.</li>
+            <li><strong>Sketch the messy part.</strong> An infinite HTML5 canvas, inside the page.</li>
+            <li><strong>Feedback lands on the exact block.</strong> Threads, replies, and resolve — anchored in place.</li>
+            <li><strong>Local, shared, and federated.</strong> One switcher. OAuth 2.1. Zero ports on desktop.</li>
+            <li><strong>Your AI agent inherits your ACLs.</strong> 17 MCP tools over local stdio and hosted OAuth 2.1.</li>
+            <li><strong>Download for macOS, Windows, and Linux.</strong> github.com/crueber/metis</li>
+          </ol>
+        </details>
+      </figure>
+    </div>
+
+    <div class="wrap proof-strip" aria-label="At a glance">
+      <div><strong>Native desktop</strong><span>Zero listening ports</span></div>
+      <div><strong>SQLite WAL</strong><span>PostgreSQL when you scale</span></div>
+      <div><strong>OIDC</strong><span>Passage, Authentik, Keycloak</span></div>
+      <div><strong>17 MCP tools</strong><span>stdio + OAuth 2.1</span></div>
+      <div><strong>MIT</strong><span>Open source, no lock-in</span></div>
+    </div>
+  </section>
+
+  <section class="section" id="product">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker"><span>01</span> The product</p>
+        <h2>One workspace.<br>Every kind of thinking.</h2>
+        <p class="section-lede">Most tools make you choose: a document, a database, a diagram, a whiteboard, a chat thread. Metis keeps them on the same page — and keeps the page on your machine.</p>
+      </header>
+
+      <div class="bento">
+        <article class="bento-card span-7 has-visual">
+          <div class="card-copy">
+            <p class="card-tag">Write</p>
+            <h3>Block pages that hold real structure</h3>
+            <p>Serif headings, nested lists, to-dos, callouts, code, tables, PDF embeds, and page covers. Every block has an identity, so comments, backlinks, and agents can point at it.</p>
+          </div>
+          <div class="card-visual">
+            <img src="assets/shots/hero-dark-1280.webp" srcset="assets/shots/hero-dark-1280.webp 1280w, assets/shots/hero-dark-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 55vw" alt="Metis block editor in dark theme with a page cover, callout, checklist, and code block." loading="lazy" decoding="async">
+          </div>
+        </article>
+
+        <article class="bento-card span-5 has-visual">
+          <div class="card-copy">
+            <p class="card-tag">Organize</p>
+            <h3>Collections, not spreadsheets</h3>
+            <p>Embed a database in any page. Switch between Table, Board, and List views, add typed properties, filter, sort, and open a row as its own page.</p>
+          </div>
+          <div class="card-visual collection-visual">
+            <img src="assets/shots/collection-board-dark-1280.webp" srcset="assets/shots/collection-board-dark-1280.webp 1280w, assets/shots/collection-board-dark-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 40vw" alt="A Metis collection in board view with grouped launch roadmap cards and status properties." loading="lazy" decoding="async">
+          </div>
+        </article>
+
+        <article class="bento-card span-4 has-thumb">
+          <div class="card-copy">
+            <p class="card-tag">Visualize</p>
+            <h3>Diagrams that live in the doc</h3>
+            <p>Draw flowcharts and system maps with an interactive, Mermaid-backed editor. Switch between visual and code, then export a PNG without leaving the page.</p>
+          </div>
+          <div class="thumb">
+            <img src="assets/shots/detail-diagram.webp" alt="A Metis diagram block showing a flowchart with rectangles, a decision diamond, and labeled edges." loading="lazy" decoding="async">
+          </div>
+        </article>
+
+        <article class="bento-card span-4 has-thumb">
+          <div class="card-copy">
+            <p class="card-tag">Collaborate</p>
+            <h3>Comments on the exact block</h3>
+            <p>Anchor a thread to the paragraph, checklist item, or table row it is about. Reply, resolve, and keep the history attached to the work.</p>
+          </div>
+          <div class="thumb">
+            <img src="assets/shots/detail-comments.webp" alt="The Metis comment drawer open beside a page, showing a two-reply anchored thread with Resolve and Reply actions." loading="lazy" decoding="async">
+          </div>
+        </article>
+
+        <article class="bento-card span-4 has-thumb">
+          <div class="card-copy">
+            <p class="card-tag">Find</p>
+            <h3>Find it again</h3>
+            <p>Quick Find, full-text search, backlinks, page history, and a watch list. The Inbox surfaces mentions, replies, and pages that changed.</p>
+          </div>
+          <div class="thumb">
+            <img src="assets/shots/detail-search.webp" alt="Quick Find open over a Metis workspace with matching pages listed." loading="lazy" decoding="async">
+          </div>
+        </article>
+
+        <article class="bento-card span-5 has-thumb">
+          <div class="card-copy">
+            <p class="card-tag">Sketch</p>
+            <h3>Whiteboard the messy part</h3>
+            <p>An HTML5 canvas for sketches, flows, and workshop notes. It sits in the page next to the text, so the diagram and the decision stay together.</p>
+          </div>
+          <div class="thumb">
+            <img src="assets/shots/detail-whiteboard.webp" alt="A Metis whiteboard block with hand-drawn boxes, arrows, and labels on an infinite canvas." loading="lazy" decoding="async">
+          </div>
+        </article>
+
+        <article class="bento-card span-7 card-ink">
+          <div class="card-copy">
+            <p class="card-tag">Automate</p>
+            <h3>Agents with real ACLs</h3>
+            <p>Point any MCP client at your workspace. The same 17 content tools run over local stdio or hosted OAuth 2.1 — and every call is checked against the same permissions you are.</p>
+            <a class="text-link" href="#agents">How the MCP boundary works <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
+          </div>
+          <div class="mini-code" aria-hidden="true">
+            <span><i>→</i> metis_search</span>
+            <span><i>→</i> metis_get_page</span>
+            <span><i>→</i> metis_update_block</span>
+            <span><i>✓</i> ACL checked</span>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-rule" id="use-cases">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker"><span>02</span> Use cases</p>
+        <h2>Built for the work<br>between the notes.</h2>
+        <p class="section-lede">A brief, a roadmap, an architecture sketch, a review thread. They should not live in four different tools with four different logins.</p>
+      </header>
+
+      <div class="use-case">
+        <div class="use-copy">
+          <p class="use-num">01 / Write</p>
+          <h3>Write the brief.</h3>
+          <p>Long-form pages with a reading surface that respects the text: serif headings, a measured column, quiet chrome, and code that looks like code.</p>
+          <ul class="tick-list">
+            <li>Callouts, checklists, tables, and PDFs</li>
+            <li>Editorial page covers</li>
+            <li>PNG export for handoff</li>
+          </ul>
+        </div>
+        <figure class="use-visual frame">
+          <img src="assets/shots/hero-light-1280.webp" srcset="assets/shots/hero-light-1280.webp 1280w, assets/shots/hero-light-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 52vw" alt="Metis in light theme with the Q3 Launch Handbook page, a callout, completed checklist items, and an MCP configuration code block." loading="lazy" decoding="async">
+          <figcaption>Q3 Launch Handbook · Editorial Paper theme</figcaption>
+        </figure>
+      </div>
+
+      <div class="use-case reverse">
+        <div class="use-copy">
+          <p class="use-num">02 / Plan</p>
+          <h3>Keep the plan honest.</h3>
+          <p>A roadmap that is also a database. Group work on a board, filter it in a table, or read it as a list — the same rows, three ways.</p>
+          <ul class="tick-list">
+            <li>Table, Board, and List views</li>
+            <li>Eight property types</li>
+            <li>Row pages with their own detail</li>
+          </ul>
+        </div>
+        <figure class="use-visual frame">
+          <img src="assets/shots/collection-light-1280.webp" srcset="assets/shots/collection-light-1280.webp 1280w, assets/shots/collection-light-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 52vw" alt="A Metis collection table in light theme with roadmap rows and typed status properties." loading="lazy" decoding="async">
+          <figcaption>Release Roadmap · Table view</figcaption>
+        </figure>
+      </div>
+
+      <div class="use-case">
+        <div class="use-copy">
+          <p class="use-num">03 / Visualize</p>
+          <h3>Explain the system.</h3>
+          <p>Map the architecture in a diagram, then open a whiteboard when the shape is not clear yet. Both live inside the page your team is already reading.</p>
+          <ul class="tick-list">
+            <li>Interactive Mermaid-backed diagrams</li>
+            <li>Visual and code views</li>
+            <li>Whiteboards on an HTML5 canvas</li>
+          </ul>
+        </div>
+        <figure class="use-visual frame">
+          <img src="assets/shots/diagram-dark-1280.webp" srcset="assets/shots/diagram-dark-1280.webp 1280w, assets/shots/diagram-dark-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 52vw" alt="A system architecture page in Metis with an interactive flowchart diagram and a visual/code toggle." loading="lazy" decoding="async">
+          <figcaption>System Architecture · Diagram block</figcaption>
+        </figure>
+      </div>
+
+      <div class="use-case reverse">
+        <div class="use-copy">
+          <p class="use-num">04 / Review</p>
+          <h3>Review without losing the thread.</h3>
+          <p>Comments attach to the block, not a separate chat window. Resolve a thread when it is done; page history and backlinks keep the trail.</p>
+          <ul class="tick-list">
+            <li>Block-anchored threads and replies</li>
+            <li>Resolve, edit, and reopen</li>
+            <li>History, backlinks, and watched pages</li>
+          </ul>
+        </div>
+        <figure class="use-visual frame">
+          <img src="assets/shots/comments-dark-1280.webp" srcset="assets/shots/comments-dark-1280.webp 1280w, assets/shots/comments-dark-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 52vw" alt="A Metis design decisions page with the comment drawer open, showing an anchored thread and reply controls." loading="lazy" decoding="async">
+          <figcaption>Design Decisions · Block-anchored comments</figcaption>
+        </figure>
+      </div>
+    </div>
+
+    <div class="wrap share-band">
+      <div class="share-copy">
+        <p class="kicker"><span>05</span> Share</p>
+        <h3>Then share it — or keep it to yourself.</h3>
+        <p>Private workspaces stay local. Shared workspaces add <strong>owner</strong>, <strong>manager</strong>, <strong>user</strong>, and <strong>guest</strong> roles. Federated workspaces connect other Metis hosts with OAuth 2.1, so the switcher is the only login you think about.</p>
+        <a class="text-link" href="#self-host">See the self-hosted server <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
+      </div>
+      <figure class="frame share-visual">
+        <img src="assets/shots/workspace-switcher-dark-1280.webp" srcset="assets/shots/workspace-switcher-dark-1280.webp 1280w, assets/shots/workspace-switcher-dark-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 48vw" alt="The Metis workspace switcher open over a page, listing a private Personal workspace and a shared Engineering Handbook workspace." loading="lazy" decoding="async">
+        <figcaption>One switcher · private, shared, and federated</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <aside class="pull-quote">
+    <div class="wrap">
+      <p>“A page should hold the work — not link out to five other tools.”</p>
+      <span>The Metis design brief</span>
+    </div>
+  </aside>
+
+  <section class="section" id="gallery">
+    <div class="wrap">
+      <header class="section-head section-head-row">
+        <div>
+          <p class="kicker"><span>03</span> Screenshots</p>
+          <h2>Look around.</h2>
+          <p class="section-lede">Real screenshots from the app — light and dark, writing and planning, alone and with a team.</p>
+        </div>
+        <div class="filters" id="gallery-filters" aria-label="Filter screenshots">
+          <button class="chip is-active" type="button" data-filter="all" aria-pressed="true">All</button>
+          <button class="chip" type="button" data-filter="write" aria-pressed="false">Write</button>
+          <button class="chip" type="button" data-filter="organize" aria-pressed="false">Organize</button>
+          <button class="chip" type="button" data-filter="visualize" aria-pressed="false">Visualize</button>
+          <button class="chip" type="button" data-filter="collaborate" aria-pressed="false">Collaborate</button>
+          <button class="chip" type="button" data-filter="platform" aria-pressed="false">Platform</button>
+        </div>
+      </header>
+
+      <div class="gallery" id="gallery-grid">
+        <button class="shot" type="button" data-shot data-tags="write" data-full="assets/shots/hero-light-1920.webp" data-title="Q3 Launch Handbook · light" data-caption="Block pages with callouts, checklists, and code. Editorial Paper theme.">
+          <img src="assets/shots/hero-light-1280.webp" srcset="assets/shots/hero-light-1280.webp 1280w, assets/shots/hero-light-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 58vw" alt="Light theme Metis page with a masthead cover, callout, checklist, and MCP code block." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Q3 Launch Handbook</strong><small>Light · block editor</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="write" data-full="assets/shots/hero-dark-1920.webp" data-title="Q3 Launch Handbook · dark" data-caption="The same page in Evening Study, the warm dark theme.">
+          <img src="assets/shots/hero-dark-1280.webp" srcset="assets/shots/hero-dark-1280.webp 1280w, assets/shots/hero-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="Dark theme Metis page with a blue masthead cover, callout, completed checklist items, and JSON code." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Evening Study</strong><small>Dark · block editor</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="organize" data-full="assets/shots/collection-light-1920.webp" data-title="Release Roadmap · Table" data-caption="Typed properties, filters, and sorts in a collection table.">
+          <img src="assets/shots/collection-light-1280.webp" srcset="assets/shots/collection-light-1280.webp 1280w, assets/shots/collection-light-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="A collection table in light theme with roadmap rows, status properties, and a filter bar." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Release Roadmap</strong><small>Light · table view</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="organize" data-full="assets/shots/collection-board-dark-1920.webp" data-title="Launch Roadmap · Board" data-caption="Group the same rows by category on a board.">
+          <img src="assets/shots/collection-board-dark-1280.webp" srcset="assets/shots/collection-board-dark-1280.webp 1280w, assets/shots/collection-board-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="The Launch Roadmap collection as grouped cards in a Metis board view, dark theme." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Launch Roadmap · Board</strong><small>Dark · collection board</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="visualize" data-full="assets/shots/diagram-dark-1920.webp" data-title="System Architecture · Diagram" data-caption="Interactive, Mermaid-backed diagrams with visual and code views.">
+          <img src="assets/shots/diagram-dark-1280.webp" srcset="assets/shots/diagram-dark-1280.webp 1280w, assets/shots/diagram-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="A flowchart diagram editor inside a Metis page with decision and handler nodes." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>System Architecture</strong><small>Dark · diagram</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="visualize" data-full="assets/shots/whiteboard-dark-1920.webp" data-title="Workshop · Whiteboard" data-caption="An HTML5 canvas for the shape that is not clear yet.">
+          <img src="assets/shots/whiteboard-dark-1280.webp" srcset="assets/shots/whiteboard-dark-1280.webp 1280w, assets/shots/whiteboard-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="A hand-drawn onboarding flow on a Metis whiteboard canvas." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Workshop</strong><small>Dark · whiteboard</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="collaborate" data-full="assets/shots/comments-dark-1920.webp" data-title="Design Decisions · Comments" data-caption="Threads anchored to the exact block, with reply and resolve.">
+          <img src="assets/shots/comments-dark-1280.webp" srcset="assets/shots/comments-dark-1280.webp 1280w, assets/shots/comments-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 58vw" alt="A comment thread drawer open beside a Metis page, anchored to a specific block." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Design Decisions</strong><small>Dark · comments</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="platform" data-full="assets/shots/workspace-switcher-dark-1920.webp" data-title="Workspace switcher" data-caption="Private, shared, and federated workspaces in one switcher.">
+          <img src="assets/shots/workspace-switcher-dark-1280.webp" srcset="assets/shots/workspace-switcher-dark-1280.webp 1280w, assets/shots/workspace-switcher-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="The workspace switcher listing a private workspace and a shared team workspace." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Workspace switcher</strong><small>Private · shared · federated</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="platform" data-full="assets/shots/mcp-settings-dark-1920.webp" data-title="Settings · MCP" data-caption="The hosted OAuth 2.1 endpoint and a copy-ready client configuration.">
+          <img src="assets/shots/mcp-settings-dark-1280.webp" srcset="assets/shots/mcp-settings-dark-1280.webp 1280w, assets/shots/mcp-settings-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="The Metis MCP settings page showing a hosted endpoint and client configuration." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Settings · MCP</strong><small>Hosted OAuth 2.1</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="collaborate" data-full="assets/shots/share-dark-1920.webp" data-title="Share" data-caption="Workspace roles, page access, and public links.">
+          <img src="assets/shots/share-dark-1280.webp" srcset="assets/shots/share-dark-1280.webp 1280w, assets/shots/share-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="The Metis share dialog with access controls and link options." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Share</strong><small>Roles · access · links</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="platform" data-full="assets/shots/home-dark-1920.webp" data-title="Home" data-caption="Recent pages, favorites, and a workspace pulse.">
+          <img src="assets/shots/home-dark-1280.webp" srcset="assets/shots/home-dark-1280.webp 1280w, assets/shots/home-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="The Metis home screen in dark theme with recent pages and workspace activity." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Home</strong><small>Recent · favorites · activity</small></span>
+        </button>
+        <button class="shot" type="button" data-shot data-tags="collaborate" data-full="assets/shots/inbox-dark-1920.webp" data-title="Inbox" data-caption="Mentions, replies, access requests, and watched pages.">
+          <img src="assets/shots/inbox-dark-1280.webp" srcset="assets/shots/inbox-dark-1280.webp 1280w, assets/shots/inbox-dark-1920.webp 1920w" sizes="(max-width: 760px) 92vw, 38vw" alt="The Metis Inbox showing a mention and an access request with Approve and Decline actions." loading="lazy" decoding="async">
+          <span class="shot-label"><strong>Inbox</strong><small>Mentions · access requests</small></span>
+        </button>
+      </div>
+      <p class="gallery-note">Screenshots from the desktop and hosted UI. Click any one to enlarge it.</p>
+    </div>
+  </section>
+
+  <section class="section section-ink" id="self-host">
+    <div class="wrap">
+      <div class="ink-head">
+        <div>
+          <p class="kicker kicker-light"><span>04</span> Self-hosted</p>
+          <h2>Your server.<br>Your rules.</h2>
+        </div>
+        <p class="section-lede">Run the sharing server on your own hardware. Sign-in is OIDC-only, roles are explicit, and every route is capability-checked by default.</p>
+      </div>
+
+      <div class="ink-grid">
+        <div class="terminal-card">
+          <div class="terminal-chrome"><span class="chrome-dots"><i></i><i></i><i></i></span><span>self-host</span><button class="copy-btn" type="button" data-copy aria-label="Copy commands"><svg class="icon icon-xs"><use href="#i-copy"/></svg> Copy</button></div>
+          <pre><code><span class="c"># set METIS_BASE_URL, METIS_SECRET_KEY, METIS_OIDC_*</span>
+<span class="p">$</span> cp .env.example .env
+<span class="p">$</span> docker compose --profile tls up -d
+<span class="p">$</span> curl -fsS https://notes.example.com/readyz</code></pre>
+          <p class="terminal-note">SQLite WAL by default. PostgreSQL, Valkey 8, and private S3/RustFS when the cluster grows.</p>
+        </div>
+
+        <div class="ink-points">
+          <article>
+            <h3>OIDC, not passwords</h3>
+            <p>Passage first; Authentik and Keycloak compatible. Groups map to <code>metis_admin</code>, <code>metis_user</code>, and <code>metis_guest</code>.</p>
+          </article>
+          <article>
+            <h3>Roles that mean something</h3>
+            <p>Owner, manager, user, and guest. Page-level <code>edit_protected</code> and <code>protect_managers</code> locks when a document needs them.</p>
+          </article>
+          <article>
+            <h3>Fails closed</h3>
+            <p>Strict CSP (<code>default-src 'none'</code>), CSRF and Origin checks, and a 404 for anything the caller may not see.</p>
+          </article>
+          <article>
+            <h3>Audit and restore</h3>
+            <p>Append-only audit hash chain. Snapshots every 15 minutes, optional <code>METISENC2</code> encryption and off-host shipping; <code>metis doctor --verify</code> after restore.</p>
+          </article>
+          <article>
+            <h3>Scale on the same model</h3>
+            <p>PostgreSQL with FTS and an optional read replica, Valkey 8 realtime and edit leases, private S3/RustFS behind the proxy.</p>
+          </article>
+          <article>
+            <h3>Desktop stays desktop</h3>
+            <p>Zero listening ports, a local SQLite database, and a local owner. OIDC is optional until you connect a server.</p>
+          </article>
+        </div>
+      </div>
+
+      <div class="ink-links">
+        <a class="btn btn-light" href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Self-hosting guide <svg class="icon icon-sm"><use href="#i-arrow"/></svg></a>
+        <a class="text-link text-link-light" href="https://github.com/crueber/metis/blob/main/docs/OPERATIONS.md">Operations runbook <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
+        <a class="text-link text-link-light" href="https://github.com/crueber/metis/blob/main/SECURITY.md">Security policy <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="agents">
+    <div class="wrap agents-grid">
+      <div class="agents-copy">
+        <p class="kicker"><span>05</span> AI agents</p>
+        <h2>Agents with<br>guardrails.</h2>
+        <p class="section-lede">Metis ships the same 17 ACL-enforced content tools to local stdio and hosted OAuth 2.1. Agents can read and write content; they cannot create workspaces or manage members.</p>
+        <ul class="tick-list">
+          <li>RFC 9728 discovery and PKCE <code>S256</code></li>
+          <li>Bearer tokens sealed with XChaCha20-Poly1305</li>
+          <li>No privilege escalation through the tool surface</li>
+        </ul>
+        <a class="text-link" href="https://github.com/crueber/metis/blob/main/docs/MCP-AND-CLI.md">MCP and CLI reference <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
+      </div>
+      <div class="code-card">
+        <div class="code-tabs" role="tablist" aria-label="MCP connection type">
+          <button role="tab" id="tab-local" aria-selected="true" aria-controls="panel-local" type="button">Local stdio</button>
+          <button role="tab" id="tab-hosted" aria-selected="false" aria-controls="panel-hosted" type="button">Hosted /mcp</button>
+          <button class="copy-btn" type="button" data-copy aria-label="Copy configuration"><svg class="icon icon-xs"><use href="#i-copy"/></svg> Copy</button>
+        </div>
+        <div id="panel-local" role="tabpanel" aria-labelledby="tab-local">
+          <pre><code>{
+  "mcpServers": {
+    "metis": {
+      "command": "/usr/local/bin/metis",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+        </div>
+        <div id="panel-hosted" role="tabpanel" aria-labelledby="tab-hosted" hidden>
+          <pre><code>{
+  "mcpServers": {
+    "metis": {
+      "url": "https://notes.example.com/mcp"
+    }
+  }
+}</code></pre>
+        </div>
+        <p class="code-note">The local server shares <code>&lt;DataDir&gt;/metis.db</code> and your federated OAuth tokens. The hosted endpoint uses Streamable HTTP.</p>
+      </div>
+    </div>
+    <div class="wrap facts-row">
+      <div><strong>17</strong><span>content tools</span></div>
+      <div><strong>2</strong><span>transports: stdio + HTTP</span></div>
+      <div><strong>0</strong><span>admin tools exposed</span></div>
+      <div><strong>1</strong><span>ACL for people and agents</span></div>
+    </div>
+  </section>
+
+  <section class="section download-section" id="download">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker"><span>06</span> Download</p>
+        <h2>Take it with you.</h2>
+        <p class="section-lede">Native builds for macOS, Windows, and Linux. The desktop app is free, local, and MIT-licensed; the server is the same codebase.</p>
+      </header>
+
+      <div class="download-grid">
+        <article class="os-card" data-os-card="mac">
+          <div class="os-head">
+            <svg class="icon icon-lg"><use href="#i-desktop"/></svg>
+            <div><h3>macOS</h3><p>Apple silicon · macOS 11+</p></div>
+            <span class="os-badge" data-os-badge="mac">Recommended for you</span>
+          </div>
+          <a class="btn btn-primary btn-block" href="https://github.com/crueber/metis/releases/latest" data-asset="mac">
+            <span data-asset-label>Download .dmg</span>
+            <span class="asset-size" data-asset-size="mac"></span>
+          </a>
+          <p class="os-note">Ad-hoc signed, not notarized. First launch: right-click <em>Metis.app</em> → Open.</p>
+          <p class="os-alt"><a href="https://github.com/crueber/metis/releases/latest" data-asset-alt="mac">Tarball</a> · Intel Macs can build from source.</p>
+        </article>
+
+        <article class="os-card" data-os-card="win">
+          <div class="os-head">
+            <svg class="icon icon-lg"><use href="#i-window"/></svg>
+            <div><h3>Windows</h3><p>x64 · Windows 10+</p></div>
+            <span class="os-badge" data-os-badge="win">Recommended for you</span>
+          </div>
+          <a class="btn btn-primary btn-block" href="https://github.com/crueber/metis/releases/latest" data-asset="win">
+            <span data-asset-label>Download .tar.gz</span>
+            <span class="asset-size" data-asset-size="win"></span>
+          </a>
+          <p class="os-note">Unsigned build. Windows SmartScreen may ask you to confirm the first launch.</p>
+          <p class="os-alt"><a href="https://github.com/crueber/metis/releases/latest" data-asset-alt="win">All release assets</a></p>
+        </article>
+
+        <article class="os-card" data-os-card="linux">
+          <div class="os-head">
+            <svg class="icon icon-lg"><use href="#i-terminal"/></svg>
+            <div><h3>Linux</h3><p>x64 · GTK 3 + WebKitGTK 4.1</p></div>
+            <span class="os-badge" data-os-badge="linux">Recommended for you</span>
+          </div>
+          <a class="btn btn-primary btn-block" href="https://github.com/crueber/metis/releases/latest" data-asset="linux">
+            <span data-asset-label>Download .tar.gz</span>
+            <span class="asset-size" data-asset-size="linux"></span>
+          </a>
+          <p class="os-note">Headers for the desktop build: <code>libgtk-3-dev</code>, <code>libwebkit2gtk-4.1-dev</code>.</p>
+          <p class="os-alt"><a href="https://github.com/crueber/metis/releases/latest" data-asset-alt="linux">Download .deb</a> · .rpm on the release page.</p>
+        </article>
+      </div>
+
+      <div class="download-meta">
+        <p><strong>All releases:</strong> <a href="https://github.com/crueber/metis/releases">GitHub releases</a> (checksums and SBOM) · <a href="https://git.packden.us/crueber/metis/releases">Forgejo releases</a> (development forge). The page resolves your download from GitHub's public release API.</p>
+        <p><strong>Run the server:</strong> <a href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Docker Compose, TLS, OIDC</a> · <code>docker compose --profile tls up -d</code></p>
+        <p class="fine">Metis is pre-1.0. Desktop bundles are unsigned except for the macOS ad-hoc signature; features and storage formats may change before 1.0.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-grid">
+    <div class="footer-brand">
+      <a class="brand" href="#top" aria-label="Metis home">
+        <img src="assets/logo.svg" width="30" height="30" alt="">
+        <span class="brand-word">Metis</span>
+      </a>
+      <p>A local-first workspace for people who want their tools to stay theirs.</p>
+      <p class="footer-fine">Static HTML, CSS, and vanilla JS. No trackers. No external fonts.</p>
+    </div>
+    <nav class="footer-col" aria-label="Product">
+      <h4>Product</h4>
+      <a href="#product">Features</a>
+      <a href="#use-cases">Use cases</a>
+      <a href="#gallery">Screenshots</a>
+      <a href="#download">Download</a>
+      <a href="https://github.com/crueber/metis/blob/main/CHANGELOG.md">Changelog</a>
+    </nav>
+    <nav class="footer-col" aria-label="Documentation">
+      <h4>Docs</h4>
+      <a href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Self-hosting</a>
+      <a href="https://github.com/crueber/metis/blob/main/docs/DESKTOP-AND-FEDERATION.md">Desktop &amp; federation</a>
+      <a href="https://github.com/crueber/metis/blob/main/docs/MCP-AND-CLI.md">MCP &amp; CLI</a>
+      <a href="https://github.com/crueber/metis/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+      <a href="https://github.com/crueber/metis/blob/main/SECURITY.md">Security</a>
+    </nav>
+    <nav class="footer-col" aria-label="Project">
+      <h4>Project</h4>
+      <a href="https://github.com/crueber/metis"><svg class="icon icon-xs"><use href="#i-github"/></svg> GitHub</a>
+      <a href="https://git.packden.us/crueber/metis">Forgejo</a>
+      <a href="https://github.com/crueber/metis/issues">Issues</a>
+      <a href="https://github.com/crueber/metis/blob/main/LICENSE">MIT license</a>
+      <a href="https://github.com/crueber/metis/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a>
+    </nav>
+  </div>
+  <div class="wrap footer-bottom">
+    <span>© 2026 Christopher Rueber</span>
+    <span>Metis · <a href="https://github.com/crueber/metis/releases/latest" data-download>Download</a> · <a href="#top">Back to top</a></span>
+  </div>
+</footer>
+
+<dialog class="lightbox" id="lightbox" aria-labelledby="lb-title">
+  <div class="lb-inner">
+    <button class="lb-close icon-btn" id="lb-close" type="button" aria-label="Close screenshot"><svg class="icon"><use href="#i-close"/></svg></button>
+    <button class="lb-nav lb-prev" id="lb-prev" type="button" aria-label="Previous screenshot"><svg class="icon"><use href="#i-left"/></svg></button>
+    <figure>
+      <img id="lb-image" src="" alt="">
+      <figcaption>
+        <span class="lb-text"><strong id="lb-title"></strong><span id="lb-caption"></span></span>
+        <span class="lb-count" id="lb-count"></span>
+      </figcaption>
+    </figure>
+    <button class="lb-nav lb-next" id="lb-next" type="button" aria-label="Next screenshot"><svg class="icon"><use href="#i-right"/></svg></button>
+  </div>
+</dialog>
+
+<script src="app.js" defer></script>
+</body>
+</html>

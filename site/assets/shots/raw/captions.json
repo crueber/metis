@@ -1,0 +1,62 @@
+[
+  {
+    "file": "whiteboard-dark.png",
+    "title": "Onboarding flow whiteboard",
+    "alt": "Dark Metis document titled Workshop — Onboarding Flow with a whiteboard canvas of three sticky notes labeled Welcome, Invite, and First page connected by arrows, plus a hand-drawn note reading First ten minutes, zero setup.",
+    "tags": ["visualize"]
+  },
+  {
+    "file": "home-dark.png",
+    "title": "Product Studio home",
+    "alt": "Dark Metis workspace home for Product Studio showing recently visited pages, a four-item launch checklist, pinned pages, favorites, and two unread inbox items.",
+    "tags": ["organize"]
+  },
+  {
+    "file": "search-dark.png",
+    "title": "Quick Find",
+    "alt": "Dark Quick Find dialog over the Metis home screen with the query launch and four matching pages, including Q3 Launch Handbook and Release Roadmap.",
+    "tags": ["organize"]
+  },
+  {
+    "file": "mcp-settings-dark.png",
+    "title": "Hosted MCP settings",
+    "alt": "Dark MCP settings screen showing hosted Streamable HTTP availability, the /mcp endpoint, workspace ID, OAuth metadata URLs, and the JSON client configuration card.",
+    "tags": ["platform"]
+  },
+  {
+    "file": "share-dark.png",
+    "title": "Share and permissions",
+    "alt": "Dark Share dialog for Q3 Launch Handbook with an invite field, Nadia Chen's Can edit access, general workspace access set to Can view, and share-link controls.",
+    "tags": ["collaborate"]
+  },
+  {
+    "file": "inbox-dark.png",
+    "title": "Inbox",
+    "alt": "Dark Metis Inbox with a mention from Nadia Chen and a pending edit access request for Launch Readiness Review.",
+    "tags": ["collaborate"]
+  },
+  {
+    "file": "editor-dark.png",
+    "title": "Launch handbook in dark theme",
+    "alt": "Dark Metis editor showing the Q3 Launch Handbook with a serif title, launch-day callout, four-item checklist, and a bash release-note code block.",
+    "tags": ["write"]
+  },
+  {
+    "file": "editor-light.png",
+    "title": "Launch handbook in light theme",
+    "alt": "Light Metis editor showing the Q3 Launch Handbook with a serif title, launch-day callout, four-item checklist, and a bash release-note code block.",
+    "tags": ["write"]
+  },
+  {
+    "file": "collection-dark.png",
+    "title": "Launch Roadmap collection in dark theme",
+    "alt": "Dark Release Roadmap page in Metis with an embedded Launch Roadmap collection in Table view, six roadmap rows with Category and Notes columns, and Table, Board, and List tabs.",
+    "tags": ["organize"]
+  },
+  {
+    "file": "collection-light.png",
+    "title": "Launch Roadmap collection in light theme",
+    "alt": "Light Release Roadmap page in Metis with an embedded Launch Roadmap collection in Table view, six roadmap rows with Category and Notes columns, and Table, Board, and List tabs.",
+    "tags": ["organize"]
+  }
+]
