@@ -7,6 +7,15 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-06
+
+### Added
+- **GitHub Pages Marketing Site (`site/`, `.github/workflows/pages.yml`, `scripts/build-site-assets.sh`, `scripts/site/og-card.html`, `e2e/site-og.mjs`)**: Added a dependency-free product site with an above-the-fold 52-second demo video, a twelve-shot light/dark gallery with a keyboard lightbox, OS-aware download cards that resolve the latest GitHub release asset with a safe fallback, a self-hosting/MCP story, and a WCAG 2.2 AA audited responsive layout. Added a pinned Pages workflow that verifies required assets, trims capture sources from the published artifact, and deploys `site/` on `main`.
+- **Marketing Capture and QA Tooling (`e2e/demo/capture-marketing.mjs`, `scripts/build-demo-video.mjs`, `e2e/site-qa.mjs`, `e2e/site-a11y.mjs`, `e2e/site-og.mjs`)**: Added reproducible screenshot capture against a disposable server, a 1920x1080/30 fps video pipeline with poster and VTT, visual QA screenshots, and Alfa WCAG 2.2 A/AA audits for the site's light, dark, lightbox, and mobile-menu states.
+### Changed
+- **README Positioning (`README.md`, `docs/DEVELOPMENT.md`)**: Removed the "calm" tagline, linked the new website and downloads, refreshed the collection and whiteboard screenshots, and corrected the pre-1.0 status from `0.1.0-dev` to `0.2.x`.
+- **Agent Push Rule (`AGENTS.md`)**: Verified work is now committed and pushed to `main` without waiting for a separate request; tagging and publishing remain explicit owner requests.
+
 ## [0.2.6] - 2026-12-06
 ### Added
 - **Settings `Update now` Button (`web/templates/screens/settings_account.html`, `web/src/blocks/updater/index.js`, `docs/DESKTOP-AND-FEDERATION.md`)**: Kept a single-click **Update now** button visible in **Settings → Account → Updates** (automatically checking GitHub Releases if needed before applying and restarting) and mounted the local desktop Updates panel in **Settings → Account** even when viewing a federated remote workspace inside `Metis.app`.
