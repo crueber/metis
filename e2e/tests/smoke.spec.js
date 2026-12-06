@@ -327,12 +327,15 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
     try {
       await page.click('#open-share');
       await page.click('.modal-tab[data-share-tab="publish"]');
-      await Promise.all([
-        page.waitForResponse((r) => r.url().includes(`/api/v1/pages/${sharedPageId}/share`) && r.request().method() === 'PATCH'),
-        page.click('#pub-toggle'),
-      ]);
+      const pubToggle = page.locator('#pub-toggle');
+      if ((await pubToggle.getAttribute('aria-checked')) !== 'true') {
+        await Promise.all([
+          page.waitForResponse((r) => r.url().includes(`/api/v1/pages/${sharedPageId}/share`) && r.request().method() === 'PATCH'),
+          pubToggle.click(),
+        ]);
+      }
+      await expect(page.locator('#pub-url-field')).toContainText('/pub/');
       const pubUrl = (await page.locator('#pub-url-field').textContent()).trim();
-      expect(pubUrl).toContain('/pub/');
 
       const anonCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       const anonPage = await anonCtx.newPage();

@@ -343,7 +343,7 @@ func Load(args []string, getenv func(string) string, envFilePath string) (Config
 	resolveString("blob-s3-bucket", &cfg.BlobS3Bucket, "METIS_BLOB_S3_BUCKET")
 	resolveString("blob-s3-region", &cfg.BlobS3Region, "METIS_BLOB_S3_REGION")
 	resolveString("blob-s3-access-key", &cfg.BlobS3AccessKey, "METIS_BLOB_S3_ACCESS_KEY")
-	resolveString("blob-s3-secret-key", &cfg.BlobS3SecretKey, "METIS_BLOB_S3_SECRET_KEY")
+	resolveString("blob-s3-secret-key", &cfg.BlobS3SecretKey, "METIS_BLOB_S3_SECRET_KEY") //gitleaks:allow
 	resolveString("blob-s3-prefix", &cfg.BlobS3Prefix, "METIS_BLOB_S3_PREFIX")
 	if err := resolveBool("blob-s3-path-style", &cfg.BlobS3PathStyle, "METIS_BLOB_S3_PATH_STYLE"); err != nil {
 		return cfg, err
@@ -680,7 +680,7 @@ func (c Config) Redacted() map[string]string {
 		"blob_s3_bucket":                   c.BlobS3Bucket,
 		"blob_s3_region":                   c.BlobS3Region,
 		"blob_s3_access_key":               blobS3AccessMask,
-		"blob_s3_secret_key":               blobS3SecretMask,
+		"blob_s3_secret_key":               blobS3SecretMask, //gitleaks:allow
 		"blob_s3_prefix":                   c.BlobS3Prefix,
 		"blob_s3_path_style":               fmt.Sprintf("%t", c.BlobS3PathStyle),
 		"blob_accel_header":                c.BlobAccelHeader,

@@ -110,7 +110,7 @@ func TestDesktopLoopbackOAuthEndToEnd(t *testing.T) {
 	remoteCfg.DataDir = remoteDir
 	remoteCfg.DBURL = filepath.Join(remoteDir, "remote.db")
 	remoteCfg.BaseURL = remoteBase
-	remoteCfg.SecretKey = "fedcba9876543210fedcba9876543210"
+	remoteCfg.SecretKey = "0123456789abcdef0123456789abcdef"
 	remoteCfg.Mailer = "console"
 	remoteCfg.Dev = true
 

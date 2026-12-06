@@ -166,4 +166,4 @@ verify-release: ## Verify dist/SHA256SUMS against dist/SHA256SUMS.sig (ed25519; 
 publish: ## Dispatch GitHub mirror publish workflow from Forgejo
 	@echo "==> Dispatching publish-github workflow on Forgejo"
 	@command -v tea >/dev/null 2>&1 || { echo "ERROR: tea CLI is required for publish"; exit 1; }
-	@tea actions workflows dispatch publish-github.yml --ref main
+	@tea api -X POST -d '{"ref":"main","inputs":{"ref":"main"}}' /repos/crueber/metis/actions/workflows/publish-github.yml/dispatches >/dev/null
