@@ -66,15 +66,17 @@ shopt -s nullglob
 for deb in dist/*.deb; do
   if command -v dpkg-deb >/dev/null 2>&1; then
     echo "==> Verifying Debian package structure: ${deb}"
-    dpkg-deb -c "$deb" | grep -qE '(^|[[:space:]])\.?/usr/local/bin/metis$'
-    dpkg-deb -c "$deb" | grep -qE '(^|[[:space:]])\.?/etc/systemd/system/metis\.service$'
+    deb_listing="$(dpkg-deb -c "$deb")"
+    grep -qE '(^|[[:space:]])\.?/usr/local/bin/metis$' <<< "$deb_listing"
+    grep -qE '(^|[[:space:]])\.?/etc/systemd/system/metis\.service$' <<< "$deb_listing"
   fi
 done
 for rpm in dist/*.rpm; do
   if command -v rpm >/dev/null 2>&1; then
     echo "==> Verifying RPM package structure: ${rpm}"
-    rpm -qlp "$rpm" | grep -qx "/usr/local/bin/metis"
-    rpm -qlp "$rpm" | grep -qx "/etc/systemd/system/metis.service"
+    rpm_listing="$(rpm -qlp "$rpm")"
+    grep -qx "/usr/local/bin/metis" <<< "$rpm_listing"
+    grep -qx "/etc/systemd/system/metis.service" <<< "$rpm_listing"
   fi
 done
 

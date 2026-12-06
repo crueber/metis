@@ -7,6 +7,10 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-06
+### Fixed
+- **Clean-Install Smoke Check (`scripts/install-smoke.sh`)**: Captured `dpkg-deb -c` and `rpm -qlp` output into shell variables before `grep -q` so `set -o pipefail` does not fail on `SIGPIPE` when verifying `.deb` and `.rpm` package layouts.
+
 ## [0.2.1] - 2026-12-06
 ### Fixed
 - **Release Packaging (`deploy/nfpm.yaml`)**: Replaced unsupported `:-default` bash modifiers with plain `${METIS_ARCH}`, `${METIS_VERSION}`, and `${METIS_BIN}` placeholders required by `nfpm` so `.deb` and `.rpm` packages build reliably across `amd64` and `arm64`.
