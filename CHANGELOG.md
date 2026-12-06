@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+
+## [0.2.0] - 2026-12-06
 ### Added
 - **Local-Install Self-Updater (`internal/updater`, `cmd/metis`, `cmd/metis-desktop`, `internal/server`, `web/src/blocks/updater/`, `.github/workflows/release.yml`, `.forgejo/workflows/release.yml`, ADR-035)**:
   - Added Ed25519 + SHA-256 verified self-updater (`internal/updater`) enforcing HTTPS + host pinning (`api.github.com`, `github.com`, `*.githubusercontent.com`) and fail-closed `metis-release-v2` verification over `SHA256SUMS` / `SHA256SUMS.sig`, with CLI command `metis update` and standalone desktop Settings UI (`/api/v1/updates/{status,check,apply,snooze,preferences}`, `/_desktop/updates/{restart,quit}`; fail-closed `403 updates_disabled` with zero update egress in hosted `ModeServer`).
