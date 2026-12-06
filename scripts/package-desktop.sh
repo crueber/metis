@@ -32,7 +32,7 @@ rm -rf "${desktop_dir}"
 mkdir -p "${desktop_dir}"
 
 echo "  -> building metis-desktop (${host_os}/${host_arch})"
-go build -trimpath "${build_args[@]}" -ldflags="$LDFLAGS" -o "${desktop_dir}/metis-desktop${ext}" ./cmd/metis-desktop
+go build -trimpath ${build_args[@]+"${build_args[@]}"} -ldflags="$LDFLAGS" -o "${desktop_dir}/metis-desktop${ext}" ./cmd/metis-desktop
 
 if [ "$host_os" = "darwin" ]; then
   app_bundle="${desktop_dir}/Metis.app"

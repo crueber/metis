@@ -7,6 +7,10 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-06
+### Fixed
+- **Desktop Packaging (`scripts/package-desktop.sh`)**: Guarded empty `build_args` array expansion (`${build_args[@]+"${build_args[@]}"}`) for Bash 3.2 compatibility under `set -u` on macOS runners.
+
 ## [0.2.2] - 2026-12-06
 ### Fixed
 - **Clean-Install Smoke Check (`scripts/install-smoke.sh`)**: Captured `dpkg-deb -c` and `rpm -qlp` output into shell variables before `grep -q` so `set -o pipefail` does not fail on `SIGPIPE` when verifying `.deb` and `.rpm` package layouts.
