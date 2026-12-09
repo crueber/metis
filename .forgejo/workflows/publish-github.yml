@@ -31,6 +31,9 @@ jobs:
 
       - name: Prepare and push release tag to Forgejo
         env:
+          FORGEJO_TAG_TOKEN: ${{ secrets.FORGEJO_TAG_TOKEN }}
+          FORGEJO_SERVER_URL: ${{ github.server_url }}
+          FORGEJO_REPO: ${{ github.repository }}
           TARGET_REF: ${{ inputs.ref || github.event.inputs.ref || 'main' }}
           BUMP: ${{ inputs.bump || github.event.inputs.bump || 'patch' }}
         run: |
@@ -53,7 +56,18 @@ jobs:
           after_sha="$(git rev-parse HEAD)"
           new_tag="$(git tag --points-at HEAD 'v[0-9]*.[0-9]*.[0-9]*' | head -n 1 || true)"
           if [ "$before_sha" != "$after_sha" ] && [ -n "$new_tag" ]; then
-            git push origin "HEAD:refs/heads/${TARGET_REF}" "refs/tags/${new_tag}"
+            if [ -z "${FORGEJO_TAG_TOKEN:-}" ]; then
+              echo "ERROR: Forgejo protects main and v* tags for crueber; configure secrets.FORGEJO_TAG_TOKEN or run:" >&2
+              echo "  make publish" >&2
+              exit 1
+            fi
+            server_base="${FORGEJO_SERVER_URL%/}"
+            git config --local --unset-all "http.${server_base}/.extraheader" || true
+            FG_B64="$(printf 'x-access-token:%s' "$FORGEJO_TAG_TOKEN" | base64 | tr -d '\n')"
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.${server_base}/.extraHeader" \
+            GIT_CONFIG_VALUE_0="Authorization: Basic ${FG_B64}" \
+              git push "${server_base}/${FORGEJO_REPO}.git" "HEAD:refs/heads/${TARGET_REF}" "refs/tags/${new_tag}"
           fi
 
       - name: Push public mirror to GitHub

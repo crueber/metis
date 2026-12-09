@@ -75,6 +75,11 @@ if [ "$dry_run" -eq 1 ]; then
   exit 0
 fi
 
+if [ -n "$(git status --porcelain)" ]; then
+  echo "ERROR: working tree has uncommitted changes; commit or stash before preparing a release" >&2
+  exit 1
+fi
+
 if [ ! -f build/config.yml ]; then
   echo "ERROR: build/config.yml not found" >&2
   exit 1

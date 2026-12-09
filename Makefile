@@ -168,7 +168,14 @@ verify-release: ## Verify dist/SHA256SUMS against dist/SHA256SUMS.sig (ed25519; 
 
 BUMP ?= patch
 
-publish: ## Dispatch GitHub mirror & release publish workflow from Forgejo (BUMP=patch|minor|major|none)
-	@echo "==> Dispatching publish-github workflow on Forgejo (ref=main, bump=$(BUMP))"
+publish: ## Prepare release tag (BUMP=patch|minor|major|none), push to Forgejo, and mirror to GitHub
 	@command -v tea >/dev/null 2>&1 || { echo "ERROR: tea CLI is required for publish"; exit 1; }
+	@if [ "$$(git rev-parse --abbrev-ref HEAD)" != "main" ]; then \
+		echo "ERROR: make publish must be run from the 'main' branch"; \
+		exit 1; \
+	fi
+	@echo "==> Preparing release (bump=$(BUMP)) and pushing to Forgejo"
+	@bash scripts/prepare-release.sh "$(BUMP)"
+	@git push origin main --follow-tags
+	@echo "==> Dispatching publish-github workflow on Forgejo (ref=main, bump=$(BUMP))"
 	@tea api -X POST -d '{"ref":"main","inputs":{"ref":"main","bump":"$(BUMP)"}}' /repos/crueber/metis/actions/workflows/publish-github.yml/dispatches >/dev/null
