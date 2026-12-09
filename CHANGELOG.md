@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+
+## [0.2.8] - 2026-12-09
 ### Added
 - **Automated Patch Release Tagging (`.forgejo/workflows/publish-github.yml`, `scripts/prepare-release.sh`, `Makefile`)**: Updated `publish-github.yml` and `make publish` (defaulting to `BUMP=patch`, overridable with `minor`/`major`/`none`) to automatically bump `build/config.yml` & `CHANGELOG.md`, commit & cut an annotated `vX.Y.Z` tag when `HEAD` is untagged, push the commit & tag back to Forgejo, and mirror both to GitHub.
 ### Fixed
