@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Changed
+- **Redesigned Social Card (`scripts/site/og-card.html`, `e2e/site-og.mjs`, `site/assets/og.png`, `docs/social-preview.png`)**: Replaced the placeholder OG card with a dark Atelier Press `1200×630` social card featuring an ornate brass-gilded Metis Owl medallion, editorial wordmark, concise tagline, refined monospace tech pill, and architectural knowledge constellation artwork; exported identically to `site/assets/og.png` and `docs/social-preview.png`.
 
 ## [0.2.8] - 2026-12-09
 ### Added

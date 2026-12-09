@@ -63,7 +63,7 @@ Chapter timings are duplicated in `index.html` (`data-tour-seek`). If the storyb
 cd e2e && node site-og.mjs
 ```
 
-The card source is `scripts/site/og-card.html`; the script renders it at 2× and downsamples to 1200×630.
+The card source is `scripts/site/og-card.html`; the script renders it at 2×, downsamples to 1200×630, and writes both `site/assets/og.png` and `docs/social-preview.png`.
 
 ## Accessibility check
 

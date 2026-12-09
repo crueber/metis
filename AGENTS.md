@@ -25,7 +25,7 @@ Architecture, security, operations, and decision records live under `docs/plan/`
 - `make verify-release` — Verify `dist/SHA256SUMS.sig` against an explicit public key (`RELEASE_SIGNING_PUBKEY` or `-pubkey`) and tag/version metadata; fails closed without a public key.
 - `make publish` — Dispatch mirror/release publishing on the development forge (`tea`; defaults to `BUMP=patch` to automatically tag untagged commits when publishing to GitHub, override with `BUMP=minor|major|none`).
 - `./scripts/build-site-assets.sh` — Regenerate the optimized WebP screenshots in `site/assets/shots/` from `docs/screenshots/` and `site/assets/shots/raw/` (`cwebp` required).
-- `cd e2e && node site-og.mjs` — Regenerate `site/assets/og.png` from `scripts/site/og-card.html` with Playwright.
+- `cd e2e && node site-og.mjs` — Regenerate `site/assets/og.png` and `docs/social-preview.png` from `scripts/site/og-card.html` with Playwright.
 - `cd e2e && node site-a11y.mjs` — Audit the served marketing site against WCAG 2.2 A/AA (requires `python3 -m http.server 8765 -d site`).
 
 ## Architectural & Product Answers
