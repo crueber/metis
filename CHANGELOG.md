@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Added
+- **Automated Patch Release Tagging (`.forgejo/workflows/publish-github.yml`, `scripts/prepare-release.sh`, `Makefile`)**: Updated `publish-github.yml` and `make publish` (defaulting to `BUMP=patch`, overridable with `minor`/`major`/`none`) to automatically bump `build/config.yml` & `CHANGELOG.md`, commit & cut an annotated `vX.Y.Z` tag when `HEAD` is untagged, push the commit & tag back to Forgejo, and mirror both to GitHub.
 ### Fixed
 - **Block Plugin `replaceChildren` Null Guard (`web/src/blocks/whiteboard/index.js`, `web/src/blocks/diagram/index.js`, `web/src/blocks/pdf/index.js`)**: Filtered falsy entries out of `wrap.replaceChildren(...)` calls so `Element.replaceChildren()` no longer stringifies unset banners, read-only handles, or empty captions into literal `"null"` text nodes.
 

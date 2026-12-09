@@ -8,9 +8,14 @@ on:
         type: string
         required: false
         default: "main"
+      bump:
+        description: "Release bump when HEAD is untagged (patch, minor, major, or none)"
+        type: string
+        required: false
+        default: "patch"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   publish:
@@ -23,6 +28,33 @@ jobs:
           ref: ${{ inputs.ref || github.event.inputs.ref || 'main' }}
           fetch-depth: 0
           fetch-tags: true
+
+      - name: Prepare and push release tag to Forgejo
+        env:
+          TARGET_REF: ${{ inputs.ref || github.event.inputs.ref || 'main' }}
+          BUMP: ${{ inputs.bump || github.event.inputs.bump || 'patch' }}
+        run: |
+          set -euo pipefail
+          TARGET_REF="${TARGET_REF:-main}"
+          if [[ ! "$TARGET_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$TARGET_REF" == *".."* ]] || [[ "$TARGET_REF" == -* ]]; then
+            echo "ERROR: Invalid target ref: ${TARGET_REF}" >&2
+            exit 1
+          fi
+          BUMP="${BUMP:-patch}"
+          case "$BUMP" in
+            patch|minor|major|none) ;;
+            *)
+              echo "ERROR: Invalid bump mode: ${BUMP} (expected patch, minor, major, or none)" >&2
+              exit 1
+              ;;
+          esac
+          before_sha="$(git rev-parse HEAD)"
+          bash scripts/prepare-release.sh "$BUMP"
+          after_sha="$(git rev-parse HEAD)"
+          new_tag="$(git tag --points-at HEAD 'v[0-9]*.[0-9]*.[0-9]*' | head -n 1 || true)"
+          if [ "$before_sha" != "$after_sha" ] && [ -n "$new_tag" ]; then
+            git push origin "HEAD:refs/heads/${TARGET_REF}" "refs/tags/${new_tag}"
+          fi
 
       - name: Push public mirror to GitHub
         env:
