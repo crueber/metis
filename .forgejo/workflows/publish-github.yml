@@ -22,16 +22,53 @@ jobs:
     runs-on: docker
     timeout-minutes: 5
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ inputs.ref || github.event.inputs.ref || 'main' }}
-          fetch-depth: 0
-          fetch-tags: true
-
+      # The swarm runners forward DNS to Tailscale MagicDNS. On 2026-12-09 its
+      # external resolution broke: only internal names resolved, so github.com
+      # (and the checkout action's data.forgejo.org) failed. Public resolvers
+      # work from the job container, so use them when github.com does not.
+      - name: resolver
+        run: |
+          set -eu
+          if getent hosts github.com >/dev/null 2>&1; then
+            exit 0
+          fi
+          echo "github.com does not resolve; adding public DNS resolvers for this job" >&2
+          { printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n'; cat /etc/resolv.conf; } > /tmp/resolv.conf.new
+          cat /tmp/resolv.conf.new > /etc/resolv.conf
+          getent hosts github.com >/dev/null 2>&1 || { echo "github.com still does not resolve" >&2; exit 1; }
+          server=${GITHUB_SERVER_URL#*://}; server=${server%%/*}
+          getent hosts "$server" >/dev/null 2>&1 || { echo "$server still does not resolve" >&2; exit 1; }
+      # Checkout in plain git: actions/checkout is fetched from data.forgejo.org,
+      # and a DNS blip there fails the job before the first step runs.
+      - name: checkout
+        env:
+          FORGEJO_JOB_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.ref || github.event.inputs.ref || 'main' }}
+        run: |
+          set -eu
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          echo "checking out ${GITHUB_REPOSITORY} at ${GITHUB_REF_NAME:-main} from ${GITHUB_SERVER_URL}"
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git config --global --add safe.directory '*'
+          git init -q -b main .
+          git remote add origin "$url" 2>/dev/null || git remote set-url origin "$url"
+          if [ -n "${FORGEJO_JOB_TOKEN:-}" ]; then
+            b64=$(printf 'x-access-token:%s' "$FORGEJO_JOB_TOKEN" | base64 | tr -d '\n')
+            git config --local "http.${GITHUB_SERVER_URL}/.extraheader" "AUTHORIZATION: basic ${b64}"
+          fi
+          git fetch --prune --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          ref="${INPUT_REF:-${GITHUB_REF_NAME:-main}}"
+          if git show-ref --verify --quiet "refs/remotes/origin/${ref}"; then
+            git checkout --force -B "$ref" "refs/remotes/origin/${ref}"
+          elif git show-ref --verify --quiet "refs/tags/${ref}"; then
+            git checkout --force "refs/tags/${ref}"
+          else
+            git fetch --quiet origin "$ref" || true
+            git checkout --force "$ref" 2>/dev/null || git checkout --force "$GITHUB_SHA"
+          fi
       - name: Prepare and push release tag to Forgejo
         env:
-          FORGEJO_TAG_TOKEN: ${{ secrets.FORGEJO_TAG_TOKEN }}
+          FORGEJO_TAG_TOKEN: ${{ secrets.METIS_TAG_TOKEN }}
           FORGEJO_SERVER_URL: ${{ github.server_url }}
           FORGEJO_REPO: ${{ github.repository }}
           TARGET_REF: ${{ inputs.ref || github.event.inputs.ref || 'main' }}
@@ -57,7 +94,7 @@ jobs:
           new_tag="$(git tag --points-at HEAD 'v[0-9]*.[0-9]*.[0-9]*' | head -n 1 || true)"
           if [ "$before_sha" != "$after_sha" ] && [ -n "$new_tag" ]; then
             if [ -z "${FORGEJO_TAG_TOKEN:-}" ]; then
-              echo "ERROR: Forgejo protects main and v* tags for crueber; configure secrets.FORGEJO_TAG_TOKEN or run:" >&2
+              echo "ERROR: Forgejo protects main and v* tags for crueber; configure secrets.METIS_TAG_TOKEN or run:" >&2
               echo "  make publish" >&2
               exit 1
             fi
