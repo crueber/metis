@@ -18,7 +18,7 @@ RUN LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" && \
 	fi && \
 	CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="${LDFLAGS}" -o /out/metis ./cmd/metis
 
-FROM docker.io/library/alpine:3.24
+FROM docker.io/library/alpine:3.25
 
 LABEL org.opencontainers.image.title="Metis" \
 	org.opencontainers.image.licenses="MIT"
