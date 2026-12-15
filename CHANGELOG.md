@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+
+## [0.2.10] - 2026-12-15
 ### Fixed
 - **Standalone Desktop Edit Lockouts & Multi-Workspace Realtime (`internal/page/lease.go`, `internal/app/app.go`, `internal/server/server.go`, `internal/realtime/hub.go`)**: Added explicit `LeaseManager.SetDisabled(true)` in standalone desktop mode (`ModeStandalone`) so local single-owner edits across pre-existing blocks never fail with `409 lease_required` (`"Block locked by another editor"`), and updated `App.RegisterLocalRealtimeSink` to match wildcard workspace sinks so additional local workspaces receive `metis:realtime` frames.
 - **Server Block Lease Renewal, Grace Sweep, Disconnect & Exact Delete (`internal/page/lease.go`, `internal/store/block_repo.go`, `internal/realtime/hub.go`, `internal/server/handlers_d2_editor.go`)**: Fixed the SQL renewal threshold (`LeaseTTL - LeaseHeartbeat`) so active 5s heartbeats do not expire in SQL at 15s, aligned `SweepExpired` and `UpsertLeaseWithCutoff` with the 3s `LeaseGrace` window to eliminate phantom `"remote"` conflicts, added `DeleteLeaseExact` + `ReleaseLease` + `ReleaseByConn` wired to WebSocket `sub.client_id` disconnect notifications, and propagated `origin_conn` on `PublishLeaseForConn`.
