@@ -545,6 +545,8 @@ func (b *serverMCPBackend) UpdateBlock(ctx context.Context, in mcpserver.BlockUp
 	}
 	blk := blks[0]
 
+	const leaseField = "text"
+	var mcpConnID, leaseID string
 	var ops []page.Op
 	nextType := strings.TrimSpace(in.Type)
 	if nextType != "" && nextType != blk.Type {
@@ -557,6 +559,22 @@ func (b *serverMCPBackend) UpdateBlock(ctx context.Context, in mcpserver.BlockUp
 		})
 	}
 	if in.Props != nil {
+		_, hasText := in.Props["text"]
+		_, hasCode := in.Props["code"]
+		if (hasText || hasCode) && b.s.pageSvc.Leases() != nil && !b.s.pageSvc.Leases().Disabled() {
+			mcpConnID = "mcp:" + ids.New()
+			lease, lerr := b.s.pageSvc.Leases().AcquireOrRenew(ctx, ws.ID, pg.ID, blk.ID, leaseField, p.UserID, p.DisplayName, mcpConnID)
+			if lerr != nil {
+				if errors.Is(lerr, page.ErrLeaseHeld) {
+					return mcpserver.BlockOutput{}, fmt.Errorf("block locked: %w", lerr)
+				}
+				return mcpserver.BlockOutput{}, lerr
+			}
+			leaseID = lease.ID
+			defer func() {
+				_, _ = b.s.pageSvc.Leases().ReleaseLease(context.Background(), pg.ID, blk.ID, leaseField, p.UserID, mcpConnID, leaseID)
+			}()
+		}
 		patchRaw, merr := json.Marshal(in.Props)
 		if merr != nil {
 			return mcpserver.BlockOutput{}, merr
@@ -570,6 +588,8 @@ func (b *serverMCPBackend) UpdateBlock(ctx context.Context, in mcpserver.BlockUp
 			Kind:         "update_props",
 			BlockID:      blk.ID,
 			BlockVersion: ver,
+			Field:        leaseField,
+			LeaseID:      leaseID,
 			Patch:        patchRaw,
 		})
 	}
@@ -581,6 +601,7 @@ func (b *serverMCPBackend) UpdateBlock(ctx context.Context, in mcpserver.BlockUp
 		PageID:      pg.ID,
 		ActorID:     p.UserID,
 		BaseVersion: int64(pg.Version),
+		ConnID:      mcpConnID,
 		Ops:         ops,
 	})
 	if err != nil {

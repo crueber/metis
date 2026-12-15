@@ -741,6 +741,10 @@ func (s *Store) PutIdempotencyKeyTx(ctx context.Context, tx *sql.Tx, rec Idempot
 }
 
 func (s *Store) UpsertLease(ctx context.Context, lease LeaseRow) error {
+	return s.UpsertLeaseWithCutoff(ctx, lease, time.Time{})
+}
+
+func (s *Store) UpsertLeaseWithCutoff(ctx context.Context, lease LeaseRow, takeoverCutoff time.Time) error {
 	if lease.ID == "" {
 		lease.ID = ids.New()
 	}
@@ -757,6 +761,11 @@ func (s *Store) UpsertLease(ctx context.Context, lease LeaseRow) error {
 		lease.UpdatedAt = now
 	} else {
 		lease.UpdatedAt = lease.UpdatedAt.UTC()
+	}
+	if takeoverCutoff.IsZero() {
+		takeoverCutoff = lease.UpdatedAt
+	} else {
+		takeoverCutoff = takeoverCutoff.UTC()
 	}
 	connVal := ""
 	if lease.ConnID != nil {
@@ -776,7 +785,7 @@ func (s *Store) UpsertLease(ctx context.Context, lease LeaseRow) error {
 		lease.ID, lease.WorkspaceID, lease.PageID, lease.BlockID, lease.Field, lease.HolderID,
 		nullStringPtr(lease.ConnID), formatTime(lease.ExpiresAt),
 		formatTime(lease.CreatedAt), formatTime(lease.UpdatedAt),
-		formatTime(lease.UpdatedAt), lease.HolderID, connVal,
+		formatTime(takeoverCutoff), lease.HolderID, connVal,
 	)
 	if err != nil {
 		if isForeignKeyViolation(err) {
@@ -796,6 +805,25 @@ func (s *Store) DeleteLease(ctx context.Context, pageID, blockID, field, holderI
 	}
 	_, err := s.writer.ExecContext(ctx, `DELETE FROM lease WHERE page_id = ? AND block_id = ? AND field = ? AND holder_id = ?;`,
 		pageID, blockID, field, holderID)
+	return err
+}
+
+func (s *Store) DeleteLeaseExact(ctx context.Context, pageID, blockID, field, holderID, connID, leaseID string) error {
+	if field == "" {
+		field = "text"
+	}
+	var err error
+	switch {
+	case leaseID != "":
+		_, err = s.writer.ExecContext(ctx, `DELETE FROM lease WHERE page_id = ? AND block_id = ? AND field = ? AND id = ? AND holder_id = ?;`,
+			pageID, blockID, field, leaseID, holderID)
+	case connID != "":
+		_, err = s.writer.ExecContext(ctx, `DELETE FROM lease WHERE page_id = ? AND block_id = ? AND field = ? AND holder_id = ? AND COALESCE(conn_id, '') = ?;`,
+			pageID, blockID, field, holderID, connID)
+	default:
+		_, err = s.writer.ExecContext(ctx, `DELETE FROM lease WHERE page_id = ? AND block_id = ? AND field = ? AND holder_id = ? AND COALESCE(conn_id, '') = '';`,
+			pageID, blockID, field, holderID)
+	}
 	return err
 }
 

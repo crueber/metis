@@ -141,7 +141,12 @@ func New(deps Deps) (*Server, error) {
 
 	pageSvc := deps.Page
 	if pageSvc == nil {
-		pageSvc = page.NewService(deps.Store, page.NewLeaseManager(deps.Store, nowFn))
+		lm := page.NewLeaseManager(deps.Store, nowFn)
+		if deps.StandaloneOwner != nil {
+			lm.SetSkipSQLPersist(true)
+			lm.SetDisabled(true)
+		}
+		pageSvc = page.NewService(deps.Store, lm)
 	}
 	dbViewSvc := deps.DBView
 	if dbViewSvc == nil {
@@ -231,8 +236,20 @@ func New(deps Deps) (*Server, error) {
 		s.commentSvc.CanView = s.canUserViewPage
 	}
 	if s.pageSvc != nil && s.pageSvc.Leases() != nil && s.hub != nil {
+		if !s.pageSvc.Leases().Disabled() && s.hub.Broker() != nil {
+			s.pageSvc.Leases().SetBrokerIfUnset(s.hub.Broker())
+		}
 		s.pageSvc.Leases().SetOnExpire(func(l page.Lease) {
-			s.hub.PublishLease(l.WorkspaceID, "page:"+l.PageID, l.BlockID, l.Field, realtime.UserRef{ID: l.HolderID, Name: l.HolderName}, l.ExpiresAt, "expired")
+			s.hub.PublishLeaseForConn(l.WorkspaceID, "page:"+l.PageID, l.BlockID, l.Field, realtime.UserRef{ID: l.HolderID, Name: l.HolderName}, l.ConnID, l.ExpiresAt, "expired")
+		})
+		s.hub.SetOnDisconnect(func(userID, clientID string) {
+			if s.pageSvc == nil || s.pageSvc.Leases() == nil || s.pageSvc.Leases().Disabled() {
+				return
+			}
+			released := s.pageSvc.Leases().ReleaseByConn(context.Background(), userID, clientID)
+			for _, l := range released {
+				s.hub.PublishLeaseForConn(l.WorkspaceID, "page:"+l.PageID, l.BlockID, l.Field, realtime.UserRef{ID: l.HolderID, Name: l.HolderName}, l.ConnID, s.nowFn().UTC(), "released")
+			}
 		})
 	}
 

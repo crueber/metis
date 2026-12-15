@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -557,5 +558,250 @@ func TestSettingsMCPHostedAndStandalone(t *testing.T) {
 	}
 	if strings.Contains(localBody, "MCP is available on this hosted server.") {
 		t.Fatalf("standalone /settings/mcp rendered hosted availability banner")
+	}
+}
+
+func TestMCPUpdateBlockLeaseHostedAndStandalone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. Hosted mode: UpdateBlock acquires & releases temporary lease for "text" and "code",
+	//    and fails cleanly when an active human editor holds a lease on the target block.
+	env := newTestEnv(t, true, false)
+	srv := httptest.NewServer(env.server.Handler())
+	t.Cleanup(srv.Close)
+	env.server.deps.Config.BaseURL = srv.URL
+
+	idp := newMockPassageDynamic(t)
+	idp.configureEnv(t, env, srv.URL)
+
+	mkUser := func(sub, email, name string) ([]*http.Cookie, string, string, store.User) {
+		idp.sub, idp.email, idp.name, idp.groups = sub, email, name, []string{"metis_user"}
+		rec := oidcRoundTrip(t, env, idp, srv.URL, "/")
+		rawCookies, _ := sessionCookiesWithCSRF(t, env, rec)
+		sess, _, _ := env.auth.ValidateSession(ctx, rawCookies[0].Value)
+		csrfTok, _ := auth.GenerateCSRFToken(env.server.secretKey, sess.ID)
+		cookies := []*http.Cookie{
+			rawCookies[0],
+			{Name: auth.CSRFCookieName, Value: csrfTok},
+			{Name: auth.DevCSRFCookieName, Value: csrfTok},
+		}
+		toks := issueOAuthTokensForUser(t, env, srv.URL, rawCookies[0], "http://127.0.0.1:41005/cb")
+		u, uerr := env.store.GetUserByEmail(ctx, email)
+		if uerr != nil {
+			t.Fatal(uerr)
+		}
+		return cookies, csrfTok, toks.AccessToken, u
+	}
+
+	ownCookies, ownCSRF, ownBearer, _ := mkUser("sub-lease-own", "lease-own@example.org", "MCP Lease Owner")
+	colCookies, colCSRF, _, colUser := mkUser("sub-lease-col", "lease-col@example.org", "Human Editor")
+	originHdr := map[string]string{"Origin": srv.URL}
+
+	wsBody, _ := json.Marshal(map[string]any{
+		"name": "MCP Lease Space",
+		"kind": "shared",
+	})
+	recWS := doAuthedJSONWithHeaders(env, http.MethodPost, srv.URL+"/api/v1/workspaces", ownCookies, ownCSRF, originHdr, wsBody)
+	if recWS.Code != http.StatusCreated {
+		t.Fatalf("create workspace: %d (%s)", recWS.Code, recWS.Body.String())
+	}
+	var wsResp struct {
+		Workspace struct {
+			ID string `json:"id"`
+		} `json:"workspace"`
+	}
+	_ = json.Unmarshal(recWS.Body.Bytes(), &wsResp)
+	wsID := wsResp.Workspace.ID
+
+	grantBody, _ := json.Marshal(map[string]any{
+		"user_id": colUser.ID,
+		"role":    "user",
+	})
+	recGrant := doAuthedJSONWithHeaders(env, http.MethodPost, srv.URL+"/api/v1/workspaces/"+wsID+"/members", ownCookies, ownCSRF, originHdr, grantBody)
+	if recGrant.Code != http.StatusOK {
+		t.Fatalf("grant colleague: %d (%s)", recGrant.Code, recGrant.Body.String())
+	}
+
+	ownMCP := connectMCPHTTPClient(t, ctx, srv.URL+"/mcp", ownBearer)
+
+	resPg, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_create_page",
+		Arguments: map[string]any{"workspace_id": wsID, "title": "MCP Lease Page"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgOut := decodeStructured[struct {
+		ID string `json:"id"`
+	}](t, resPg)
+
+	createBlk := func(typ string, props map[string]any) string {
+		res, cerr := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "metis_create_block",
+			Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "type": typ, "props": props},
+		})
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		out := decodeStructured[struct {
+			Block struct {
+				ID string `json:"id"`
+			} `json:"block"`
+		}](t, res)
+		return out.Block.ID
+	}
+
+	paraID := createBlk("paragraph", map[string]any{"text": []map[string]any{{"t": "text", "v": "Initial text"}}})
+	codeID := createBlk("code", map[string]any{"language": "go", "code": "fmt.Println(1)"})
+
+	// Update paragraph "text" via MCP -> succeeds and releases temporary lease afterwards.
+	resUpdPara, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name: "metis_update_block",
+		Arguments: map[string]any{
+			"workspace_id": wsID,
+			"page_id":      pgOut.ID,
+			"block_id":     paraID,
+			"props":        map[string]any{"text": []map[string]any{{"t": "text", "v": "MCP updated text"}}},
+		},
+	})
+	if err != nil || resUpdPara.IsError {
+		t.Fatalf("hosted update paragraph failed: res=%+v err=%v", resUpdPara, err)
+	}
+	if active := env.server.pageSvc.Leases().ListActive(ctx, pgOut.ID); len(active) != 0 {
+		t.Fatalf("expected temporary MCP lease released after paragraph update, got %+v", active)
+	}
+
+	// Update code block "code" via MCP -> succeeds and releases temporary lease afterwards.
+	resUpdCode, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name: "metis_update_block",
+		Arguments: map[string]any{
+			"workspace_id": wsID,
+			"page_id":      pgOut.ID,
+			"block_id":     codeID,
+			"props":        map[string]any{"code": "fmt.Println(2)"},
+		},
+	})
+	if err != nil || resUpdCode.IsError {
+		t.Fatalf("hosted update code failed: res=%+v err=%v", resUpdCode, err)
+	}
+	if active := env.server.pageSvc.Leases().ListActive(ctx, pgOut.ID); len(active) != 0 {
+		t.Fatalf("expected temporary MCP lease released after code update, got %+v", active)
+	}
+
+	// Active human editor acquires a lease on paragraph and code blocks -> MCP updates must cleanly fail.
+	for _, bid := range []string{paraID, codeID} {
+		recLease := doAuthedJSONWithHeaders(env, http.MethodPost, srv.URL+"/api/v1/pages/"+pgOut.ID+"/leases", colCookies, colCSRF, originHdr, []byte(`{"block_id":"`+bid+`","field":"text","conn_id":"human-tab-1"}`))
+		if recLease.Code != http.StatusOK {
+			t.Fatalf("human lease acquire on %s failed: %d %s", bid, recLease.Code, recLease.Body.String())
+		}
+	}
+
+	resLockedPara, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name: "metis_update_block",
+		Arguments: map[string]any{
+			"workspace_id": wsID,
+			"page_id":      pgOut.ID,
+			"block_id":     paraID,
+			"props":        map[string]any{"text": []map[string]any{{"t": "text", "v": "Should fail"}}},
+		},
+	})
+	if err != nil || !resLockedPara.IsError {
+		t.Fatalf("expected MCP update on leased paragraph to return tool error, got res=%+v err=%v", resLockedPara, err)
+	}
+	lockedParaMsg, _ := json.Marshal(resLockedPara.Content)
+	if !strings.Contains(string(lockedParaMsg), "block locked") {
+		t.Fatalf("expected 'block locked' message for paragraph, got %s", string(lockedParaMsg))
+	}
+
+	resLockedCode, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name: "metis_update_block",
+		Arguments: map[string]any{
+			"workspace_id": wsID,
+			"page_id":      pgOut.ID,
+			"block_id":     codeID,
+			"props":        map[string]any{"code": "fmt.Println(3)"},
+		},
+	})
+	if err != nil || !resLockedCode.IsError {
+		t.Fatalf("expected MCP update on leased code block to return tool error, got res=%+v err=%v", resLockedCode, err)
+	}
+	lockedCodeMsg, _ := json.Marshal(resLockedCode.Content)
+	if !strings.Contains(string(lockedCodeMsg), "block locked") {
+		t.Fatalf("expected 'block locked' message for code block, got %s", string(lockedCodeMsg))
+	}
+
+	// 2. Standalone mode: leases are disabled and MCP updates succeed directly.
+	localEnv := newTestEnv(t, false, true)
+	if !localEnv.server.pageSvc.Leases().Disabled() {
+		t.Fatalf("expected standalone leases disabled")
+	}
+
+	stTransport, ctTransport := mcp.NewInMemoryTransports()
+	runCtx, cancelRun := context.WithCancel(auth.WithPrincipal(ctx, *localEnv.server.deps.StandaloneOwner))
+	defer cancelRun()
+	go func() {
+		_ = localEnv.server.MCPServer().MCPServer().Run(runCtx, stTransport)
+	}()
+
+	localClient := mcp.NewClient(&mcp.Implementation{Name: "metis-standalone-mcp-test", Version: "1.0"}, nil)
+	localMCP, err := localClient.Connect(ctx, ctTransport, nil)
+	if err != nil {
+		t.Fatalf("standalone mcp connect: %v", err)
+	}
+	defer func() { _ = localMCP.Close() }()
+
+	localWSID := localEnv.server.deps.StandaloneOwner.WorkspaceID
+	resLocalPg, err := localMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_create_page",
+		Arguments: map[string]any{"workspace_id": localWSID, "title": "Standalone MCP Page"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localPgOut := decodeStructured[struct {
+		ID string `json:"id"`
+	}](t, resLocalPg)
+
+	createLocalBlk := func(typ string, props map[string]any) string {
+		res, cerr := localMCP.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "metis_create_block",
+			Arguments: map[string]any{"workspace_id": localWSID, "page_id": localPgOut.ID, "type": typ, "props": props},
+		})
+		if cerr != nil {
+			t.Fatal(cerr)
+		}
+		out := decodeStructured[struct {
+			Block struct {
+				ID string `json:"id"`
+			} `json:"block"`
+		}](t, res)
+		return out.Block.ID
+	}
+
+	localParaID := createLocalBlk("paragraph", map[string]any{"text": []map[string]any{{"t": "text", "v": "Local text"}}})
+	localCodeID := createLocalBlk("code", map[string]any{"language": "go", "code": "println(1)"})
+
+	if res, err := localMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name: "metis_update_block",
+		Arguments: map[string]any{
+			"workspace_id": localWSID,
+			"page_id":      localPgOut.ID,
+			"block_id":     localParaID,
+			"props":        map[string]any{"text": []map[string]any{{"t": "text", "v": "Local updated " + ids.New()}}},
+		},
+	}); err != nil || res.IsError {
+		t.Fatalf("standalone update paragraph failed: res=%+v err=%v", res, err)
+	}
+	if res, err := localMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name: "metis_update_block",
+		Arguments: map[string]any{
+			"workspace_id": localWSID,
+			"page_id":      localPgOut.ID,
+			"block_id":     localCodeID,
+			"props":        map[string]any{"code": "println(2)"},
+		},
+	}); err != nil || res.IsError {
+		t.Fatalf("standalone update code failed: res=%+v err=%v", res, err)
 	}
 }

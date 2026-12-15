@@ -1,7 +1,6 @@
 // Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
 
 import { get, getCSRFToken, post, scopeUrl, uuidv7 } from './api.js';
-import { renderConflictCard } from './realtime.js';
 import { focusBlockEdge, getBlock, getManifest, matchPasteTarget, mountBlockInstance, resolvePluginPaste, unmountBlockInstance, updateBlockInstance } from './block-registry.js';
 import { buildStaticTableWrap, CALLOUT_ICONS, calloutIconSvg, isListType, makeListProps, normalizeListItems, ownContent, readListPropsFromDOM, rebuildListBlockDOM } from './core-blocks.js';
 import { $, $$, aria, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
@@ -139,11 +138,14 @@ export function mountEditorPlugin(bEl, type, props, ctx) {
   });
 }
 
-export function flushPagehideKeepalive(pageUrl, pageVersion, connId, pendingOps, leasedBlockId) {
-  const csrf = getCSRFToken(), hdr = csrf ? { 'X-CSRF-Token': csrf } : {};
-  const keep = (u, method, headers, body) => fetch(scopeUrl(u), { method, headers, body, credentials: 'same-origin', keepalive: true }).catch(() => {});
-  if (pendingOps.length && navigator.onLine) keep(`${pageUrl}/ops`, 'POST', { ...hdr, 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() }, JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: pendingOps.splice(0, 100) }));
-  if (leasedBlockId) keep(`${pageUrl}/leases/${enc(leasedBlockId)}?field=text&conn_id=${enc(connId)}`, 'DELETE', hdr);
+export function flushPagehideKeepalive(pageUrl, pageVersion, connId, pendingOps, leasedBlockId, leasedLeaseId = '') {
+  const csrf = getCSRFToken(), keep = (u, method, body) => fetch(scopeUrl(u), { method, headers: { ...(csrf ? { 'X-CSRF-Token': csrf } : {}), ...(body ? { 'Content-Type': 'application/json', 'Idempotency-Key': uuidv7() } : {}) }, body, credentials: 'same-origin', keepalive: true }).catch(() => {});
+  if (pendingOps.length && navigator.onLine) {
+    const batch = pendingOps.splice(0, 100).map((o) => (leasedLeaseId && leasedBlockId && (o.block_id === leasedBlockId || (o.op === 'merge' && o.into_id === leasedBlockId)) ? { ...o, lease_id: leasedLeaseId } : o));
+    keep(`${pageUrl}/ops`, 'POST', JSON.stringify({ base_version: pageVersion, atomic: true, client_id: connId, ops: batch }));
+  } else if (leasedBlockId) {
+    keep(`${pageUrl}/leases/${enc(leasedBlockId)}?field=text&conn_id=${enc(connId)}${leasedLeaseId ? `&lease_id=${enc(leasedLeaseId)}` : ''}`, 'DELETE');
+  }
 }
 
 export function observePluginTheme(blocksContainer, blockMap, isEditableNow) {
@@ -479,33 +481,81 @@ export function showDraftBanner(banner, msg, ops, actionLabel, onAction) {
   banner.classList.remove('hidden');
 }
 
-export function showEditorConflictCard(conflictCard, batch, opts) {
-  if (!conflictCard) { opts.showReloadBanner('Page changed elsewhere.'); return []; }
-  renderConflictCard(conflictCard,
-    async () => {
-      try {
-        const snap = await get(opts.snapUrl()), ver = new Map((snap?.blocks || []).map((b) => [b.id, b.version || 1]));
-        if (typeof snap?.page_version === 'number') opts.setPageVersion(snap.page_version);
-        const retry = opts.getBatch().map((o) => ({ ...o, op_id: uuidv7(), ...(o.block_id && ver.has(o.block_id) ? { block_version: ver.get(o.block_id) } : {}) }));
-        opts.hideConflictCard();
-        opts.retryOps(retry);
-      } catch { opts.showToast('Unable to retry edit'); }
-    },
-    async () => {
-      opts.hideConflictCard(); opts.clearOps();
-      try { await opts.applySnapshot(await get(opts.snapUrl()), false); opts.hideStatusBanner(); } catch { opts.reload(); }
-    },
-    async () => {
-      try {
-        const cur = opts.getBatch(), snap = await get(opts.snapUrl()), ids = new Set(cur.map((o) => o.block_id).filter(Boolean));
-        return {
-          mine: cur.map((o) => spansPlainText(o.text) || o.patch?.code || o.op).join('\n'),
-          theirs: (snap?.blocks || []).filter((b) => !ids.size || ids.has(b.id)).map((b) => spansPlainText(b.props?.text) || b.props?.code || '').join('\n'),
-        };
-      } catch { opts.showToast('Unable to load comparison'); return null; }
+export function applyEditableControlsDOM(ctx, editable, slashTrigger) {
+  if (ctx.canEdit) setCE($('#page-title-h1'), editable);
+  for (const bEl of $$('.block[data-block-id]', ctx.container)) {
+    const c = ownContent(bEl);
+    for (const ed of $$('.block-editable', c)) setCE(ed, editable && !bEl.classList.contains('is-leased'));
+    if ($('.doc-plugin', c)) updateBlockInstance(bEl, ctx.blockMap.get(bEl.dataset.blockId)?.props || {}, { readOnly: !editable });
+  }
+  for (const n of $$('.table-cell-editable, .doc-figcaption-edit', ctx.container)) setCE(n, editable);
+  for (const cb of $$('.todo-checkbox', ctx.container)) cb.disabled = !editable;
+  if (slashTrigger) slashTrigger.disabled = !editable;
+}
+
+export function syncBlockDOM(blockEl, ctx, recordUndo = true, nextProps = null, coalesce = true) {
+  const id = blockEl?.dataset?.blockId, mod = id && ctx.blockMap.get(id);
+  if (!mod) return;
+  if (nextProps || isListType(mod.type)) {
+    const tp = mod.type, props = nextProps || readListPropsFromDOM(blockEl, tp, mod.props);
+    const before = makeListProps(tp, normalizeListItems(tp, mod.props), mod.props?.start), after = JSON.parse(JSON.stringify(props || {}));
+    if (JSON.stringify(before) === JSON.stringify(after)) return;
+    mod.props = after;
+    if (recordUndo) ctx.pushUndo({ kind: 'list-items', blockId: id, before, after, coalesce });
+    ctx.queueOp({ op: 'update_props', block_id: id, patch: after });
+    return;
+  }
+  const ed = $('.block-editable', ownContent(blockEl));
+  if (!ed) return;
+  if (mod.type === 'code') {
+    const prev = mod.props?.code || '', next = ed.textContent || '';
+    if (prev === next) return;
+    mod.props = { ...mod.props, code: next };
+    if (recordUndo) ctx.pushUndo({ kind: 'props', blockId: id, before: { code: prev }, after: { code: next }, coalesce: true });
+    ctx.queueOp({ op: 'update_props', block_id: id, patch: { code: next } });
+    return;
+  }
+  const prevSpans = mod.props?.text || [], nextSpans = readSpansFromDOM(ed);
+  if (JSON.stringify(prevSpans) === JSON.stringify(nextSpans)) return;
+  if (recordUndo) ctx.pushUndo({ kind: 'text', blockId: id, before: prevSpans, after: nextSpans, coalesce: true });
+  mod.props = { ...mod.props, text: nextSpans };
+  ctx.queueOp({ op: 'update_text', block_id: id, text: nextSpans });
+}
+
+export function shiftDepthDOM(blockEl, ed, delta, recordUndo, ctx) {
+  const depth = Number(blockEl.dataset.depth || 0), next = depth + delta;
+  if (delta > 0) {
+    if (depth >= 4) { ctx.toast('Maximum nesting depth is 5 levels'); return false; }
+    const pid = blockEl.previousElementSibling?.dataset?.blockId;
+    if (!pid) return false;
+    mountBlockDOM(ctx.container, blockEl, pid, null);
+  } else {
+    const parentBlock = depth > 0 ? blockEl.parentElement?.closest('[data-block-id]') : null;
+    if (!parentBlock?.parentElement) return false;
+    parentBlock.parentElement.insertBefore(blockEl, parentBlock.nextSibling);
+  }
+  blockEl.dataset.depth = next;
+  const id = blockEl.dataset.blockId, mod = ctx.blockMap.get(id);
+  if (mod) mod.depth = next;
+  if (recordUndo) ctx.pushUndo({ kind: 'indent', blockId: id, delta });
+  ctx.queueOp({ op: delta > 0 ? 'indent' : 'outdent', block_id: id });
+  if (ed) focusElement(ed);
+  return true;
+}
+
+export function createRemoteLeaseManager(blockElById, isEditableNow) {
+  const timers = new Map();
+  const clear = (id) => { clearTimeout(timers.get(id)); timers.delete(id); };
+  const render = (id, holder, leased, exp = '') => {
+    if (!id) return;
+    clear(id);
+    renderRemoteLeaseDOM(blockElById(id), holder, leased, isEditableNow());
+    if (leased) {
+      const t = exp ? Date.parse(exp) : NaN;
+      timers.set(id, setTimeout(() => render(id, null, false), Number.isFinite(t) ? clamp(t - Date.now() + 1500, 2000, 20000) : 16500));
     }
-  );
-  return batch;
+  };
+  return { render, clear, destroy: () => { timers.forEach(clearTimeout); timers.clear(); } };
 }
 
 const mentionCache = new Map();
@@ -683,7 +733,7 @@ export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit
   const leaseMap = new Map((snap.leases || []).filter((l) => l.block_id && l.holder_id !== userId).map((l) => [l.block_id, l]));
   for (const bEl of $$('.block[data-block-id]', blocksContainer)) {
     const l = leaseMap.get(bEl.dataset.blockId);
-    renderLease(bEl.dataset.blockId, l ? { id: l.holder_id, name: l.holder_name } : null, !!l);
+    renderLease(bEl.dataset.blockId, l ? { id: l.holder_id, name: l.holder_name } : null, !!l, l?.expires_at || '');
   }
 }
 

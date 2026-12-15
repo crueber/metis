@@ -384,8 +384,8 @@ func (s *Server) handleAPILeaseAcquire(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.metrics.IncCounterWithLabels("metis_lease_acquire_total", metrics.Labels{"result": "ok"})
-	if s.hub != nil {
-		s.hub.PublishLease(ws.ID, "page:"+pg.ID, lease.BlockID, lease.Field, realtime.UserRef{ID: p.UserID, Name: p.DisplayName}, lease.ExpiresAt, "granted")
+	if s.hub != nil && !s.pageSvc.Leases().Disabled() {
+		s.hub.PublishLeaseForConn(ws.ID, "page:"+pg.ID, lease.BlockID, lease.Field, realtime.UserRef{ID: p.UserID, Name: p.DisplayName}, lease.ConnID, lease.ExpiresAt, "granted")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"lease": lease,
@@ -421,8 +421,13 @@ func (s *Server) handleAPILeaseRelease(w http.ResponseWriter, r *http.Request) {
 	}
 
 	field := strings.TrimSpace(r.URL.Query().Get("field"))
+	if field == "" {
+		field = "text"
+	}
 	connID := strings.TrimSpace(r.URL.Query().Get("conn_id"))
-	if err := s.pageSvc.Leases().Release(r.Context(), pg.ID, blockID, field, p.UserID, connID); err != nil {
+	leaseID := strings.TrimSpace(r.URL.Query().Get("lease_id"))
+	released, err := s.pageSvc.Leases().ReleaseLease(r.Context(), pg.ID, blockID, field, p.UserID, connID, leaseID)
+	if err != nil {
 		if errors.Is(err, page.ErrLeaseHeld) {
 			writeProblem(w, r, http.StatusConflict, "lease_held", "Lease Held", err.Error(), false, nil)
 			return
@@ -430,8 +435,8 @@ func (s *Server) handleAPILeaseRelease(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to release lease.", true, nil)
 		return
 	}
-	if s.hub != nil {
-		s.hub.PublishLease(ws.ID, "page:"+pg.ID, blockID, field, realtime.UserRef{ID: p.UserID, Name: p.DisplayName}, s.nowFn().UTC(), "released")
+	if released && s.hub != nil {
+		s.hub.PublishLeaseForConn(ws.ID, "page:"+pg.ID, blockID, field, realtime.UserRef{ID: p.UserID, Name: p.DisplayName}, connID, s.nowFn().UTC(), "released")
 	}
 
 	w.WriteHeader(http.StatusNoContent)

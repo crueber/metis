@@ -385,3 +385,141 @@ func TestD2StandaloneZeroPortOpsAndWindowPagination(t *testing.T) {
 		t.Fatalf("expected 5 remaining blocks in window offset=500, got %d", len(snapWin.Blocks))
 	}
 }
+
+func TestD2StandaloneZeroPortEditExistingBlocks(t *testing.T) {
+	env := newTestEnv(t, false, true)
+	ctx := context.Background()
+
+	if env.server.pageSvc == nil || env.server.pageSvc.Leases() == nil || !env.server.pageSvc.Leases().Disabled() {
+		t.Fatalf("expected standalone server to disable leases")
+	}
+
+	ws, err := env.store.GetWorkspaceBySlug(ctx, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Standalone Existing Edits",
+		CreatedBy:   env.server.deps.StandaloneOwner.UserID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	postOps := func(baseVer int64, ops []map[string]any) page.BatchResponse {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{
+			"base_version": baseVer,
+			"atomic":       true,
+			"ops":          ops,
+		})
+		req := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/api/v1/pages/"+pg.ID+"/ops", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", ids.New())
+		rec := env.serve(req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("standalone ops (base_version=%d): got %d body=%s", baseVer, rec.Code, rec.Body.String())
+		}
+		var out page.BatchResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal ops response: %v", err)
+		}
+		return out
+	}
+
+	// Seed existing paragraph and code blocks in batch 1 (never acquiring any lease).
+	bPara := ids.New()
+	bCode := ids.New()
+	r1 := postOps(int64(pg.Version), []map[string]any{
+		{
+			"op_id":    ids.New(),
+			"kind":     "insert_block",
+			"block_id": bPara,
+			"type":     block.TypeParagraph,
+			"props":    map[string]any{"text": []map[string]any{{"t": "text", "v": "Hello standalone world"}}},
+		},
+		{
+			"op_id":    ids.New(),
+			"kind":     "insert_block",
+			"block_id": bCode,
+			"after_id": bPara,
+			"type":     block.TypeCode,
+			"props":    map[string]any{"language": "go", "code": "fmt.Println(1)"},
+		},
+	})
+
+	// 1. update_text on existing paragraph without lease_id -> 200 OK
+	r2 := postOps(r1.PageVersion, []map[string]any{{
+		"op_id":         ids.New(),
+		"kind":          "update_text",
+		"block_id":      bPara,
+		"block_version": 1,
+		"spans":         []map[string]any{{"t": "text", "v": "Updated standalone text"}},
+	}})
+
+	// 2. update_props ("text" and "code") on existing blocks without lease_id -> 200 OK
+	r3 := postOps(r2.PageVersion, []map[string]any{
+		{
+			"op_id":         ids.New(),
+			"kind":          "update_props",
+			"block_id":      bPara,
+			"block_version": 2,
+			"patch":         map[string]any{"text": []map[string]any{{"t": "text", "v": "Props updated text"}}},
+		},
+		{
+			"op_id":         ids.New(),
+			"kind":          "update_props",
+			"block_id":      bCode,
+			"block_version": 1,
+			"patch":         map[string]any{"code": "fmt.Println(2)"},
+		},
+	})
+
+	// 3. split existing paragraph without lease_id -> 200 OK
+	bSplit := ids.New()
+	r4 := postOps(r3.PageVersion, []map[string]any{{
+		"op_id":         ids.New(),
+		"kind":          "split",
+		"block_id":      bPara,
+		"block_version": 3,
+		"into_id":       bSplit,
+		"offset":        5,
+	}})
+
+	// 4. merge split block back into existing paragraph without lease_id -> 200 OK
+	r5 := postOps(r4.PageVersion, []map[string]any{{
+		"op_id":    ids.New(),
+		"kind":     "merge",
+		"block_id": bSplit,
+		"into_id":  bPara,
+	}})
+
+	// 5. convert existing paragraph to heading with text props without lease_id -> 200 OK
+	r6 := postOps(r5.PageVersion, []map[string]any{{
+		"op_id":         ids.New(),
+		"kind":          "convert",
+		"block_id":      bPara,
+		"block_version": 5,
+		"type":          block.TypeHeading,
+		"props": map[string]any{
+			"level": 2,
+			"text":  []map[string]any{{"t": "text", "v": "Converted heading"}},
+		},
+	}})
+
+	blks, err := env.store.GetBlocksByIDs(ctx, pg.ID, []string{bPara, bCode})
+	if err != nil || len(blks) != 2 {
+		t.Fatalf("GetBlocksByIDs: err=%v len=%d", err, len(blks))
+	}
+	byID := map[string]store.Block{}
+	for _, b := range blks {
+		byID[b.ID] = b
+	}
+	if byID[bPara].Type != block.TypeHeading || byID[bPara].PlainText != "Converted heading" {
+		t.Fatalf("unexpected converted paragraph: %+v", byID[bPara])
+	}
+	if byID[bCode].PlainText != "fmt.Println(2)" {
+		t.Fatalf("unexpected updated code block: %+v (pageVersion=%d)", byID[bCode], r6.PageVersion)
+	}
+}

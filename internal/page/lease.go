@@ -74,11 +74,34 @@ type LeaseManager struct {
 	Now   func() time.Time
 	store *store.Store
 
-	mu             sync.Mutex
-	broker         realtime.Broker
-	skipSQLPersist bool
-	leases         map[leaseKey]Lease
-	onExpire       func(Lease)
+	mu              sync.Mutex
+	broker          realtime.Broker
+	skipSQLPersist  bool
+	disabled        bool
+	leases          map[leaseKey]Lease
+	expiredNotified map[leaseKey]string
+	onExpire        func(Lease)
+}
+
+// SetDisabled enables or disables lease enforcement and persistence (standalone desktop mode).
+func (m *LeaseManager) SetDisabled(disabled bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.disabled = disabled
+	m.mu.Unlock()
+}
+
+// Disabled reports whether lease enforcement and tracking are disabled.
+func (m *LeaseManager) Disabled() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	disabled := m.disabled
+	m.mu.Unlock()
+	return disabled
 }
 
 // SetSkipSQLPersist disables SQL lease persistence/deletion (for single-process standalone mode).
@@ -111,13 +134,13 @@ func (m *LeaseManager) SetBroker(b realtime.Broker) {
 	m.mu.Unlock()
 }
 
-// SetBrokerIfUnset attaches b if no Broker has been configured yet.
+// SetBrokerIfUnset attaches b if no Broker has been configured yet (and manager is not disabled).
 func (m *LeaseManager) SetBrokerIfUnset(b realtime.Broker) {
 	if m == nil || b == nil {
 		return
 	}
 	m.mu.Lock()
-	if m.broker == nil {
+	if !m.disabled && m.broker == nil {
 		m.broker = b
 	}
 	m.mu.Unlock()
@@ -145,27 +168,43 @@ func (m *LeaseManager) SetOnExpire(fn func(Lease)) {
 	m.mu.Unlock()
 }
 
-// SweepExpired removes all leases whose ExpiresAt has passed, deletes their store rows,
-// invokes OnExpire for each expired lease, and returns the expired leases.
+// SweepExpired notifies once when leases pass ExpiresAt, and purges memory, SQL,
+// and broker entries once the post-expiry LeaseGrace window has elapsed.
 func (m *LeaseManager) SweepExpired(ctx context.Context) []Lease {
+	if m.Disabled() {
+		return nil
+	}
 	now := m.nowUTC()
 	var expired []Lease
+	var purgeList []Lease
 	m.mu.Lock()
 	cb := m.onExpire
 	broker := m.broker
 	for k, l := range m.leases {
 		if !now.Before(l.ExpiresAt) {
-			expired = append(expired, l)
+			if m.expiredNotified == nil {
+				m.expiredNotified = make(map[leaseKey]string)
+			}
+			if m.expiredNotified[k] != l.ID {
+				m.expiredNotified[k] = l.ID
+				expired = append(expired, l)
+			}
+		}
+		if !now.Before(l.ExpiresAt.Add(LeaseGrace)) {
 			delete(m.leases, k)
+			delete(m.expiredNotified, k)
+			purgeList = append(purgeList, l)
 		}
 	}
 	m.mu.Unlock()
 
-	for _, l := range expired {
-		_ = m.deleteExpiredPersistedLease(ctx, l.PageID, l.BlockID, l.Field, l.ID, now)
-		if broker != nil && !now.Before(l.ExpiresAt.Add(LeaseGrace)) {
+	for _, l := range purgeList {
+		_ = m.deleteExpiredPersistedLease(ctx, l.PageID, l.BlockID, l.Field, l.ID, now.Add(-LeaseGrace))
+		if broker != nil {
 			_ = broker.ReleaseLease(ctx, brokerLeaseKey(l.PageID, l.BlockID, l.Field), brokerLeaseOwner(l.HolderID, l.ConnID))
 		}
+	}
+	for _, l := range expired {
 		if cb != nil {
 			cb(l)
 		}
@@ -184,10 +223,11 @@ func NewLeaseManagerWithBroker(st *store.Store, broker realtime.Broker, now func
 		now = func() time.Time { return time.Now().UTC() }
 	}
 	return &LeaseManager{
-		Now:    now,
-		store:  st,
-		broker: broker,
-		leases: make(map[leaseKey]Lease),
+		Now:             now,
+		store:           st,
+		broker:          broker,
+		leases:          make(map[leaseKey]Lease),
+		expiredNotified: make(map[leaseKey]string),
 	}
 }
 
@@ -222,6 +262,21 @@ func (m *LeaseManager) AcquireOrRenew(ctx context.Context, wsID, pageID, blockID
 	}
 	field = normalizeLeaseField(field)
 	now := m.nowUTC()
+	if m.Disabled() {
+		return Lease{
+			ID:          ids.New(),
+			WorkspaceID: wsID,
+			PageID:      pageID,
+			BlockID:     blockID,
+			Field:       field,
+			HolderID:    holderID,
+			HolderName:  holderName,
+			ConnID:      connID,
+			ExpiresAt:   now.Add(LeaseTTL),
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}, nil
+	}
 	key := leaseKey{pageID: pageID, blockID: blockID, field: field}
 	broker := m.getBroker()
 
@@ -241,6 +296,7 @@ func (m *LeaseManager) AcquireOrRenew(ctx context.Context, wsID, pageID, blockID
 			cur.ExpiresAt = now.Add(LeaseTTL)
 			cur.UpdatedAt = now
 			m.leases[key] = cur
+			delete(m.expiredNotified, key)
 			m.mu.Unlock()
 			if err := m.persistLease(ctx, cur); err != nil {
 				m.mu.Lock()
@@ -278,6 +334,7 @@ func (m *LeaseManager) AcquireOrRenew(ctx context.Context, wsID, pageID, blockID
 		UpdatedAt:   now,
 	}
 	m.leases[key] = lease
+	delete(m.expiredNotified, key)
 	m.mu.Unlock()
 	if err := m.persistLease(ctx, lease); err != nil {
 		m.mu.Lock()
@@ -303,12 +360,14 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 	bKey := brokerLeaseKey(pageID, blockID, field)
 	bOwner := brokerLeaseOwner(holderID, connID)
 	brokerTTL := LeaseTTL + LeaseGrace
+	useSQL := m.store != nil && !m.shouldSkipSQLPersist()
 
 	var cur Lease
+	var prevSQLExpiresAt time.Time
 	var found bool
-	if m.store != nil && !m.shouldSkipSQLPersist() {
+	if useSQL {
 		var err error
-		cur, found, err = m.lookupAuthoritative(ctx, key, now)
+		cur, prevSQLExpiresAt, found, err = m.lookupAuthoritativeWithSQLTime(ctx, key, now)
 		if err != nil {
 			return Lease{}, err
 		}
@@ -316,9 +375,11 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 		m.mu.Lock()
 		if l, ok := m.leases[key]; ok && now.Before(l.ExpiresAt.Add(LeaseGrace)) {
 			cur = l
+			prevSQLExpiresAt = l.ExpiresAt
 			found = true
 		} else {
 			delete(m.leases, key)
+			delete(m.expiredNotified, key)
 		}
 		m.mu.Unlock()
 	}
@@ -333,6 +394,7 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 			}
 		}
 
+		prevID := cur.ID
 		ok, err := broker.RenewLease(ctx, bKey, bOwner, brokerTTL)
 		if err != nil {
 			return Lease{}, err
@@ -349,7 +411,6 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 			reacquired = true
 		}
 
-		prevSQLExpiresAt := cur.ExpiresAt
 		cur.WorkspaceID = wsID
 		if holderName != "" {
 			cur.HolderName = holderName
@@ -359,8 +420,9 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 		if reacquired {
 			cur.ID = ids.New()
 		}
-		// Skip redundant SQL upsert on routine broker renewals while SQL expiry still has headroom.
-		if reacquired || !prevSQLExpiresAt.After(now.Add(LeaseGrace)) {
+		// Refresh SQL when remaining SQL TTL is within one heartbeat interval (or reacquired),
+		// so continuous 5s heartbeats always keep SQL fresh while bursts <5s skip redundant writes.
+		if reacquired || !prevSQLExpiresAt.After(now.Add(LeaseTTL-LeaseHeartbeat)) {
 			if err := m.persistLease(ctx, cur); err != nil {
 				if reacquired {
 					_ = broker.ReleaseLease(context.Background(), bKey, bOwner)
@@ -372,7 +434,25 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 			}
 		}
 		m.mu.Lock()
+		if !useSQL && !reacquired {
+			existing, exists := m.leases[key]
+			if !exists {
+				m.mu.Unlock()
+				_ = broker.ReleaseLease(context.Background(), bKey, bOwner)
+				return Lease{}, ErrLeaseRequired
+			}
+			if existing.ID != prevID {
+				m.mu.Unlock()
+				return Lease{}, &LeaseConflictError{
+					HolderID:         existing.HolderID,
+					HolderName:       existing.HolderName,
+					ExpiresAt:        existing.ExpiresAt,
+					SameUserOtherTab: existing.HolderID == holderID && existing.ConnID != connID,
+				}
+			}
+		}
 		m.leases[key] = cur
+		delete(m.expiredNotified, key)
 		m.mu.Unlock()
 		return cur, nil
 	}
@@ -407,12 +487,17 @@ func (m *LeaseManager) acquireOrRenewWithBroker(
 	}
 	m.mu.Lock()
 	m.leases[key] = lease
+	delete(m.expiredNotified, key)
 	m.mu.Unlock()
 	return lease, nil
 }
 
-// Release releases a lease owned by (holderID, connID).
-func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, holderID, connID string) error {
+// ReleaseLease releases a lease owned by (holderID, connID) and optionally matching leaseID.
+// Returns true if an active/grace-window lease was released.
+func (m *LeaseManager) ReleaseLease(ctx context.Context, pageID, blockID, field, holderID, connID, leaseID string) (bool, error) {
+	if m.Disabled() {
+		return false, nil
+	}
 	field = normalizeLeaseField(field)
 	now := m.nowUTC()
 	key := leaseKey{pageID: pageID, blockID: blockID, field: field}
@@ -424,7 +509,7 @@ func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, hold
 		var err error
 		cur, found, err = m.lookupAuthoritative(ctx, key, now)
 		if err != nil {
-			return err
+			return false, err
 		}
 	} else {
 		m.mu.Lock()
@@ -435,15 +520,19 @@ func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, hold
 	if !found {
 		m.mu.Lock()
 		delete(m.leases, key)
+		delete(m.expiredNotified, key)
 		m.mu.Unlock()
-		if broker != nil && holderID != "" {
-			return broker.ReleaseLease(ctx, brokerLeaseKey(pageID, blockID, field), brokerLeaseOwner(holderID, connID))
+		if broker != nil && leaseID == "" && holderID != "" {
+			return false, broker.ReleaseLease(ctx, brokerLeaseKey(pageID, blockID, field), brokerLeaseOwner(holderID, connID))
 		}
-		return nil
+		return false, nil
 	}
-	if cur.HolderID != holderID || (connID != "" && cur.ConnID != connID) {
+	if leaseID != "" && cur.ID != leaseID {
+		return false, nil
+	}
+	if cur.HolderID != holderID || (cur.ConnID != "" && connID != cur.ConnID && leaseID != cur.ID) {
 		if now.Before(cur.ExpiresAt.Add(LeaseGrace)) {
-			return &LeaseConflictError{
+			return false, &LeaseConflictError{
 				HolderID:         cur.HolderID,
 				HolderName:       cur.HolderName,
 				ExpiresAt:        cur.ExpiresAt,
@@ -452,19 +541,57 @@ func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, hold
 		}
 	}
 	m.mu.Lock()
-	delete(m.leases, key)
+	if existing, exists := m.leases[key]; !exists || existing.ID == cur.ID {
+		delete(m.leases, key)
+		delete(m.expiredNotified, key)
+	}
 	m.mu.Unlock()
-	if err := m.deletePersistedLease(ctx, pageID, blockID, field, cur.HolderID); err != nil {
-		return err
+	if err := m.deletePersistedLeaseExact(ctx, pageID, blockID, field, cur.HolderID, cur.ConnID, cur.ID); err != nil {
+		return false, err
 	}
 	if broker != nil {
-		return broker.ReleaseLease(ctx, brokerLeaseKey(pageID, blockID, field), brokerLeaseOwner(cur.HolderID, cur.ConnID))
+		if err := broker.ReleaseLease(ctx, brokerLeaseKey(pageID, blockID, field), brokerLeaseOwner(cur.HolderID, cur.ConnID)); err != nil {
+			return false, err
+		}
 	}
-	return nil
+	return true, nil
+}
+
+// Release releases a lease owned by (holderID, connID).
+func (m *LeaseManager) Release(ctx context.Context, pageID, blockID, field, holderID, connID string) error {
+	_, err := m.ReleaseLease(ctx, pageID, blockID, field, holderID, connID, "")
+	return err
+}
+
+// ReleaseByConn releases all leases held by (holderID, connID) and returns those released.
+func (m *LeaseManager) ReleaseByConn(ctx context.Context, holderID, connID string) []Lease {
+	if m.Disabled() || holderID == "" || connID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	var candidates []Lease
+	for _, l := range m.leases {
+		if l.HolderID == holderID && l.ConnID == connID {
+			candidates = append(candidates, l)
+		}
+	}
+	m.mu.Unlock()
+
+	var released []Lease
+	for _, l := range candidates {
+		ok, err := m.ReleaseLease(ctx, l.PageID, l.BlockID, l.Field, holderID, connID, l.ID)
+		if err == nil && ok {
+			released = append(released, l)
+		}
+	}
+	return released
 }
 
 // ReleaseByBlock drops any lease for blockID (used when a block is deleted).
 func (m *LeaseManager) ReleaseByBlock(ctx context.Context, pageID, blockID string) {
+	if m.Disabled() {
+		return
+	}
 	now := m.nowUTC()
 	broker := m.getBroker()
 
@@ -474,6 +601,7 @@ func (m *LeaseManager) ReleaseByBlock(ctx context.Context, pageID, blockID strin
 		if k.pageID == pageID && k.blockID == blockID {
 			byKey[k] = l
 			delete(m.leases, k)
+			delete(m.expiredNotified, k)
 		}
 	}
 	m.mu.Unlock()
@@ -491,7 +619,7 @@ func (m *LeaseManager) ReleaseByBlock(ctx context.Context, pageID, blockID strin
 			}
 		}
 		for _, l := range byKey {
-			_ = m.deletePersistedLease(ctx, l.PageID, l.BlockID, l.Field, l.HolderID)
+			_ = m.deletePersistedLeaseExact(ctx, l.PageID, l.BlockID, l.Field, l.HolderID, l.ConnID, l.ID)
 		}
 	}
 	if broker != nil {
@@ -509,6 +637,9 @@ func (m *LeaseManager) ValidateHeld(ctx context.Context, pageID, blockID, field,
 // ValidateHeldForConn verifies that (holderID, connID) or matching leaseID currently holds a live lease.
 // Same-user requests from a different tab/connection that omit leaseID are denied with ErrLeaseHeld.
 func (m *LeaseManager) ValidateHeldForConn(ctx context.Context, pageID, blockID, field, holderID, leaseID, connID string) error {
+	if m.Disabled() {
+		return nil
+	}
 	field = normalizeLeaseField(field)
 	now := m.nowUTC()
 	key := leaseKey{pageID: pageID, blockID: blockID, field: field}
@@ -563,6 +694,9 @@ func (m *LeaseManager) ValidateHeldForConn(ctx context.Context, pageID, blockID,
 
 // ListActive returns all currently live (non-expired) leases on pageID.
 func (m *LeaseManager) ListActive(ctx context.Context, pageID string) []Lease {
+	if m.Disabled() {
+		return nil
+	}
 	now := m.nowUTC()
 	useStore := m.store != nil && !m.shouldSkipSQLPersist()
 
@@ -581,8 +715,16 @@ func (m *LeaseManager) ListActive(ctx context.Context, pageID string) []Lease {
 			k := leaseKey{pageID: r.PageID, blockID: r.BlockID, field: r.Field}
 			liveKeys[k] = true
 			l := leaseFromRow(r)
-			if existing, exists := m.leases[k]; exists && existing.ID == l.ID && existing.HolderName != "" {
-				l.HolderName = existing.HolderName
+			if existing, exists := m.leases[k]; exists && existing.ID == l.ID {
+				if existing.HolderName != "" {
+					l.HolderName = existing.HolderName
+				}
+				if existing.ExpiresAt.After(l.ExpiresAt) {
+					l.ExpiresAt = existing.ExpiresAt
+				}
+				if existing.UpdatedAt.After(l.UpdatedAt) {
+					l.UpdatedAt = existing.UpdatedAt
+				}
 			}
 			m.leases[k] = l
 		}
@@ -606,30 +748,48 @@ func (m *LeaseManager) ListActive(ctx context.Context, pageID string) []Lease {
 }
 
 func (m *LeaseManager) lookupAuthoritative(ctx context.Context, key leaseKey, now time.Time) (Lease, bool, error) {
+	l, _, found, err := m.lookupAuthoritativeWithSQLTime(ctx, key, now)
+	return l, found, err
+}
+
+func (m *LeaseManager) lookupAuthoritativeWithSQLTime(ctx context.Context, key leaseKey, now time.Time) (Lease, time.Time, bool, error) {
 	r, err := m.store.GetLease(ctx, key.pageID, key.blockID, key.field)
 	if errors.Is(err, store.ErrNotFound) {
 		m.mu.Lock()
 		delete(m.leases, key)
+		delete(m.expiredNotified, key)
 		m.mu.Unlock()
-		return Lease{}, false, nil
+		return Lease{}, time.Time{}, false, nil
 	}
 	if err != nil {
-		return Lease{}, false, err
+		return Lease{}, time.Time{}, false, err
 	}
 	l := leaseFromRow(r)
-	if !now.Before(l.ExpiresAt.Add(LeaseGrace)) {
-		m.mu.Lock()
-		delete(m.leases, key)
-		m.mu.Unlock()
-		return Lease{}, false, nil
-	}
+	sqlExpiresAt := l.ExpiresAt
 	m.mu.Lock()
-	if existing, exists := m.leases[key]; exists && existing.ID == l.ID && existing.HolderName != "" {
-		l.HolderName = existing.HolderName
+	if existing, exists := m.leases[key]; exists && existing.ID == l.ID {
+		if existing.HolderName != "" {
+			l.HolderName = existing.HolderName
+		}
+		if existing.ExpiresAt.After(l.ExpiresAt) {
+			l.ExpiresAt = existing.ExpiresAt
+		}
+		if existing.UpdatedAt.After(l.UpdatedAt) {
+			l.UpdatedAt = existing.UpdatedAt
+		}
+	}
+	if !now.Before(l.ExpiresAt.Add(LeaseGrace)) {
+		delete(m.leases, key)
+		delete(m.expiredNotified, key)
+		m.mu.Unlock()
+		return Lease{}, time.Time{}, false, nil
 	}
 	m.leases[key] = l
+	if now.Before(l.ExpiresAt) {
+		delete(m.expiredNotified, key)
+	}
 	m.mu.Unlock()
-	return l, true, nil
+	return l, sqlExpiresAt, true, nil
 }
 
 func (m *LeaseManager) buildConflictError(ctx context.Context, key leaseKey, holderID, connID string, now time.Time) error {
@@ -666,6 +826,7 @@ func (m *LeaseManager) lookupLocked(ctx context.Context, key leaseKey, now time.
 			return l, true
 		}
 		delete(m.leases, key)
+		delete(m.expiredNotified, key)
 	}
 	if m.store == nil || m.skipSQLPersist {
 		return Lease{}, false
@@ -702,7 +863,7 @@ func (m *LeaseManager) persistLease(ctx context.Context, l Lease) error {
 		c := l.ConnID
 		connPtr = &c
 	}
-	return m.store.UpsertLease(ctx, store.LeaseRow{
+	return m.store.UpsertLeaseWithCutoff(ctx, store.LeaseRow{
 		ID:          l.ID,
 		WorkspaceID: l.WorkspaceID,
 		PageID:      l.PageID,
@@ -713,14 +874,14 @@ func (m *LeaseManager) persistLease(ctx context.Context, l Lease) error {
 		ExpiresAt:   l.ExpiresAt,
 		CreatedAt:   l.CreatedAt,
 		UpdatedAt:   l.UpdatedAt,
-	})
+	}, l.UpdatedAt.Add(-LeaseGrace))
 }
 
-func (m *LeaseManager) deletePersistedLease(ctx context.Context, pageID, blockID, field, holderID string) error {
+func (m *LeaseManager) deletePersistedLeaseExact(ctx context.Context, pageID, blockID, field, holderID, connID, leaseID string) error {
 	if m.store == nil || m.shouldSkipSQLPersist() {
 		return nil
 	}
-	return m.store.DeleteLease(ctx, pageID, blockID, field, holderID)
+	return m.store.DeleteLeaseExact(ctx, pageID, blockID, field, holderID, connID, leaseID)
 }
 
 func (m *LeaseManager) deleteExpiredPersistedLease(ctx context.Context, pageID, blockID, field, leaseID string, now time.Time) error {

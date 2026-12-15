@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/realtime"
@@ -438,5 +441,216 @@ func TestS2Wave1SnapshotHasMoreAndETagInvalidation(t *testing.T) {
 	etag4 := rec.Header().Get("ETag")
 	if etag4 == etag3 {
 		t.Fatalf("ETag did not change after view patch: %q", etag4)
+	}
+}
+
+func TestLeaseStaleDeleteAndHubDisconnectRelease(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "lease-dc-owner@example.com", "Lease DC Owner", "StrongPass!1234")
+	colleague, colleagueCookies, colleagueCSRF := loginTestUser(t, env, "lease-dc-colleague@example.com", "Lease DC Colleague", "StrongPass!1234")
+
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "lease-dc-ws", "Lease DC WS", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addMemberToWS(t, env, ws.ID, colleague.ID, "member")
+
+	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Lease Stale & Disconnect",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b1, b2 := ids.New(), ids.New()
+	rec := doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/pages/"+pg.ID+"/ops", ownerCookies, ownerCSRF, map[string]string{"Idempotency-Key": ids.New()}, mustJSON(t, map[string]any{
+		"base_version": pg.Version,
+		"atomic":       true,
+		"ops": []map[string]any{
+			{"op_id": ids.New(), "op": "insert", "client_block_id": b1, "type": "paragraph", "props": map[string]any{"text": []map[string]any{{"t": "text", "v": "Block 1"}}}},
+			{"op_id": ids.New(), "op": "insert", "client_block_id": b2, "after_id": b1, "type": "paragraph", "props": map[string]any{"text": []map[string]any{{"t": "text", "v": "Block 2"}}}},
+		},
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("insert blocks: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var mu sync.Mutex
+	var leaseFrames []realtime.Frame
+	unsub := env.server.Hub().RegisterLocalSink(ws.ID, colleague.ID, func(_ string, payload any) {
+		if f, ok := payload.(realtime.Frame); ok && f.Type == realtime.FrameLease {
+			mu.Lock()
+			leaseFrames = append(leaseFrames, f)
+			mu.Unlock()
+		}
+	})
+	defer unsub()
+
+	// 1. Acquire lOld on tab-1, release it, acquire lNew on tab-2, then replay stale DELETE?lease_id=lOld.ID.
+	rec = doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/pages/"+pg.ID+"/leases", ownerCookies, ownerCSRF, nil, mustJSON(t, map[string]any{
+		"block_id": b1, "field": "text", "conn_id": "tab-1",
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("acquire lOld: %d %s", rec.Code, rec.Body.String())
+	}
+	var oldResp struct {
+		Lease struct {
+			ID string `json:"id"`
+		} `json:"lease"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &oldResp); err != nil {
+		t.Fatal(err)
+	}
+	oldLeaseID := oldResp.Lease.ID
+
+	rec = doAuthedJSONWithHeaders(env, http.MethodDelete, "https://metis.example.com/api/v1/pages/"+pg.ID+"/leases/"+b1+"?field=text&conn_id=tab-1&lease_id="+oldLeaseID, ownerCookies, ownerCSRF, nil, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("release lOld: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/pages/"+pg.ID+"/leases", ownerCookies, ownerCSRF, nil, mustJSON(t, map[string]any{
+		"block_id": b1, "field": "text", "conn_id": "tab-2",
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("acquire lNew: %d %s", rec.Code, rec.Body.String())
+	}
+	var newResp struct {
+		Lease struct {
+			ID string `json:"id"`
+		} `json:"lease"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &newResp); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	leaseFrames = nil
+	mu.Unlock()
+
+	rec = doAuthedJSONWithHeaders(env, http.MethodDelete, "https://metis.example.com/api/v1/pages/"+pg.ID+"/leases/"+b1+"?field=text&conn_id=tab-1&lease_id="+oldLeaseID, ownerCookies, ownerCSRF, nil, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("stale DELETE lease expected 204, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	mu.Lock()
+	gotAfterStale := append([]realtime.Frame(nil), leaseFrames...)
+	mu.Unlock()
+	if len(gotAfterStale) != 0 {
+		t.Fatalf("stale DELETE must not broadcast released frame, got %+v", gotAfterStale)
+	}
+
+	// lNew must still be active and block colleague.
+	rec = doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/pages/"+pg.ID+"/leases", colleagueCookies, colleagueCSRF, nil, mustJSON(t, map[string]any{
+		"block_id": b1, "field": "text", "conn_id": "tab-colleague",
+	}))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected lNew to still block colleague (409), got %d %s", rec.Code, rec.Body.String())
+	}
+	if active := env.server.pageSvc.Leases().ListActive(ctx, pg.ID); len(active) != 1 || active[0].ID != newResp.Lease.ID {
+		t.Fatalf("expected active lease %s, got %+v", newResp.Lease.ID, active)
+	}
+
+	// 2. Hub OnDisconnect immediately releases leases held by the disconnected WebSocket client_id.
+	ts := httptest.NewServer(env.server.Handler())
+	defer ts.Close()
+	wsBase := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	ticketRec := doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/ws-ticket", ownerCookies, ownerCSRF, nil, mustJSON(t, map[string]string{"workspace_id": ws.ID}))
+	if ticketRec.Code != http.StatusOK {
+		t.Fatalf("ws-ticket: %d %s", ticketRec.Code, ticketRec.Body.String())
+	}
+	var ticketOut struct {
+		Ticket string `json:"ticket"`
+	}
+	_ = json.Unmarshal(ticketRec.Body.Bytes(), &ticketOut)
+
+	wsConn, _, err := websocket.Dial(ctx, wsBase+"/api/v1/ws?ticket="+ticketOut.Ticket, &websocket.DialOptions{
+		Subprotocols: []string{realtime.Subprotocol},
+		HTTPHeader:   http.Header{"Origin": []string{"https://metis.example.com"}},
+	})
+	if err != nil {
+		t.Fatalf("websocket.Dial: %v", err)
+	}
+	defer wsConn.CloseNow()
+
+	readWSFrame := func() realtime.Frame {
+		rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		_, raw, rerr := wsConn.Read(rctx)
+		if rerr != nil {
+			t.Fatalf("wsConn.Read: %v", rerr)
+		}
+		var f realtime.Frame
+		if jerr := json.Unmarshal(raw, &f); jerr != nil {
+			t.Fatalf("unmarshal ws frame: %v", jerr)
+		}
+		return f
+	}
+	if hello := readWSFrame(); hello.Type != realtime.FrameHello {
+		t.Fatalf("expected hello frame, got %+v", hello)
+	}
+	subRaw, _ := json.Marshal(map[string]any{
+		"type":      realtime.FrameSub,
+		"client_id": "tab-ws-1",
+		"topics":    []string{"page:" + pg.ID},
+	})
+	if err := wsConn.Write(ctx, websocket.MessageText, subRaw); err != nil {
+		t.Fatalf("wsConn.Write sub: %v", err)
+	}
+	if subAck := readWSFrame(); subAck.Type != realtime.FrameSubscribed {
+		t.Fatalf("expected subscribed frame, got %+v", subAck)
+	}
+
+	rec = doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/pages/"+pg.ID+"/leases", ownerCookies, ownerCSRF, nil, mustJSON(t, map[string]any{
+		"block_id": b2, "field": "text", "conn_id": "tab-ws-1",
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("acquire lease on b2: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/pages/"+pg.ID+"/leases", colleagueCookies, colleagueCSRF, nil, mustJSON(t, map[string]any{
+		"block_id": b2, "field": "text", "conn_id": "tab-colleague",
+	}))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected b2 lease to block colleague (409), got %d %s", rec.Code, rec.Body.String())
+	}
+
+	mu.Lock()
+	leaseFrames = nil
+	mu.Unlock()
+
+	// Disconnect WS -> OnDisconnect must immediately release b2 and broadcast "released".
+	_ = wsConn.Close(websocket.StatusNormalClosure, "tab closed")
+
+	deadline := time.Now().Add(2 * time.Second)
+	var releasedFrame *realtime.Frame
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		for i := range leaseFrames {
+			if leaseFrames[i].BlockID == b2 && leaseFrames[i].State == "released" {
+				f := leaseFrames[i]
+				releasedFrame = &f
+				break
+			}
+		}
+		mu.Unlock()
+		if releasedFrame != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if releasedFrame == nil || releasedFrame.OriginConn != "tab-ws-1" {
+		t.Fatalf("expected released lease frame for b2 originConn=tab-ws-1 after WS disconnect, got %+v", releasedFrame)
+	}
+
+	rec = doAuthedJSONWithHeaders(env, http.MethodPost, "https://metis.example.com/api/v1/pages/"+pg.ID+"/leases", colleagueCookies, colleagueCSRF, nil, mustJSON(t, map[string]any{
+		"block_id": b2, "field": "text", "conn_id": "tab-colleague",
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected colleague to acquire b2 immediately after WS disconnect, got %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -9,8 +9,8 @@ For the full specification, see [docs/plan/05-architecture.md](plan/05-architect
 Both targets compile from the exact same `internal/*` and `web/*` packages:
 
 1. **Standalone Desktop (`cmd/metis-desktop`, Wails v3)**:
-   - Mounts `internal/server.Handler` directly into Wails `AssetOptions.Handler` (`wails://`) with **zero listening TCP ports**, zero external backend, and zero OIDC/SMTP dependency for local use (`FederationAllowPrivateNetwork` defaults to `true`, opt out via `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=0`, so optional remote federation can reach LAN/split-DNS servers).
-   - Bridges `internal/realtime.Hub` onto Wails' native in-process event bus.
+   - Mounts `internal/server.Handler` directly into Wails `AssetOptions.Handler` (`wails://`) with **zero listening TCP ports**, zero external backend, and zero OIDC/SMTP dependency for local use (`FederationAllowPrivateNetwork` defaults to `true`, opt out via `METIS_FEDERATION_ALLOW_PRIVATE_NETWORK=0`, so optional remote federation can reach LAN/split-DNS servers). Single-user local edits bypass collaborative text leases via `LeaseManager.SetDisabled(true)` while federated remote tabs still participate in remote leases.
+   - Bridges `internal/realtime.Hub` onto Wails' native in-process event bus across all authorized local workspaces via a wildcard local sink (`wsID == ""`).
    - Auto-bootstraps a local Owner principal, private workspace, and `0600` `<DataDir>/secret.key` in the OS user data directory, and automatically resumes the last visited local or federated workspace (`ResumeHomePath` / `GET /`).
 
 2. **Self-Hosted Sharing Server & CLI (`cmd/metis`, `CGO_ENABLED=0`)**:

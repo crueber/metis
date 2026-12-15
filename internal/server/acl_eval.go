@@ -33,7 +33,7 @@ func (s *Server) ensureClusterHooks() {
 			s.aclCache.Clear()
 		})
 	}
-	if s.pageSvc != nil && s.pageSvc.Leases() != nil && s.hub.Broker() != nil {
+	if s.pageSvc != nil && s.pageSvc.Leases() != nil && !s.pageSvc.Leases().Disabled() && s.hub.Broker() != nil {
 		s.pageSvc.Leases().SetBrokerIfUnset(s.hub.Broker())
 	}
 }

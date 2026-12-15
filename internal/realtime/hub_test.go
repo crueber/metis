@@ -465,3 +465,106 @@ func TestHubPresenceQueueCoalesceAndSessionControls(t *testing.T) {
 
 	_ = advance
 }
+
+func TestHubPublishLeaseForConnOnDisconnectAndWildcardSink(t *testing.T) {
+	type disconnectEvent struct {
+		userID   string
+		clientID string
+	}
+	var dcMu sync.Mutex
+	var disconnects []disconnectEvent
+	dcCh := make(chan disconnectEvent, 4)
+
+	hub, srv, _ := newTestHub(t, func(_ context.Context, userID, wsID, topic string) bool {
+		return wsID != "ws-denied"
+	}, func(o *HubOptions) {
+		o.SubTimeout = 2 * time.Second
+	})
+	defer hub.Close()
+	defer srv.Close()
+
+	hub.SetOnDisconnect(func(userID, clientID string) {
+		ev := disconnectEvent{userID: userID, clientID: clientID}
+		dcMu.Lock()
+		disconnects = append(disconnects, ev)
+		dcMu.Unlock()
+		dcCh <- ev
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Wildcard local sink ("") receives inv and lease frames across multiple authorized workspaces,
+	//    and skips unauthorized workspaces.
+	var sinkMu sync.Mutex
+	var sinkFrames []Frame
+	unsub := hub.RegisterLocalSink("", "u1", func(_ string, payload any) {
+		if f, ok := payload.(Frame); ok {
+			sinkMu.Lock()
+			sinkFrames = append(sinkFrames, f)
+			sinkMu.Unlock()
+		}
+	})
+	defer unsub()
+
+	hub.PublishInv("ws-alpha", "page:p1", 1, []string{"blocks"}, "tab-a")
+	hub.PublishInv("ws-beta", "page:p2", 2, []string{"blocks"}, "tab-b")
+	hub.PublishInv("ws-denied", "page:p3", 3, []string{"blocks"}, "tab-c")
+	hub.PublishLeaseForConn("ws-beta", "page:p2", "blk-1", "text", UserRef{ID: "u1", Name: "Alice"}, "tab-origin", time.Now().Add(15*time.Second), "granted")
+
+	sinkMu.Lock()
+	gotFrames := append([]Frame(nil), sinkFrames...)
+	sinkMu.Unlock()
+	if len(gotFrames) != 3 {
+		t.Fatalf("expected 3 wildcard sink frames (2 inv + 1 lease), got %d: %+v", len(gotFrames), gotFrames)
+	}
+	if gotFrames[0].Topic != "page:p1" || gotFrames[1].Topic != "page:p2" || gotFrames[2].Type != FrameLease || gotFrames[2].OriginConn != "tab-origin" {
+		t.Fatalf("unexpected wildcard sink frames: %+v", gotFrames)
+	}
+
+	// 2. Dial two WS connections sharing (userID="u1", clientID="tab-1") and verify OnDisconnect
+	//    only fires after the LAST connection for that client_id disconnects.
+	dialWithClientID := func(clientID string) *websocket.Conn {
+		c, _, err := dialTestWS(t, srv, hub, "u1", "ws-alpha", "https://app.metis.test", []string{Subprotocol})
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		_ = readFrame(t, ctx, c) // hello
+		subRaw, _ := json.Marshal(subPayload{Type: FrameSub, ClientID: clientID, Topics: []string{"page:p1"}})
+		if err := c.Write(ctx, websocket.MessageText, subRaw); err != nil {
+			t.Fatal(err)
+		}
+		_ = readFrame(t, ctx, c) // subscribed
+		return c
+	}
+
+	c1 := dialWithClientID("tab-1")
+	c2 := dialWithClientID("tab-1")
+
+	// Close c1 while c2 still holds clientID="tab-1": OnDisconnect must NOT fire yet.
+	_ = c1.Close(websocket.StatusNormalClosure, "bye1")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && hub.ActiveConnections() > 1 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if hub.ActiveConnections() != 1 {
+		t.Fatalf("expected 1 active conn after closing c1, got %d", hub.ActiveConnections())
+	}
+	dcMu.Lock()
+	dcCount := len(disconnects)
+	dcMu.Unlock()
+	if dcCount != 0 {
+		t.Fatalf("expected 0 disconnects while c2 still shares client_id, got %d", dcCount)
+	}
+
+	// Close c2: OnDisconnect MUST fire once for ("u1", "tab-1").
+	_ = c2.Close(websocket.StatusNormalClosure, "bye2")
+	select {
+	case ev := <-dcCh:
+		if ev.userID != "u1" || ev.clientID != "tab-1" {
+			t.Fatalf("unexpected disconnect event: %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnDisconnect after closing final connection for client_id")
+	}
+}

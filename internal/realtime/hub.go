@@ -107,12 +107,13 @@ type PresenceEntry struct {
 }
 
 type subPayload struct {
-	Type    string   `json:"type"`
-	Topics  []string `json:"topics,omitempty"`
-	Since   int64    `json:"since,omitempty"`
-	Epoch   string   `json:"epoch,omitempty"`
-	Topic   string   `json:"topic,omitempty"`
-	BlockID string   `json:"block_id,omitempty"`
+	Type     string   `json:"type"`
+	ClientID string   `json:"client_id,omitempty"`
+	Topics   []string `json:"topics,omitempty"`
+	Since    int64    `json:"since,omitempty"`
+	Epoch    string   `json:"epoch,omitempty"`
+	Topic    string   `json:"topic,omitempty"`
+	BlockID  string   `json:"block_id,omitempty"`
 }
 
 type HubOptions struct {
@@ -123,6 +124,7 @@ type HubOptions struct {
 	AuthorizeTopic              func(ctx context.Context, userID, workspaceID, topic string) bool
 	ValidateSession             func(ctx context.Context, sessionID, userID string) bool
 	OnACLChanged                func(workspaceID, pageID string, aclEpoch int64)
+	OnDisconnect                func(userID, clientID string)
 	TopicVersion                func(ctx context.Context, topic string) int64
 	LookupUser                  func(ctx context.Context, userID string) UserRef
 	SnapshotURL                 func(topic string) string
@@ -193,6 +195,7 @@ type clientConn struct {
 	sessionID   string
 
 	mu           sync.Mutex
+	clientID     string
 	topics       map[string]bool
 	hasSubbed    bool
 	lastSubAt    time.Time
@@ -223,6 +226,7 @@ type Hub struct {
 	hasAuthTopic         bool
 	hasValSess           bool
 	hasOnACLChanged      bool
+	hasOnDisconnect      bool
 	hasTopicVer          bool
 	hasLookup            bool
 	hasNow               bool
@@ -232,6 +236,7 @@ type Hub struct {
 	authorizeTopic       func(ctx context.Context, userID, workspaceID, topic string) bool
 	validateSession      func(ctx context.Context, sessionID, userID string) bool
 	onACLChanged         func(workspaceID, pageID string, aclEpoch int64)
+	onDisconnect         func(userID, clientID string)
 	aclUnsub             func()
 	topicVersion         func(ctx context.Context, topic string) int64
 	lookupUser           func(ctx context.Context, userID string) UserRef
@@ -375,6 +380,7 @@ func NewHub(opts HubOptions) *Hub {
 		hasAuthTopic:         hasAuthTopic,
 		hasValSess:           opts.ValidateSession != nil,
 		hasOnACLChanged:      opts.OnACLChanged != nil,
+		hasOnDisconnect:      opts.OnDisconnect != nil,
 		hasTopicVer:          opts.TopicVersion != nil,
 		hasLookup:            opts.LookupUser != nil,
 		hasNow:               hasNow,
@@ -384,6 +390,7 @@ func NewHub(opts HubOptions) *Hub {
 		authorizeTopic:       authFn,
 		validateSession:      opts.ValidateSession,
 		onACLChanged:         opts.OnACLChanged,
+		onDisconnect:         opts.OnDisconnect,
 		topicVersion:         opts.TopicVersion,
 		lookupUser:           opts.LookupUser,
 		snapshotURL:          snapFn,
@@ -452,6 +459,17 @@ func (h *Hub) SetOnACLChangedIfUnset(fn func(workspaceID, pageID string, aclEpoc
 	h.mu.Unlock()
 }
 
+// SetOnDisconnect registers a callback invoked when the last WebSocket for (userID, clientID) disconnects.
+func (h *Hub) SetOnDisconnect(fn func(userID, clientID string)) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.onDisconnect = fn
+	h.hasOnDisconnect = fn != nil
+	h.mu.Unlock()
+}
+
 // AttachServerDefaults populates server authentication/authorization callbacks and
 // ticket signing settings on a pre-built Hub when they were not explicitly configured.
 // Intended to be invoked once during server initialization before serving requests.
@@ -494,6 +512,10 @@ func (h *Hub) AttachServerDefaults(opts HubOptions) {
 	if !h.hasOnACLChanged && opts.OnACLChanged != nil {
 		h.onACLChanged = opts.OnACLChanged
 		h.hasOnACLChanged = true
+	}
+	if !h.hasOnDisconnect && opts.OnDisconnect != nil {
+		h.onDisconnect = opts.OnDisconnect
+		h.hasOnDisconnect = true
 	}
 	if !h.hasTopicVer && opts.TopicVersion != nil {
 		h.topicVersion = opts.TopicVersion
@@ -827,12 +849,27 @@ func (h *Hub) unregisterConn(c *clientConn) {
 		prevTopics = append(prevTopics, t)
 	}
 	c.topics = nil
+	clientID := c.clientID
 	c.mu.Unlock()
+
+	var onDisconnect func(userID, clientID string)
+	otherClientConn := false
 
 	h.mu.Lock()
 	delete(h.conns, c.id)
 	if m := h.userConns[c.userID]; m != nil {
 		delete(m, c.id)
+		if clientID != "" {
+			for _, other := range m {
+				other.mu.Lock()
+				otherCID := other.clientID
+				other.mu.Unlock()
+				if otherCID == clientID {
+					otherClientConn = true
+					break
+				}
+			}
+		}
 		if len(m) == 0 {
 			delete(h.userConns, c.userID)
 		}
@@ -844,6 +881,9 @@ func (h *Hub) unregisterConn(c *clientConn) {
 	}
 	h.activeCount = int64(len(h.conns))
 	h.metrics.SetGaugeWithLabels("metis_ws_connections", metrics.Labels{"state": "open"}, h.activeCount)
+	if clientID != "" && !otherClientConn && !h.closed {
+		onDisconnect = h.onDisconnect
+	}
 	h.mu.Unlock()
 
 	for _, t := range prevTopics {
@@ -853,6 +893,9 @@ func (h *Hub) unregisterConn(c *clientConn) {
 	}
 	h.releaseTopics(prevTopics)
 	_ = c.ws.CloseNow()
+	if onDisconnect != nil {
+		onDisconnect(c.userID, clientID)
+	}
 }
 
 func (c *clientConn) readLoop(ctx context.Context, cancel context.CancelFunc) {
@@ -968,6 +1011,9 @@ func (c *clientConn) handleInbound(ctx context.Context, raw []byte) {
 		}
 	}
 	c.mu.Lock()
+	if cid := strings.TrimSpace(msg.ClientID); cid != "" {
+		c.clientID = cid
+	}
 	sameTopics := c.hasSubbed && len(reqSet) == len(c.topics)
 	if sameTopics {
 		for t := range reqSet {
@@ -1347,7 +1393,7 @@ func (h *Hub) PublishInv(workspaceID, topic string, version int64, parts []strin
 		}
 	}
 	for _, s := range h.sinks {
-		if s.workspaceID == workspaceID {
+		if s.workspaceID == "" || s.workspaceID == workspaceID {
 			sinks = append(sinks, s)
 		}
 	}
@@ -1362,7 +1408,11 @@ func (h *Hub) PublishInv(workspaceID, topic string, version int64, parts []strin
 		}
 	}
 	for _, s := range sinks {
-		if h.authorizeTopic(context.Background(), s.userID, workspaceID, topic) {
+		wsID := workspaceID
+		if wsID == "" {
+			wsID = s.workspaceID
+		}
+		if h.authorizeTopic(context.Background(), s.userID, wsID, topic) {
 			s.emit(FrameInv, frame)
 		}
 	}
@@ -1399,14 +1449,20 @@ func (h *Hub) PublishFrame(workspaceID, topic string, frame Frame) {
 
 // PublishLease broadcasts an ephemeral lease state frame ("granted", "released", "expired").
 func (h *Hub) PublishLease(workspaceID, topic, blockID, field string, holder UserRef, expiresAt time.Time, state string) {
+	h.PublishLeaseForConn(workspaceID, topic, blockID, field, holder, "", expiresAt, state)
+}
+
+// PublishLeaseForConn broadcasts an ephemeral lease state frame with an explicit OriginConn.
+func (h *Hub) PublishLeaseForConn(workspaceID, topic, blockID, field string, holder UserRef, originConn string, expiresAt time.Time, state string) {
 	frame := Frame{
-		Type:      FrameLease,
-		Topic:     topic,
-		BlockID:   blockID,
-		Field:     field,
-		Holder:    &holder,
-		ExpiresAt: expiresAt.UTC().Format("2006-01-02T15:04:05.000Z"),
-		State:     state,
+		Type:       FrameLease,
+		Topic:      topic,
+		BlockID:    blockID,
+		Field:      field,
+		Holder:     &holder,
+		OriginConn: originConn,
+		ExpiresAt:  expiresAt.UTC().Format("2006-01-02T15:04:05.000Z"),
+		State:      state,
 	}
 	h.broadcastEphemeral(workspaceID, topic, frame)
 }
@@ -1965,7 +2021,7 @@ func (h *Hub) deliverLocalFrame(workspaceID, topic string, frame Frame) {
 		}
 	}
 	for _, s := range h.sinks {
-		if workspaceID == "" || s.workspaceID == workspaceID {
+		if workspaceID == "" || s.workspaceID == "" || s.workspaceID == workspaceID {
 			sinks = append(sinks, s)
 		}
 	}

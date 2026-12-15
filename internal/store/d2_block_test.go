@@ -304,3 +304,146 @@ func TestD2BlockRepoCRUDSubtreeFTSRevisionsIdempotencyLeases(t *testing.T) {
 		t.Fatalf("expected duplicate unread mention notification to be skipped, inserted=%t err=%v", inserted2, err)
 	}
 }
+
+func TestLeaseUpsertWithCutoffAndDeleteExact(t *testing.T) {
+	tmpDir := t.TempDir()
+	ctx := context.Background()
+	st, err := Open(ctx, tmpDir, filepath.Join(tmpDir, "metis.db"), Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	owner, ws, err := st.EnsureStandaloneOwner(ctx, "lease-owner@local.metis", "", "Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateUser(ctx, "lease-other@local.metis", "hash", "Other", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, err := st.CreatePage(ctx, CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Lease Cutoff Page",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0).UTC()
+	bID := ids.New()
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := st.InsertBlockTx(ctx, tx, Block{
+			ID:          bID,
+			WorkspaceID: ws.ID,
+			PageID:      pg.ID,
+			Depth:       0,
+			OrderKey:    "V",
+			Type:        "paragraph",
+			Props:       `{"text":[]}`,
+			CreatedBy:   owner.ID,
+			UpdatedBy:   owner.ID,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	conn1 := "conn-1"
+	lease1 := LeaseRow{
+		ID:          ids.New(),
+		WorkspaceID: ws.ID,
+		PageID:      pg.ID,
+		BlockID:     bID,
+		Field:       "text",
+		HolderID:    owner.ID,
+		ConnID:      &conn1,
+		ExpiresAt:   now.Add(15 * time.Second),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := st.UpsertLeaseWithCutoff(ctx, lease1, now.Add(-3*time.Second)); err != nil {
+		t.Fatalf("initial UpsertLeaseWithCutoff: %v", err)
+	}
+
+	// Takeover at now+16s with cutoff=now+13s (< expires_at=now+15s) must fail with ErrConflict.
+	conn2 := "conn-2"
+	takeoverEarly := LeaseRow{
+		ID:          ids.New(),
+		WorkspaceID: ws.ID,
+		PageID:      pg.ID,
+		BlockID:     bID,
+		Field:       "text",
+		HolderID:    other.ID,
+		ConnID:      &conn2,
+		ExpiresAt:   now.Add(31 * time.Second),
+		CreatedAt:   now.Add(16 * time.Second),
+		UpdatedAt:   now.Add(16 * time.Second),
+	}
+	if err := st.UpsertLeaseWithCutoff(ctx, takeoverEarly, now.Add(13*time.Second)); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict when cutoff < expires_at, got %v", err)
+	}
+
+	// Takeover with cutoff == expires_at (now+15s) succeeds.
+	if err := st.UpsertLeaseWithCutoff(ctx, takeoverEarly, now.Add(15*time.Second)); err != nil {
+		t.Fatalf("expected takeover when cutoff == expires_at, got %v", err)
+	}
+
+	// DeleteLeaseExact with stale leaseID or mismatched connID must NOT delete takeoverEarly.
+	if err := st.DeleteLeaseExact(ctx, pg.ID, bID, "", other.ID, "", lease1.ID); err != nil {
+		t.Fatalf("DeleteLeaseExact stale leaseID: %v", err)
+	}
+	if err := st.DeleteLeaseExact(ctx, pg.ID, bID, "", other.ID, "wrong-conn", ""); err != nil {
+		t.Fatalf("DeleteLeaseExact wrong connID: %v", err)
+	}
+	if err := st.DeleteLeaseExact(ctx, pg.ID, bID, "", other.ID, "", ""); err != nil {
+		t.Fatalf("DeleteLeaseExact empty connID on conn-bound row: %v", err)
+	}
+	got, err := st.GetLease(ctx, pg.ID, bID, "text")
+	if err != nil || got.ID != takeoverEarly.ID {
+		t.Fatalf("expected row %q to remain after mismatched DeleteLeaseExact, got %+v err=%v", takeoverEarly.ID, got, err)
+	}
+
+	// Matching connID deletes row.
+	if err := st.DeleteLeaseExact(ctx, pg.ID, bID, "", other.ID, conn2, ""); err != nil {
+		t.Fatalf("DeleteLeaseExact matching connID: %v", err)
+	}
+	if _, err := st.GetLease(ctx, pg.ID, bID, "text"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after matching connID delete, got %v", err)
+	}
+
+	// Re-insert conn-bound lease and delete by exact leaseID.
+	if err := st.UpsertLeaseWithCutoff(ctx, lease1, now.Add(-3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteLeaseExact(ctx, pg.ID, bID, "", owner.ID, "", lease1.ID); err != nil {
+		t.Fatalf("DeleteLeaseExact matching leaseID: %v", err)
+	}
+	if _, err := st.GetLease(ctx, pg.ID, bID, "text"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after matching leaseID delete, got %v", err)
+	}
+
+	// Insert lease with nil ConnID and delete with empty connID + empty leaseID.
+	unbound := LeaseRow{
+		ID:          ids.New(),
+		WorkspaceID: ws.ID,
+		PageID:      pg.ID,
+		BlockID:     bID,
+		Field:       "text",
+		HolderID:    owner.ID,
+		ExpiresAt:   now.Add(15 * time.Second),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	if err := st.UpsertLeaseWithCutoff(ctx, unbound, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteLeaseExact(ctx, pg.ID, bID, "", owner.ID, "", ""); err != nil {
+		t.Fatalf("DeleteLeaseExact empty connID on unbound row: %v", err)
+	}
+	if _, err := st.GetLease(ctx, pg.ID, bID, "text"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound after empty connID delete on unbound row, got %v", err)
+	}
+}

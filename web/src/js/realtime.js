@@ -1,13 +1,18 @@
 // Dual Realtime Client Adapter (Wails v3 Events in standalone, WebSocket metis.v1 on server).
 // Zero frameworks, zero external dependencies, single connection per tab.
 
-import { post, remotePrefix } from './api.js';
-import { btn, clearChildren, el, enc, readBootstrap } from './dom.js';
+import { post, remotePrefix, uuidv7 } from './api.js';
+import { enc, readBootstrap } from './dom.js';
 
-const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000];
+const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000], ss = sessionStorage;
 const handlers = new Set(), statusHandlers = new Set(), activeTopics = new Set();
-let initialized = false, mode = 'idle';
+let initialized = false, mode = 'idle', tabConnId = '';
 let ws = null, rdesk = null, epoch = '', maxSince = 0, reconnectIdx = 0, reconnectTimer = null, connecting = false, subTimer = null, rt = null, lastSubKey = '';
+
+export function getTabConnId() {
+  if (!tabConnId) try { tabConnId = ss.getItem('metis:tab-conn-id') || (ss.setItem('metis:tab-conn-id', tabConnId = uuidv7()), tabConnId); } catch { tabConnId ||= uuidv7(); }
+  return tabConnId;
+}
 
 const sendMsg = (o) => {
   if (rdesk) rdesk(o);
@@ -43,7 +48,7 @@ const sendSub = (force = false) => {
   const k = [...activeTopics].sort().join();
   if (!force && k === lastSubKey) return;
   lastSubKey = k;
-  sendMsg({ type: 'sub', topics: [...activeTopics], since: maxSince, ...(epoch ? { epoch } : {}) });
+  sendMsg({ type: 'sub', topics: [...activeTopics], since: maxSince, ...(epoch ? { epoch } : {}), client_id: getTabConnId() });
 };
 const refreshSub = (op) => {
   const prev = [...activeTopics].sort().join();
@@ -122,30 +127,9 @@ export function subscribeRealtime(topics, fn) {
 
 export const sendPresence = (topic, blockId = '') => { if (topic) sendMsg({ type: 'presence', topic, ...(blockId ? { block_id: blockId } : {}) }); };
 
-const ss = sessionStorage, capOps = (o) => o.slice(0, 100);
+const capOps = (o) => o.slice(0, 100);
 export const onRealtimeStatus = (fn) => { statusHandlers.add(fn); return () => statusHandlers.delete(fn); };
 export const saveRetryOps = (id, ops, ttl = 300000) => { try { const k = `metis:retry:${id}`; ops?.length ? ss.setItem(k, JSON.stringify({ expires: Date.now() + ttl, ops: capOps(ops) })) : ss.removeItem(k); } catch {} };
-export const loadRetryOps = (id) => { try { const k = `metis:retry:${id}`, p = JSON.parse(ss.getItem(k) || 'null'); if (p?.expires > Date.now() && p.ops?.length) return capOps(p.ops); if (p) ss.removeItem(k); } catch {} return []; };
+export const loadRetryOps = (id) => { try { const k = `metis:retry:${id}`, p = JSON.parse(ss.getItem(k) || 'null'); if (p?.expires > Date.now() && p.ops?.length) { const ops = capOps(p.ops); for (const o of ops) delete o.lease_id; return ops; } if (p) ss.removeItem(k); } catch {} return []; };
 export const savePageDraft = (id, ops) => { try { if (ops?.length) ss.setItem(`metis:draft:${id}`, JSON.stringify({ ts: Date.now(), ops: capOps(ops) })); } catch {} };
-
-export function renderConflictCard(cardEl, onKeepMine, onKeepTheirs, onLoadBoth) {
-  clearChildren(cardEl);
-  const box = el('div', 'conflict-compare hidden');
-  cardEl.append(el('div', 'conflict-card-head',
-    el('span', null, 'Conflict detected — another session saved changes first.'),
-    el('div', 'conflict-card-actions',
-      btn('btn-accent btn-xs', 'Keep mine', { onClick: onKeepMine }),
-      btn('btn-xs', 'Keep theirs', { onClick: onKeepTheirs }),
-      btn('btn-ghost btn-xs', 'Open both', { onClick: async () => {
-        clearChildren(box);
-        const pair = await onLoadBoth();
-        if (!pair) return;
-        box.append(
-          el('div', 'conflict-pane', el('div', 'conflict-pane-title', 'Your draft'), el('div', null, pair.mine || '(pending edit)')),
-          el('div', 'conflict-pane', el('div', 'conflict-pane-title', 'Latest saved'), el('div', null, pair.theirs || '(empty)'))
-        );
-        box.classList.remove('hidden');
-      } }))), box);
-  cardEl.classList.remove('hidden');
-}
 

@@ -282,6 +282,7 @@ func newApp(ctx context.Context, cfg config.Config, opts Options, standalone boo
 	if standalone {
 		lm := page.NewLeaseManager(st, time.Now)
 		lm.SetSkipSQLPersist(true)
+		lm.SetDisabled(true)
 		pageSvc = page.NewService(st, lm)
 	}
 
@@ -430,14 +431,11 @@ func (a *App) RegisterLocalRealtimeSink(emit func(event string, payload any)) fu
 	if a.server == nil || a.server.Hub() == nil || emit == nil {
 		return func() {}
 	}
-	wsID, userID := "", ""
-	if a.ownerWorkspace != nil {
-		wsID = a.ownerWorkspace.ID
-	}
+	userID := ""
 	if a.ownerPrincipal != nil {
 		userID = a.ownerPrincipal.UserID
 	}
-	return a.server.Hub().RegisterLocalSink(wsID, userID, func(_ string, payload any) {
+	return a.server.Hub().RegisterLocalSink("", userID, func(_ string, payload any) {
 		emit("metis:realtime", payload)
 	})
 }
