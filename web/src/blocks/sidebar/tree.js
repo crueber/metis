@@ -2,6 +2,8 @@
 // Lazy-loaded island helper for sidebar tree expand/collapse, windowed paging,
 // keyboard navigation, scroll persistence, and realtime tree/header sync.
 
+import { post } from '../../js/api.js';
+
 let treeSyncSeq = 0;
 let softNavSeq = 0;
 let navAbort = null;
@@ -873,9 +875,109 @@ function initSoftNav({ sb, bootstrap, get, el, fail, pageHref }) {
   });
 }
 
+function initGlobalShortcuts({ bootstrap, fail, pageHref }) {
+  if (document.documentElement.dataset.shortcutsInit === '1') return;
+  document.documentElement.dataset.shortcutsInit = '1';
+
+  const isMacOs = () => {
+    const plat = document.documentElement?.dataset?.platform;
+    if (plat === 'mac') return true;
+    if (plat === 'nonmac') return false;
+    return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgentData?.platform || navigator.userAgent || '');
+  };
+
+  const mac = isMacOs();
+  const qfKbd = document.querySelector('#open-quickfind .kbd');
+  if (qfKbd) qfKbd.textContent = mac ? '⌘K' : 'Ctrl+K';
+  const scBtn = document.getElementById('btn-shortcuts');
+  if (scBtn) scBtn.title = `Keyboard shortcuts (${mac ? '⌘/' : 'Ctrl+/'})`;
+
+  const openCheatSheet = (opener) => {
+    import('/static/blocks/shortcuts/index.js')
+      .then((m) => m.toggleShortcutsModal(opener))
+      .catch(fail);
+  };
+
+  document.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('#btn-shortcuts');
+    if (!btn) return;
+    e.preventDefault();
+    openCheatSheet(btn);
+  });
+
+  let creatingShortcutPage = false;
+  async function createPageFromShortcut(topLevel) {
+    if (!bootstrap?.can_create_pages || !bootstrap.workspace_id || creatingShortcutPage) return;
+    creatingShortcutPage = true;
+    try {
+      const nav = window.__metisNav;
+      if (nav?.editor?.flush) {
+        await Promise.race([
+          nav.editor.flush().catch(() => {}),
+          new Promise((r) => setTimeout(r, 800)),
+        ]);
+      }
+      const payload = {
+        workspace_id: bootstrap.workspace_id,
+        title: 'Untitled',
+        ...(!topLevel && bootstrap.page_parent_id ? { parent_page_id: bootstrap.page_parent_id } : {}),
+      };
+      const res = await post('/api/v1/pages', payload);
+      const id = res?.page?.id || res?.id;
+      if (id && bootstrap.workspace_slug) {
+        location.assign(pageHref(bootstrap.workspace_slug, id));
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      creatingShortcutPage = false;
+    }
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229 || e.repeat) return;
+    const openDialog = document.querySelector('dialog[open]');
+
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === '/' || (e.code === 'Slash' && !e.shiftKey))) {
+      if (openDialog && openDialog.id !== 'shortcuts-modal') return;
+      e.preventDefault();
+      e.stopPropagation();
+      openCheatSheet(document.activeElement);
+      return;
+    }
+
+    const macNow = isMacOs();
+    const mod = macNow ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
+    if (mod && !e.altKey && (e.key === 'n' || e.key === 'N' || e.code === 'KeyN')) {
+      if (openDialog) return;
+      e.preventDefault();
+      e.stopPropagation();
+      createPageFromShortcut(Boolean(e.shiftKey));
+    }
+  });
+
+  const onShortcutEvent = (ev) => {
+    const raw = ev?.data ?? ev?.detail ?? ev;
+    const payload = Array.isArray(raw) ? raw[0] : raw;
+    const act = payload?.action || '';
+    if (act === 'new-page') createPageFromShortcut(false);
+    else if (act === 'new-root-page') createPageFromShortcut(true);
+    else if (act === 'shortcuts') openCheatSheet(document.activeElement);
+  };
+  window.addEventListener('metis:shortcut', onShortcutEvent);
+  if (window.wails?.Events?.On) {
+    window.wails.Events.On('metis:shortcut', onShortcutEvent);
+  } else if (location.protocol === 'wails:' || location.hostname === 'wails.localhost') {
+    import('/wails/runtime.js')
+      .then((m) => (m?.Events || window.wails?.Events)?.On?.('metis:shortcut', onShortcutEvent))
+      .catch(() => {});
+  }
+}
+
 export function initSidebarTree({ sb, bootstrap, get, patch, el, fail, pageHref, pg }) {
   if (!sb || sb.dataset.treeInit === '1') return;
   sb.dataset.treeInit = '1';
+  initGlobalShortcuts({ bootstrap, fail, pageHref });
   initFuzzyPickers();
   initSoftNav({ sb, bootstrap, get, el, fail, pageHref });
   document.addEventListener('focusin', (e) => {

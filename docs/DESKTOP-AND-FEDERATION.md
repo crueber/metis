@@ -65,6 +65,14 @@ Every update download is verified fail-closed before touching your installed app
 2. It verifies the Ed25519 `metis-release-v2` signature bound to the target release tag against the embedded release public key (overridable with `METIS_UPDATE_PUBKEY` or `metis update --pubkey`). Unsigned releases or builds without a configured public key fail closed.
 3. It verifies the downloaded archive/binary SHA-256 digest, rejects archive path traversal and symlinks during staging, and atomically swaps the replacement (preserving `.bak` rollback on failure and cleaning up Windows `.old` binaries on next launch).
 
+### Keyboard Shortcuts & Native Menu
+
+- **macOS (`Cmd`) / Linux & Windows (`Ctrl`)**:
+  - `Cmd+N` / `Ctrl+N`: Create a new page at the current level (sibling of the active page, or top-level when on Home or a root page).
+  - `Shift+Cmd+N` / `Shift+Ctrl+N`: Create a new top-level page.
+  - `Cmd+/` / `Ctrl+/`: Open or close the **Keyboard shortcuts** cheat sheet modal (also available from the sidebar `?` button and **Help → Keyboard Shortcuts** on macOS).
+- **Native desktop integration:** On macOS, **File → New Page**, **File → New Top-Level Page**, and **Help → Keyboard Shortcuts** are bound in the native application menu and emit `metis:shortcut` events directly into the workspace view without triggering system alert beeps. On Windows and Linux desktop builds (and web browsers), global keybinds are handled directly in JS with OS-appropriate labels (`⌘`/`⌥`/`⇧` vs `Ctrl`/`Alt`/`Shift`).
+
 ---
 
 ## Connecting Desktop & Hosted Web UI to Hosted Workspaces

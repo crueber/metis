@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -868,6 +869,9 @@ func main() {
 		schedulerCancel,
 		restartCoord.Execute,
 	))
+	if menu := buildDesktopMenu(runtime.GOOS, emitEvent); menu != nil {
+		wailsApp.Menu.Set(menu)
+	}
 	wailsApp.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		if len(appIcon) > 0 {
 			wailsApp.SetIcon(appIcon)

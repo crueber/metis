@@ -276,10 +276,14 @@ func (s *Server) buildShellData(
 	}
 
 	newPageParentPageID := ""
+	pageParentID := ""
 	if activePageID != "" {
 		if sp, ok := pageByID[activePageID]; ok {
 			if sp.Kind != "row" && sp.Depth < store.MaxPageDepth {
 				newPageParentPageID = sp.ID
+			}
+			if sp.Kind != "row" && sp.ParentPageID != nil && *sp.ParentPageID != "" {
+				pageParentID = *sp.ParentPageID
 			}
 		}
 	}
@@ -341,6 +345,7 @@ func (s *Server) buildShellData(
 			Screen:             screen,
 			PageID:             activePageID,
 			ActiveParentPageID: newPageParentPageID,
+			PageParentID:       pageParentID,
 			PageVersion:        pageVersion,
 			Theme:              theme,
 			Density:            density,

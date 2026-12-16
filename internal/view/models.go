@@ -86,6 +86,7 @@ type BootstrapData struct {
 	Screen             string                 `json:"screen"`
 	PageID             string                 `json:"page_id,omitempty"`
 	ActiveParentPageID string                 `json:"active_parent_page_id,omitempty"`
+	PageParentID       string                 `json:"page_parent_id,omitempty"`
 	PageVersion        int                    `json:"page_version,omitempty"`
 	Theme              string                 `json:"theme"`
 	Density            string                 `json:"density"`

@@ -5363,3 +5363,74 @@ button.code-lang:hover {
     white-space: nowrap;
   }
 }
+
+.micro-toggle-icon {
+  flex: 0 0 auto;
+  width: var(--hit-min);
+  padding: 0;
+}
+dialog.shortcuts-modal {
+  width: min(680px, calc(100vw - 24px));
+  margin: 8vh auto auto;
+}
+.shortcuts-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.shortcuts-body {
+  padding: 14px 16px;
+}
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 22px;
+}
+.shortcuts-group h3 {
+  margin: 0 0 6px;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-secondary);
+}
+.shortcuts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-chrome);
+  color: var(--ink-primary);
+}
+.shortcuts-row:last-child {
+  border-bottom: 0;
+}
+.shortcuts-keys,
+.shortcuts-chord {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.shortcuts-keys {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.shortcuts-note {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--ink-secondary);
+}
+@media (max-width: 640px) {
+  .shortcuts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-height: 640px) {
+  dialog.shortcuts-modal {
+    margin: auto;
+  }
+}
