@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+
+## [0.2.11] - 2026-12-16
 ### Added
 - **Cross-Platform New Page & Cheat Sheet Shortcuts (`internal/view/models.go`, `internal/server/shell.go`, `cmd/metis-desktop/menu.go`, `web/src/blocks/sidebar/tree.js`, `web/src/blocks/shortcuts/index.js`, `web/templates/partials/sidebar.html`, `web/static/app.css`)**: Added `Cmd+N` (macOS) / `Ctrl+N` (Linux/Windows) to create a sibling page at the active page's current level (`BootstrapData.PageParentID`), `Shift+Cmd+N` / `Shift+Ctrl+N` to create a top-level page, and `Cmd+/` / `Ctrl+/` (plus the sidebar `?` trigger and macOS Help menu) to toggle a lazy, OS-aware Keyboard Shortcuts Cheat Sheet modal with 0 B added to eager core JS. Registered native macOS menu accelerators in `cmd/metis-desktop/menu.go` emitting `metis:shortcut` events while keeping Windows WebView2 and Linux WebKitGTK free of double-firing Wails `KeyBindings`.
 
