@@ -45,9 +45,7 @@ open metis-desktop-*/Metis.app
 # Drag Metis.app into /Applications (use Open Anyway if Gatekeeper prompts)
 ```
 
-**Windows:**
-- **Microsoft Store (`Metis PKB`):** Install from the Microsoft Store or upload `metis-desktop-<version>-windows.msixbundle` (`x64` + `arm64`) to Microsoft Partner Center for Store signing. The MSIX package bundles `metis-desktop.exe` alongside `metis.exe` via an `<AppExecutionAlias Alias="metis.exe"/>` so `metis mcp` shares the Store app's virtualized local database and stores WebView2 user data under `%LocalAppData%\Metis\WebView2`. Updates are managed exclusively by Microsoft Store (daily release checks, update toasts, **Settings → Account → Updates**, and `metis update` are automatically disabled). During the initial Partner Center submission, note for `runFullTrust` that Metis PKB is a local-first Wails/WebView2 desktop workspace app + `metis.exe` MCP CLI storing SQLite databases and files in the user's local directory under standard user context.
-- **Standalone archive:** Extract the `.tar.gz` archive (`metis-desktop-<version>-windows-amd64.tar.gz`) and run `metis-desktop.exe`.
+**Windows:** Extract the `.tar.gz`/zip archive and run `metis-desktop.exe`.
 
 To build locally from source:
 

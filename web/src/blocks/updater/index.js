@@ -54,7 +54,7 @@ function syncToastFromStatus(st, hooks = {}) {
   const notifyToast = hooks.showToast || showToast;
   const failFn = hooks.fail;
   const rel = st?.last_check || null;
-  if (!st || st.enabled === false || st.managed_by || !st.should_notify || !rel?.update_available || st.applied) {
+  if (!st || !st.should_notify || !rel?.update_available || st.applied) {
     dismissUpdateToast();
     return;
   }
@@ -281,28 +281,6 @@ export function initUpdaterPanel() {
   const renderStatus = (st) => {
     if (!st) return;
     if (verEl) verEl.textContent = st.current_version || 'dev';
-    const managedBy = typeof st.managed_by === 'string' ? st.managed_by.trim() : '';
-    if (managedBy || st.enabled === false) {
-      setVisible(badgeEl, false);
-      setVisible(snoozeEl, false);
-      setVisible(autoCheckEl?.closest('p'), false);
-      setVisible(notesEl, false);
-      setVisible(checkBtn, false);
-      setVisible(installBtn, false);
-      setVisible(quitBtn, false);
-      setNotice('');
-      setError('');
-      if (statusEl) {
-        statusEl.textContent = managedBy
-          ? `Updates for this installation are managed by ${managedBy}.`
-          : 'In-app updates are disabled for this installation.';
-      }
-      dismissUpdateToast();
-      syncBusy(false);
-      return;
-    }
-    setVisible(autoCheckEl?.closest('p'), true);
-    setVisible(checkBtn, true);
     if ('auto_check_disabled' in st) {
       autoCheckDisabled = Boolean(st.auto_check_disabled);
       if (autoCheckEl) autoCheckEl.checked = !autoCheckDisabled;

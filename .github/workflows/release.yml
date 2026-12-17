@@ -155,11 +155,6 @@ jobs:
           RELEASE_SIGNING_PUBKEY: ${{ secrets.RELEASE_SIGNING_PUBKEY || vars.RELEASE_SIGNING_PUBKEY }}
         run: VERSION="${GITHUB_REF_NAME}" bash scripts/package-desktop.sh
 
-      - name: Build Windows Store MSIX bundle
-        if: runner.os == 'Windows'
-        shell: bash
-        run: VERSION="${GITHUB_REF_NAME}" bash scripts/package-msix.sh
-
       - name: Attach desktop bundle to draft release
         shell: bash
         env:
@@ -170,9 +165,6 @@ jobs:
           assets=("dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.tar.gz")
           if [ "$host_os" = "darwin" ]; then
             assets+=("dist/metis-desktop-${GITHUB_REF_NAME}-${host_os}-${host_arch}.dmg")
-          fi
-          if [ "$host_os" = "windows" ]; then
-            assets+=("dist/metis-desktop-${GITHUB_REF_NAME}-windows.msixbundle")
           fi
           gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
 
@@ -218,7 +210,7 @@ jobs:
           (
             cd dist
             shopt -s nullglob
-            raw_artifacts=(metis-* *.dmg *.msixbundle *.deb *.rpm *.sbom.json)
+            raw_artifacts=(metis-* *.dmg *.deb *.rpm *.sbom.json)
             if [ "${#raw_artifacts[@]}" -eq 0 ]; then
               echo "ERROR: no release artifacts found in dist/" >&2
               exit 1
@@ -267,20 +259,17 @@ jobs:
           desktop = [name for name in names if name.startswith(f"metis-desktop-{tag}-")]
           desktop_tarballs = [name for name in desktop if name.endswith(".tar.gz")]
           desktop_dmgs = [name for name in desktop if name.endswith(".dmg")]
-          desktop_msix = [name for name in desktop if name.endswith(".msixbundle")]
           if len(desktop_tarballs) != 3:
               sys.exit(f"ERROR: expected 3 desktop .tar.gz bundles, found {len(desktop_tarballs)}: {sorted(desktop_tarballs)}")
           if len(desktop_dmgs) < 1:
               sys.exit(f"ERROR: expected at least 1 macOS .dmg installer, found {len(desktop_dmgs)}: {sorted(desktop_dmgs)}")
-          if len(desktop_msix) < 1:
-              sys.exit(f"ERROR: expected at least 1 Windows .msixbundle installer, found {len(desktop_msix)}: {sorted(desktop_msix)}")
           missing_desktop = [name for name in desktop if name not in checksummed]
           if missing_desktop:
               sys.exit(f"ERROR: desktop assets missing from SHA256SUMS: {missing_desktop}")
           unexpected = sorted(present - set(checksummed) - {"SHA256SUMS", "SHA256SUMS.sig"})
           if unexpected:
               sys.exit(f"ERROR: unchecksummed assets in draft release: {unexpected}")
-          print(f"verified {len(names)} assets ({len(desktop_tarballs)} desktop tarballs, {len(desktop_dmgs)} macOS DMG(s), {len(desktop_msix)} Windows MSIX bundle(s), all checksummed) in the {tag} draft")
+          print(f"verified {len(names)} assets ({len(desktop_tarballs)} desktop tarballs, {len(desktop_dmgs)} macOS DMG(s), all checksummed) in the {tag} draft")
           PY
 
       - name: Publish release

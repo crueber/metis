@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"time"
 
 	"git.packden.us/crueber/metis/internal/updater"
@@ -19,7 +18,6 @@ type updateRunnerOpts struct {
 	goos             string
 	goarch           string
 	allowLoopbackFor bool
-	managedBy        string
 }
 
 func runUpdate(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
@@ -52,25 +50,6 @@ func runUpdateWithOptions(args []string, stdout, stderr io.Writer, getenv func(s
 		return 2
 	}
 	_ = *yesFlag || *yFlag
-
-	managedBy := strings.TrimSpace(testOpts.managedBy)
-	if managedBy == "" && testOpts.apiBaseURL == "" {
-		managedBy = updater.ManagedByForProcess()
-	}
-	if managedBy != "" {
-		msg := fmt.Sprintf("Updates for this installation are managed by %s.", managedBy)
-		if *jsonOut {
-			enc := json.NewEncoder(stdout)
-			enc.SetIndent("", "  ")
-			_ = enc.Encode(map[string]any{
-				"managed_by": managedBy,
-				"error":      msg,
-			})
-		} else {
-			fmt.Fprintln(stderr, msg)
-		}
-		return 1
-	}
 
 	exePath := testOpts.exePath
 	if exePath == "" {

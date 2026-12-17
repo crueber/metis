@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -33,7 +32,6 @@ type UpdaterConfig struct {
 	StatePath        string
 	CanRestart       bool
 	DailyInterval    time.Duration
-	ManagedBy        string
 }
 
 type updaterRuntime struct {
@@ -196,17 +194,6 @@ func (s *Server) wrapUpdaterCapability(pattern string, cap routeCapability, h ht
 	})
 }
 
-func (s *Server) updaterManagedBy() string {
-	if s == nil {
-		return ""
-	}
-	st := s.updaterState()
-	st.mu.Lock()
-	managedBy := strings.TrimSpace(st.cfg.ManagedBy)
-	st.mu.Unlock()
-	return managedBy
-}
-
 func (s *Server) requireStandaloneUpdater(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {
 	if sfs := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); sfs != "" && sfs != "same-origin" && sfs != "none" {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Cross-site requests to software update endpoints are forbidden.", false, nil)
@@ -269,7 +256,6 @@ func (s *Server) resolveUpdaterOptions(cfg UpdaterConfig) (updater.Options, stri
 // UpdateStatus describes the current local updater state, availability, snooze window, and restart capability.
 type UpdateStatus struct {
 	Enabled              bool                 `json:"enabled"`
-	ManagedBy            string               `json:"managed_by,omitempty"`
 	CurrentVersion       string               `json:"current_version"`
 	Kind                 updater.Kind         `json:"kind"`
 	GOOS                 string               `json:"goos"`
@@ -311,17 +297,6 @@ func (s *Server) buildUpdateStatus(st *updaterRuntime) UpdateStatus {
 	st.mu.Unlock()
 
 	opts, exePath := s.resolveUpdaterOptions(cfg)
-	if managedBy := strings.TrimSpace(cfg.ManagedBy); managedBy != "" {
-		return UpdateStatus{
-			Enabled:           false,
-			ManagedBy:         managedBy,
-			CurrentVersion:    opts.CurrentVersion,
-			Kind:              opts.Kind,
-			GOOS:              opts.GOOS,
-			GOARCH:            opts.GOARCH,
-			AutoCheckDisabled: true,
-		}
-	}
 	updater.RecomputeAvailability(&persisted, opts.CurrentVersion)
 	now := s.nowFn().UTC()
 	interval := cfg.DailyInterval
@@ -387,10 +362,6 @@ func (s *Server) handleAPIUpdatesCheck(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if managedBy := s.updaterManagedBy(); managedBy != "" {
-		writeProblem(w, r, http.StatusForbidden, "updates_managed_externally", "Forbidden", fmt.Sprintf("In-app updates are disabled because this installation is managed by %s.", managedBy), false, nil)
-		return
-	}
 
 	st := s.updaterState()
 	st.mu.Lock()
@@ -431,10 +402,6 @@ func (s *Server) handleAPIUpdatesCheck(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAPIUpdatesApply(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.requireStandaloneUpdater(w, r)
 	if !ok {
-		return
-	}
-	if managedBy := s.updaterManagedBy(); managedBy != "" {
-		writeProblem(w, r, http.StatusForbidden, "updates_managed_externally", "Forbidden", fmt.Sprintf("In-app updates are disabled because this installation is managed by %s.", managedBy), false, nil)
 		return
 	}
 
@@ -530,10 +497,6 @@ func (s *Server) handleAPIUpdatesSnooze(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if managedBy := s.updaterManagedBy(); managedBy != "" {
-		writeProblem(w, r, http.StatusForbidden, "updates_managed_externally", "Forbidden", fmt.Sprintf("In-app updates are disabled because this installation is managed by %s.", managedBy), false, nil)
-		return
-	}
 
 	var reqBody struct {
 		Version string `json:"version"`
@@ -591,10 +554,6 @@ func (s *Server) handleAPIUpdatesSnooze(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleAPIUpdatesPreferences(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.requireStandaloneUpdater(w, r)
 	if !ok {
-		return
-	}
-	if managedBy := s.updaterManagedBy(); managedBy != "" {
-		writeProblem(w, r, http.StatusForbidden, "updates_managed_externally", "Forbidden", fmt.Sprintf("In-app updates are disabled because this installation is managed by %s.", managedBy), false, nil)
 		return
 	}
 
@@ -662,10 +621,6 @@ func (s *Server) RunDailyUpdateCheck(ctx context.Context) (UpdateStatus, bool, e
 		return s.buildUpdateStatus(st), false, nil
 	}
 	cfg := st.cfg
-	if strings.TrimSpace(cfg.ManagedBy) != "" {
-		st.mu.Unlock()
-		return s.buildUpdateStatus(st), false, nil
-	}
 	persisted := st.toPersistedStateLocked()
 	if !updater.ShouldCheckDaily(persisted, now, cfg.DailyInterval) {
 		st.mu.Unlock()
