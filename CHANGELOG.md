@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Changed
+- **Forgejo Workflow Cleanup (`.forgejo/workflows/*.yml`, `scripts/check-repo.sh`)**: Removed unsupported top-level `permissions:` blocks from Forgejo workflows (silencing Forgejo's ignored-field warning while keeping `permissions:` required in `.github/workflows/*.yml` and stripping it before CI/nightly parity checks).
 
 ## [0.2.12] - 2026-12-17
 ### Fixed

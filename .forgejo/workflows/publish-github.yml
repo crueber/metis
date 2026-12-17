@@ -14,9 +14,6 @@ on:
         required: false
         default: "patch"
 
-permissions:
-  contents: write
-
 jobs:
   publish:
     runs-on: docker

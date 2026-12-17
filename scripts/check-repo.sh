@@ -113,7 +113,11 @@ with open(sys.argv[1], encoding="utf-8") as fh:
       ;;
   esac
 
-  grep -q "^permissions:" "$wf" || fail "$wf missing top-level permissions:"
+  if [[ "$wf" == .github/workflows/* ]]; then
+    grep -q "^permissions:" "$wf" || fail "$wf missing top-level permissions:"
+  else
+    ! grep -qE "^[[:space:]]*permissions:" "$wf" || fail "$wf defines unsupported Forgejo permissions: field"
+  fi
   grep -q "^jobs:" "$wf" || fail "$wf missing jobs:"
 
   # Every uses: action reference must be pinned to a 40-char commit SHA
@@ -324,11 +328,16 @@ if "cover-check" not in check_prereqs:
         )
         sys.exit(1)
 
+def strip_github_permissions(text):
+    """Strip GitHub-only top-level permissions blocks before Forgejo parity comparison."""
+    return re.sub(r"^permissions:\n(?:[ \t]+[^\n]+\n)+\n?", "", text, count=1, flags=re.MULTILINE)
+
+
 # Forgejo vs GitHub ci.yml parity
 with open(".forgejo/workflows/ci.yml", "r", encoding="utf-8") as f1, \
      open(".github/workflows/ci.yml", "r", encoding="utf-8") as f2:
     f_ci = f1.read().replace("runs-on: docker", "runs-on: ubuntu-latest")
-    g_ci = f2.read()
+    g_ci = strip_github_permissions(f2.read())
 if f_ci != g_ci:
     print("FAIL: .forgejo/workflows/ci.yml and .github/workflows/ci.yml diverged", file=sys.stderr)
     sys.exit(1)
@@ -344,7 +353,7 @@ with open(".forgejo/workflows/nightly.yml", "r", encoding="utf-8") as f1, \
             "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2",
         )
     )
-    g_nightly = f2.read()
+    g_nightly = strip_github_permissions(f2.read())
 if f_nightly != g_nightly:
     print("FAIL: .forgejo/workflows/nightly.yml and .github/workflows/nightly.yml diverged", file=sys.stderr)
     sys.exit(1)

@@ -7,10 +7,6 @@ on:
       - "v*"
   workflow_dispatch:
 
-permissions:
-  contents: read
-  packages: write
-
 concurrency:
   group: docker-forgejo-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
