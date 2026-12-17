@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+
+## [0.2.12] - 2026-12-17
 ### Fixed
 - **CI Toolchain, Linux Menu Test & `GOPROXY` Fallback (`go.mod`, `Dockerfile`, `cmd/metis-desktop/menu_test.go`, `.forgejo/workflows/`, `.github/workflows/`)**: Guarded the `application.AppMenu` assertion in `TestBuildDesktopMenuDarwinWithApplicationIncludesAppMenu` on `runtime.GOOS == "darwin"` (matching Wails v3 `NewAppMenu()` returning `nil` on Linux/Windows), updated `go.mod` and `Dockerfile` to `go 1.27.5` with `check-latest: true` in `actions/setup-go` to resolve stdlib CVEs reported by `govulncheck`, and added a pipe (`|`) `GOPROXY` fallback (`proxy.golang.org|direct`) when installing `staticcheck`, `govulncheck`, `gosec`, `gitleaks`, `nfpm`, and `tea` so transient `artifact.packden.us` `504` timeouts do not fail CI.
 
