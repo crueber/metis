@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Added
+- **Windows Microsoft Store MSIX Bundle (`build/windows/msix/`, `scripts/package-msix.sh`, `.github/workflows/release.yml`, `internal/updater/msix*.go`, `internal/server/handlers_updater.go`, `cmd/metis/update.go`, `cmd/metis-desktop/`, `web/src/blocks/updater/index.js`)**: Packaged a Windows-only multi-architecture (`x64` + `arm64`) Store-ready MSIX bundle (`metis-desktop-<version>-windows.msixbundle`) for **Metis PKB** (`crueber.MetisPKB`, `CN=74B17B2F-97BB-41DD-86CE-4308E40D608C`) bundling `metis-desktop.exe` and `metis.exe` via an `AppExecutionAlias` so `metis mcp` shares the Store app's local database, with generated Store tile PNG assets, `makepri.exe` resource indexing, and `WebviewUserDataPath` under the user cache directory. Disabled GitHub Releases self-updates and background daily checks exclusively on MSIX/Store builds (`DefaultDistribution=msix` and runtime `GetCurrentPackageFullName` detection) while keeping macOS, Linux, and unpackaged Windows builds unchanged.
+
 ### Fixed
 - **Marketing Site Cleanup, Cache-Busting & Layout Spacing (`site/index.html`, `site/server/index.html`, `site/styles.css`, `e2e/site-qa.mjs`)**: Removed all Forgejo / `packden.us` links from `site/`, added `?v=2` cache-busting query strings to `styles.css` and `app.js` references, aligned the `#deploy` section header above `.deploy-grid` with a balanced 2-column `.deploy-assets` grid and non-wrapping `.deploy-links` icons, switched `.badge` to `inline-block` with transparent nested `<code>` styling so `#compare` pills preserve spaces cleanly, removed redundant nav items, and added a permanent `forgejo`/`packden` scan plus full `/server/` section screenshots to `e2e/site-qa.mjs`.
 

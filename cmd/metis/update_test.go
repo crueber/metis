@@ -169,3 +169,47 @@ func TestCLIUpdateCheckAndApply(t *testing.T) {
 		t.Fatalf("expected exit 2 on unexpected positional arg, got %d", code)
 	}
 }
+
+func TestCLIUpdateManagedExternallyFailsClosed(t *testing.T) {
+	var outboundCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		outboundCalls++
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	testOpts := updateRunnerOpts{
+		apiBaseURL:       srv.URL,
+		allowLoopbackFor: true,
+		managedBy:        updater.ManagedByMicrosoftStore,
+	}
+
+	var out, errBuf bytes.Buffer
+	code := runUpdateWithOptions([]string{"--check"}, &out, &errBuf, emptyEnv, testOpts)
+	if code != 1 {
+		t.Fatalf("expected exit 1 in text mode, got %d (stdout=%q stderr=%q)", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(errBuf.String(), updater.ManagedByMicrosoftStore) {
+		t.Fatalf("expected stderr to mention %q, got %q", updater.ManagedByMicrosoftStore, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = runUpdateWithOptions([]string{"--json"}, &out, &errBuf, emptyEnv, testOpts)
+	if code != 1 {
+		t.Fatalf("expected exit 1 in json mode, got %d (stdout=%q stderr=%q)", code, out.String(), errBuf.String())
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+		t.Fatalf("decode JSON output: %v (%q)", err, out.String())
+	}
+	if payload["managed_by"] != updater.ManagedByMicrosoftStore {
+		t.Fatalf("managed_by = %q, want %q", payload["managed_by"], updater.ManagedByMicrosoftStore)
+	}
+	if !strings.Contains(payload["error"], updater.ManagedByMicrosoftStore) {
+		t.Fatalf("error = %q, expected %q mention", payload["error"], updater.ManagedByMicrosoftStore)
+	}
+	if outboundCalls != 0 {
+		t.Fatalf("expected 0 outbound HTTP calls, got %d", outboundCalls)
+	}
+}

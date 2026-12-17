@@ -20,6 +20,17 @@ import (
 
 const restartFromPIDEnv = "METIS_RESTART_FROM_PID"
 
+func resolveMSIXWebviewDataPath(userCacheDir func() (string, error), dataDir string) string {
+	if userCacheDir != nil {
+		if cacheDir, err := userCacheDir(); err == nil {
+			if trimmed := strings.TrimSpace(cacheDir); trimmed != "" {
+				return filepath.Join(trimmed, "Metis", "WebView2")
+			}
+		}
+	}
+	return filepath.Join(dataDir, "WebView2")
+}
+
 func configureDesktopUpdater(standaloneApp *app.App, buildVersion string) {
 	if standaloneApp == nil || standaloneApp.Server() == nil {
 		return
@@ -28,11 +39,13 @@ func configureDesktopUpdater(standaloneApp *app.App, buildVersion string) {
 	if dataDir := strings.TrimSpace(standaloneApp.Config().DataDir); dataDir != "" {
 		statePath = filepath.Join(dataDir, "updater_state.json")
 	}
+	managedBy := updater.ManagedByForProcess()
 	standaloneApp.Server().SetUpdaterConfig(server.UpdaterConfig{
 		Kind:           updater.KindDesktop,
 		CurrentVersion: buildVersion,
 		StatePath:      statePath,
-		CanRestart:     true,
+		CanRestart:     managedBy == "",
+		ManagedBy:      managedBy,
 	})
 }
 
@@ -113,6 +126,10 @@ func desktopUpdaterMiddleware(next http.Handler, quitApp func(), restartFn func(
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/_desktop/updates/quit":
+			if managedBy := updater.ManagedByForProcess(); managedBy != "" {
+				http.Error(w, fmt.Sprintf("forbidden: updates are managed by %s", managedBy), http.StatusForbidden)
+				return
+			}
 			if r.Method != http.MethodPost {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
@@ -133,6 +150,10 @@ func desktopUpdaterMiddleware(next http.Handler, quitApp func(), restartFn func(
 				quitApp()
 			}()
 		case "/_desktop/updates/restart":
+			if managedBy := updater.ManagedByForProcess(); managedBy != "" {
+				http.Error(w, fmt.Sprintf("forbidden: updates are managed by %s", managedBy), http.StatusForbidden)
+				return
+			}
 			if r.Method != http.MethodPost {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
@@ -166,6 +187,9 @@ func desktopUpdaterMiddleware(next http.Handler, quitApp func(), restartFn func(
 
 func startDesktopUpdateScheduler(ctx context.Context, standaloneApp *app.App, emitEvent func(string, any), initialDelay, tickInterval time.Duration) {
 	if standaloneApp == nil || standaloneApp.Server() == nil {
+		return
+	}
+	if updater.ManagedByForProcess() != "" {
 		return
 	}
 	if os.Getenv("METIS_DISABLE_AUTO_UPDATE_CHECK") == "1" {

@@ -664,6 +664,10 @@ func newWailsOptionsWithLifecycle(standaloneApp *app.App, openFile func(string) 
 	}
 	oauthCoord := newDesktopOAuthCoordinator(standaloneApp, openURL)
 	rtBridge := newDesktopRemoteRealtimeBridge(standaloneApp, emitEvent)
+	var dataDir string
+	if standaloneApp != nil {
+		dataDir = standaloneApp.Config().DataDir
+	}
 	return application.Options{
 		Name:        "Metis",
 		Description: "Local-first personal knowledge management and workspace app",
@@ -672,6 +676,7 @@ func newWailsOptionsWithLifecycle(standaloneApp *app.App, openFile func(string) 
 			ApplicationID: "us.packden.metis.desktop",
 			ProgramName:   "metis-desktop",
 		},
+		Windows: desktopWindowsOptions(dataDir),
 		Assets: application.AssetOptions{
 			Handler: newDesktopHandlerWithBridgesAndLifecycle(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, trackTempDir, quitApp, armRestart),
 		},
