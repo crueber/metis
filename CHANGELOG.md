@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+
+## [0.2.15] - 2026-12-17
 ### Removed
 - **Windows Microsoft Store MSIX Packaging (`build/windows/msix/`, `scripts/package-msix.sh`, `.github/workflows/release.yml`, `internal/updater/msix*.go`, `internal/server/handlers_updater.go`, `cmd/metis/update.go`, `cmd/metis-desktop/`, `web/src/blocks/updater/index.js`)**: Removed the Microsoft Store MSIX manifest, Store tile PNG assets, `scripts/package-msix.sh`, GitHub release `.msixbundle` build/publish steps, and MSIX-specific runtime/updater/WebView2 overrides; Windows continues shipping standalone `.tar.gz` desktop bundles.
 
