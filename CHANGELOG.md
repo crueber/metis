@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Fixed
+- **Marketing Site Cleanup, Cache-Busting & Layout Spacing (`site/index.html`, `site/server/index.html`, `site/styles.css`, `e2e/site-qa.mjs`)**: Removed all Forgejo / `packden.us` links from `site/`, added `?v=2` cache-busting query strings to `styles.css` and `app.js` references, aligned the `#deploy` section header above `.deploy-grid` with a balanced 2-column `.deploy-assets` grid and non-wrapping `.deploy-links` icons, switched `.badge` to `inline-block` with transparent nested `<code>` styling so `#compare` pills preserve spaces cleanly, removed redundant nav items, and added a permanent `forgejo`/`packden` scan plus full `/server/` section screenshots to `e2e/site-qa.mjs`.
 
 ## [0.2.13] - 2026-12-17
 ### Changed

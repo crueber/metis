@@ -11,7 +11,7 @@
 <link rel="canonical" href="https://crueber.github.io/metis/server/">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
-<link rel="stylesheet" href="../styles.css">
+<link rel="stylesheet" href="../styles.css?v=2">
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Metis">
@@ -319,48 +319,49 @@
   </section>
 
   <section class="section section-rule" id="deploy">
-    <div class="wrap deploy-grid">
-      <div class="deploy-side">
-        <header class="section-head" style="margin-bottom: 0;">
-          <p class="kicker"><span>03</span> Deploy</p>
-          <h2>Up and running<br>in minutes.</h2>
-          <p class="section-lede">Start with a single container or static <code>CGO_ENABLED=0</code> binary on SQLite WAL, then move to PostgreSQL 17, Valkey 8, and private S3/RustFS without changing the app.</p>
-        </header>
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker"><span>03</span> Deploy</p>
+        <h2>Up and running<br>in minutes.</h2>
+        <p class="section-lede">Start with a single container or static <code>CGO_ENABLED=0</code> binary on SQLite WAL, then move to PostgreSQL 17, Valkey 8, and private S3/RustFS without changing the app.</p>
+      </header>
 
-        <div class="deploy-assets" aria-label="Server binary and package downloads">
-          <a class="btn btn-primary" href="https://github.com/crueber/metis/releases/latest" data-asset="server-linux">
-            <svg class="icon icon-sm"><use href="#i-download"/></svg>
-            <span>Linux server (.tar.gz)</span>
-            <span class="asset-size" data-asset-size="server-linux"></span>
-          </a>
-          <a class="btn btn-ghost" href="https://github.com/crueber/metis/releases/latest" data-asset="deb">
-            <span data-asset-label>Download .deb</span>
-            <span class="asset-size" data-asset-size="deb"></span>
-          </a>
-          <a class="btn btn-ghost" href="https://github.com/crueber/metis/releases/latest" data-asset="rpm">
-            <span data-asset-label>Download .rpm</span>
-            <span class="asset-size" data-asset-size="rpm"></span>
-          </a>
+      <div class="deploy-grid">
+        <div class="deploy-side">
+          <div class="deploy-assets" aria-label="Server binary and package downloads">
+            <a class="btn btn-primary" href="https://github.com/crueber/metis/releases/latest" data-asset="server-linux">
+              <svg class="icon icon-sm"><use href="#i-download"/></svg>
+              <span>Linux server (.tar.gz)</span>
+              <span class="asset-size" data-asset-size="server-linux"></span>
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/crueber/metis/releases/latest" data-asset="deb">
+              <span data-asset-label>Download .deb</span>
+              <span class="asset-size" data-asset-size="deb"></span>
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/crueber/metis/releases/latest" data-asset="rpm">
+              <span data-asset-label>Download .rpm</span>
+              <span class="asset-size" data-asset-size="rpm"></span>
+            </a>
+          </div>
+
+          <div class="deploy-links-box">
+            <h3>Deployment guides &amp; repo configs</h3>
+            <nav class="deploy-links" aria-label="Deployment documentation and configs">
+              <a href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Self-hosting guide <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+              <a href="https://github.com/crueber/metis/blob/main/docs/OPERATIONS.md">Operations runbook <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+              <a href="https://github.com/crueber/metis/blob/main/docs/DESKTOP-AND-FEDERATION.md">Desktop &amp; federation <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+              <a href="https://github.com/crueber/metis/blob/main/docs/MCP-AND-CLI.md">MCP &amp; CLI reference <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+              <a href="https://github.com/crueber/metis/blob/main/compose.yaml"><code>compose.yaml</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+              <a href="https://github.com/crueber/metis/blob/main/compose.scale.yaml"><code>compose.scale.yaml</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+              <a href="https://github.com/crueber/metis/blob/main/.env.example"><code>.env.example</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+              <a href="https://github.com/crueber/metis/blob/main/deploy/systemd/metis.service"><code>metis.service</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+              <a href="https://github.com/crueber/metis/blob/main/deploy/proxy/Caddyfile"><code>Caddyfile</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+              <a href="https://github.com/crueber/metis/blob/main/deploy/proxy/nginx.conf"><code>nginx.conf</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            </nav>
+          </div>
         </div>
 
-        <div class="deploy-links-box">
-          <h3>Deployment guides &amp; repo configs</h3>
-          <nav class="deploy-links" aria-label="Deployment documentation and configs">
-            <a href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Self-hosting guide <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-            <a href="https://github.com/crueber/metis/blob/main/docs/OPERATIONS.md">Operations runbook <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-            <a href="https://github.com/crueber/metis/blob/main/docs/DESKTOP-AND-FEDERATION.md">Desktop &amp; federation <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-            <a href="https://github.com/crueber/metis/blob/main/docs/MCP-AND-CLI.md">MCP &amp; CLI reference <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-            <a href="https://github.com/crueber/metis/blob/main/compose.yaml"><code>compose.yaml</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-            <a href="https://github.com/crueber/metis/blob/main/compose.scale.yaml"><code>compose.scale.yaml</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-            <a href="https://github.com/crueber/metis/blob/main/.env.example"><code>.env.example</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-            <a href="https://github.com/crueber/metis/blob/main/deploy/systemd/metis.service"><code>metis.service</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-            <a href="https://github.com/crueber/metis/blob/main/deploy/proxy/Caddyfile"><code>Caddyfile</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-            <a href="https://github.com/crueber/metis/blob/main/deploy/proxy/nginx.conf"><code>nginx.conf</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
-          </nav>
-        </div>
-      </div>
-
-      <div class="code-card">
+        <div class="code-card">
         <div class="code-tabs" role="tablist" aria-label="Deployment method">
           <button role="tab" id="tab-docker" aria-selected="true" aria-controls="panel-docker" type="button">Docker Compose + TLS</button>
           <button role="tab" id="tab-linux" aria-selected="false" aria-controls="panel-linux" tabindex="-1" type="button">Linux package &amp; systemd</button>
@@ -387,6 +388,7 @@ docker compose -f compose.scale.yaml up -d</code></pre>
         </div>
         <p class="code-note">SQLite WAL is the default single-node topology. Scaled clusters share the same relational schema over PostgreSQL 17, Valkey 8 realtime &amp; block leases, and private S3/RustFS behind the reverse proxy.</p>
       </div>
+    </div>
     </div>
   </section>
 
@@ -458,7 +460,6 @@ docker compose -f compose.scale.yaml up -d</code></pre>
     <nav class="footer-col" aria-label="Project">
       <h4>Project</h4>
       <a href="https://github.com/crueber/metis"><svg class="icon icon-xs"><use href="#i-github"/></svg> GitHub</a>
-      <a href="https://git.packden.us/crueber/metis">Forgejo</a>
       <a href="https://github.com/crueber/metis/issues">Issues</a>
       <a href="https://github.com/crueber/metis/blob/main/LICENSE">MIT license</a>
       <a href="https://github.com/crueber/metis/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a>
@@ -470,6 +471,6 @@ docker compose -f compose.scale.yaml up -d</code></pre>
   </div>
 </footer>
 
-<script src="../app.js" defer></script>
+<script src="../app.js?v=2" defer></script>
 </body>
 </html>

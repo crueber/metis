@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { chromium } from 'playwright';
 
 const BASE = process.env.SITE_URL || 'http://127.0.0.1:8765/';
@@ -15,6 +16,23 @@ function fail(message) {
   failed = true;
   console.error(`QA FAIL: ${message}`);
 }
+
+function scanSiteForbiddenTerms(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      scanSiteForbiddenTerms(full);
+      continue;
+    }
+    if (!/\.(html|css|js|xml|txt|md)$/i.test(entry.name)) continue;
+    const text = fs.readFileSync(full, 'utf8');
+    if (/forgejo|packden/i.test(text)) {
+      fail(`[site-scan] forbidden forge reference found in ${full}`);
+    }
+  }
+}
+
+scanSiteForbiddenTerms('../site');
 
 function attachListeners(page) {
   const errors = [];
@@ -243,6 +261,18 @@ async function auditServer(name, viewport) {
       fail(`[server-desktop] expected dark theme after toggle, got ${theme}`);
     }
     await page.screenshot({ path: '../reports/site-server-dark.png' });
+
+    const hideFixed = await page.addStyleTag({ content: '.masthead, .skip-link { display: none !important; }' });
+    for (const id of ['compare', 'capabilities', 'deploy', 'operations']) {
+      const section = page.locator(`#${id}`);
+      await section.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+      await section.screenshot({ path: `../reports/site-server-${id}.png` });
+    }
+    await page.locator('footer').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await page.locator('footer').screenshot({ path: '../reports/site-server-footer.png' });
+    await hideFixed.evaluate((el) => el.remove());
   }
 
   await context.close();
