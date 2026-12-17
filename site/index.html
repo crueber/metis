@@ -62,7 +62,7 @@
 }
 </script>
 </head>
-<body>
+<body data-page="home">
 <a class="skip-link" href="#main">Skip to content</a>
 
 <svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -104,6 +104,7 @@
       <a href="#use-cases">Use cases</a>
       <a href="#gallery">Screenshots</a>
       <a href="#self-host">Self-host</a>
+      <a href="server/">Server</a>
       <a href="#agents">Agents</a>
       <a href="https://github.com/crueber/metis/tree/main/docs" class="nav-ext">Docs <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
     </nav>
@@ -128,6 +129,7 @@
       <a href="#use-cases">Use cases</a>
       <a href="#gallery">Screenshots</a>
       <a href="#self-host">Self-host</a>
+      <a href="server/">Server</a>
       <a href="#agents">Agents</a>
       <a href="https://github.com/crueber/metis/tree/main/docs">Docs</a>
       <a class="btn btn-primary" href="https://github.com/crueber/metis/releases/latest" data-download>
@@ -144,7 +146,7 @@
       <div class="hero-copy">
         <p class="eyebrow"><span class="eyebrow-dot"></span> Local-first · Zero-port desktop · Self-hosted</p>
         <h1>Your workspace.<br><em>On your machine.</em></h1>
-        <p class="lede">Block pages, databases, diagrams, whiteboards, and comments that stay anchored to the work. A native desktop app that opens zero ports and runs fully offline — and a server you own when your team needs one.</p>
+        <p class="lede">Block pages, databases, diagrams, whiteboards, and comments that stay anchored to the work. Ships both as an offline <strong>Standalone Desktop</strong> app for private local workspaces with zero ports and a <a href="server/">Server-Hosted edition</a> that includes the full standalone browser interface plus shared workspaces.</p>
         <div class="cta-row">
           <a class="btn btn-primary btn-lg" href="https://github.com/crueber/metis/releases/latest" data-download>
             <svg class="icon"><use href="#i-download"/></svg>
@@ -158,6 +160,7 @@
         <p class="cta-meta">
           <span data-release-version>Free · MIT licensed</span>
           <span class="meta-extra"><span aria-hidden="true">·</span> macOS, Windows, Linux</span>
+          <span aria-hidden="true">·</span> <a href="server/">Server edition</a>
           <span aria-hidden="true">·</span> <a href="https://github.com/crueber/metis">GitHub</a>
         </p>
       </div>
@@ -489,9 +492,9 @@
       <div class="ink-head">
         <div>
           <p class="kicker kicker-light"><span>04</span> Self-hosted</p>
-          <h2>Your server.<br>Your rules.</h2>
+          <h2>The complete web workspace.<br>Your server. Your rules.</h2>
         </div>
-        <p class="section-lede">Run the sharing server on your own hardware. Sign-in is OIDC-only, roles are explicit, and every route is capability-checked by default.</p>
+        <p class="section-lede">Server-Hosted Metis includes the complete standalone web interface alongside multi-user shared workspaces, OIDC-only SSO, public read-only links, and desktop federation — every route capability-checked by default.</p>
       </div>
 
       <div class="ink-grid">
@@ -533,7 +536,8 @@
       </div>
 
       <div class="ink-links">
-        <a class="btn btn-light" href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Self-hosting guide <svg class="icon icon-sm"><use href="#i-arrow"/></svg></a>
+        <a class="btn btn-light" href="server/">Explore the server edition <svg class="icon icon-sm"><use href="#i-arrow"/></svg></a>
+        <a class="text-link text-link-light" href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Self-hosting guide <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
         <a class="text-link text-link-light" href="https://github.com/crueber/metis/blob/main/docs/OPERATIONS.md">Operations runbook <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
         <a class="text-link text-link-light" href="https://github.com/crueber/metis/blob/main/SECURITY.md">Security policy <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
       </div>
@@ -594,20 +598,25 @@
       <header class="section-head">
         <p class="kicker"><span>06</span> Download</p>
         <h2>Take it with you.</h2>
-        <p class="section-lede">Native builds for macOS, Windows, and Linux. The desktop app is free, local, and MIT-licensed; the server is the same codebase.</p>
+        <p class="section-lede">Download the offline <strong>Standalone Desktop</strong> app for macOS, Windows, and Linux — or deploy <a href="server/">Server-Hosted Metis</a> when your team needs shared workspaces.</p>
       </header>
 
       <div class="download-grid">
         <article class="os-card" data-os-card="mac">
           <div class="os-head">
             <svg class="icon icon-lg"><use href="#i-desktop"/></svg>
-            <div><h3>macOS</h3><p>Apple silicon · macOS 11+</p></div>
+            <div>
+              <p class="os-edition">Standalone Desktop</p>
+              <h3>macOS</h3>
+              <p>Apple silicon · macOS 11+</p>
+            </div>
             <span class="os-badge" data-os-badge="mac">Recommended for you</span>
           </div>
           <a class="btn btn-primary btn-block" href="https://github.com/crueber/metis/releases/latest" data-asset="mac">
             <span data-asset-label>Download .dmg</span>
             <span class="asset-size" data-asset-size="mac"></span>
           </a>
+          <p class="os-note-req">Private local workspaces offline; connect a server for shared workspaces.</p>
           <p class="os-note">Ad-hoc signed, not notarized. First launch: right-click <em>Metis.app</em> → Open.</p>
           <p class="os-alt"><a href="https://github.com/crueber/metis/releases/latest" data-asset-alt="mac">Tarball</a> · Intel Macs can build from source.</p>
         </article>
@@ -615,13 +624,18 @@
         <article class="os-card" data-os-card="win">
           <div class="os-head">
             <svg class="icon icon-lg"><use href="#i-window"/></svg>
-            <div><h3>Windows</h3><p>x64 · Windows 10+</p></div>
+            <div>
+              <p class="os-edition">Standalone Desktop</p>
+              <h3>Windows</h3>
+              <p>x64 · Windows 10+</p>
+            </div>
             <span class="os-badge" data-os-badge="win">Recommended for you</span>
           </div>
           <a class="btn btn-primary btn-block" href="https://github.com/crueber/metis/releases/latest" data-asset="win">
             <span data-asset-label>Download .tar.gz</span>
             <span class="asset-size" data-asset-size="win"></span>
           </a>
+          <p class="os-note-req">Private local workspaces offline; connect a server for shared workspaces.</p>
           <p class="os-note">Unsigned build. Windows SmartScreen may ask you to confirm the first launch.</p>
           <p class="os-alt"><a href="https://github.com/crueber/metis/releases/latest" data-asset-alt="win">All release assets</a></p>
         </article>
@@ -629,16 +643,38 @@
         <article class="os-card" data-os-card="linux">
           <div class="os-head">
             <svg class="icon icon-lg"><use href="#i-terminal"/></svg>
-            <div><h3>Linux</h3><p>x64 · GTK 3 + WebKitGTK 4.1</p></div>
+            <div>
+              <p class="os-edition">Standalone Desktop</p>
+              <h3>Linux</h3>
+              <p>x64 · GTK 3 + WebKitGTK 4.1</p>
+            </div>
             <span class="os-badge" data-os-badge="linux">Recommended for you</span>
           </div>
           <a class="btn btn-primary btn-block" href="https://github.com/crueber/metis/releases/latest" data-asset="linux">
             <span data-asset-label>Download .tar.gz</span>
             <span class="asset-size" data-asset-size="linux"></span>
           </a>
+          <p class="os-note-req">Private local workspaces offline; connect a server for shared workspaces.</p>
           <p class="os-note">Headers for the desktop build: <code>libgtk-3-dev</code>, <code>libwebkit2gtk-4.1-dev</code>.</p>
           <p class="os-alt"><a href="https://github.com/crueber/metis/releases/latest" data-asset-alt="linux">Download .deb</a> · .rpm on the release page.</p>
         </article>
+      </div>
+
+      <p class="download-footnote">Standalone desktop includes private local workspaces and optional connection to a remote host. <strong>Server-hosted version required for shared workspaces</strong> — <a href="server/">explore the server edition →</a>.</p>
+
+      <div class="server-callout">
+        <div class="server-callout-copy">
+          <p class="card-tag">Server-Hosted Edition</p>
+          <h3>Need shared workspaces? Deploy Server-Hosted Metis.</h3>
+          <p>Includes the <strong>full standalone browser interface</strong> plus multi-user <strong>shared workspaces</strong>, OIDC sign-in, public <code>/pub/</code> &amp; <code>/s/</code> share links, desktop federation, and hosted OAuth 2.1 MCP (<code>/mcp</code>).</p>
+        </div>
+        <div class="server-callout-actions">
+          <a class="btn btn-primary" href="server/">Learn about Server-Hosted Metis <svg class="icon icon-sm"><use href="#i-arrow"/></svg></a>
+          <div class="server-callout-links">
+            <code class="callout-pill">docker compose --profile tls up -d</code>
+            <a class="text-link" href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Self-hosting guide <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
+          </div>
+        </div>
       </div>
 
       <div class="download-meta">
@@ -665,6 +701,7 @@
       <a href="#product">Features</a>
       <a href="#use-cases">Use cases</a>
       <a href="#gallery">Screenshots</a>
+      <a href="server/">Server edition</a>
       <a href="#download">Download</a>
       <a href="https://github.com/crueber/metis/blob/main/CHANGELOG.md">Changelog</a>
     </nav>
@@ -696,7 +733,7 @@
     <button class="lb-close icon-btn" id="lb-close" type="button" aria-label="Close screenshot"><svg class="icon"><use href="#i-close"/></svg></button>
     <button class="lb-nav lb-prev" id="lb-prev" type="button" aria-label="Previous screenshot"><svg class="icon"><use href="#i-left"/></svg></button>
     <figure>
-      <img id="lb-image" src="" alt="">
+      <img id="lb-image" alt="">
       <figcaption>
         <span class="lb-text"><strong id="lb-title"></strong><span id="lb-caption"></span></span>
         <span class="lb-count" id="lb-count"></span>

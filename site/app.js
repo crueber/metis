@@ -75,22 +75,36 @@
   }
 
   /* ---------- Section scrollspy ---------- */
-  const navLinks = new Map(
-    $$('.nav a[href^="#"]').map((link) => [link.getAttribute('href').slice(1), link])
-  );
+  const navLinks = new Map();
+  $$('.nav a[href^="#"]').forEach((link) => {
+    const id = link.getAttribute('href').slice(1);
+    if (id && !navLinks.has(id)) navLinks.set(id, link);
+  });
   if (navLinks.size && 'IntersectionObserver' in window) {
+    const hero = $('.hero');
+    const updateActive = (activeId) => {
+      navLinks.forEach((link, key) => link.classList.toggle('is-current', key === activeId));
+    };
     const spy = new IntersectionObserver((entries) => {
       entries.forEach((entry) => {
         if (!entry.isIntersecting) return;
-        const id = entry.target.id;
-        navLinks.forEach((link, key) => link.classList.toggle('is-current', key === id));
+        const activeId = entry.target.id || (entry.target === hero ? 'top' : '');
+        updateActive(activeId);
       });
     }, { rootMargin: '-18% 0px -68% 0px' });
-    const hero = $('.hero');
-    if (hero) spy.observe(hero);
-    ['product', 'use-cases', 'gallery', 'self-host', 'agents'].forEach((id) => {
+
+    const observed = new Set();
+    if (hero) {
+      spy.observe(hero);
+      observed.add(hero.id || 'top');
+    }
+    navLinks.forEach((_link, id) => {
+      if (observed.has(id)) return;
       const section = document.getElementById(id);
-      if (section) spy.observe(section);
+      if (section) {
+        spy.observe(section);
+        observed.add(id);
+      }
     });
   }
 
@@ -112,9 +126,30 @@
   const RELEASES_PAGE = 'https://github.com/crueber/metis/releases';
   const RELEASE_API = 'https://api.github.com/repos/crueber/metis/releases/latest';
   const assetMatchers = {
-    mac: { primary: /^metis-desktop-.*-darwin-arm64\.dmg$/, alt: /^metis-desktop-.*-darwin-arm64\.tar\.gz$/ },
-    win: { primary: /^metis-desktop-.*-windows-amd64\.tar\.gz$/, alt: /^metis-desktop-.*-windows-amd64\.zip$/ },
-    linux: { primary: /^metis-desktop-.*-linux-amd64\.tar\.gz$/, alt: /^metis_.*_amd64\.deb$/ }
+    mac: {
+      primary: [/^metis-desktop-.*-darwin-arm64\.dmg$/i, /darwin.*\.dmg$/i],
+      alt: /^metis-desktop-.*-darwin-arm64\.tar\.gz$/i
+    },
+    win: {
+      primary: /^metis-desktop-.*-windows-amd64\.tar\.gz$/i,
+      alt: /^metis-desktop-.*-windows-amd64\.zip$/i
+    },
+    linux: {
+      primary: /^metis-desktop-.*-linux-amd64\.tar\.gz$/i,
+      alt: /^metis[_-].*amd64\.deb$/i
+    },
+    'server-linux': {
+      primary: /^metis-(?!desktop-).*linux-amd64\.tar\.gz$/i
+    },
+    'server-linux-arm64': {
+      primary: /^metis-(?!desktop-).*linux-arm64\.tar\.gz$/i
+    },
+    deb: {
+      primary: /^metis[_-].*amd64\.deb$/i
+    },
+    rpm: {
+      primary: /^metis[_-].*(x86_64|amd64)\.rpm$/i
+    }
   };
 
   function formatSize(bytes) {
@@ -123,7 +158,13 @@
   }
 
   function findAsset(assets, pattern) {
-    return assets.find((asset) => pattern.test(asset.name));
+    if (!pattern) return undefined;
+    const patterns = Array.isArray(pattern) ? pattern : [pattern];
+    for (const candidate of patterns) {
+      const match = assets.find((asset) => candidate.test(asset.name));
+      if (match) return match;
+    }
+    return undefined;
   }
 
   function applyRelease(release) {
@@ -134,30 +175,36 @@
       $$('[data-release-version]').forEach((node) => {
         node.textContent = `${tag} · Free · MIT licensed`;
       });
-      document.title = `Metis ${tag} — a local-first workspace for your machine`;
+      const pageKind = document.body?.dataset?.page;
+      if (pageKind === 'home' || (!pageKind && document.title.includes('local-first workspace'))) {
+        document.title = `Metis ${tag} — a local-first workspace for your machine`;
+      }
     }
 
     const versionRow = $('[data-release-version]');
     if (versionRow) versionRow.setAttribute('title', `Latest release: ${tag}`);
 
-    Object.keys(assetMatchers).forEach((platform) => {
-      const primary = findAsset(release.assets, assetMatchers[platform].primary);
-      const alternate = findAsset(release.assets, assetMatchers[platform].alt);
-      const primaryLink = $(`[data-asset="${platform}"]`);
-      const altLink = $(`[data-asset-alt="${platform}"]`);
+    Object.keys(assetMatchers).forEach((key) => {
+      const primary = findAsset(release.assets, assetMatchers[key].primary);
+      const alternate = findAsset(release.assets, assetMatchers[key].alt);
 
-      if (primary && primaryLink) {
-        primaryLink.href = primary.browser_download_url;
-        const label = $('[data-asset-label]', primaryLink);
+      if (primary) {
         const extension = primary.name.endsWith('.tar.gz') ? 'tar.gz' : primary.name.split('.').pop();
-        if (label) label.textContent = `Download .${extension}`;
-        const size = $(`[data-asset-size="${platform}"]`);
-        if (size) size.textContent = formatSize(primary.size);
+        for (const primaryLink of $$(`[data-asset="${key}"]`)) {
+          primaryLink.href = primary.browser_download_url;
+          const label = $('[data-asset-label]', primaryLink);
+          if (label) label.textContent = `Download .${extension}`;
+        }
+        $$(`[data-asset-size="${key}"]`).forEach((size) => {
+          size.textContent = formatSize(primary.size);
+        });
       }
-      if (alternate && altLink) {
-        altLink.href = alternate.browser_download_url;
-        if (platform === 'linux') altLink.textContent = 'Download .deb';
-        if (platform === 'mac') altLink.textContent = 'Tarball';
+      if (alternate) {
+        for (const altLink of $$(`[data-asset-alt="${key}"]`)) {
+          altLink.href = alternate.browser_download_url;
+          if (key === 'linux') altLink.textContent = 'Download .deb';
+          if (key === 'mac') altLink.textContent = 'Tarball';
+        }
       }
     });
 
@@ -413,30 +460,45 @@
   }
 
   /* ---------- Code tabs ---------- */
-  const tabs = $$('[role="tab"]');
-  tabs.forEach((tab) => {
-    const select = () => {
-      const panelId = tab.getAttribute('aria-controls');
+  for (const tablist of $$('[role="tablist"]')) {
+    const tabs = $$('[role="tab"]', tablist);
+    if (!tabs.length) continue;
+    const panels = tabs
+      .map((tab) => {
+        const id = tab.getAttribute('aria-controls');
+        return id ? document.getElementById(id) : null;
+      })
+      .filter(Boolean);
+
+    const selectTab = (tab, focus = false) => {
+      const activeId = tab.getAttribute('aria-controls');
       tabs.forEach((candidate) => {
         const isCurrent = candidate === tab;
         candidate.setAttribute('aria-selected', String(isCurrent));
         candidate.tabIndex = isCurrent ? 0 : -1;
-        const panel = document.getElementById(candidate.getAttribute('aria-controls'));
-        if (panel) panel.hidden = !isCurrent;
       });
-      const panel = panelId ? document.getElementById(panelId) : null;
-      if (panel) panel.hidden = false;
+      panels.forEach((panel) => {
+        panel.hidden = panel.id !== activeId;
+      });
+      if (focus) tab.focus();
     };
-    tab.addEventListener('click', select);
-    tab.addEventListener('keydown', (event) => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      event.preventDefault();
-      const index = tabs.indexOf(tab);
-      const next = tabs[(index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
-      next.focus();
-      next.click();
+
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => selectTab(tab));
+      tab.addEventListener('keydown', (event) => {
+        const index = tabs.indexOf(tab);
+        if (index < 0) return;
+        let nextIndex = -1;
+        if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        selectTab(tabs[nextIndex], true);
+      });
     });
-  });
+  }
 
   /* ---------- Copy buttons ---------- */
   async function copyText(text) {
@@ -483,7 +545,7 @@
 
   /* ---------- Scroll reveal ---------- */
   if (!reduceMotion.matches && 'IntersectionObserver' in window) {
-    const targets = $$('.section-head, .bento-card, .use-case, .share-band, .pull-quote p, .shot, .os-card, .ink-points article, .facts-row, .footer-grid > *');
+    const targets = $$('.section-head, .bento-card, .use-case, .share-band, .server-callout, .compare-wrap, .pull-quote p, .shot, .os-card, .ink-points article, .facts-row, .footer-grid > *');
     targets.forEach((node, index) => {
       node.classList.add('reveal');
       node.style.transitionDelay = `${Math.min(index % 4, 3) * 55}ms`;

@@ -20,7 +20,8 @@ The release lookup works from localhost; if it is blocked, every download link f
 
 | Path | Purpose |
 |---|---|
-| `index.html` | Copy, sections, gallery data, and download cards |
+| `index.html` | Landing page copy, sections, gallery data, and Standalone Desktop download cards |
+| `server/index.html` | Dedicated Server-Hosted Metis page, edition comparison matrix, and deployment tabs |
 | `styles.css` | Atelier Press design tokens, light/dark themes, responsive layout |
 | `app.js` | Theme, mobile menu, OS detection, release lookup, video chapters, filters, lightbox, copy buttons |
 | `assets/shots/` | Optimized WebP screenshots (`-1280` / `-1920`) and wide `detail-*` crops |

@@ -35,6 +35,7 @@ jobs:
           set -euo pipefail
           for f in \
             site/index.html \
+            site/server/index.html \
             site/styles.css \
             site/app.js \
             site/assets/og.png \

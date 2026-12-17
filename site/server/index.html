@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metis Server — the full workspace, hosted for your team</title>
+<meta name="description" content="Server-Hosted Metis ships the identical standalone browser interface plus multi-user shared workspaces, OIDC-only SSO, public read-only links, desktop federation, and hosted OAuth 2.1 MCP.">
+<meta name="author" content="Christopher Rueber">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#F7F3EB">
+<link rel="canonical" href="https://crueber.github.io/metis/server/">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../styles.css">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Metis">
+<meta property="og:title" content="Metis Server — the full workspace, hosted for your team">
+<meta property="og:description" content="The complete standalone Metis workspace in your browser, plus shared workspaces, OIDC SSO, isolated public links, desktop federation, and hosted OAuth 2.1 /mcp.">
+<meta property="og:url" content="https://crueber.github.io/metis/server/">
+<meta property="og:image" content="https://crueber.github.io/metis/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Metis Server — the full workspace, hosted for your team">
+<meta name="twitter:description" content="Single Go binary, OIDC-only auth, shared workspaces, public links, desktop federation, and PostgreSQL + Valkey + S3 scale.">
+<meta name="twitter:image" content="https://crueber.github.io/metis/assets/og.png">
+
+<script>
+(function () {
+  var root = document.documentElement;
+  try {
+    var stored = localStorage.getItem('metis-theme');
+    var dark = stored ? stored === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+  } catch (e) {}
+  var ua = navigator.userAgent || '';
+  var mobile = /Android|iPhone|iPad|iPod|Mobile/.test(ua) ||
+    (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+  var os = mobile ? 'other'
+    : /Mac/.test(ua) ? 'mac'
+    : /Win/.test(ua) ? 'win'
+    : /Linux|X11|CrOS/.test(ua) ? 'linux'
+    : 'other';
+  root.setAttribute('data-os', os);
+})();
+</script>
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Metis Server",
+  "applicationCategory": "ProductivityApplication",
+  "operatingSystem": "Linux, macOS, Windows, Docker",
+  "description": "Self-hosted Metis sharing server delivering the complete standalone browser workspace plus multi-user shared workspaces, OIDC-only SSO, public share links, desktop federation, and hosted OAuth 2.1 MCP.",
+  "license": "https://opensource.org/licenses/MIT",
+  "codeRepository": "https://github.com/crueber/metis",
+  "downloadUrl": "https://github.com/crueber/metis/releases/latest",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "Christopher Rueber" }
+}
+</script>
+</head>
+<body data-page="server">
+<a class="skip-link" href="#main">Skip to content</a>
+
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 5-5m-5 5-5-5M4 20h16"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v6c0 4.4 3.1 7.7 7.5 9 4.4-1.3 7.5-4.6 7.5-9V6z"/><path d="m8.8 12 2.1 2.1 4.4-4.4"/></symbol>
+  <symbol id="i-agent" viewBox="0 0 24 24"><path d="M5 6.5 9.5 12 5 17.5M12 17.5h7"/><path d="M19.5 4.5v3M18 6h3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 6.5"/></symbol>
+  <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.6"/><path d="M9 20h6M12 16v4"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="1.8"/><path d="m7 9.5 3 2.5-3 2.5M12.5 15h4.5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="12" rx="1.6"/><path d="M15.5 8.5v-3a1.6 1.6 0 0 0-1.6-1.6H6.1A1.6 1.6 0 0 0 4.5 5.5v9.2a1.6 1.6 0 0 0 1.6 1.6h2.4"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8.5 8.5"/><path d="M18 14v4.4a1.6 1.6 0 0 1-1.6 1.6H5.6A1.6 1.6 0 0 1 4 18.4V7.6A1.6 1.6 0 0 1 5.6 6H10"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 2.2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.3 1.1 2.9.8.1-.6.3-1.1.6-1.3-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.7 1a9.4 9.4 0 0 1 5 0c1.9-1.3 2.7-1 2.7-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.9-2.4 4.7-4.6 5 .3.3.7.9.7 1.8v2.7c0 .3.2.6.7.5A10 10 0 0 0 12 2.2z" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<header class="masthead" id="header">
+  <div class="wrap masthead-inner">
+    <a class="brand" href="../" aria-label="Metis home">
+      <img src="../assets/logo.svg" width="30" height="30" alt="">
+      <span class="brand-word">Metis</span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a href="../#product">Product</a>
+      <a href="#top" class="is-current" aria-current="page">Server</a>
+      <a href="#compare">Compare</a>
+      <a href="#capabilities">Capabilities</a>
+      <a href="#deploy">Deploy</a>
+      <a href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md" class="nav-ext">Docs <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+    </nav>
+    <div class="masthead-actions">
+      <button class="icon-btn" id="theme-toggle" type="button" aria-label="Switch to dark theme">
+        <svg class="icon icon-sun"><use href="#i-sun"/></svg>
+        <svg class="icon icon-moon"><use href="#i-moon"/></svg>
+      </button>
+      <a class="btn btn-sm btn-primary" href="../#download">
+        <svg class="icon icon-sm"><use href="#i-download"/></svg>
+        <span>Desktop</span>
+      </a>
+      <button class="icon-btn menu-btn" id="menu-toggle" type="button" aria-expanded="false" aria-controls="mobile-nav" aria-label="Open menu">
+        <svg class="icon icon-menu"><use href="#i-menu"/></svg>
+        <svg class="icon icon-close"><use href="#i-close"/></svg>
+      </button>
+    </div>
+  </div>
+  <div class="mobile-nav" id="mobile-nav" hidden>
+    <nav class="wrap" aria-label="Mobile">
+      <a href="../#product">Product</a>
+      <a href="#top" aria-current="page">Server</a>
+      <a href="#compare">Compare</a>
+      <a href="#capabilities">Capabilities</a>
+      <a href="#deploy">Deploy</a>
+      <a href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Docs</a>
+      <a class="btn btn-primary" href="../#download">
+        <svg class="icon icon-sm"><use href="#i-download"/></svg>
+        <span>Get Standalone Desktop</span>
+      </a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero hero-sub" id="top">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="eyebrow-dot"></span> Server-hosted Metis · Single Go binary · OIDC-only</p>
+        <h1>The full Metis workspace.<br><em>Hosted for your team.</em></h1>
+        <p class="lede">Server-Hosted Metis ships the <strong>exact same interface as the standalone desktop app</strong> in your browser — block pages, embedded collections, diagrams, whiteboards, comments, and inbox — plus multi-user <strong>shared workspaces</strong>, explicit roles, OIDC SSO, public read-only links, desktop federation, and hosted <code>/mcp</code>.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary btn-lg" href="#deploy">
+            <svg class="icon"><use href="#i-terminal"/></svg>
+            Deploy with Docker
+          </a>
+          <a class="btn btn-ghost btn-lg" href="#compare">
+            Compare editions
+            <svg class="icon"><use href="#i-arrow"/></svg>
+          </a>
+        </div>
+        <p class="cta-meta">
+          <span data-release-version>Free · MIT licensed</span>
+          <span aria-hidden="true">·</span> <a href="../#download">Looking for private local notes? Get Standalone Desktop →</a>
+        </p>
+      </div>
+
+      <figure class="frame">
+        <img src="../assets/shots/home-dark-1280.webp" srcset="../assets/shots/home-dark-1280.webp 1280w, ../assets/shots/home-dark-1920.webp 1920w" sizes="(max-width: 1120px) 92vw, 52vw" alt="The Metis home workspace running in dark theme, identical across standalone desktop and the hosted web interface." decoding="async">
+        <figcaption>Identical browser workspace · shared workspaces, OIDC SSO, and /mcp</figcaption>
+      </figure>
+    </div>
+
+    <div class="wrap proof-strip" aria-label="Server edition highlights">
+      <div><strong>Same workspace UI</strong><span>Identical to desktop</span></div>
+      <div><strong>OIDC-only auth</strong><span>Passage, Authentik, Keycloak</span></div>
+      <div><strong>Shared workspaces</strong><span>4 roles + page locks</span></div>
+      <div><strong>Federated + /mcp</strong><span>OAuth 2.1 PKCE S256</span></div>
+      <div><strong>SQLite or PG + S3</strong><span>Single Go binary</span></div>
+    </div>
+  </section>
+
+  <section class="section" id="compare">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker"><span>01</span> Compare editions</p>
+        <h2 id="compare-heading">Same editor.<br>Two ways to run it.</h2>
+        <p class="section-lede">Both editions come from the same Go codebase and render the identical workspace UI. Standalone Desktop keeps private notes offline on your machine; Server-Hosted adds multi-user collaboration, SSO, external links, and remote federation.</p>
+      </header>
+
+      <div class="compare-wrap">
+        <table class="compare-table" aria-labelledby="compare-heading">
+          <caption>Capability matrix: Standalone Desktop vs. Server-Hosted Metis</caption>
+          <thead>
+            <tr>
+              <th scope="col">Capability</th>
+              <th scope="col">Standalone Desktop</th>
+              <th scope="col">Server-Hosted</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Workspace UI &amp; editor<small>Block pages, collections, diagrams, whiteboards, comments, <code>.zip</code> archives</small></th>
+              <td><span class="badge badge-yes">Included</span></td>
+              <td><span class="badge badge-yes">Included (identical interface)</span></td>
+            </tr>
+            <tr>
+              <th scope="row">Offline local SQLite &amp; zero listening ports<small>Native Wails app with no external backend required</small></th>
+              <td><span class="badge badge-yes">Included</span></td>
+              <td><span class="badge badge-no">— (Browser &amp; hosted storage)</span></td>
+            </tr>
+            <tr>
+              <th scope="row">Private personal workspaces<small>Isolated personal pages, drafts, and collections</small></th>
+              <td><span class="badge badge-yes">Included (local)</span></td>
+              <td><span class="badge badge-yes">Included (per-user on host)</span></td>
+            </tr>
+            <tr>
+              <th scope="row">Multi-user shared workspaces<small>Invite teammates, review threads, and live presence</small></th>
+              <td><span class="badge badge-no">Requires server</span></td>
+              <td><span class="badge badge-yes">Included (<code>Settings → Members</code>)</span></td>
+            </tr>
+            <tr>
+              <th scope="row">Workspace roles &amp; page edit locks<small><code>owner</code>, <code>manager</code>, <code>user</code>, <code>guest</code>; <code>edit_protected</code>, <code>protect_managers</code></small></th>
+              <td><span class="badge badge-no">—</span></td>
+              <td><span class="badge badge-yes">Included</span></td>
+            </tr>
+            <tr>
+              <th scope="row">Authentication<small>How principals sign in and establish sessions</small></th>
+              <td><span class="badge badge-both">Local Owner (no OIDC needed)</span></td>
+              <td><span class="badge badge-both">OIDC SSO (Passage, Authentik, Keycloak)</span></td>
+            </tr>
+            <tr>
+              <th scope="row">Public &amp; bearer share links<small><code>/pub/{ws}/{id}</code> and <code>/s/{token}</code></small></th>
+              <td><span class="badge badge-no">—</span></td>
+              <td><span class="badge badge-yes">Included (isolated read-only)</span></td>
+            </tr>
+            <tr>
+              <th scope="row">Desktop app federation<small>Side-by-side local and remote workspaces in one switcher</small></th>
+              <td><span class="badge badge-both">Connects as client</span></td>
+              <td><span class="badge badge-yes">Serves remote workspaces (<code>/r/…</code>)</span></td>
+            </tr>
+            <tr>
+              <th scope="row">17-tool MCP for AI agents<small>Read, search, and edit blocks under the caller's live ACLs</small></th>
+              <td><span class="badge badge-both">Local <code>stdio</code> (<code>metis mcp</code>)</span></td>
+              <td><span class="badge badge-yes">Hosted OAuth 2.1 HTTP (<code>/mcp</code>)</span></td>
+            </tr>
+            <tr>
+              <th scope="row">Storage &amp; scale<small>From one SQLite file to a multi-node cluster</small></th>
+              <td><span class="badge badge-both">Single SQLite WAL file</span></td>
+              <td><span class="badge badge-yes">SQLite WAL or PostgreSQL 17 + Valkey 8 + S3</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-rule" id="capabilities">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker"><span>02</span> Server capabilities</p>
+        <h2>Everything the desktop has.<br>Plus the team layer.</h2>
+        <p class="section-lede">Deploy the sharing server once and every team member gets the full Metis workspace in their browser — or connected directly inside their desktop app.</p>
+      </header>
+
+      <div class="use-case">
+        <div class="use-copy">
+          <p class="use-num">01 / Collaborate</p>
+          <h3>Shared workspaces, explicit roles &amp; page locks.</h3>
+          <p>Create shared spaces with <strong>owner</strong>, <strong>manager</strong>, <strong>user</strong>, and <strong>guest</strong> roles. Protect canonical handbooks with <code>edit_protected</code> and <code>protect_managers</code> locks while teammates review over WebSocket live updates and block edit leases.</p>
+          <ul class="tick-list">
+            <li>Immutable workspace Owner; Managers manage members safely</li>
+            <li>Live presence, page watch alerts, and block edit leases</li>
+            <li>Atomic workspace <code>.zip</code> export and import</li>
+          </ul>
+        </div>
+        <figure class="use-visual frame">
+          <img src="../assets/shots/comments-dark-1280.webp" srcset="../assets/shots/comments-dark-1280.webp 1280w, ../assets/shots/comments-dark-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 52vw" alt="A Metis design decisions page with block-anchored review comments and reply controls." loading="lazy" decoding="async">
+          <figcaption>Shared review · block-anchored comments and live updates</figcaption>
+        </figure>
+      </div>
+
+      <div class="use-case reverse">
+        <div class="use-copy">
+          <p class="use-num">02 / Federate</p>
+          <h3>Same standalone app, connected to your host.</h3>
+          <p>Desktop users sign in via OAuth 2.1 PKCE from <strong>Workspace Switcher → + Connect server</strong>. Private local workspaces stay offline on disk while team shared workspaces stream side-by-side over <code>/r/…</code> with sealed tokens.</p>
+          <ul class="tick-list">
+            <li>Tokens sealed locally with XChaCha20-Poly1305 (<code>0600</code> key)</li>
+            <li>Local <code>metis mcp</code> forwards calls to connected servers</li>
+            <li>Zero listening ports opened on desktop machines</li>
+          </ul>
+        </div>
+        <figure class="use-visual frame">
+          <img src="../assets/shots/workspace-switcher-dark-1280.webp" srcset="../assets/shots/workspace-switcher-dark-1280.webp 1280w, ../assets/shots/workspace-switcher-dark-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 52vw" alt="The Metis workspace switcher listing a private local workspace alongside a shared Engineering Handbook workspace." loading="lazy" decoding="async">
+          <figcaption>Desktop federation · local and shared workspaces in one switcher</figcaption>
+        </figure>
+      </div>
+
+      <div class="use-case">
+        <div class="use-copy">
+          <p class="use-num">03 / Identity &amp; sharing</p>
+          <h3>OIDC-only sign-in &amp; isolated public links.</h3>
+          <p>Zero local password tables in production server mode. Passage is primary (Authentik and Keycloak compatible), mapping groups fail-closed to <code>metis_admin</code>, <code>metis_user</code>, and <code>metis_guest</code>. Public <code>/pub/{ws}/{id}</code> and <code>mts_shr_</code> links run strictly isolated from session cookies.</p>
+          <ul class="tick-list">
+            <li>Strict CSP (<code>default-src 'none'</code>), CSRF, and Origin checks</li>
+            <li>Opaque 12-hex publish IDs scoped per workspace</li>
+            <li>Answers <code>404</code> for anything a caller may not see</li>
+          </ul>
+        </div>
+        <figure class="use-visual frame">
+          <img src="../assets/shots/share-dark-1280.webp" srcset="../assets/shots/share-dark-1280.webp 1280w, ../assets/shots/share-dark-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 52vw" alt="The Metis share dialog showing role-based workspace access and isolated public link controls." loading="lazy" decoding="async">
+          <figcaption>Share dialog · role-based access and isolated public links</figcaption>
+        </figure>
+      </div>
+
+      <div class="use-case reverse">
+        <div class="use-copy">
+          <p class="use-num">04 / AI agents</p>
+          <h3>Hosted OAuth 2.1 MCP (<code>/mcp</code>).</h3>
+          <p>Connect remote MCP clients over Streamable HTTP with RFC 9728 protected-resource discovery, Dynamic Client Registration (<code>/oauth/register</code>), and PKCE <code>S256</code>. Every call runs the 17 content tools under the authenticated user's live workspace and page ACLs.</p>
+          <ul class="tick-list">
+            <li><code>mts_at_</code> / <code>mts_rt_</code> bearer tokens with narrow scopes</li>
+            <li>Same 17 content tools as local <code>metis mcp</code> stdio</li>
+            <li>Zero workspace or member admin tools exposed</li>
+          </ul>
+        </div>
+        <figure class="use-visual frame">
+          <img src="../assets/shots/mcp-settings-dark-1280.webp" srcset="../assets/shots/mcp-settings-dark-1280.webp 1280w, ../assets/shots/mcp-settings-dark-1920.webp 1920w" sizes="(max-width: 900px) 92vw, 52vw" alt="The Metis Settings MCP view displaying the hosted /mcp endpoint and OAuth 2.1 client configuration." loading="lazy" decoding="async">
+          <figcaption>Settings → MCP · hosted OAuth 2.1 endpoint and client snippet</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-rule" id="deploy">
+    <div class="wrap deploy-grid">
+      <div class="deploy-side">
+        <header class="section-head" style="margin-bottom: 0;">
+          <p class="kicker"><span>03</span> Deploy</p>
+          <h2>Up and running<br>in minutes.</h2>
+          <p class="section-lede">Start with a single container or static <code>CGO_ENABLED=0</code> binary on SQLite WAL, then move to PostgreSQL 17, Valkey 8, and private S3/RustFS without changing the app.</p>
+        </header>
+
+        <div class="deploy-assets" aria-label="Server binary and package downloads">
+          <a class="btn btn-primary" href="https://github.com/crueber/metis/releases/latest" data-asset="server-linux">
+            <svg class="icon icon-sm"><use href="#i-download"/></svg>
+            <span>Linux server (.tar.gz)</span>
+            <span class="asset-size" data-asset-size="server-linux"></span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/crueber/metis/releases/latest" data-asset="deb">
+            <span data-asset-label>Download .deb</span>
+            <span class="asset-size" data-asset-size="deb"></span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/crueber/metis/releases/latest" data-asset="rpm">
+            <span data-asset-label>Download .rpm</span>
+            <span class="asset-size" data-asset-size="rpm"></span>
+          </a>
+        </div>
+
+        <div class="deploy-links-box">
+          <h3>Deployment guides &amp; repo configs</h3>
+          <nav class="deploy-links" aria-label="Deployment documentation and configs">
+            <a href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Self-hosting guide <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            <a href="https://github.com/crueber/metis/blob/main/docs/OPERATIONS.md">Operations runbook <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            <a href="https://github.com/crueber/metis/blob/main/docs/DESKTOP-AND-FEDERATION.md">Desktop &amp; federation <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            <a href="https://github.com/crueber/metis/blob/main/docs/MCP-AND-CLI.md">MCP &amp; CLI reference <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            <a href="https://github.com/crueber/metis/blob/main/compose.yaml"><code>compose.yaml</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            <a href="https://github.com/crueber/metis/blob/main/compose.scale.yaml"><code>compose.scale.yaml</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            <a href="https://github.com/crueber/metis/blob/main/.env.example"><code>.env.example</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            <a href="https://github.com/crueber/metis/blob/main/deploy/systemd/metis.service"><code>metis.service</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            <a href="https://github.com/crueber/metis/blob/main/deploy/proxy/Caddyfile"><code>Caddyfile</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+            <a href="https://github.com/crueber/metis/blob/main/deploy/proxy/nginx.conf"><code>nginx.conf</code> <svg class="icon icon-xs"><use href="#i-external"/></svg></a>
+          </nav>
+        </div>
+      </div>
+
+      <div class="code-card">
+        <div class="code-tabs" role="tablist" aria-label="Deployment method">
+          <button role="tab" id="tab-docker" aria-selected="true" aria-controls="panel-docker" type="button">Docker Compose + TLS</button>
+          <button role="tab" id="tab-linux" aria-selected="false" aria-controls="panel-linux" tabindex="-1" type="button">Linux package &amp; systemd</button>
+          <button role="tab" id="tab-scale" aria-selected="false" aria-controls="panel-scale" tabindex="-1" type="button">Scaled Cluster</button>
+          <button class="copy-btn" type="button" data-copy aria-label="Copy commands"><svg class="icon icon-xs"><use href="#i-copy"/></svg> Copy</button>
+        </div>
+        <div id="panel-docker" role="tabpanel" aria-labelledby="tab-docker">
+          <pre><code># Configure METIS_BASE_URL, METIS_SECRET_KEY, METIS_OIDC_*
+cp .env.example .env
+docker compose --profile tls up -d
+curl -fsS https://notes.example.com/readyz</code></pre>
+        </div>
+        <div id="panel-linux" role="tabpanel" aria-labelledby="tab-linux" hidden>
+          <pre><code># Install .deb / .rpm or unpack the CGO_ENABLED=0 server tarball
+sudo dpkg -i metis_&lt;ver&gt;_linux_amd64.deb
+sudo systemctl enable --now metis
+metis doctor --verify</code></pre>
+        </div>
+        <div id="panel-scale" role="tabpanel" aria-labelledby="tab-scale" hidden>
+          <pre><code># PostgreSQL 17 (pgx/v5) + Valkey 8 + private RustFS/S3 (X-Accel-Redirect)
+metis migrate-data --from sqlite:///var/lib/metis/metis.db \
+  --to "$METIS_DB_URL" --blob-to s3://metis-blobs
+docker compose -f compose.scale.yaml up -d</code></pre>
+        </div>
+        <p class="code-note">SQLite WAL is the default single-node topology. Scaled clusters share the same relational schema over PostgreSQL 17, Valkey 8 realtime &amp; block leases, and private S3/RustFS behind the reverse proxy.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section-ink" id="operations">
+    <div class="wrap">
+      <div class="ink-head">
+        <div>
+          <p class="kicker kicker-light"><span>04</span> Operations &amp; hardening</p>
+          <h2>Built for the<br>3 a.m. pager.</h2>
+        </div>
+        <p class="section-lede">Automated backups, tamper-evident audit trails, clean health probes, and strict fail-closed defaults come compiled into the binary.</p>
+      </div>
+
+      <div class="ink-points">
+        <article>
+          <h3>15-minute backups &amp; delta compaction</h3>
+          <p>Automated <code>VACUUM INTO</code> snapshots every 15 minutes with tiered retention, <code>METISRD2</code> delta compaction, and optional <code>METISENC2</code> / <code>age</code> encryption shipped to an off-host target.</p>
+        </article>
+        <article>
+          <h3>Hash-chained audit log</h3>
+          <p>Append-only <code>audit_event</code> rows linked by SHA-256 hash chains and guarded by database triggers so membership, ACL, and OAuth actions leave a verifiable trail.</p>
+        </article>
+        <article>
+          <h3>Probes &amp; loopback metrics</h3>
+          <p>Dedicated <code>/healthz</code> liveness, <code>/readyz</code> dependency readiness, and loopback-bound Prometheus <code>/metrics</code> with redacted diagnostics via <code>metis doctor --verify</code>.</p>
+        </article>
+        <article>
+          <h3>Fail-closed security posture</h3>
+          <p>Strict CSP (<code>default-src 'none'</code>), Origin and CSRF enforcement, default SSRF protection on federation, and zero direct browser exposure to S3 object storage.</p>
+        </article>
+      </div>
+
+      <div class="ink-links">
+        <a class="btn btn-light" href="../#download">Start locally with Standalone Desktop <svg class="icon icon-sm"><use href="#i-arrow"/></svg></a>
+        <a class="text-link text-link-light" href="https://github.com/crueber/metis/releases">All releases on GitHub <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
+        <a class="text-link text-link-light" href="https://github.com/crueber/metis/blob/main/docs/OPERATIONS.md">Operations runbook <svg class="icon icon-xs"><use href="#i-arrow"/></svg></a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-grid">
+    <div class="footer-brand">
+      <a class="brand" href="../" aria-label="Metis home">
+        <img src="../assets/logo.svg" width="30" height="30" alt="">
+        <span class="brand-word">Metis</span>
+      </a>
+      <p>A local-first workspace for people who want their tools to stay theirs.</p>
+      <p class="footer-fine">Static HTML, CSS, and vanilla JS. No trackers. No external fonts.</p>
+    </div>
+    <nav class="footer-col" aria-label="Product">
+      <h4>Product</h4>
+      <a href="../#product">Features</a>
+      <a href="../#use-cases">Use cases</a>
+      <a href="../#gallery">Screenshots</a>
+      <a href="#top">Server edition</a>
+      <a href="../#download">Download</a>
+      <a href="https://github.com/crueber/metis/blob/main/CHANGELOG.md">Changelog</a>
+    </nav>
+    <nav class="footer-col" aria-label="Documentation">
+      <h4>Docs</h4>
+      <a href="https://github.com/crueber/metis/blob/main/docs/SELF-HOSTING.md">Self-hosting</a>
+      <a href="https://github.com/crueber/metis/blob/main/docs/DESKTOP-AND-FEDERATION.md">Desktop &amp; federation</a>
+      <a href="https://github.com/crueber/metis/blob/main/docs/MCP-AND-CLI.md">MCP &amp; CLI</a>
+      <a href="https://github.com/crueber/metis/blob/main/docs/ARCHITECTURE.md">Architecture</a>
+      <a href="https://github.com/crueber/metis/blob/main/SECURITY.md">Security</a>
+    </nav>
+    <nav class="footer-col" aria-label="Project">
+      <h4>Project</h4>
+      <a href="https://github.com/crueber/metis"><svg class="icon icon-xs"><use href="#i-github"/></svg> GitHub</a>
+      <a href="https://git.packden.us/crueber/metis">Forgejo</a>
+      <a href="https://github.com/crueber/metis/issues">Issues</a>
+      <a href="https://github.com/crueber/metis/blob/main/LICENSE">MIT license</a>
+      <a href="https://github.com/crueber/metis/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a>
+    </nav>
+  </div>
+  <div class="wrap footer-bottom">
+    <span>© 2026 Christopher Rueber</span>
+    <span>Metis · <a href="../#download">Standalone Desktop</a> · <a href="#top">Back to top</a></span>
+  </div>
+</footer>
+
+<script src="../app.js" defer></script>
+</body>
+</html>

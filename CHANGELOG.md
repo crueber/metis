@@ -7,6 +7,7 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 ### Changed
+- **Marketing Site Standalone vs. Server-Hosted Distinction (`site/index.html`, `site/server/index.html`, `site/styles.css`, `site/app.js`, `site/sitemap.xml`, `site/README.md`, `.github/workflows/pages.yml`, `e2e/site-a11y.mjs`, `e2e/site-qa.mjs`)**: Clarified across the landing hero, self-host band, and download cards that Standalone Desktop runs locally with private workspaces while Server-Hosted Metis ships the exact same browser interface plus multi-user shared workspaces, OIDC SSO, public/share links, desktop federation, and hosted OAuth 2.1 MCP (`/mcp`). Added a smaller shared-workspace note beneath the standalone installers, a Server-Hosted callout card linking to a dedicated `/server/` page (`site/server/index.html`) with a full edition comparison matrix and deployment guides, multi-page guards and server asset matchers in `site/app.js`, and extended `site-a11y.mjs` / `site-qa.mjs` coverage to both `/` and `/server/`.
 - **Forgejo Workflow Cleanup (`.forgejo/workflows/*.yml`, `scripts/check-repo.sh`)**: Removed unsupported top-level `permissions:` blocks from Forgejo workflows (silencing Forgejo's ignored-field warning while keeping `permissions:` required in `.github/workflows/*.yml` and stripping it before CI/nightly parity checks).
 
 ## [0.2.12] - 2026-12-17
