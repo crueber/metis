@@ -26,6 +26,7 @@ jobs:
         uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.3.0
         with:
           go-version-file: go.mod
+          check-latest: true
 
       - name: Install Linux desktop build dependencies
         run: |

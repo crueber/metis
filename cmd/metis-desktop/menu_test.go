@@ -4,6 +4,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"testing"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -123,8 +124,10 @@ func TestBuildDesktopMenuDarwinWithApplicationIncludesAppMenu(t *testing.T) {
 	if got := wailsApp.Menu.GetApplicationMenu(); got != menu {
 		t.Fatalf("GetApplicationMenu() = %v, want %v", got, menu)
 	}
-	if menu.FindByRole(application.AppMenu) == nil {
-		t.Fatal("expected AppMenu role when application is initialized")
+	if runtime.GOOS == "darwin" {
+		if menu.FindByRole(application.AppMenu) == nil {
+			t.Fatal("expected AppMenu role on darwin when application is initialized")
+		}
 	}
 	if menu.FindByRole(application.EditMenu) == nil {
 		t.Fatal("expected EditMenu role")
