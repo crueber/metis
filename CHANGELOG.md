@@ -7,7 +7,7 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 ### Fixed
-- **CI Toolchain, Linux Menu Test & `GOPROXY` Fallback (`go.mod`, `cmd/metis-desktop/menu_test.go`, `.forgejo/workflows/`, `.github/workflows/`)**: Guarded the `application.AppMenu` assertion in `TestBuildDesktopMenuDarwinWithApplicationIncludesAppMenu` on `runtime.GOOS == "darwin"` (matching Wails v3 `NewAppMenu()` returning `nil` on Linux/Windows), updated `go.mod` to `go 1.27.5` with `check-latest: true` in `actions/setup-go` to resolve stdlib CVEs reported by `govulncheck`, and added a pipe (`|`) `GOPROXY` fallback (`proxy.golang.org|direct`) when installing `staticcheck`, `govulncheck`, `gosec`, `gitleaks`, `nfpm`, and `tea` so transient `artifact.packden.us` `504` timeouts do not fail CI.
+- **CI Toolchain, Linux Menu Test & `GOPROXY` Fallback (`go.mod`, `Dockerfile`, `cmd/metis-desktop/menu_test.go`, `.forgejo/workflows/`, `.github/workflows/`)**: Guarded the `application.AppMenu` assertion in `TestBuildDesktopMenuDarwinWithApplicationIncludesAppMenu` on `runtime.GOOS == "darwin"` (matching Wails v3 `NewAppMenu()` returning `nil` on Linux/Windows), updated `go.mod` and `Dockerfile` to `go 1.27.5` with `check-latest: true` in `actions/setup-go` to resolve stdlib CVEs reported by `govulncheck`, and added a pipe (`|`) `GOPROXY` fallback (`proxy.golang.org|direct`) when installing `staticcheck`, `govulncheck`, `gosec`, `gitleaks`, `nfpm`, and `tea` so transient `artifact.packden.us` `504` timeouts do not fail CI.
 
 ## [0.2.11] - 2026-12-16
 ### Added
