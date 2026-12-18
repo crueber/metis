@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
+### Changed
+- **CI & Release Cache/Artifact Policy (`.github/workflows/docker-image.yml`, `.github/workflows/release.yml`, `.forgejo/workflows/release.yml`, `.github/workflows/nightly.yml`, `.forgejo/workflows/nightly.yml`, `.github/workflows/cache-cleanup.yml`)**: Removed GitHub Actions Docker BuildKit layer caches (`type=gha`), QEMU binfmt image caching (`cache-image: false`), and build-record artifact uploads (`DOCKER_BUILD_RECORD_UPLOAD=false`) from `docker-image.yml`; disabled `actions/setup-go` caching on one-shot `release.yml` and `nightly.yml` workflows; reduced `nightly-reports` artifact retention to 3 days (`retention-days: 3`); and added a daily `.github/workflows/cache-cleanup.yml` workflow pruning GitHub Actions caches older than 3 days or scoped to tags while keeping the shared Linux `ci.yml` Go cache fast.
 
 ## [0.2.15] - 2026-12-17
 ### Removed

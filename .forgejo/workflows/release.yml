@@ -30,6 +30,7 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
 
       - name: Install Linux desktop build dependencies and PyYAML
         run: |

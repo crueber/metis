@@ -24,6 +24,7 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
 
       - name: Install Linux desktop build dependencies
         run: |
@@ -48,4 +49,5 @@ jobs:
         with:
           name: nightly-reports
           path: reports/
+          retention-days: 3
           if-no-files-found: ignore

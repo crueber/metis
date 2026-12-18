@@ -1,0 +1,74 @@
+name: cache-cleanup
+
+on:
+  schedule:
+    - cron: "37 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cache-cleanup
+  cancel-in-progress: true
+
+jobs:
+  prune-caches:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Prune caches older than 3 days or scoped to tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import time
+          from datetime import datetime, timedelta, timezone
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          caches = json.loads(
+              subprocess.check_output(
+                  ["gh", "cache", "list", "--repo", repo, "--limit", "1000", "--json", "id,key,createdAt,ref"],
+                  text=True,
+              )
+          )
+          cutoff = datetime.now(timezone.utc) - timedelta(days=3)
+
+          def parse_ts(raw):
+              return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+          def is_tag_ref(ref):
+              return ref.startswith("refs/tags/") or ref.startswith("refs/heads/refs/tags/")
+
+          targets = [
+              c for c in caches
+              if is_tag_ref(c.get("ref") or "") or parse_ts(c["createdAt"]) < cutoff
+          ]
+          print(f"Found {len(targets)} cache(s) to prune out of {len(caches)} total.")
+          failed = 0
+          for c in targets:
+              cid = str(c["id"])
+              res = subprocess.run(
+                  ["gh", "cache", "delete", cid, "--repo", repo],
+                  capture_output=True,
+                  text=True,
+              )
+              if res.returncode != 0:
+                  time.sleep(1)
+                  res = subprocess.run(
+                      ["gh", "cache", "delete", cid, "--repo", repo],
+                      capture_output=True,
+                      text=True,
+                  )
+              if res.returncode == 0:
+                  print(f"deleted {cid} ({c.get('ref')} | {c['key']})")
+              else:
+                  failed += 1
+                  print(f"failed {cid}: {(res.stderr or res.stdout).strip()}", file=sys.stderr)
+          if failed:
+              sys.exit(1)
+          PY
