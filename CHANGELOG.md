@@ -7,6 +7,8 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-22
+
 ### Fixed
 - **OAuth Consent CSRF & Callback Redirect (`internal/server/routes.go`, `internal/server/handlers_oauth.go`)**: Added `GET /oauth/authorize` to `isPublicFormRoute` so the consent screen sends `Referrer-Policy: strict-origin-when-cross-origin` instead of `no-referrer` (preventing Chromium from sending `Origin: null` and triggering `403 Forbidden: CSRF validation failed.` on `POST /oauth/authorize`), and included the validated registered `redirect_uri` origin in the consent page's CSP `form-action` directive so browsers can follow the post-consent `302` callback redirect (e.g., loopback `http://127.0.0.1:<port>/oauth/callback` or federated server callbacks).
 
