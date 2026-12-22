@@ -133,8 +133,14 @@ func (s *Server) enforceAPIBodyLimits(w http.ResponseWriter, r *http.Request, pa
 			return false
 		}
 	}
-	if r.ContentLength > maxJSONBodyBytes {
-		writeProblem(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload Too Large", "Request body exceeds 256 KB limit.", false, nil)
+	bodyLimit := int64(maxJSONBodyBytes)
+	bodyLimitMsg := "Request body exceeds 256 KB limit."
+	if r.URL.Path == "/api/v1/collections/import-csv" {
+		bodyLimit = 3 << 20
+		bodyLimitMsg = "Request body exceeds 3 MiB limit."
+	}
+	if r.ContentLength > bodyLimit {
+		writeProblem(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload Too Large", bodyLimitMsg, false, nil)
 		return false
 	}
 	return true
@@ -420,6 +426,13 @@ func (s *Server) registerRoutes() error {
 		{"POST /api/v1/collections/{collectionID}/properties", CapPageEdit, s.handleAPICollectionPropertyCreate},
 		{"PATCH /api/v1/properties/{propertyID}", CapPageEdit, s.handleAPIPropertyPatch},
 		{"DELETE /api/v1/properties/{propertyID}", CapPageEdit, s.handleAPIPropertyDelete},
+		{"GET /api/v1/collections/{collectionID}/templates", CapPageView, s.handleAPICollectionTemplatesList},
+		{"POST /api/v1/collections/{collectionID}/templates", CapPageEdit, s.handleAPICollectionTemplateCreate},
+		{"PATCH /api/v1/collections/{collectionID}/templates/{templateID}", CapPageEdit, s.handleAPICollectionTemplatePatch},
+		{"DELETE /api/v1/collections/{collectionID}/templates/{templateID}", CapPageEdit, s.handleAPICollectionTemplateDelete},
+		{"POST /api/v1/collections/{collectionID}/formula-preview", CapPageView, s.handleAPICollectionFormulaPreview},
+		{"GET /api/v1/collections/{collectionID}/export.csv", CapPageView, s.handleAPICollectionExportCSV},
+		{"POST /api/v1/collections/import-csv", CapMember, s.handleAPICollectionImportCSV},
 		{"GET /api/v1/pages/{pageID}/threads", CapPageView, s.handleAPIPageThreadsList},
 		{"POST /api/v1/pages/{pageID}/threads", CapPageComment, s.handleAPIPageThreadCreate},
 		{"POST /api/v1/threads/{threadID}/comments", CapPageComment, s.handleAPIThreadCommentCreate},

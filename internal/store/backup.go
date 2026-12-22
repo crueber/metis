@@ -79,6 +79,8 @@ func (s *Store) ContentFingerprint(ctx context.Context) (string, error) {
 		{"view", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM view;"},
 		{"view_config", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(SUM(version) AS TEXT), '0'), '' FROM view_config;"},
 		{"row_values", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(SUM(version) AS TEXT), '0'), '' FROM row_values;"},
+		{"row_relation", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), '', '' FROM row_relation;"},
+		{"collection_template", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM collection_template;"},
 		{"thread", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM thread;"},
 		{"comment", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(edited_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), '') FROM comment;"},
 		{"file", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), COALESCE(CAST(SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS TEXT), '0') FROM file;"},

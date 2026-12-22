@@ -53,8 +53,22 @@
             {{range .Properties}}{{if ne .Type "title"}}
             <div class="row-prop-label">{{.Name}}</div>
             <div class="row-prop-val" data-prop-id="{{.PropertyID}}" data-prop-version="{{.Version}}" data-prop-type="{{.Type}}">
-              {{if not $.CanEdit}}
-                <span>{{if .DisplayText}}{{.DisplayText}}{{else if eq .Type "checkbox"}}{{if .Checked}}Yes{{else}}No{{end}}{{else}}—{{end}}</span>
+              {{if or (not $.CanEdit) .ReadOnly}}
+                {{if eq .Type "multi_select"}}
+                  {{if .Tags}}<div class="db-tags">{{range .Tags}}<span class="db-tag{{if .Color}} db-tag-{{.Color}}{{end}}">{{.Label}}</span>{{end}}</div>{{else}}<span class="row-prop-readonly">—</span>{{end}}
+                {{else if eq .Type "url"}}
+                  {{if .URL}}<a class="db-link" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.DisplayText}}</a>{{else}}<span class="row-prop-readonly">—</span>{{end}}
+                {{else if or (eq .Type "email") (eq .Type "phone")}}
+                  {{if .URL}}<a class="db-link" href="{{.URL}}">{{.DisplayText}}</a>{{else if .DisplayText}}<span class="row-prop-readonly">{{.DisplayText}}</span>{{else}}<span class="row-prop-readonly">—</span>{{end}}
+                {{else if eq .Type "files"}}
+                  {{if .Files}}<div class="db-file-list">{{range .Files}}{{if .Href}}<a class="db-file-chip" href="{{.Href}}">{{.Name}}</a>{{else}}<span class="db-file-chip">{{.Name}}</span>{{end}}{{end}}</div>{{else}}<span class="row-prop-readonly">—</span>{{end}}
+                {{else if eq .Type "relation"}}
+                  {{if .Links}}<div class="db-rel-list">{{range .Links}}{{if .Href}}<a class="db-rel-chip" href="{{.Href}}">{{.Title}}</a>{{else}}<span class="db-rel-chip">{{.Title}}</span>{{end}}{{end}}</div>{{else}}<span class="row-prop-readonly">—</span>{{end}}
+                {{else if and (eq .Type "number") .HasBar}}
+                  <div class="db-bar-wrap"><progress class="db-progress" value="{{.BarPercent}}" max="100"></progress><span class="db-bar-label">{{.DisplayText}}</span></div>
+                {{else}}
+                  <span class="row-prop-readonly">{{if .DisplayText}}{{.DisplayText}}{{else if eq .Type "checkbox"}}{{if .Checked}}Yes{{else}}No{{end}}{{else}}—{{end}}</span>
+                {{end}}
               {{else if eq .Type "checkbox"}}
                 <input class="todo-checkbox" type="checkbox" name="prop_{{.PropertyID}}"{{if .Checked}} checked{{end}} aria-label="{{.Name}}">
               {{else if or (eq .Type "status") (eq .Type "select")}}
@@ -65,6 +79,13 @@
                   <option value="{{.Label}}"{{if eq .Label $prop.DisplayText}} selected{{end}}>{{.Label}}</option>
                   {{end}}
                 </select>
+              {{else if eq .Type "multi_select"}}
+                {{$prop := .}}
+                <div class="row-prop-multi">
+                  {{range .Options}}
+                  <label class="db-tag{{if .Color}} db-tag-{{.Color}}{{end}}"><input type="checkbox" name="prop_{{$prop.PropertyID}}" value="{{.ID}}"{{if .Selected}} checked{{end}}> {{.Label}}</label>
+                  {{end}}
+                </div>
               {{else if eq .Type "person"}}
                 {{$prop := .}}
                 <select class="select-compact" name="prop_{{.PropertyID}}" aria-label="{{.Name}}">
@@ -74,9 +95,22 @@
                   {{end}}
                 </select>
               {{else if eq .Type "date"}}
-                <input class="input-compact" type="date" name="prop_{{.PropertyID}}" value="{{if ge (len .Value) 10}}{{slice .Value 0 10}}{{else}}{{.Value}}{{end}}" aria-label="{{.Name}}">
+                <div class="row-prop-date-range">
+                  <input class="input-compact" type="date" name="prop_{{.PropertyID}}" value="{{.DateStart}}" aria-label="{{.Name}} start">
+                  <input class="input-compact" type="date" name="prop_{{.PropertyID}}_end" value="{{.DateEnd}}" aria-label="{{.Name}} end">
+                </div>
               {{else if eq .Type "number"}}
                 <input class="input-compact" type="number" step="any" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}">
+              {{else if eq .Type "url"}}
+                <input class="input-compact" type="url" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}" placeholder="https://...">
+              {{else if eq .Type "email"}}
+                <input class="input-compact" type="email" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}" placeholder="name@example.com">
+              {{else if eq .Type "phone"}}
+                <input class="input-compact" type="tel" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}" placeholder="+1 555-0100">
+              {{else if eq .Type "files"}}
+                {{if .Files}}<div class="db-file-list">{{range .Files}}{{if .Href}}<a class="db-file-chip" href="{{.Href}}">{{.Name}}</a>{{else}}<span class="db-file-chip">{{.Name}}</span>{{end}}{{end}}</div>{{else}}<span class="row-prop-readonly">—</span>{{end}}
+              {{else if eq .Type "relation"}}
+                <div class="db-rel-list" data-target-collection-id="{{.TargetCollectionID}}">{{range .Links}}{{if .Href}}<a class="db-rel-chip" href="{{.Href}}">{{.Title}}</a>{{else}}<span class="db-rel-chip">{{.Title}}</span>{{end}}{{else}}<span class="row-prop-readonly">—</span>{{end}}</div>
               {{else}}
                 <input class="input-compact" type="text" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}">
               {{end}}

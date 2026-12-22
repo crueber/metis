@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"git.packden.us/crueber/metis/internal/dbview"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/page"
 	"git.packden.us/crueber/metis/internal/store"
@@ -1022,5 +1023,323 @@ func TestDeepUXDatabaseEmbedMediaAndOrdering(t *testing.T) {
 		if !strings.Contains(docHTML, want) {
 			t.Fatalf("H7 doc HTML missing %q", want)
 		}
+	}
+}
+
+func TestD3DatabaseParityHTTPPublicAndACL(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	base := "https://metis.example.com"
+	ctx := context.Background()
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "dbp-owner@example.com", "Owner Parity", "strong-dbp-owner-123")
+	viewer, viewerCookies, viewerCSRF := loginTestUser(t, env, "dbp-viewer@example.com", "Viewer Parity", "strong-dbp-viewer-123")
+
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "dbp-ws", "DBP Workspace", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Writer().ExecContext(ctx,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		ids.New(), ws.ID, viewer.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create target "Tasks" collection (restricted to owner only initially) + public "Projects" collection.
+	tasksColl, tasksHost, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
+		WorkspaceID: ws.ID, Name: "Tasks", RowIDPrefix: "TSK", Template: "blank", CreatedBy: owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restrictTrue := true
+	if _, err := env.store.UpdatePageShareSettings(ctx, ws.ID, tasksHost.ID, nil, false, &restrictTrue, nil, env.now); err != nil {
+		t.Fatal(err)
+	}
+
+	projColl, projHost, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
+		WorkspaceID: ws.ID, Name: "Projects", RowIDPrefix: "PRJ", CreatedBy: owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.UpsertPageACL(ctx, ws.ID, projHost.ID, viewer.ID, "edit", owner.ID, env.now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Viewer cannot create relation targeting restricted tasksColl -> 404
+	relAttempt, _ := json.Marshal(map[string]any{
+		"name":   "Tasks",
+		"type":   "relation",
+		"config": map[string]any{"target_collection_id": tasksColl.ID, "two_way": true},
+	})
+	if rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+projColl.ID+"/properties", viewerCookies, viewerCSRF, nil, relAttempt); rec.Code != http.StatusNotFound {
+		t.Fatalf("relation to unreadable target: got %d, want 404 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Grant viewer read-only on tasksHost -> two_way=true must fail 403
+	if _, err := env.store.UpsertPageACL(ctx, ws.ID, tasksHost.ID, viewer.ID, "view", owner.ID, env.now); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+projColl.ID+"/properties", viewerCookies, viewerCSRF, nil, relAttempt); rec.Code != http.StatusForbidden {
+		t.Fatalf("two-way relation to read-only target: got %d, want 403 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Owner creates 2-way relation + rich properties (multi_select, url, email, phone, files, number bar, created_by, rollup, formula)
+	addProp := func(collID, name, ptype string, cfg map[string]any) string {
+		payload := map[string]any{"name": name, "type": ptype}
+		if cfg != nil {
+			payload["config"] = cfg
+		}
+		b, _ := json.Marshal(payload)
+		rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+collID+"/properties", ownerCookies, ownerCSRF, nil, b)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create prop %s (%s) got %d: %s", name, ptype, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Property struct {
+				ID string `json:"id"`
+			} `json:"property"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.Property.ID
+	}
+
+	ptsPropID := addProp(tasksColl.ID, "Points", "number", nil)
+	relPropID := addProp(projColl.ID, "Tasks", "relation", map[string]any{"target_collection_id": tasksColl.ID, "two_way": true})
+	tagsPropID := addProp(projColl.ID, "Tags", "multi_select", map[string]any{
+		"options": []map[string]any{{"id": "core", "label": "Core", "color": "blue"}, {"id": "ui", "label": "UI", "color": "sage"}},
+	})
+	urlPropID := addProp(projColl.ID, "Homepage", "url", nil)
+	emailPropID := addProp(projColl.ID, "Email", "email", nil)
+	phonePropID := addProp(projColl.ID, "Phone", "phone", nil)
+	filesPropID := addProp(projColl.ID, "Assets", "files", nil)
+	barPropID := addProp(projColl.ID, "Completion", "number", map[string]any{"number_format": "bar", "bar_max": 100})
+	addProp(projColl.ID, "Author", "created_by", nil)
+	rollupPropID := addProp(projColl.ID, "Total Points", "rollup", map[string]any{
+		"relation_property_id": relPropID, "target_property_id": ptsPropID, "aggregation": "sum",
+	})
+	formulaPropID := addProp(projColl.ID, "Score", "formula", map[string]any{"expression": `prop("Total Points") * 10`})
+
+	// Create tasks (one restricted so public/viewer cannot see it).
+	tVis, err := env.server.dbViewSvc.CreateRow(ctx, dbview.CreateRowInput{
+		WorkspaceID: ws.ID, CollectionID: tasksColl.ID, Title: "Visible Task", ActorID: owner.ID,
+		InitialValues: map[string]json.RawMessage{ptsPropID: json.RawMessage(`4`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tSec, err := env.server.dbViewSvc.CreateRow(ctx, dbview.CreateRowInput{
+		WorkspaceID: ws.ID, CollectionID: tasksColl.ID, Title: "Secret Restricted Task", ActorID: owner.ID,
+		InitialValues: map[string]json.RawMessage{ptsPropID: json.RawMessage(`50`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.UpdatePageShareSettings(ctx, ws.ID, tSec.Page.ID, nil, false, &restrictTrue, nil, env.now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Upload a file to projHost for gallery cover / files property.
+	upRec := doMultipartUpload(env, base+"/api/v1/files", ownerCookies, ownerCSRF, "file", "cover.png", "image/png", makeValidPNGBytes(t), map[string]string{"page_id": projHost.ID})
+	if upRec.Code != http.StatusCreated {
+		t.Fatalf("upload cover.png: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var upResp struct {
+		File struct {
+			ID string `json:"id"`
+		} `json:"file"`
+	}
+	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
+
+	// Template CRUD + create row from template
+	tplBody, _ := json.Marshal(map[string]any{
+		"name":           "Launch Template",
+		"icon":           "rocket",
+		"is_default":     true,
+		"default_values": map[string]any{barPropID: 75, tagsPropID: []string{"core"}},
+		"blocks_json":    []map[string]any{{"type": "paragraph", "text": "Starter checklist"}},
+	})
+	recTpl := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+projColl.ID+"/templates", ownerCookies, ownerCSRF, nil, tplBody)
+	if recTpl.Code != http.StatusCreated {
+		t.Fatalf("create template: %d %s", recTpl.Code, recTpl.Body.String())
+	}
+	var tplOut struct {
+		Template struct {
+			ID string `json:"id"`
+		} `json:"template"`
+	}
+	_ = json.Unmarshal(recTpl.Body.Bytes(), &tplOut)
+
+	recTplList := doAuthedForm(env, http.MethodGet, base+"/api/v1/collections/"+projColl.ID+"/templates", ownerCookies, nil)
+	if recTplList.Code != http.StatusOK || !strings.Contains(recTplList.Body.String(), "Launch Template") {
+		t.Fatalf("list templates: %d %s", recTplList.Code, recTplList.Body.String())
+	}
+
+	// Find Due & Title property IDs on Projects
+	projProps, _ := env.server.dbViewSvc.ListProperties(ctx, ws.ID, projColl.ID)
+	var duePropID, titlePropID string
+	for _, pr := range projProps {
+		if pr.Type == "date" {
+			duePropID = pr.ID
+		} else if pr.Type == "title" {
+			titlePropID = pr.ID
+		}
+	}
+
+	rowBody, _ := json.Marshal(map[string]any{
+		"title":                "Apollo Launch",
+		"use_default_template": true,
+		"values": map[string]any{
+			relPropID:   []string{tVis.Page.ID, tSec.Page.ID},
+			urlPropID:   "https://apollo.example",
+			emailPropID: "apollo@secret.example",
+			phonePropID: "+1 555 0199",
+			filesPropID: []map[string]any{{"file_id": upResp.File.ID, "name": "cover.png", "mime": "image/png", "size_bytes": 120}},
+			duePropID:   map[string]any{"start": "2026-08-01", "end": "2026-08-10"},
+		},
+	})
+	recRow := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+projColl.ID+"/rows", ownerCookies, ownerCSRF, nil, rowBody)
+	if recRow.Code != http.StatusCreated {
+		t.Fatalf("create row with template: %d %s", recRow.Code, recRow.Body.String())
+	}
+	var rowOut struct {
+		Row struct {
+			PageID string `json:"page_id"`
+		} `json:"row"`
+	}
+	_ = json.Unmarshal(recRow.Body.Bytes(), &rowOut)
+
+	// Formula preview endpoint
+	prevBody, _ := json.Marshal(map[string]any{"expression": `prop("Total Points") + 6`, "sample_row_id": rowOut.Row.PageID})
+	recPrev := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+projColl.ID+"/formula-preview", ownerCookies, ownerCSRF, nil, prevBody)
+	if recPrev.Code != http.StatusOK || !strings.Contains(recPrev.Body.String(), `"display":"60"`) {
+		t.Fatalf("formula preview: %d %s", recPrev.Code, recPrev.Body.String())
+	}
+
+	// Rows search (?q=Apollo)
+	recSearchRows := doAuthedForm(env, http.MethodGet, base+"/api/v1/collections/"+projColl.ID+"/rows?q=Apollo", ownerCookies, nil)
+	if recSearchRows.Code != http.StatusOK || !strings.Contains(recSearchRows.Body.String(), "Apollo Launch") {
+		t.Fatalf("rows ?q=Apollo: %d %s", recSearchRows.Code, recSearchRows.Body.String())
+	}
+
+	// Create Calendar, Gallery, Timeline views and configure Table aggregations + compound filter.
+	createView := func(name, kind string) string {
+		b, _ := json.Marshal(map[string]any{"name": name, "kind": kind})
+		rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+projColl.ID+"/views", ownerCookies, ownerCSRF, nil, b)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create view %s: %d %s", kind, rec.Code, rec.Body.String())
+		}
+		var vResp struct {
+			View struct {
+				ID string `json:"id"`
+			} `json:"view"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &vResp)
+		return vResp.View.ID
+	}
+	calViewID := createView("Calendar", "calendar")
+	galViewID := createView("Gallery", "gallery")
+	timeViewID := createView("Timeline", "timeline")
+
+	viewsList, _ := env.server.dbViewSvc.ListViews(ctx, ws.ID, projColl.ID)
+	tableViewID := viewsList[0].ID
+	patchTbl, _ := json.Marshal(map[string]any{
+		"filters":      map[string]any{"op": "and", "rules": []map[string]any{{"rule": map[string]any{"property_id": titlePropID, "op": "is_not_empty"}}}},
+		"aggregations": map[string]string{titlePropID: "count_all", rollupPropID: "sum", formulaPropID: "avg"},
+	})
+	if rec := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/views/"+tableViewID, ownerCookies, ownerCSRF, nil, patchTbl); rec.Code != http.StatusOK {
+		t.Fatalf("patch table view: %d %s", rec.Code, rec.Body.String())
+	}
+	patchGal, _ := json.Marshal(map[string]any{"cover_property_id": filesPropID})
+	if rec := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/views/"+galViewID, ownerCookies, ownerCSRF, nil, patchGal); rec.Code != http.StatusOK {
+		t.Fatalf("patch gallery view: %d %s", rec.Code, rec.Body.String())
+	}
+	_, _ = calViewID, timeViewID
+
+	// Render authenticated Table, Calendar, Gallery, Timeline & Row Detail; check zero inline style=.
+	for _, slug := range []string{"table", "calendar", "gallery", "timeline"} {
+		rec := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+projHost.ID+"?view="+slug, ownerCookies, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET view %s: %d", slug, rec.Code)
+		}
+		html := rec.Body.String()
+		if strings.Contains(html, `style="`) || strings.Contains(html, `style='`) {
+			t.Fatalf("view %s emitted forbidden inline style=", slug)
+		}
+		if !strings.Contains(html, "blocks/dbview/style.css") || !strings.Contains(html, "Apollo Launch") {
+			t.Fatalf("view %s missing stylesheet or row", slug)
+		}
+		if slug == "table" && !strings.Contains(html, "db-agg-row") {
+			t.Fatalf("table view missing footer aggregation row")
+		}
+	}
+
+	recDetail := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+rowOut.Row.PageID, ownerCookies, nil)
+	if recDetail.Code != http.StatusOK {
+		t.Fatalf("row detail: %d", recDetail.Code)
+	}
+	detailHTML := recDetail.Body.String()
+	if strings.Contains(detailHTML, `style="`) || !strings.Contains(detailHTML, "Starter checklist") || !strings.Contains(detailHTML, "https://apollo.example") {
+		t.Fatalf("row detail missing starter block/url or had inline style")
+	}
+
+	// CSV export & CSV import round-trip
+	recExp := doAuthedForm(env, http.MethodGet, base+"/api/v1/collections/"+projColl.ID+"/export.csv?view=table", viewerCookies, nil)
+	if recExp.Code != http.StatusOK || !strings.Contains(recExp.Header().Get("Content-Type"), "text/csv") {
+		t.Fatalf("CSV export: %d ct=%s", recExp.Code, recExp.Header().Get("Content-Type"))
+	}
+	if strings.Contains(recExp.Body.String(), "Secret Restricted Task") {
+		t.Fatalf("CSV export leaked restricted relation target!")
+	}
+
+	impPayload, _ := json.Marshal(map[string]any{
+		"workspace_id": ws.ID,
+		"title":        "Imported CSV DB",
+		"csv":          "Name,Count\nRowA,10\nRowB,20\n",
+	})
+	recImp := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/import-csv", ownerCookies, ownerCSRF, nil, impPayload)
+	if recImp.Code != http.StatusCreated || !strings.Contains(recImp.Body.String(), `"imported_rows":2`) {
+		t.Fatalf("CSV import: %d %s", recImp.Code, recImp.Body.String())
+	}
+
+	// Publish projHost and verify /pub/{ws}/{slug} renders Calendar/Gallery/Timeline/Table SSR without dbview.js/editor.js or PII leaks!
+	pubRec := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+projHost.ID+"/share", ownerCookies, ownerCSRF, nil, []byte(`{"published":true}`))
+	if pubRec.Code != http.StatusOK {
+		t.Fatalf("publish projects: %d %s", pubRec.Code, pubRec.Body.String())
+	}
+	var pubResp struct {
+		Publish struct {
+			Slug string `json:"slug"`
+		} `json:"publish"`
+	}
+	_ = json.Unmarshal(pubRec.Body.Bytes(), &pubResp)
+
+	for _, slug := range []string{"table", "calendar", "gallery", "timeline"} {
+		recPub := env.serve(httptest.NewRequest(http.MethodGet, base+"/pub/"+ws.Slug+"/"+pubResp.Publish.Slug+"?view="+slug, nil))
+		if recPub.Code != http.StatusOK {
+			t.Fatalf("GET /pub view=%s: %d %s", slug, recPub.Code, recPub.Body.String())
+		}
+		pubHTML := recPub.Body.String()
+		if strings.Contains(pubHTML, `style="`) || strings.Contains(pubHTML, `style='`) {
+			t.Fatalf("/pub view=%s emitted inline style=", slug)
+		}
+		if strings.Contains(pubHTML, "dbview.js") || strings.Contains(pubHTML, "editor.js") {
+			t.Fatalf("/pub view=%s must not include dbview.js or editor.js", slug)
+		}
+		if strings.Contains(pubHTML, "apollo@secret.example") || strings.Contains(pubHTML, "+1 555 0199") || strings.Contains(pubHTML, "Secret Restricted Task") {
+			t.Fatalf("/pub view=%s leaked PII or restricted relation target", slug)
+		}
+		if slug == "table" && (!strings.Contains(pubHTML, "https://apollo.example") || !strings.Contains(pubHTML, "Visible Task") || strings.Contains(pubHTML, "/w/"+ws.Slug+"/p/")) {
+			t.Fatalf("/pub table mismatch: expected url & non-restricted relation title without internal /w/ links")
+		}
+	}
+
+	// Clean up template via PATCH & DELETE
+	patchTpl, _ := json.Marshal(map[string]any{"name": "Updated Launch"})
+	if rec := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/collections/"+projColl.ID+"/templates/"+tplOut.Template.ID, ownerCookies, ownerCSRF, nil, patchTpl); rec.Code != http.StatusOK {
+		t.Fatalf("patch template: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthedJSONWithHeaders(env, http.MethodDelete, base+"/api/v1/collections/"+projColl.ID+"/templates/"+tplOut.Template.ID, ownerCookies, ownerCSRF, nil, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete template: %d %s", rec.Code, rec.Body.String())
 	}
 }

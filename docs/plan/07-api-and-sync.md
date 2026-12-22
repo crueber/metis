@@ -69,10 +69,15 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | A14 | GET | `/api/v1/collections/{collectionID}/rows` | V | rows for view, cursor, filter/sort | `{rows:[{page,values}],next_cursor}` |
 | A15 | POST | `/api/v1/collections/{collectionID}/rows` | E | create row + initial values | `{row:{page_id,values}}` |
 | A16 | PATCH | `/api/v1/rows/{pageID}/values` | E | set cells, per-property versions | `{row:{page_id,version,values}}` |
-| A17 | POST | `/api/v1/collections/{collectionID}/views` | E | create table/board/list view | `{view:{id,slug,kind}}` |
-| A18 | PATCH | `/api/v1/views/{viewID}` | E | filters, sorts, group, visible props | `{view:{id,version}}` |
-| A19 | POST | `/api/v1/collections/{collectionID}/properties` | E | add typed property (8 v1 types) | `{property:{id,type}}` |
+| A17 | POST | `/api/v1/collections/{collectionID}/views` | E | create table/board/list/calendar/gallery/timeline view | `{view:{id,slug,kind}}` |
+| A18 | PATCH | `/api/v1/views/{viewID}` | E | filters, sorts, group, visible props, aggregations, view options | `{view:{id,version}}` |
+| A19 | POST | `/api/v1/collections/{collectionID}/properties` | E | add typed property (20 types post-`0015`) | `{property:{id,type}}` |
 | A20 | PATCH | `/api/v1/properties/{propertyID}` | E | rename/configure/delete property | `{property:{...}}` |
+| A20a | GET/POST | `/api/v1/collections/{collectionID}/templates` | V/E | list or create collection row templates | `{templates}` / `{template}` |
+| A20b | PATCH/DELETE | `/api/v1/collections/{collectionID}/templates/{templateID}` | E | update, set default, or delete row template | `{template}` / `204` |
+| A20c | POST | `/api/v1/collections/{collectionID}/formula-preview` | V | preview formula AST expression without saving | `{result,ok,error}` |
+| A20d | GET | `/api/v1/collections/{collectionID}/export.csv` | V | RFC 4180 formula-safe CSV export | `text/csv` |
+| A20e | POST | `/api/v1/collections/import-csv` | M | create new database or import rows from CSV (<= 3 MiB) | `{collection,created_rows}` |
 | A21 | GET | `/api/v1/search?q=&scope=&by=&since=&type=&limit=` | M | Quick Find (`⌘K`, FTS5/tsvector, 30 ms p95 at 100k); `scope` (all\|title), `by` author, `since` window, `type` page\|database\|row | `{results:[{page,block,snippet}],took_ms}` |
 | A22 | GET | `/api/v1/notifications` | S | inbox, cursor, type filter (mention/reply/access_request/system) | `{items:[...],unread,next_cursor}` |
 | A23 | PATCH | `/api/v1/notifications/{id}` | S | set read/unread | `{notification:{id,read_at}}` |
@@ -117,7 +122,7 @@ Route total: 71 (29 HTML + 42 JSON/WS). Every P0 FR in 01 maps to a route in §2
 | FR-005/013/014/015/017–037 | A1 create, A2 rename, A5 snapshot, A6 ops, A7/A8 leases, H7 canonical page, H12 301 legacy slug |
 | FR-006/007 | Server-rendered breadcrumbs and page shell; browser history is native |
 | FR-008 | A38 page state (favorite) |
-| FR-038–046 | A14–A20 collections/properties/views, H10 view slug; row IDs use `row_id_prefix` + `row_seq` |
+| FR-038–046 | A14–A20e collections/properties/views/templates/formula/CSV, H10 view slug; row IDs use `row_id_prefix` + `row_seq`; MCP `metis_update_database_row` + CLI `metis db {update-row,export-csv,import-csv}` |
 | FR-051–057 | A9–A13 threads/comments, H8 drawer fragment |
 | FR-069–076 | A21 search, H11 search page; 30 ms p95 at 100k blocks |
 | FR-077–082/087 | A26–A30 and A42 sharing, H7 canonical copy-link URL, H24 members; ACL epoch middleware re-evaluates every request |

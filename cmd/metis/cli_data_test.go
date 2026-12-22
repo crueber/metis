@@ -35,6 +35,9 @@ func TestCLISkillFlag(t *testing.T) {
 			"metis pages append",
 			"metis search",
 			"metis db add-row",
+			"metis db update-row",
+			"metis db export-csv",
+			"metis db import-csv",
 			"metis comment add",
 			"--body-stdin",
 			"--token-stdin",
@@ -180,6 +183,51 @@ func TestCLILocalModeEndToEnd(t *testing.T) {
 	}
 	if rowsRes.Rows[0].Title != "Automate nightly backup" || rowsRes.Rows[0].Status != "In Progress" {
 		t.Errorf("unexpected row: %+v", rowsRes.Rows[0])
+	}
+
+	// 9b. db update-row (by RowCode) + export-csv + import-csv (from file and stdin)
+	updRowJSON := execCLI("", "db", "update-row", collID, rowCreated.Row.RowCode, "--data-dir", tmpDir, "--title", "Automate nightly backup v2", "--prop", "Status=Done", "--json")
+	var rowUpd struct {
+		Row cliRowUpdated `json:"row"`
+	}
+	if err := json.Unmarshal([]byte(updRowJSON), &rowUpd); err != nil || rowUpd.Row.PageID != rowCreated.Row.PageID || rowUpd.Row.Title != "Automate nightly backup v2" {
+		t.Fatalf("db update-row failed: %v (%s)", err, updRowJSON)
+	}
+	rowsAfterUpd := execCLI("", "db", "rows", collID, "--data-dir", tmpDir, "--filter", "nightly", "--json")
+	var rowsAfterRes cliRowsResult
+	if err := json.Unmarshal([]byte(rowsAfterUpd), &rowsAfterRes); err != nil || len(rowsAfterRes.Rows) != 1 || rowsAfterRes.Rows[0].Status != "Done" {
+		t.Fatalf("expected updated Status=Done, got %s", rowsAfterUpd)
+	}
+
+	csvOutPath := filepath.Join(tmpDir, "export.csv")
+	exportOut := execCLI("", "db", "export-csv", collID, "--data-dir", tmpDir, "--out", csvOutPath)
+	if !strings.Contains(exportOut, "exported") {
+		t.Fatalf("unexpected export-csv output: %s", exportOut)
+	}
+	exportedBytes, err := os.ReadFile(csvOutPath)
+	if err != nil || !strings.Contains(string(exportedBytes), "Automate nightly backup v2") {
+		t.Fatalf("exported CSV missing updated row: err=%v csv=%s", err, string(exportedBytes))
+	}
+	exportStdout := execCLI("", "db", "export-csv", collID, "--data-dir", tmpDir)
+	if !strings.Contains(exportStdout, "Automate nightly backup v2") {
+		t.Fatalf("export-csv stdout missing row: %s", exportStdout)
+	}
+
+	// import-csv from stdin into a new collection
+	csvInput := "Title,Status,Score\nCSV Task One,Todo,10\nCSV Task Two,Done,25\n"
+	impStdinOut := execCLI(csvInput, "db", "import-csv", "--data-dir", tmpDir, "--name", "CLI Stdin Import", "--file", "-")
+	if !strings.Contains(impStdinOut, "imported 2 rows into CLI Stdin Import") {
+		t.Fatalf("unexpected import-csv summary: %s", impStdinOut)
+	}
+	// import-csv from file into existing collection with --json
+	csvFilePath := filepath.Join(tmpDir, "import.csv")
+	if err := os.WriteFile(csvFilePath, []byte("Title,Status,Score\nCSV Task Three,Todo,40\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	impJSON := execCLI("", "db", "import-csv", "--data-dir", tmpDir, "--collection", "CLI Stdin Import", "--file", csvFilePath, "--json")
+	var impRes cliCSVImportResult
+	if err := json.Unmarshal([]byte(impJSON), &impRes); err != nil || impRes.ImportedRows != 1 || impRes.Collection.Name != "CLI Stdin Import" {
+		t.Fatalf("import-csv json failed: %v (%s)", err, impJSON)
 	}
 
 	// 10. comment add + ls
@@ -360,6 +408,56 @@ func TestCLIRemoteWebModeEndToEnd(t *testing.T) {
 	}
 	if rowsRes.Rows[0].Status != "Done" {
 		t.Errorf("expected Status=Done, got %+v", rowsRes.Rows[0])
+	}
+
+	// 8b. remote db update-row + export-csv + import-csv (including >256KB payload to verify middleware 3 MiB CSV limit!)
+	remUpdJSON := execCLI("", "db", "update-row", collID, rowsRes.Rows[0].RowCode, "--title", "Remote Agent Task v2", "--prop", "Status=In Progress", "--json")
+	var remRowUpd struct {
+		Row cliRowUpdated `json:"row"`
+	}
+	if err := json.Unmarshal([]byte(remUpdJSON), &remRowUpd); err != nil || remRowUpd.Row.Title != "Remote Agent Task v2" {
+		t.Fatalf("remote db update-row failed: %v (%s)", err, remUpdJSON)
+	}
+	remRowsAfter := execCLI("", "db", "rows", collID, "--filter", "Remote Agent Task v2", "--json")
+	if !strings.Contains(remRowsAfter, `"status": "In Progress"`) {
+		t.Fatalf("expected remote updated Status=In Progress, got %s", remRowsAfter)
+	}
+
+	remExportCSV := execCLI("", "db", "export-csv", collID)
+	if !strings.Contains(remExportCSV, "Remote Agent Task v2") {
+		t.Fatalf("remote export-csv missing updated row: %s", remExportCSV)
+	}
+	remOutPath := filepath.Join(tmpDir, "remote-export.csv")
+	execCLI("", "db", "export-csv", collID, "--out", remOutPath)
+	if b, rerr := os.ReadFile(remOutPath); rerr != nil || !strings.Contains(string(b), "Remote Agent Task v2") {
+		t.Fatalf("remote export-csv --out failed: err=%v body=%s", rerr, string(b))
+	}
+
+	// Remote import-csv via stdin (with >300 KiB CSV to confirm middleware allows up to 3 MiB JSON body!)
+	var largeCSV strings.Builder
+	largeCSV.WriteString("Title,Notes\n")
+	pad := strings.Repeat("x", 600)
+	for i := 0; i < 550; i++ {
+		largeCSV.WriteString("Remote Bulk Row ")
+		largeCSV.WriteString(strings.Repeat("a", 4))
+		largeCSV.WriteByte(',')
+		largeCSV.WriteString(pad)
+		largeCSV.WriteByte('\n')
+	}
+	remImpJSON := execCLI(largeCSV.String(), "db", "import-csv", "--name", "Remote CSV Import", "--file", "-", "--json")
+	var remImpRes cliCSVImportResult
+	if err := json.Unmarshal([]byte(remImpJSON), &remImpRes); err != nil || remImpRes.ImportedRows != 550 || remImpRes.Collection.Name != "Remote CSV Import" {
+		t.Fatalf("remote import-csv >256KB failed: %v (%s)", err, remImpJSON)
+	}
+
+	// Remote import-csv from file into existing collection
+	remFileCSV := filepath.Join(tmpDir, "rem-more.csv")
+	if err := os.WriteFile(remFileCSV, []byte("Title,Notes\nExtra Remote Row,from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	remImpSummary := execCLI("", "db", "import-csv", "--collection", "Remote CSV Import", "--file", remFileCSV)
+	if !strings.Contains(remImpSummary, "imported 1 rows into Remote CSV Import") {
+		t.Fatalf("unexpected remote import-csv summary: %s", remImpSummary)
 	}
 
 	// 9. comment add + ls

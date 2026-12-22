@@ -68,12 +68,13 @@ test-pg: ## Run PostgreSQL and Valkey parity tests (requires METIS_TEST_PG_DSN /
 cover-check: ## Run tests and enforce per-package coverage thresholds
 	@bash scripts/check-coverage.sh
 
-fuzz: ## Run all 4 Go fuzz targets (FUZZTIME=60s in nightly CI)
+fuzz: ## Run all 5 Go fuzz targets (FUZZTIME=60s in nightly CI)
 	@echo "==> Running fuzz targets (FUZZTIME=$(FUZZTIME))"
 	$(GO) test ./internal/acl -run=^$$ -fuzz=^FuzzACL$$ -fuzztime=$(FUZZTIME)
 	$(GO) test ./internal/block -run=^$$ -fuzz=^FuzzOrderKey$$ -fuzztime=$(FUZZTIME)
 	$(GO) test ./internal/block -run=^$$ -fuzz=^FuzzSpans$$ -fuzztime=$(FUZZTIME)
 	$(GO) test ./internal/block -run=^$$ -fuzz=^FuzzURL$$ -fuzztime=$(FUZZTIME)
+	$(GO) test ./internal/dbview -run=^$$ -fuzz=^FuzzFormula$$ -fuzztime=$(FUZZTIME)
 
 bench: ## Run benchmarks
 	@echo "==> Running benchmarks"

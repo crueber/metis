@@ -31,6 +31,7 @@ func materializeRoutePattern(pattern string) (string, string) {
 		"{collectionID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1004",
 		"{viewID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1005",
 		"{propertyID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1006",
+		"{templateID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1017",
 		"{threadID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1007",
 		"{commentID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1008",
 		"{notificationID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1009",
@@ -239,6 +240,61 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		t.Fatalf("expected non-empty publish.slug in response: %s", pubRec.Body.String())
 	}
 
+	tplRec := doAuthedJSON(env, http.MethodPost, base+"/api/v1/collections/"+coll.ID+"/templates", ownerCookies, ownerCSRF, map[string]any{
+		"name": "Matrix Template",
+	})
+	if tplRec.Code != http.StatusCreated {
+		t.Fatalf("POST templates: got %d body=%s", tplRec.Code, tplRec.Body.String())
+	}
+	var tplResp struct {
+		Template struct {
+			ID string `json:"id"`
+		} `json:"template"`
+	}
+	_ = json.Unmarshal(tplRec.Body.Bytes(), &tplResp)
+	if rec := doAuthedReq(env, http.MethodGet, base+"/api/v1/collections/"+coll.ID+"/templates", ownerCookies, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET templates: got %d", rec.Code)
+	}
+	if rec := doAuthedJSON(env, http.MethodPost, base+"/api/v1/collections/"+coll.ID+"/formula-preview", ownerCookies, ownerCSRF, map[string]any{
+		"expression": "1 + 2",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("POST formula-preview: got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doAuthedReq(env, http.MethodGet, base+"/api/v1/collections/"+coll.ID+"/export.csv", ownerCookies, "", ""); rec.Code != http.StatusOK {
+		t.Fatalf("GET export.csv: got %d", rec.Code)
+	}
+	if rec := doAuthedJSON(env, http.MethodPost, base+"/api/v1/collections/import-csv", ownerCookies, ownerCSRF, map[string]any{
+		"workspace_id": ws.ID,
+		"title":        "Matrix CSV",
+		"csv":          "Title,Count\nOne,1\n",
+	}); rec.Code != http.StatusCreated {
+		t.Fatalf("POST import-csv: got %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Negative ACL assertions for new collection parity routes (outsider must get 404/403).
+	_, outsiderCookies, outsiderCSRF := loginTestUser(t, env, "matrix-outsider@acme.test", "Matrix Outsider", "CorrectHorseBattery2!")
+	for _, neg := range []struct {
+		method string
+		path   string
+		body   map[string]any
+	}{
+		{http.MethodGet, base + "/api/v1/collections/" + coll.ID + "/templates", nil},
+		{http.MethodPost, base + "/api/v1/collections/" + coll.ID + "/templates", map[string]any{"name": "Sneak"}},
+		{http.MethodPost, base + "/api/v1/collections/" + coll.ID + "/formula-preview", map[string]any{"expression": "1+1"}},
+		{http.MethodGet, base + "/api/v1/collections/" + coll.ID + "/export.csv", nil},
+		{http.MethodPost, base + "/api/v1/collections/import-csv", map[string]any{"workspace_id": ws.ID, "csv": "Title\nX\n"}},
+	} {
+		var rec *httptest.ResponseRecorder
+		if neg.method == http.MethodGet {
+			rec = doAuthedReq(env, neg.method, neg.path, outsiderCookies, "", "")
+		} else {
+			rec = doAuthedJSON(env, neg.method, neg.path, outsiderCookies, outsiderCSRF, neg.body)
+		}
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden {
+			t.Errorf("outsider %s %s: got %d, want 403/404", neg.method, neg.path, rec.Code)
+		}
+	}
+
 	viewID := ""
 	if len(views) > 0 {
 		viewID = views[0].ID
@@ -250,6 +306,7 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 		"{collectionID}":   coll.ID,
 		"{viewID}":         viewID,
 		"{propertyID}":     nonTitleProp.ID,
+		"{templateID}":     tplResp.Template.ID,
 		"{notificationID}": nid,
 		"{slug}":           pubResp.Publish.Slug,
 	}
@@ -274,6 +331,10 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 				req.ContentLength = blob.DefaultMaxFileBytes + 512*1024
 			}
 			req.Header.Set("Content-Type", "multipart/form-data; boundary=metis413")
+		} else if rt.pattern == "POST /api/v1/collections/import-csv" {
+			req = httptest.NewRequest(method, base+path, strings.NewReader("x"))
+			req.ContentLength = (3 << 20) + 128
+			req.Header.Set("Content-Type", "application/json")
 		} else {
 			req = httptest.NewRequest(method, base+path, bytes.NewReader(oversizedJSON))
 			req.Header.Set("Content-Type", "application/json")

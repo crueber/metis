@@ -16,14 +16,35 @@ import (
 var ErrInvalidPropertyType = errors.New("invalid property type")
 
 var validPropertyTypes = map[string]bool{
-	"title":    true,
-	"text":     true,
-	"number":   true,
-	"select":   true,
-	"status":   true,
-	"date":     true,
-	"person":   true,
-	"checkbox": true,
+	"title":            true,
+	"text":             true,
+	"number":           true,
+	"select":           true,
+	"status":           true,
+	"date":             true,
+	"person":           true,
+	"checkbox":         true,
+	"multi_select":     true,
+	"url":              true,
+	"email":            true,
+	"phone":            true,
+	"files":            true,
+	"created_time":     true,
+	"created_by":       true,
+	"last_edited_time": true,
+	"last_edited_by":   true,
+	"relation":         true,
+	"rollup":           true,
+	"formula":          true,
+}
+
+var validViewKinds = map[string]bool{
+	"table":    true,
+	"board":    true,
+	"list":     true,
+	"calendar": true,
+	"gallery":  true,
+	"timeline": true,
 }
 
 type Collection struct {
@@ -58,7 +79,7 @@ type View struct {
 	CollectionID       string     `json:"collection_id"`
 	Name               string     `json:"name"`
 	Slug               string     `json:"slug"`
-	Kind               string     `json:"kind"` // table, board, list
+	Kind               string     `json:"kind"` // table, board, list, calendar, gallery, timeline
 	Position           string     `json:"position"`
 	CreatedBy          string     `json:"created_by"`
 	Filters            string     `json:"filters"`
@@ -66,11 +87,61 @@ type View struct {
 	GroupByPropertyID  *string    `json:"group_by_property_id,omitempty"`
 	VisiblePropertyIDs string     `json:"visible_property_ids"`
 	CoverPropertyID    *string    `json:"cover_property_id,omitempty"`
+	Aggregations       string     `json:"aggregations"`
+	ViewOptions        string     `json:"view_options"`
 	RowHeight          string     `json:"row_height"`
 	ConfigVersion      int        `json:"config_version"`
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
 	DeletedAt          *time.Time `json:"deleted_at,omitempty"`
+}
+
+type RowRelation struct {
+	WorkspaceID     string    `json:"workspace_id"`
+	SourceRowPageID string    `json:"source_row_page_id"`
+	PropertyID      string    `json:"property_id"`
+	TargetRowPageID string    `json:"target_row_page_id"`
+	Position        int       `json:"position"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type CollectionTemplate struct {
+	ID            string     `json:"id"`
+	WorkspaceID   string     `json:"workspace_id"`
+	CollectionID  string     `json:"collection_id"`
+	Name          string     `json:"name"`
+	Icon          string     `json:"icon"`
+	DefaultValues string     `json:"default_values"`
+	BlocksJSON    string     `json:"blocks_json"`
+	IsDefault     bool       `json:"is_default"`
+	Position      string     `json:"position"`
+	CreatedBy     *string    `json:"created_by,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
+}
+
+type CreateCollectionTemplateInput struct {
+	WorkspaceID   string
+	CollectionID  string
+	Name          string
+	Icon          string
+	DefaultValues string
+	BlocksJSON    string
+	IsDefault     bool
+	Position      string
+	CreatedBy     *string
+	Now           time.Time
+}
+
+type UpdateCollectionTemplateInput struct {
+	Name          *string
+	Icon          *string
+	DefaultValues *string
+	BlocksJSON    *string
+	IsDefault     *bool
+	Position      *string
+	Now           time.Time
 }
 
 type CollectionRow struct {
@@ -338,8 +409,8 @@ func (s *Store) createCollectionTx(ctx context.Context, tx *sql.Tx, now time.Tim
 			vid, in.WorkspaceID, coll.ID, dv.name, dv.slug, dv.kind, dv.pos, in.CreatedBy, nowStr, nowStr); err != nil {
 			return Collection{}, Page{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, row_height, version, updated_at)
-			VALUES (?, ?, '[]', '[]', ?, ?, 'compact', 1, ?);`,
+		if _, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, aggregations, view_options, row_height, version, updated_at)
+			VALUES (?, ?, '[]', '[]', ?, ?, '{}', '{}', 'compact', 1, ?);`,
 			vid, in.WorkspaceID, nullStringPtr(dv.groupBy), visJSON, nowStr); err != nil {
 			return Collection{}, Page{}, err
 		}
@@ -582,7 +653,9 @@ func (s *Store) DeletePropertySoft(ctx context.Context, workspaceID, propertyID 
 const selectViewJoinConfig = `
 	SELECT v.id, v.workspace_id, v.collection_id, v.name, v.slug, v.kind, v.position, v.created_by,
 		COALESCE(vc.filters, '[]'), COALESCE(vc.sorts, '[]'), vc.group_by_property_id,
-		COALESCE(vc.visible_property_ids, '[]'), vc.cover_property_id, COALESCE(vc.row_height, 'compact'),
+		COALESCE(vc.visible_property_ids, '[]'), vc.cover_property_id,
+		COALESCE(vc.aggregations, '{}'), COALESCE(vc.view_options, '{}'),
+		COALESCE(vc.row_height, 'compact'),
 		COALESCE(vc.version, 1), v.created_at, v.updated_at, v.deleted_at
 	FROM view v
 	LEFT JOIN view_config vc ON vc.view_id = v.id`
@@ -626,9 +699,7 @@ func (s *Store) CreateView(ctx context.Context, workspaceID, collectionID, name,
 	if strings.TrimSpace(name) == "" {
 		return View{}, errors.New("view name is required")
 	}
-	switch kind {
-	case "table", "board", "list":
-	default:
+	if !validViewKinds[kind] {
 		return View{}, fmt.Errorf("invalid view kind %q", kind)
 	}
 
@@ -668,6 +739,8 @@ func (s *Store) CreateView(ctx context.Context, workspaceID, collectionID, name,
 			Filters:            "[]",
 			Sorts:              "[]",
 			VisiblePropertyIDs: "[]",
+			Aggregations:       "{}",
+			ViewOptions:        "{}",
 			RowHeight:          "compact",
 			ConfigVersion:      1,
 			CreatedAt:          now,
@@ -678,8 +751,8 @@ func (s *Store) CreateView(ctx context.Context, workspaceID, collectionID, name,
 			v.ID, v.WorkspaceID, v.CollectionID, v.Name, v.Slug, v.Kind, v.Position, v.CreatedBy, nowStr, nowStr); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, visible_property_ids, row_height, version, updated_at)
-			VALUES (?, ?, '[]', '[]', '[]', 'compact', 1, ?);`, v.ID, workspaceID, nowStr)
+		_, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, visible_property_ids, aggregations, view_options, row_height, version, updated_at)
+			VALUES (?, ?, '[]', '[]', '[]', '{}', '{}', 'compact', 1, ?);`, v.ID, workspaceID, nowStr)
 		return err
 	})
 	return v, err
@@ -692,6 +765,8 @@ type UpdateViewConfigInput struct {
 	ClearGroupBy       bool
 	VisiblePropertyIDs *string
 	CoverPropertyID    *string
+	Aggregations       *string
+	ViewOptions        *string
 	RowHeight          *string
 	Name               *string
 }
@@ -728,6 +803,20 @@ func (s *Store) UpdateViewConfig(ctx context.Context, workspaceID, viewID string
 			v := *in.CoverPropertyID
 			cur.CoverPropertyID = &v
 		}
+		if in.Aggregations != nil {
+			v := strings.TrimSpace(*in.Aggregations)
+			if v == "" {
+				v = "{}"
+			}
+			cur.Aggregations = v
+		}
+		if in.ViewOptions != nil {
+			v := strings.TrimSpace(*in.ViewOptions)
+			if v == "" {
+				v = "{}"
+			}
+			cur.ViewOptions = v
+		}
 		if in.RowHeight != nil && *in.RowHeight != "" {
 			cur.RowHeight = *in.RowHeight
 		}
@@ -739,9 +828,9 @@ func (s *Store) UpdateViewConfig(ctx context.Context, workspaceID, viewID string
 			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE view_config
-			SET filters = ?, sorts = ?, group_by_property_id = ?, visible_property_ids = ?, cover_property_id = ?, row_height = ?, version = ?, updated_at = ?
+			SET filters = ?, sorts = ?, group_by_property_id = ?, visible_property_ids = ?, cover_property_id = ?, aggregations = ?, view_options = ?, row_height = ?, version = ?, updated_at = ?
 			WHERE view_id = ? AND workspace_id = ?;`,
-			cur.Filters, cur.Sorts, nullStringPtr(cur.GroupByPropertyID), cur.VisiblePropertyIDs, nullStringPtr(cur.CoverPropertyID), cur.RowHeight, cur.ConfigVersion, nowStr, viewID, workspaceID)
+			cur.Filters, cur.Sorts, nullStringPtr(cur.GroupByPropertyID), cur.VisiblePropertyIDs, nullStringPtr(cur.CoverPropertyID), cur.Aggregations, cur.ViewOptions, cur.RowHeight, cur.ConfigVersion, nowStr, viewID, workspaceID)
 		updated = cur
 		return err
 	})
@@ -842,19 +931,23 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 		}
 
 		// Load properties to validate & compute sort projections
-		propRows, err := tx.QueryContext(ctx, `SELECT id, type FROM property WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL;`, workspaceID, collectionID)
+		propRows, err := tx.QueryContext(ctx, `SELECT id, type, config FROM property WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL;`, workspaceID, collectionID)
 		if err != nil {
 			return err
 		}
-		propTypes := make(map[string]string)
+		type propMeta struct {
+			typ string
+			cfg string
+		}
+		propMetaMap := make(map[string]propMeta)
 		var titlePropID string
 		for propRows.Next() {
-			var pid, ptype string
-			if err := propRows.Scan(&pid, &ptype); err != nil {
+			var pid, ptype, pcfg string
+			if err := propRows.Scan(&pid, &ptype, &pcfg); err != nil {
 				_ = propRows.Close()
 				return err
 			}
-			propTypes[pid] = ptype
+			propMetaMap[pid] = propMeta{typ: ptype, cfg: pcfg}
 			if ptype == "title" {
 				titlePropID = pid
 			}
@@ -875,14 +968,30 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 		}
 
 		for pid, rawVal := range initialValues {
-			ptype, ok := propTypes[pid]
+			pm, ok := propMetaMap[pid]
 			if !ok {
 				continue
 			}
 			if rawVal == "" {
 				rawVal = "null"
 			}
-			st, sn, sts := computeSortProjections(ptype, rawVal)
+			var st, sn, sts any
+			if pm.typ == "relation" {
+				targets := parseRelationTargetIDs(rawVal)
+				syncedPropID := parseRelationConfigSyncedPropID(pm.cfg)
+				if err := s.SyncRowRelationsTx(ctx, tx, workspaceID, rowPage.ID, pid, targets, syncedPropID, now); err != nil {
+					return err
+				}
+				stPtr, err := s.resolveRelationSortTextTx(ctx, tx, workspaceID, targets)
+				if err != nil {
+					return err
+				}
+				if stPtr != nil {
+					st = *stPtr
+				}
+			} else {
+				st, sn, sts = computeSortProjectionsWithConfig(pm.typ, pm.cfg, rawVal)
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?);`,
 				workspaceID, rowPage.ID, pid, rawVal, st, sn, sts, nowStr); err != nil {
@@ -1062,9 +1171,9 @@ func (s *Store) SetRowValues(ctx context.Context, workspaceID, rowPageID, actorI
 		titleChanged := false
 
 		for _, patch := range patches {
-			var ptype string
-			err := tx.QueryRowContext(ctx, `SELECT type FROM property WHERE workspace_id = ? AND collection_id = ? AND id = ? AND deleted_at IS NULL;`,
-				workspaceID, *rowPage.CollectionID, patch.PropertyID).Scan(&ptype)
+			var ptype, pcfg string
+			err := tx.QueryRowContext(ctx, `SELECT type, config FROM property WHERE workspace_id = ? AND collection_id = ? AND id = ? AND deleted_at IS NULL;`,
+				workspaceID, *rowPage.CollectionID, patch.PropertyID).Scan(&ptype, &pcfg)
 			if errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("%w: property %s not found", ErrNotFound, patch.PropertyID)
 			}
@@ -1090,7 +1199,23 @@ func (s *Store) SetRowValues(ctx context.Context, workspaceID, rowPageID, actorI
 			if strings.TrimSpace(rawVal) == "" {
 				rawVal = "null"
 			}
-			st, sn, sts := computeSortProjections(ptype, rawVal)
+			var st, sn, sts any
+			if ptype == "relation" {
+				targets := parseRelationTargetIDs(rawVal)
+				syncedPropID := parseRelationConfigSyncedPropID(pcfg)
+				if err := s.SyncRowRelationsTx(ctx, tx, workspaceID, rowPageID, patch.PropertyID, targets, syncedPropID, now); err != nil {
+					return err
+				}
+				stPtr, err := s.resolveRelationSortTextTx(ctx, tx, workspaceID, targets)
+				if err != nil {
+					return err
+				}
+				if stPtr != nil {
+					st = *stPtr
+				}
+			} else {
+				st, sn, sts = computeSortProjectionsWithConfig(ptype, pcfg, rawVal)
+			}
 			nextVer := curVersion + 1
 
 			if exists {
@@ -1181,17 +1306,62 @@ func (s *Store) collectRowValuesSearchTextTx(ctx context.Context, tx *sql.Tx, wo
 
 	var parts []string
 	for _, c := range cells {
-		if c.ptype == "title" {
+		if c.ptype == "title" ||
+			c.ptype == "created_time" || c.ptype == "created_by" ||
+			c.ptype == "last_edited_time" || c.ptype == "last_edited_by" ||
+			c.ptype == "rollup" || c.ptype == "formula" {
 			continue
 		}
 		raw := strings.TrimSpace(c.rawVal)
 		if raw == "" || raw == "null" {
 			continue
 		}
+		switch c.ptype {
+		case "multi_select":
+			labels := resolveMultiSelectLabels(c.pcfg, raw)
+			if len(labels) > 0 {
+				parts = append(parts, strings.Join(labels, " "))
+			}
+			continue
+		case "files":
+			names := extractFileRefNames(raw)
+			if len(names) > 0 {
+				parts = append(parts, strings.Join(names, " "))
+			}
+			continue
+		case "relation":
+			targets := parseRelationTargetIDs(raw)
+			if len(targets) > 0 {
+				if stPtr, err := s.resolveRelationSortTextTx(ctx, tx, workspaceID, targets); err == nil && stPtr != nil && *stPtr != "" {
+					parts = append(parts, *stPtr)
+				}
+			}
+			continue
+		case "date":
+			if start, end := parseDateRangeJSON(raw); start != "" || end != "" {
+				if start != "" {
+					parts = append(parts, start)
+				}
+				if end != "" && end != start {
+					parts = append(parts, end)
+				}
+				continue
+			}
+		}
+
 		var strVal string
 		if strings.HasPrefix(raw, `"`) {
 			if err := json.Unmarshal([]byte(raw), &strVal); err != nil {
 				strVal = strings.Trim(raw, `"`)
+			}
+		} else if c.ptype == "person" {
+			var pMap map[string]any
+			if json.Unmarshal([]byte(raw), &pMap) == nil {
+				if uid, ok := pMap["user_id"].(string); ok && uid != "" {
+					strVal = uid
+				} else if id, ok := pMap["id"].(string); ok && id != "" {
+					strVal = id
+				}
 			}
 		} else {
 			strVal = raw
@@ -1402,14 +1572,14 @@ func (s *Store) ListUserAssignedTasks(ctx context.Context, workspaceID, userID s
 	return tasks, rows.Err()
 }
 
-func computeSortProjections(propType, rawJSON string) (sortText any, sortNum any, sortTS any) {
+func computeSortProjectionsWithConfig(propType, propConfig, rawJSON string) (sortText any, sortNum any, sortTS any) {
 	var parsed any
 	if err := json.Unmarshal([]byte(rawJSON), &parsed); err != nil || parsed == nil {
 		return nil, nil, nil
 	}
 
 	switch propType {
-	case "title", "text":
+	case "title", "text", "url", "email", "phone":
 		if s, ok := parsed.(string); ok && s != "" {
 			return strings.ToLower(s), nil, nil
 		}
@@ -1426,6 +1596,16 @@ func computeSortProjections(propType, rawJSON string) (sortText any, sortNum any
 			if label, ok := v["label"].(string); ok && label != "" {
 				return label, nil, nil
 			}
+		}
+	case "multi_select":
+		labels := resolveMultiSelectLabels(propConfig, rawJSON)
+		if len(labels) > 0 {
+			return strings.Join(labels, ", "), nil, nil
+		}
+	case "files":
+		names := extractFileRefNames(rawJSON)
+		if len(names) > 0 {
+			return strings.Join(names, ", "), nil, nil
 		}
 	case "person":
 		switch v := parsed.(type) {
@@ -1458,11 +1638,209 @@ func computeSortProjections(propType, rawJSON string) (sortText any, sortNum any
 			return "0", 0.0, nil
 		}
 	case "date":
-		if s, ok := parsed.(string); ok && s != "" {
-			return nil, nil, s
+		switch v := parsed.(type) {
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				return s, nil, s
+			}
+		case map[string]any:
+			start, _ := v["start"].(string)
+			end, _ := v["end"].(string)
+			start = strings.TrimSpace(start)
+			end = strings.TrimSpace(end)
+			if start != "" {
+				st := start
+				if end != "" {
+					st = start + ".." + end
+				}
+				return st, nil, start
+			}
+			if end != "" {
+				return end, nil, end
+			}
 		}
+	case "created_time", "created_by", "last_edited_time", "last_edited_by", "relation", "rollup", "formula":
+		return nil, nil, nil
 	}
 	return nil, nil, nil
+}
+
+func resolveMultiSelectLabels(propConfig, rawJSON string) []string {
+	var arr []any
+	if err := json.Unmarshal([]byte(rawJSON), &arr); err != nil || len(arr) == 0 {
+		return nil
+	}
+	optLabelByKey := make(map[string]string)
+	if strings.TrimSpace(propConfig) != "" {
+		var cfg struct {
+			Options []struct {
+				ID    string `json:"id"`
+				Label string `json:"label"`
+			} `json:"options"`
+		}
+		if json.Unmarshal([]byte(propConfig), &cfg) == nil {
+			for _, opt := range cfg.Options {
+				lbl := strings.TrimSpace(opt.Label)
+				if lbl == "" {
+					lbl = strings.TrimSpace(opt.ID)
+				}
+				if opt.ID != "" {
+					optLabelByKey[strings.ToLower(strings.TrimSpace(opt.ID))] = lbl
+				}
+				if opt.Label != "" {
+					optLabelByKey[strings.ToLower(strings.TrimSpace(opt.Label))] = lbl
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		var key, fallback string
+		switch v := item.(type) {
+		case string:
+			key = strings.TrimSpace(v)
+			fallback = key
+		case map[string]any:
+			if id, ok := v["id"].(string); ok && strings.TrimSpace(id) != "" {
+				key = strings.TrimSpace(id)
+			}
+			if lbl, ok := v["label"].(string); ok && strings.TrimSpace(lbl) != "" {
+				fallback = strings.TrimSpace(lbl)
+				if key == "" {
+					key = fallback
+				}
+			} else {
+				fallback = key
+			}
+		}
+		if key == "" {
+			continue
+		}
+		if lbl, ok := optLabelByKey[strings.ToLower(key)]; ok && lbl != "" {
+			out = append(out, lbl)
+		} else if fallback != "" {
+			out = append(out, fallback)
+		}
+	}
+	return out
+}
+
+func extractFileRefNames(rawJSON string) []string {
+	var arr []any
+	if err := json.Unmarshal([]byte(rawJSON), &arr); err != nil || len(arr) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		switch v := item.(type) {
+		case map[string]any:
+			for _, k := range []string{"name", "file_name", "title", "id"} {
+				if s, ok := v[k].(string); ok && strings.TrimSpace(s) != "" {
+					out = append(out, strings.TrimSpace(s))
+					break
+				}
+			}
+		case string:
+			if s := strings.TrimSpace(v); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func parseDateRangeJSON(rawJSON string) (start, end string) {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &m); err != nil || m == nil {
+		return "", ""
+	}
+	if s, ok := m["start"].(string); ok {
+		start = strings.TrimSpace(s)
+	}
+	if e, ok := m["end"].(string); ok {
+		end = strings.TrimSpace(e)
+	}
+	return start, end
+}
+
+func parseRelationConfigSyncedPropID(cfgJSON string) string {
+	var cfg struct {
+		SyncedPropertyID string `json:"synced_property_id"`
+	}
+	if strings.TrimSpace(cfgJSON) != "" {
+		_ = json.Unmarshal([]byte(cfgJSON), &cfg)
+	}
+	return strings.TrimSpace(cfg.SyncedPropertyID)
+}
+
+func parseRelationTargetIDs(rawJSON string) []string {
+	trimmed := strings.TrimSpace(rawJSON)
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	var arr []any
+	if err := json.Unmarshal([]byte(trimmed), &arr); err != nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(arr))
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		var id string
+		switch v := item.(type) {
+		case string:
+			id = strings.TrimSpace(v)
+		case map[string]any:
+			if s, ok := v["id"].(string); ok {
+				id = strings.TrimSpace(s)
+			}
+		}
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (s *Store) resolveRelationSortTextTx(ctx context.Context, tx *sql.Tx, workspaceID string, targetIDs []string) (*string, error) {
+	if len(targetIDs) == 0 {
+		return nil, nil
+	}
+	titleByID := make(map[string]string, len(targetIDs))
+	for _, chunk := range chunkStrings(targetIDs, 500) {
+		ph, args := inClauseArgs(chunk)
+		qArgs := append([]any{workspaceID}, args...)
+		// #nosec G202 -- ph only expands fixed "?,?" placeholders for parameterized IDs
+		rows, err := tx.QueryContext(ctx, s.rebind(`SELECT id, title FROM page WHERE workspace_id = ? AND deleted_at IS NULL AND id IN (`+ph+`);`), qArgs...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, title string
+			if serr := rows.Scan(&id, &title); serr != nil {
+				_ = rows.Close()
+				return nil, serr
+			}
+			titleByID[id] = strings.TrimSpace(title)
+		}
+		if cerr := rows.Close(); cerr != nil {
+			return nil, cerr
+		}
+		if rerr := rows.Err(); rerr != nil {
+			return nil, rerr
+		}
+	}
+	titles := make([]string, 0, len(targetIDs))
+	for _, tid := range targetIDs {
+		if t := titleByID[tid]; t != "" {
+			titles = append(titles, t)
+		}
+	}
+	if len(titles) == 0 {
+		return nil, nil
+	}
+	joined := strings.Join(titles, ", ")
+	return &joined, nil
 }
 
 func toNullStringPtr(v any) *string {
@@ -1512,10 +1890,16 @@ func scanView(row rowScanner) (View, error) {
 	var deleted SQLNullTime
 	if err := row.Scan(
 		&v.ID, &v.WorkspaceID, &v.CollectionID, &v.Name, &v.Slug, &v.Kind, &v.Position, &v.CreatedBy,
-		&v.Filters, &v.Sorts, &groupBy, &v.VisiblePropertyIDs, &cover, &v.RowHeight,
+		&v.Filters, &v.Sorts, &groupBy, &v.VisiblePropertyIDs, &cover, &v.Aggregations, &v.ViewOptions, &v.RowHeight,
 		&v.ConfigVersion, &createdAt, &updatedAt, &deleted,
 	); err != nil {
 		return View{}, err
+	}
+	if strings.TrimSpace(v.Aggregations) == "" {
+		v.Aggregations = "{}"
+	}
+	if strings.TrimSpace(v.ViewOptions) == "" {
+		v.ViewOptions = "{}"
 	}
 	if groupBy.Valid {
 		val := groupBy.String
@@ -1529,4 +1913,600 @@ func scanView(row rowScanner) (View, error) {
 	v.UpdatedAt = updatedAt.Time()
 	v.DeletedAt = deleted.Ptr()
 	return v, nil
+}
+
+// SyncRowRelationsTx replaces row_relation links for (sourceRowPageID, propertyID), validates
+// target row pages exist in workspaceID, and maintains reverse links and row_values when
+// syncedPropertyID is configured for 2-way relation sync.
+func (s *Store) SyncRowRelationsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	workspaceID, sourceRowPageID, propertyID string,
+	targetRowPageIDs []string,
+	syncedPropertyID string,
+	now time.Time,
+) error {
+	if workspaceID == "" || sourceRowPageID == "" || propertyID == "" {
+		return errors.New("workspace_id, source_row_page_id, and property_id are required")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	seen := make(map[string]bool, len(targetRowPageIDs))
+	targets := make([]string, 0, len(targetRowPageIDs))
+	for _, tid := range targetRowPageIDs {
+		tid = strings.TrimSpace(tid)
+		if tid == "" || seen[tid] {
+			continue
+		}
+		seen[tid] = true
+		targets = append(targets, tid)
+	}
+
+	if len(targets) > 0 {
+		foundTargets := make(map[string]bool, len(targets))
+		for _, chunk := range chunkStrings(targets, 500) {
+			ph, args := inClauseArgs(chunk)
+			qArgs := append([]any{workspaceID}, args...)
+			// #nosec G202 -- ph only expands fixed "?,?" placeholders for parameterized IDs
+			rows, err := tx.QueryContext(ctx, s.rebind(`SELECT id FROM page WHERE workspace_id = ? AND kind = 'row' AND deleted_at IS NULL AND id IN (`+ph+`);`), qArgs...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var id string
+				if serr := rows.Scan(&id); serr != nil {
+					_ = rows.Close()
+					return serr
+				}
+				foundTargets[id] = true
+			}
+			if cerr := rows.Close(); cerr != nil {
+				return cerr
+			}
+			if rerr := rows.Err(); rerr != nil {
+				return rerr
+			}
+		}
+		for _, tid := range targets {
+			if !foundTargets[tid] {
+				return fmt.Errorf("%w: target row page %s not found", ErrNotFound, tid)
+			}
+		}
+	}
+
+	var oldTargets []string
+	if syncedPropertyID != "" {
+		oldRows, err := tx.QueryContext(ctx, s.rebind(`
+			SELECT target_row_page_id
+			FROM row_relation
+			WHERE workspace_id = ? AND source_row_page_id = ? AND property_id = ?
+			ORDER BY position ASC, target_row_page_id ASC;`),
+			workspaceID, sourceRowPageID, propertyID)
+		if err != nil {
+			return err
+		}
+		for oldRows.Next() {
+			var tid string
+			if serr := oldRows.Scan(&tid); serr != nil {
+				_ = oldRows.Close()
+				return serr
+			}
+			oldTargets = append(oldTargets, tid)
+		}
+		if cerr := oldRows.Close(); cerr != nil {
+			return cerr
+		}
+		if rerr := oldRows.Err(); rerr != nil {
+			return rerr
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, s.rebind(`DELETE FROM row_relation WHERE workspace_id = ? AND source_row_page_id = ? AND property_id = ?;`),
+		workspaceID, sourceRowPageID, propertyID); err != nil {
+		return err
+	}
+	for pos, tid := range targets {
+		if _, err := tx.ExecContext(ctx, s.rebind(`
+			INSERT INTO row_relation (workspace_id, source_row_page_id, property_id, target_row_page_id, position, created_at)
+			VALUES (?, ?, ?, ?, ?, ?);`),
+			workspaceID, sourceRowPageID, propertyID, tid, pos, nowStr); err != nil {
+			return err
+		}
+	}
+
+	if syncedPropertyID == "" {
+		return nil
+	}
+
+	var revCollID, revType string
+	err := tx.QueryRowContext(ctx, s.rebind(`
+		SELECT collection_id, type
+		FROM property
+		WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`),
+		workspaceID, syncedPropertyID).Scan(&revCollID, &revType)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if revType != "relation" {
+		return nil
+	}
+
+	oldSet := make(map[string]bool, len(oldTargets))
+	for _, id := range oldTargets {
+		oldSet[id] = true
+	}
+	newSet := make(map[string]bool, len(targets))
+	for _, id := range targets {
+		newSet[id] = true
+	}
+
+	affectedRevRows := make([]string, 0)
+	affectedSeen := make(map[string]bool)
+
+	for _, oldTID := range oldTargets {
+		if newSet[oldTID] {
+			continue
+		}
+		if oldTID == sourceRowPageID && syncedPropertyID == propertyID {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`
+			DELETE FROM row_relation
+			WHERE workspace_id = ? AND source_row_page_id = ? AND property_id = ? AND target_row_page_id = ?;`),
+			workspaceID, oldTID, syncedPropertyID, sourceRowPageID); err != nil {
+			return err
+		}
+		if !affectedSeen[oldTID] {
+			affectedSeen[oldTID] = true
+			affectedRevRows = append(affectedRevRows, oldTID)
+		}
+	}
+
+	for _, newTID := range targets {
+		if oldSet[newTID] {
+			continue
+		}
+		if newTID == sourceRowPageID && syncedPropertyID == propertyID {
+			continue
+		}
+		var targetRowCollID sql.NullString
+		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT collection_id FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`),
+			workspaceID, newTID).Scan(&targetRowCollID); err != nil {
+			return err
+		}
+		if !targetRowCollID.Valid || targetRowCollID.String != revCollID {
+			continue
+		}
+		var exists int
+		err := tx.QueryRowContext(ctx, s.rebind(`
+			SELECT 1 FROM row_relation
+			WHERE workspace_id = ? AND source_row_page_id = ? AND property_id = ? AND target_row_page_id = ?;`),
+			workspaceID, newTID, syncedPropertyID, sourceRowPageID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			var nextPos int
+			if err := tx.QueryRowContext(ctx, s.rebind(`
+				SELECT COALESCE(MAX(position), -1) + 1
+				FROM row_relation
+				WHERE workspace_id = ? AND source_row_page_id = ? AND property_id = ?;`),
+				workspaceID, newTID, syncedPropertyID).Scan(&nextPos); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, s.rebind(`
+				INSERT INTO row_relation (workspace_id, source_row_page_id, property_id, target_row_page_id, position, created_at)
+				VALUES (?, ?, ?, ?, ?, ?);`),
+				workspaceID, newTID, syncedPropertyID, sourceRowPageID, nextPos, nowStr); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		if !affectedSeen[newTID] {
+			affectedSeen[newTID] = true
+			affectedRevRows = append(affectedRevRows, newTID)
+		}
+	}
+
+	for _, revRowID := range affectedRevRows {
+		revRows, err := tx.QueryContext(ctx, s.rebind(`
+			SELECT target_row_page_id
+			FROM row_relation
+			WHERE workspace_id = ? AND source_row_page_id = ? AND property_id = ?
+			ORDER BY position ASC, target_row_page_id ASC;`),
+			workspaceID, revRowID, syncedPropertyID)
+		if err != nil {
+			return err
+		}
+		revTargets := make([]string, 0)
+		for revRows.Next() {
+			var tid string
+			if serr := revRows.Scan(&tid); serr != nil {
+				_ = revRows.Close()
+				return serr
+			}
+			revTargets = append(revTargets, tid)
+		}
+		if cerr := revRows.Close(); cerr != nil {
+			return cerr
+		}
+		if rerr := revRows.Err(); rerr != nil {
+			return rerr
+		}
+
+		valBytes, err := json.Marshal(revTargets)
+		if err != nil {
+			return err
+		}
+		sortText, err := s.resolveRelationSortTextTx(ctx, tx, workspaceID, revTargets)
+		if err != nil {
+			return err
+		}
+		var stAny any
+		if sortText != nil {
+			stAny = *sortText
+		}
+		if _, err := tx.ExecContext(ctx, s.rebind(`
+			INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
+			VALUES (?, ?, ?, ?, ?, NULL, NULL, 1, ?)
+			ON CONFLICT (row_page_id, property_id) DO UPDATE SET
+				value = excluded.value,
+				sort_text = excluded.sort_text,
+				sort_num = NULL,
+				sort_ts = NULL,
+				version = row_values.version + 1,
+				updated_at = excluded.updated_at;`),
+			workspaceID, revRowID, syncedPropertyID, string(valBytes), stAny, nowStr); err != nil {
+			return err
+		}
+		var revTitle string
+		var revArchived sql.NullString
+		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT title, archived_at FROM page WHERE workspace_id = ? AND id = ?;`),
+			workspaceID, revRowID).Scan(&revTitle, &revArchived); err == nil && !revArchived.Valid {
+			if err := s.upsertRowPageFTSTx(ctx, tx, workspaceID, revRowID, revTitle); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ListRowRelationsBySources returns ordered row_relation entries for the given source row pages.
+func (s *Store) ListRowRelationsBySources(ctx context.Context, workspaceID string, sourceRowPageIDs []string) ([]RowRelation, error) {
+	if workspaceID == "" || len(sourceRowPageIDs) == 0 {
+		return nil, nil
+	}
+	var out []RowRelation
+	for _, chunk := range chunkStrings(sourceRowPageIDs, 500) {
+		ph, args := inClauseArgs(chunk)
+		qArgs := append([]any{workspaceID}, args...)
+		// #nosec G202 -- ph only expands fixed "?,?" placeholders for parameterized IDs
+		rows, err := s.reader.QueryContext(ctx, s.rebind(`
+			SELECT workspace_id, source_row_page_id, property_id, target_row_page_id, position, created_at
+			FROM row_relation
+			WHERE workspace_id = ? AND source_row_page_id IN (`+ph+`)
+			ORDER BY source_row_page_id ASC, property_id ASC, position ASC, target_row_page_id ASC;`), qArgs...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var rr RowRelation
+			var createdAt SQLTime
+			if serr := rows.Scan(&rr.WorkspaceID, &rr.SourceRowPageID, &rr.PropertyID, &rr.TargetRowPageID, &rr.Position, &createdAt); serr != nil {
+				_ = rows.Close()
+				return nil, serr
+			}
+			rr.CreatedAt = createdAt.Time()
+			out = append(out, rr)
+		}
+		if cerr := rows.Close(); cerr != nil {
+			return nil, cerr
+		}
+		if rerr := rows.Err(); rerr != nil {
+			return nil, rerr
+		}
+	}
+	return out, nil
+}
+
+// ListRowCellValuesForPages batch-loads row_values keyed by row_page_id for rollup evaluation without N+1 queries.
+func (s *Store) ListRowCellValuesForPages(ctx context.Context, workspaceID string, pageIDs []string) (map[string][]RowCellValue, error) {
+	out := make(map[string][]RowCellValue, len(pageIDs))
+	if workspaceID == "" || len(pageIDs) == 0 {
+		return out, nil
+	}
+	for _, chunk := range chunkStrings(pageIDs, 500) {
+		ph, args := inClauseArgs(chunk)
+		qArgs := append([]any{workspaceID}, args...)
+		// #nosec G202 -- ph only expands fixed "?,?" placeholders for parameterized IDs
+		rows, err := s.reader.QueryContext(ctx, s.rebind(`
+			SELECT row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at
+			FROM row_values
+			WHERE workspace_id = ? AND row_page_id IN (`+ph+`)
+			ORDER BY row_page_id ASC, property_id ASC;`), qArgs...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var rowPageID string
+			var cv RowCellValue
+			var st, sts sql.NullString
+			var sn sql.NullFloat64
+			var updAt SQLTime
+			if serr := rows.Scan(&rowPageID, &cv.PropertyID, &cv.Value, &st, &sn, &sts, &cv.Version, &updAt); serr != nil {
+				_ = rows.Close()
+				return nil, serr
+			}
+			if st.Valid {
+				v := st.String
+				cv.SortText = &v
+			}
+			if sn.Valid {
+				v := sn.Float64
+				cv.SortNum = &v
+			}
+			if sts.Valid {
+				v := sts.String
+				cv.SortTS = &v
+			}
+			cv.UpdatedAt = updAt.Time()
+			out[rowPageID] = append(out[rowPageID], cv)
+		}
+		if cerr := rows.Close(); cerr != nil {
+			return nil, cerr
+		}
+		if rerr := rows.Err(); rerr != nil {
+			return nil, rerr
+		}
+	}
+	return out, nil
+}
+
+// Collection Templates
+
+const selectCollectionTemplateCols = `
+	SELECT id, workspace_id, collection_id, name, icon, default_values, blocks_json, is_default, position, created_by, created_at, updated_at, deleted_at
+	FROM collection_template`
+
+func scanCollectionTemplate(row rowScanner) (CollectionTemplate, error) {
+	var ct CollectionTemplate
+	var isDef SQLBool
+	var createdBy sql.NullString
+	var createdAt, updatedAt SQLTime
+	var deleted SQLNullTime
+	if err := row.Scan(
+		&ct.ID, &ct.WorkspaceID, &ct.CollectionID, &ct.Name, &ct.Icon,
+		&ct.DefaultValues, &ct.BlocksJSON, &isDef, &ct.Position,
+		&createdBy, &createdAt, &updatedAt, &deleted,
+	); err != nil {
+		return CollectionTemplate{}, err
+	}
+	ct.IsDefault = bool(isDef)
+	if createdBy.Valid && createdBy.String != "" {
+		v := createdBy.String
+		ct.CreatedBy = &v
+	}
+	ct.CreatedAt = createdAt.Time()
+	ct.UpdatedAt = updatedAt.Time()
+	ct.DeletedAt = deleted.Ptr()
+	return ct, nil
+}
+
+func (s *Store) ListCollectionTemplates(ctx context.Context, workspaceID, collectionID string) ([]CollectionTemplate, error) {
+	rows, err := s.reader.QueryContext(ctx, s.rebind(selectCollectionTemplateCols+`
+		WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL
+		ORDER BY position ASC, id ASC;`), workspaceID, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CollectionTemplate
+	for rows.Next() {
+		ct, serr := scanCollectionTemplate(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, ct)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetCollectionTemplateByID(ctx context.Context, workspaceID, templateID string) (CollectionTemplate, error) {
+	ct, err := scanCollectionTemplate(s.reader.QueryRowContext(ctx, s.rebind(selectCollectionTemplateCols+`
+		WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`), workspaceID, templateID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return CollectionTemplate{}, ErrNotFound
+	}
+	return ct, err
+}
+
+func (s *Store) GetDefaultCollectionTemplate(ctx context.Context, workspaceID, collectionID string) (CollectionTemplate, error) {
+	ct, err := scanCollectionTemplate(s.reader.QueryRowContext(ctx, s.rebind(selectCollectionTemplateCols+`
+		WHERE workspace_id = ? AND collection_id = ? AND is_default = ? AND deleted_at IS NULL
+		ORDER BY position ASC, id ASC LIMIT 1;`), workspaceID, collectionID, s.boolParam(true)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return CollectionTemplate{}, ErrNotFound
+	}
+	return ct, err
+}
+
+func (s *Store) CreateCollectionTemplate(ctx context.Context, in CreateCollectionTemplateInput) (CollectionTemplate, error) {
+	if in.WorkspaceID == "" || in.CollectionID == "" {
+		return CollectionTemplate{}, errors.New("workspace_id and collection_id are required")
+	}
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return CollectionTemplate{}, errors.New("template name is required")
+	}
+	defVals := strings.TrimSpace(in.DefaultValues)
+	if defVals == "" {
+		defVals = "{}"
+	} else if !json.Valid([]byte(defVals)) {
+		return CollectionTemplate{}, errors.New("invalid default_values JSON")
+	}
+	blocksJSON := strings.TrimSpace(in.BlocksJSON)
+	if blocksJSON == "" {
+		blocksJSON = "[]"
+	} else if !json.Valid([]byte(blocksJSON)) {
+		return CollectionTemplate{}, errors.New("invalid blocks_json JSON")
+	}
+	now := in.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	var out CollectionTemplate
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM collection WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`),
+			in.WorkspaceID, in.CollectionID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+
+		pos := strings.TrimSpace(in.Position)
+		if pos == "" {
+			var maxPos string
+			if err := tx.QueryRowContext(ctx, s.rebind(`SELECT COALESCE(MAX(position), '') FROM collection_template WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL;`),
+				in.WorkspaceID, in.CollectionID).Scan(&maxPos); err != nil {
+				return err
+			}
+			pos = keyBetween(maxPos, "")
+		}
+
+		if in.IsDefault {
+			if _, err := tx.ExecContext(ctx, s.rebind(`
+				UPDATE collection_template
+				SET is_default = ?, updated_at = ?
+				WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL AND is_default = ?;`),
+				s.boolParam(false), nowStr, in.WorkspaceID, in.CollectionID, s.boolParam(true)); err != nil {
+				return err
+			}
+		}
+
+		out = CollectionTemplate{
+			ID:            ids.New(),
+			WorkspaceID:   in.WorkspaceID,
+			CollectionID:  in.CollectionID,
+			Name:          name,
+			Icon:          strings.TrimSpace(in.Icon),
+			DefaultValues: defVals,
+			BlocksJSON:    blocksJSON,
+			IsDefault:     in.IsDefault,
+			Position:      pos,
+			CreatedBy:     in.CreatedBy,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		_, err := tx.ExecContext(ctx, s.rebind(`
+			INSERT INTO collection_template (
+				id, workspace_id, collection_id, name, icon, default_values, blocks_json, is_default, position, created_by, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`),
+			out.ID, out.WorkspaceID, out.CollectionID, out.Name, out.Icon,
+			out.DefaultValues, out.BlocksJSON, s.boolParam(out.IsDefault), out.Position,
+			nullStringPtr(out.CreatedBy), nowStr, nowStr)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) UpdateCollectionTemplate(ctx context.Context, workspaceID, templateID string, in UpdateCollectionTemplateInput) (CollectionTemplate, error) {
+	now := in.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+
+	var out CollectionTemplate
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		cur, err := scanCollectionTemplate(tx.QueryRowContext(ctx, s.rebind(selectCollectionTemplateCols+`
+			WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`), workspaceID, templateID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
+			cur.Name = strings.TrimSpace(*in.Name)
+		}
+		if in.Icon != nil {
+			cur.Icon = strings.TrimSpace(*in.Icon)
+		}
+		if in.DefaultValues != nil {
+			dv := strings.TrimSpace(*in.DefaultValues)
+			if dv == "" {
+				dv = "{}"
+			} else if !json.Valid([]byte(dv)) {
+				return errors.New("invalid default_values JSON")
+			}
+			cur.DefaultValues = dv
+		}
+		if in.BlocksJSON != nil {
+			bj := strings.TrimSpace(*in.BlocksJSON)
+			if bj == "" {
+				bj = "[]"
+			} else if !json.Valid([]byte(bj)) {
+				return errors.New("invalid blocks_json JSON")
+			}
+			cur.BlocksJSON = bj
+		}
+		if in.IsDefault != nil {
+			cur.IsDefault = *in.IsDefault
+		}
+		if in.Position != nil && strings.TrimSpace(*in.Position) != "" {
+			cur.Position = strings.TrimSpace(*in.Position)
+		}
+		cur.UpdatedAt = now
+
+		if cur.IsDefault {
+			if _, err := tx.ExecContext(ctx, s.rebind(`
+				UPDATE collection_template
+				SET is_default = ?, updated_at = ?
+				WHERE workspace_id = ? AND collection_id = ? AND id != ? AND deleted_at IS NULL AND is_default = ?;`),
+				s.boolParam(false), nowStr, workspaceID, cur.CollectionID, cur.ID, s.boolParam(true)); err != nil {
+				return err
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, s.rebind(`
+			UPDATE collection_template
+			SET name = ?, icon = ?, default_values = ?, blocks_json = ?, is_default = ?, position = ?, updated_at = ?
+			WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`),
+			cur.Name, cur.Icon, cur.DefaultValues, cur.BlocksJSON, s.boolParam(cur.IsDefault), cur.Position, nowStr, workspaceID, templateID); err != nil {
+			return err
+		}
+		out = cur
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) DeleteCollectionTemplateSoft(ctx context.Context, workspaceID, templateID string, now time.Time) error {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+	res, err := s.writer.ExecContext(ctx, s.rebind(`
+		UPDATE collection_template
+		SET deleted_at = ?, is_default = ?, updated_at = ?
+		WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`),
+		nowStr, s.boolParam(false), nowStr, workspaceID, templateID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

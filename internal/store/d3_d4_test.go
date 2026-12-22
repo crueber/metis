@@ -53,9 +53,9 @@ func TestD3CollectionsPropertiesViewsConcurrentRowsAndTasks(t *testing.T) {
 		propByName[p.Name] = p
 	}
 
-	// Enforce 8 valid v1 property types
-	if _, err := st.CreateProperty(ctx, ws.ID, coll.ID, "Bad", "formula", `{}`); !errors.Is(err, ErrInvalidPropertyType) {
-		t.Errorf("expected ErrInvalidPropertyType for formula, got %v", err)
+	// Reject unsupported property type
+	if _, err := st.CreateProperty(ctx, ws.ID, coll.ID, "Bad", "unsupported_prop_type", `{}`); !errors.Is(err, ErrInvalidPropertyType) {
+		t.Errorf("expected ErrInvalidPropertyType for unsupported_prop_type, got %v", err)
 	}
 	ptsProp, err := st.CreateProperty(ctx, ws.ID, coll.ID, "Points", "number", `{}`)
 	if err != nil || ptsProp.Type != "number" {

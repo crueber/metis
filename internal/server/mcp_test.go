@@ -154,7 +154,7 @@ func TestMCPAuthAndFullToolsetWithACLAndFederation(t *testing.T) {
 		t.Fatalf("CreateCollection: %v", err)
 	}
 
-	// 2. Owner MCP client exercises all 17 content tools
+	// 2. Owner MCP client exercises all 18 content tools
 	ownMCP := connectMCPHTTPClient(t, ctx, srv.URL+"/mcp", ownBearer)
 
 	// Confirm zero workspace-management or member-management tools are registered
@@ -301,12 +301,89 @@ func TestMCPAuthAndFullToolsetWithACLAndFederation(t *testing.T) {
 	if err != nil || resAddRow.IsError {
 		t.Fatalf("add_database_row failed: %v", err)
 	}
+	row1Out := decodeStructured[struct {
+		RowPageID string `json:"row_page_id"`
+	}](t, resAddRow)
+	resAddRow2, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_add_database_row",
+		Arguments: map[string]any{"workspace_id": wsID, "collection_id": coll.ID, "title": "Second Paginated Row"},
+	})
+	if err != nil || resAddRow2.IsError {
+		t.Fatalf("add_database_row 2 failed: %v", err)
+	}
+
+	// Query initial rows (template seeds rows + 2 new rows) and verify pagination with limit=1 + cursor
 	resQueryDB, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "metis_query_database",
-		Arguments: map[string]any{"workspace_id": wsID, "collection_id": coll.ID},
+		Arguments: map[string]any{"workspace_id": wsID, "collection_id": coll.ID, "limit": 1},
 	})
 	if err != nil || resQueryDB.IsError {
 		t.Fatalf("query_database failed: %v", err)
+	}
+	qPage1 := decodeStructured[struct {
+		TotalCount int    `json:"total_count"`
+		HasMore    bool   `json:"has_more"`
+		NextCursor string `json:"next_cursor"`
+		Properties []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+			Type string `json:"type"`
+		} `json:"properties"`
+		Rows []struct {
+			PageID string `json:"page_id"`
+			Title  string `json:"title"`
+		} `json:"rows"`
+	}](t, resQueryDB)
+	if qPage1.TotalCount < 2 || !qPage1.HasMore || qPage1.NextCursor == "" || len(qPage1.Rows) != 1 {
+		t.Fatalf("expected paginated metis_query_database page 1, got %+v", qPage1)
+	}
+	resQueryDB2, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_query_database",
+		Arguments: map[string]any{"workspace_id": wsID, "collection_id": coll.ID, "limit": 1, "cursor": qPage1.NextCursor},
+	})
+	if err != nil || resQueryDB2.IsError {
+		t.Fatalf("query_database page 2 failed: %v", err)
+	}
+	qPage2 := decodeStructured[struct {
+		TotalCount int `json:"total_count"`
+		Rows       []struct {
+			PageID string `json:"page_id"`
+		} `json:"rows"`
+	}](t, resQueryDB2)
+	if len(qPage2.Rows) != 1 || qPage2.Rows[0].PageID == qPage1.Rows[0].PageID {
+		t.Fatalf("expected distinct row on page 2, p1=%+v p2=%+v", qPage1.Rows, qPage2.Rows)
+	}
+
+	// Update database row title & property via metis_update_database_row
+	var statusPropID string
+	for _, pr := range qPage1.Properties {
+		if pr.Type == "status" {
+			statusPropID = pr.ID
+			break
+		}
+	}
+	updRowArgs := map[string]any{
+		"workspace_id":  wsID,
+		"collection_id": coll.ID,
+		"row_page_id":   row1Out.RowPageID,
+		"title":         "Verify OAuth MCP v2",
+	}
+	if statusPropID != "" {
+		updRowArgs["values"] = map[string]any{statusPropID: "done"}
+	}
+	resUpdRow, err := ownMCP.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_update_database_row",
+		Arguments: updRowArgs,
+	})
+	if err != nil || resUpdRow.IsError {
+		t.Fatalf("update_database_row failed: res=%+v err=%v", resUpdRow, err)
+	}
+	updRowOut := decodeStructured[struct {
+		RowPageID string `json:"row_page_id"`
+		Title     string `json:"title"`
+	}](t, resUpdRow)
+	if updRowOut.RowPageID != row1Out.RowPageID || updRowOut.Title != "Verify OAuth MCP v2" {
+		t.Fatalf("unexpected update_database_row output: %+v", updRowOut)
 	}
 
 	// 3. Enforce ACL & page edit protection across Guest, User, Manager, Owner
@@ -323,6 +400,24 @@ func TestMCPAuthAndFullToolsetWithACLAndFederation(t *testing.T) {
 	}
 	if res, err := gstMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_add_comment", Arguments: map[string]any{"workspace_id": wsID, "page_id": pgOut.ID, "block_id": paraID, "body": "no"}}); err != nil || !res.IsError {
 		t.Fatalf("guest add_comment expected IsError denial, got res=%+v err=%v", res, err)
+	}
+	if res, err := gstMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_update_database_row", Arguments: map[string]any{"workspace_id": wsID, "collection_id": coll.ID, "row_page_id": row1Out.RowPageID, "title": "Guest Hijack"}}); err != nil || !res.IsError {
+		t.Fatalf("guest update_database_row expected IsError denial, got res=%+v err=%v", res, err)
+	}
+
+	// Row edit protection: edit_protected=true, protect_managers=false -> User denied, Manager allowed
+	reqRowProt := httptest.NewRequest(http.MethodPatch, srv.URL+"/api/v1/pages/"+row1Out.RowPageID+"/protection", strings.NewReader(`{"edit_protected":true,"protect_managers":false}`))
+	addCookies(reqRowProt, ownCookies)
+	reqRowProt.Header.Set("Content-Type", "application/json")
+	reqRowProt.Header.Set("X-CSRF-Token", ownCSRFTok)
+	if rec := env.serve(reqRowProt); rec.Code != http.StatusOK {
+		t.Fatalf("row protection patch failed: %d (%s)", rec.Code, rec.Body.String())
+	}
+	if res, err := usrMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_update_database_row", Arguments: map[string]any{"workspace_id": wsID, "collection_id": coll.ID, "row_page_id": row1Out.RowPageID, "title": "User Blocked"}}); err != nil || !res.IsError {
+		t.Fatalf("user update_database_row on edit_protected row expected IsError, got res=%+v err=%v", res, err)
+	}
+	if res, err := mgrMCP.CallTool(ctx, &mcp.CallToolParams{Name: "metis_update_database_row", Arguments: map[string]any{"workspace_id": wsID, "collection_id": coll.ID, "row_page_id": row1Out.RowPageID, "title": "Manager Allowed"}}); err != nil || res.IsError {
+		t.Fatalf("manager update_database_row expected allowed, got res=%+v err=%v", res, err)
 	}
 
 	// Owner enables edit_protected=true, protect_managers=false -> User denied, Manager allowed
@@ -522,6 +617,7 @@ func TestSettingsMCPHostedAndStandalone(t *testing.T) {
 		wsResp.Workspace.ID,
 		"Read &amp; write (respects page edit protection)",
 		"metis_list_workspaces",
+		"metis_update_database_row",
 		"metis_add_comment",
 	} {
 		if !strings.Contains(ownBody, want) {

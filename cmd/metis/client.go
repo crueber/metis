@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -159,6 +161,23 @@ type cliRowCreated struct {
 	Version int    `json:"version"`
 }
 
+type cliRowUpdated struct {
+	PageID  string            `json:"page_id"`
+	RowCode string            `json:"row_code,omitempty"`
+	Title   string            `json:"title"`
+	Version int               `json:"version"`
+	Values  map[string]string `json:"values,omitempty"`
+}
+
+type cliCSVImportResult struct {
+	Collection   cliCollection  `json:"collection"`
+	HostPage     cliPageSummary `json:"host_page"`
+	CreatedProps int            `json:"created_props"`
+	ImportedRows int            `json:"imported_rows"`
+	SkippedRows  int            `json:"skipped_rows"`
+	Href         string         `json:"href,omitempty"`
+}
+
 type cliBackend interface {
 	Close() error
 	Mode() string
@@ -175,6 +194,9 @@ type cliBackend interface {
 	ListDatabases(ctx context.Context, wsRef string) ([]cliCollection, error)
 	ListDatabaseRows(ctx context.Context, wsRef, collRef, filter, sortBy, sortDir string, limit int) (cliRowsResult, error)
 	AddDatabaseRow(ctx context.Context, wsRef, collRef, title string, props map[string]string) (cliRowCreated, error)
+	UpdateDatabaseRow(ctx context.Context, wsRef, collRef, rowRef string, title *string, props map[string]string) (cliRowUpdated, error)
+	ExportCollectionCSV(ctx context.Context, wsRef, collRef, viewRef string) ([]byte, string, error)
+	ImportCollectionCSV(ctx context.Context, wsRef, collRef, title string, csvData []byte) (cliCSVImportResult, error)
 	ListComments(ctx context.Context, wsRef, pageRef string) (comment.ThreadListResult, error)
 	AddComment(ctx context.Context, wsRef, pageRef, blockID, body string) (comment.ThreadView, error)
 }
@@ -862,6 +884,192 @@ func (b *localBackend) AddDatabaseRow(ctx context.Context, wsRef, collRef, title
 	}, nil
 }
 
+func (b *localBackend) resolveCollectionRow(ctx context.Context, wsID string, coll store.Collection, rowRef string) (store.Page, string, error) {
+	rowRef = strings.TrimSpace(rowRef)
+	if rowRef == "" {
+		return store.Page{}, "", errors.New("row page ID or code is required")
+	}
+	if ids.IsValid(rowRef) {
+		pg, err := b.st.GetPageByID(ctx, wsID, rowRef)
+		if err == nil && pg.DeletedAt == nil && pg.Kind == "row" && pg.CollectionID != nil && *pg.CollectionID == coll.ID {
+			code := ""
+			if pg.RowNumber != nil && coll.RowIDPrefix != "" {
+				code = fmt.Sprintf("%s-%03d", coll.RowIDPrefix, *pg.RowNumber)
+			}
+			return pg, code, nil
+		}
+	}
+	afterOK, afterID := "", ""
+	for batchIdx := 0; batchIdx < 100; batchIdx++ {
+		batch, more, nextCur, err := b.st.ListCollectionRows(ctx, wsID, coll.ID, afterOK, afterID, 200)
+		if err != nil {
+			return store.Page{}, "", err
+		}
+		for _, r := range batch {
+			if strings.EqualFold(r.RowCode, rowRef) || strings.EqualFold(r.Page.Slug, rowRef) || strings.EqualFold(r.Page.Title, rowRef) {
+				return r.Page, r.RowCode, nil
+			}
+		}
+		if !more || nextCur == "" {
+			break
+		}
+		ok, pid, derr := ids.DecodeCursor(nextCur)
+		if derr != nil {
+			break
+		}
+		afterOK, afterID = ok, pid
+	}
+	return store.Page{}, "", fmt.Errorf("database row %q not found", rowRef)
+}
+
+func formatUpdatedCellValues(schemaProps []store.Property, cells map[string]store.RowCellValue) map[string]string {
+	if len(cells) == 0 {
+		return nil
+	}
+	propNameByID := make(map[string]string, len(schemaProps))
+	for _, pr := range schemaProps {
+		propNameByID[pr.ID] = pr.Name
+	}
+	out := make(map[string]string, len(cells))
+	for pid, cell := range cells {
+		name := propNameByID[pid]
+		if name == "" {
+			name = pid
+		}
+		var s string
+		if json.Unmarshal([]byte(cell.Value), &s) == nil {
+			out[name] = s
+		} else {
+			out[name] = cell.Value
+		}
+	}
+	return out
+}
+
+func (b *localBackend) UpdateDatabaseRow(ctx context.Context, wsRef, collRef, rowRef string, title *string, props map[string]string) (cliRowUpdated, error) {
+	if title == nil && len(props) == 0 {
+		return cliRowUpdated{}, errors.New("provide --title or at least one --prop")
+	}
+	if title != nil && strings.TrimSpace(*title) == "" {
+		return cliRowUpdated{}, errors.New("row title cannot be empty")
+	}
+	ws, err := b.resolveWorkspace(ctx, wsRef)
+	if err != nil {
+		return cliRowUpdated{}, err
+	}
+	coll, err := b.resolveCollection(ctx, ws.ID, collRef)
+	if err != nil {
+		return cliRowUpdated{}, err
+	}
+	rowPg, rowCode, err := b.resolveCollectionRow(ctx, ws.ID, coll, rowRef)
+	if err != nil {
+		return cliRowUpdated{}, err
+	}
+
+	var outVals map[string]string
+	if len(props) > 0 {
+		schemaProps, lerr := b.dbViewSvc.ListProperties(ctx, ws.ID, coll.ID)
+		if lerr != nil {
+			return cliRowUpdated{}, lerr
+		}
+		vals, merr := mapRowPropertyValues(schemaProps, props)
+		if merr != nil {
+			return cliRowUpdated{}, merr
+		}
+		keys := make([]string, 0, len(vals))
+		for pid := range vals {
+			keys = append(keys, pid)
+		}
+		sort.Strings(keys)
+		patches := make([]dbview.CellPatch, 0, len(keys))
+		for _, pid := range keys {
+			patches = append(patches, dbview.CellPatch{
+				PropertyID: pid,
+				Value:      vals[pid],
+			})
+		}
+		ver, cells, serr := b.dbViewSvc.SetRowValues(ctx, dbview.SetRowValuesInput{
+			WorkspaceID: ws.ID,
+			RowPageID:   rowPg.ID,
+			ActorID:     b.user.ID,
+			Patches:     patches,
+		})
+		if serr != nil {
+			return cliRowUpdated{}, serr
+		}
+		outVals = formatUpdatedCellValues(schemaProps, cells)
+		if refreshed, rerr := b.st.GetPageByID(ctx, ws.ID, rowPg.ID); rerr == nil {
+			rowPg = refreshed
+		} else {
+			rowPg.Version = int(ver)
+		}
+	}
+
+	if title != nil {
+		rowPg, err = b.st.RenamePage(ctx, ws.ID, rowPg.ID, strings.TrimSpace(*title), b.user.ID, time.Now().UTC())
+		if err != nil {
+			return cliRowUpdated{}, err
+		}
+	}
+
+	return cliRowUpdated{
+		PageID:  rowPg.ID,
+		RowCode: rowCode,
+		Title:   rowPg.Title,
+		Version: rowPg.Version,
+		Values:  outVals,
+	}, nil
+}
+
+func (b *localBackend) ExportCollectionCSV(ctx context.Context, wsRef, collRef, viewRef string) ([]byte, string, error) {
+	ws, err := b.resolveWorkspace(ctx, wsRef)
+	if err != nil {
+		return nil, "", err
+	}
+	coll, err := b.resolveCollection(ctx, ws.ID, collRef)
+	if err != nil {
+		return nil, "", err
+	}
+	return b.dbViewSvc.ExportCollectionCSV(ctx, ws.ID, coll.ID, strings.TrimSpace(viewRef), b.user.ID, "", nil)
+}
+
+func (b *localBackend) ImportCollectionCSV(ctx context.Context, wsRef, collRef, title string, csvData []byte) (cliCSVImportResult, error) {
+	ws, err := b.resolveWorkspace(ctx, wsRef)
+	if err != nil {
+		return cliCSVImportResult{}, err
+	}
+	collID := ""
+	if strings.TrimSpace(collRef) != "" {
+		coll, cerr := b.resolveCollection(ctx, ws.ID, collRef)
+		if cerr != nil {
+			return cliCSVImportResult{}, cerr
+		}
+		collID = coll.ID
+	}
+	res, err := b.dbViewSvc.ImportCollectionCSV(ctx, dbview.ImportCSVInput{
+		WorkspaceID:  ws.ID,
+		CollectionID: collID,
+		Title:        strings.TrimSpace(title),
+		ActorID:      b.user.ID,
+		CSVData:      csvData,
+	})
+	if err != nil {
+		return cliCSVImportResult{}, err
+	}
+	return cliCSVImportResult{
+		Collection: cliCollection{
+			ID:     res.Collection.ID,
+			PageID: res.Collection.PageID,
+			Name:   res.Collection.Name,
+			Slug:   res.HostPage.Slug,
+		},
+		HostPage:     pageSummaryFromStore(res.HostPage),
+		CreatedProps: res.CreatedProps,
+		ImportedRows: res.ImportedRows,
+		SkippedRows:  res.SkippedRows,
+	}, nil
+}
+
 func (b *localBackend) ListComments(ctx context.Context, wsRef, pageRef string) (comment.ThreadListResult, error) {
 	ws, err := b.resolveWorkspace(ctx, wsRef)
 	if err != nil {
@@ -1018,21 +1226,24 @@ func loginRemoteWithToken(ctx context.Context, baseURL, token, workspace string)
 	return prof, nil
 }
 
-func (r *remoteBackend) doJSON(ctx context.Context, method, path string, payload any, out any) error {
+func (r *remoteBackend) doRequest(ctx context.Context, method, path, accept string, payload any) ([]byte, http.Header, error) {
 	var bodyReader io.Reader
 	if payload != nil {
 		b, err := json.Marshal(payload)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		bodyReader = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, r.prof.URL+path, bodyReader)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	u, _ := url.Parse(r.prof.URL)
-	req.Header.Set("Accept", "application/json")
+	if accept == "" {
+		accept = "application/json"
+	}
+	req.Header.Set("Accept", accept)
 	req.Header.Set("Origin", u.Scheme+"://"+u.Host)
 	if r.prof.AccessToken != "" {
 		req.Header.Set("Authorization", "Bearer "+r.prof.AccessToken)
@@ -1059,12 +1270,12 @@ func (r *remoteBackend) doJSON(ctx context.Context, method, path string, payload
 
 	resp, err := r.client.Do(req)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if resp.StatusCode >= 400 {
 		var prob struct {
@@ -1072,9 +1283,17 @@ func (r *remoteBackend) doJSON(ctx context.Context, method, path string, payload
 			Detail string `json:"detail"`
 		}
 		if json.Unmarshal(raw, &prob) == nil && (prob.Detail != "" || prob.Title != "") {
-			return fmt.Errorf("HTTP %d %s: %s", resp.StatusCode, prob.Title, prob.Detail)
+			return nil, resp.Header, fmt.Errorf("HTTP %d %s: %s", resp.StatusCode, prob.Title, prob.Detail)
 		}
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, resp.Header, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return raw, resp.Header, nil
+}
+
+func (r *remoteBackend) doJSON(ctx context.Context, method, path string, payload any, out any) error {
+	raw, _, err := r.doRequest(ctx, method, path, "application/json", payload)
+	if err != nil {
+		return err
 	}
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -1470,6 +1689,184 @@ func (r *remoteBackend) AddDatabaseRow(ctx context.Context, wsRef, collRef, titl
 		return cliRowCreated{}, err
 	}
 	return resp.Row, nil
+}
+
+func (r *remoteBackend) UpdateDatabaseRow(ctx context.Context, wsRef, collRef, rowRef string, title *string, props map[string]string) (cliRowUpdated, error) {
+	if title == nil && len(props) == 0 {
+		return cliRowUpdated{}, errors.New("provide --title or at least one --prop")
+	}
+	if title != nil && strings.TrimSpace(*title) == "" {
+		return cliRowUpdated{}, errors.New("row title cannot be empty")
+	}
+	collID, err := r.resolveCollectionID(ctx, wsRef, collRef)
+	if err != nil {
+		return cliRowUpdated{}, err
+	}
+	rowRef = strings.TrimSpace(rowRef)
+	if rowRef == "" {
+		return cliRowUpdated{}, errors.New("row page ID or code is required")
+	}
+
+	var schemaProps []store.Property
+	rowPageID := ""
+	rowCode := ""
+	rowTitle := ""
+	if ids.IsValid(rowRef) {
+		rowPageID = rowRef
+	}
+
+	if len(props) > 0 || rowPageID == "" {
+		cursor := ""
+		for batchIdx := 0; batchIdx < 100; batchIdx++ {
+			q := url.Values{}
+			q.Set("limit", "200")
+			if cursor != "" {
+				q.Set("cursor", cursor)
+			}
+			var raw struct {
+				Properties []store.Property `json:"properties"`
+				HasMore    bool             `json:"has_more"`
+				NextCursor string           `json:"next_cursor"`
+				Rows       []struct {
+					PageID  string `json:"page_id"`
+					RowCode string `json:"row_code"`
+					Title   string `json:"title"`
+				} `json:"rows"`
+			}
+			if err := r.doJSON(ctx, http.MethodGet, "/api/v1/collections/"+url.PathEscape(collID)+"/rows?"+q.Encode(), nil, &raw); err != nil {
+				return cliRowUpdated{}, err
+			}
+			if len(schemaProps) == 0 {
+				schemaProps = raw.Properties
+			}
+			for _, row := range raw.Rows {
+				if row.PageID == rowRef || strings.EqualFold(row.RowCode, rowRef) || strings.EqualFold(row.Title, rowRef) {
+					rowPageID = row.PageID
+					rowCode = row.RowCode
+					rowTitle = row.Title
+					break
+				}
+			}
+			if rowPageID != "" && (batchIdx > 0 || rowTitle != "" || len(props) == 0) {
+				break
+			}
+			if rowPageID != "" && rowTitle == "" {
+				// Valid UUID passed directly; schemaProps already populated on first batch.
+				break
+			}
+			if !raw.HasMore || raw.NextCursor == "" {
+				break
+			}
+			cursor = raw.NextCursor
+		}
+	}
+	if rowPageID == "" {
+		return cliRowUpdated{}, fmt.Errorf("database row %q not found", rowRef)
+	}
+
+	var outVals map[string]string
+	var version int
+	if len(props) > 0 {
+		vals, merr := mapRowPropertyValues(schemaProps, props)
+		if merr != nil {
+			return cliRowUpdated{}, merr
+		}
+		keys := make([]string, 0, len(vals))
+		for pid := range vals {
+			keys = append(keys, pid)
+		}
+		sort.Strings(keys)
+		patches := make([]map[string]any, 0, len(keys))
+		for _, pid := range keys {
+			patches = append(patches, map[string]any{
+				"property_id": pid,
+				"value":       vals[pid],
+			})
+		}
+		var patchResp struct {
+			Row struct {
+				PageID  string                        `json:"page_id"`
+				Version int                           `json:"version"`
+				Values  map[string]store.RowCellValue `json:"values"`
+			} `json:"row"`
+		}
+		if err := r.doJSON(ctx, http.MethodPatch, "/api/v1/rows/"+url.PathEscape(rowPageID)+"/values", map[string]any{"values": patches}, &patchResp); err != nil {
+			return cliRowUpdated{}, err
+		}
+		version = patchResp.Row.Version
+		outVals = formatUpdatedCellValues(schemaProps, patchResp.Row.Values)
+	}
+
+	if title != nil {
+		trimmed := strings.TrimSpace(*title)
+		var pgResp struct {
+			Page cliPageSummary `json:"page"`
+		}
+		if err := r.doJSON(ctx, http.MethodPatch, "/api/v1/pages/"+url.PathEscape(rowPageID), map[string]any{"title": trimmed}, &pgResp); err != nil {
+			return cliRowUpdated{}, err
+		}
+		rowTitle = pgResp.Page.Title
+		version = pgResp.Page.Version
+	}
+
+	return cliRowUpdated{
+		PageID:  rowPageID,
+		RowCode: rowCode,
+		Title:   rowTitle,
+		Version: version,
+		Values:  outVals,
+	}, nil
+}
+
+func (r *remoteBackend) ExportCollectionCSV(ctx context.Context, wsRef, collRef, viewRef string) ([]byte, string, error) {
+	collID, err := r.resolveCollectionID(ctx, wsRef, collRef)
+	if err != nil {
+		return nil, "", err
+	}
+	path := "/api/v1/collections/" + url.PathEscape(collID) + "/export.csv"
+	if strings.TrimSpace(viewRef) != "" {
+		path += "?view=" + url.QueryEscape(strings.TrimSpace(viewRef))
+	}
+	raw, hdr, err := r.doRequest(ctx, http.MethodGet, path, "text/csv, application/json", nil)
+	if err != nil {
+		return nil, "", err
+	}
+	filename := "collection.csv"
+	if cd := hdr.Get("Content-Disposition"); cd != "" {
+		if _, params, perr := mime.ParseMediaType(cd); perr == nil && strings.TrimSpace(params["filename"]) != "" {
+			filename = strings.TrimSpace(params["filename"])
+		}
+	}
+	return raw, filename, nil
+}
+
+func (r *remoteBackend) ImportCollectionCSV(ctx context.Context, wsRef, collRef, title string, csvData []byte) (cliCSVImportResult, error) {
+	wsID, err := r.resolveWorkspaceID(ctx, wsRef)
+	if err != nil {
+		return cliCSVImportResult{}, err
+	}
+	payload := map[string]any{
+		"workspace_id": wsID,
+		"csv":          string(csvData),
+	}
+	if strings.TrimSpace(collRef) != "" {
+		collID, cerr := r.resolveCollectionID(ctx, wsID, collRef)
+		if cerr != nil {
+			return cliCSVImportResult{}, cerr
+		}
+		payload["collection_id"] = collID
+	}
+	if strings.TrimSpace(title) != "" {
+		payload["title"] = strings.TrimSpace(title)
+	}
+	var res cliCSVImportResult
+	if err := r.doJSON(ctx, http.MethodPost, "/api/v1/collections/import-csv", payload, &res); err != nil {
+		return cliCSVImportResult{}, err
+	}
+	if res.Collection.Slug == "" {
+		res.Collection.Slug = res.HostPage.Slug
+	}
+	return res, nil
 }
 
 func (r *remoteBackend) ListComments(ctx context.Context, wsRef, pageRef string) (comment.ThreadListResult, error) {

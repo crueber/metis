@@ -329,14 +329,14 @@ test.describe('Notion Parity 1/5: Quick Wins & Database Reliability', () => {
 
       // Add a saved filter rule via + Rule and verify reload persistence
       await dbSec.locator('[data-db-filter-rules]').click();
-      const filterForm = dbSec.locator('form[data-db-filter-form]');
-      await expect(filterForm).toBeVisible();
-      await filterForm.locator('select[name="property_id"]').selectOption(statusProp.id);
-      await filterForm.locator('select[name="op"]').selectOption('eq');
-      await filterForm.locator('input[name="value"]').fill('Done');
+      const filterPanel = dbSec.locator('.db-filter-panel');
+      await expect(filterPanel).toBeVisible();
+      await filterPanel.locator('select[aria-label="Filter property"]').first().selectOption(statusProp.id);
+      await filterPanel.locator('select[aria-label="Filter operator"]').first().selectOption('eq');
+      await filterPanel.locator('input[aria-label="Filter value"]').first().fill('Done');
       await Promise.all([
         page.waitForResponse((r) => r.url().includes('/api/v1/views/') && r.request().method() === 'PATCH'),
-        filterForm.locator('button[type="submit"]').click(),
+        filterPanel.locator('button', { hasText: 'Apply' }).click(),
       ]);
       await expect(dbSec.locator('[data-db-filter-chips]')).toContainText('Done');
       await expect(dbSec.locator('tbody tr')).toHaveCount(1);
@@ -349,7 +349,7 @@ test.describe('Notion Parity 1/5: Quick Wins & Database Reliability', () => {
       // Remove saved filter rule so all rows return, then test DELETE /api/v1/properties/{id}
       await Promise.all([
         page.waitForResponse((r) => r.url().includes('/api/v1/views/') && r.request().method() === 'PATCH'),
-        reloadedDb.locator('[data-db-rm-rule]').first().click(),
+        reloadedDb.locator('[data-db-filter-chips] button[aria-label="Remove filter"]').first().click(),
       ]);
       await expect(reloadedDb.locator('tbody tr')).toHaveCount(200);
 

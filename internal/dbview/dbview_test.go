@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
@@ -88,8 +90,14 @@ func TestAllEightPropertyTypesValidationAndRoundtrip(t *testing.T) {
 	env := newDBTestEnv(t)
 	ctx := context.Background()
 
-	if len(PropertyTypes()) != 8 {
-		t.Fatalf("expected 8 property types, got %d", len(PropertyTypes()))
+	if len(PropertyTypes()) != 20 {
+		t.Fatalf("expected 20 property types, got %d", len(PropertyTypes()))
+	}
+	if !IsValidViewKind(ViewCalendar) || !IsValidViewKind(ViewGallery) || !IsValidViewKind(ViewTimeline) {
+		t.Fatalf("expected calendar/gallery/timeline to be valid view kinds")
+	}
+	if !IsReadOnlyPropertyType(PropFormula) || !IsReadOnlyPropertyType(PropRollup) || !IsReadOnlyPropertyType(PropCreatedTime) || IsReadOnlyPropertyType(PropURL) {
+		t.Fatalf("unexpected IsReadOnlyPropertyType result")
 	}
 
 	// Add the remaining 3 types (text, number, checkbox) alongside defaults (title, status, select, person, date).
@@ -431,6 +439,467 @@ func TestPropertyTypeChangeLossyWarningAndViewConfig(t *testing.T) {
 		t.Fatalf("DeleteProperty failed: %v", err)
 	}
 	_ = ids.New()
+}
+
+func TestAllTwentyPropertyTypesValidationFormattingAndReadOnlyGuards(t *testing.T) {
+	env := newDBTestEnv(t)
+	ctx := context.Background()
+
+	msProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Tags", PropMultiSelect,
+		`{"options":[{"id":"be","label":"Backend","color":"blue"},{"id":"fe","label":"Frontend","color":"sage"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Website", PropURL, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emailProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Contact", PropEmail, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phoneProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Phone", PropPhone, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filesProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Files", PropFiles, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	budgetProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Budget", PropNumber, `{"number_format":"currency","currency":"USD"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pctProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Progress", PropNumber, `{"number_format":"percent"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Created At", PropCreatedTime, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cbProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Created By", PropCreatedBy, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	letProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Updated At", PropLastEditedTime, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lebProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Updated By", PropLastEditedBy, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fileID := ids.New()
+	row, err := env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID:  env.wsID,
+		CollectionID: env.coll.ID,
+		Title:        "Rich Row",
+		ActorID:      env.userID,
+		InitialValues: map[string]json.RawMessage{
+			msProp.ID:           json.RawMessage(`["Backend","fe","be"]`),
+			urlProp.ID:          json.RawMessage(`"https://metis.example/docs"`),
+			emailProp.ID:        json.RawMessage(`"team@metis.example"`),
+			phoneProp.ID:        json.RawMessage(`"+1 (555) 123-4567"`),
+			filesProp.ID:        json.RawMessage(fmt.Sprintf(`[{"file_id":%q,"name":"spec.pdf","mime":"application/pdf","size_bytes":2048}]`, fileID)),
+			env.props["Due"].ID: json.RawMessage(`{"start":"2026-06-01","end":"2026-06-15"}`),
+			budgetProp.ID:       json.RawMessage(`125.5`),
+			pctProp.ID:          json.RawMessage(`0.42`),
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateRow failed: %v", err)
+	}
+
+	proj, err := env.svc.ProjectView(ctx, ProjectViewInput{WorkspaceID: env.wsID, CollectionID: env.coll.ID})
+	if err != nil || len(proj.Rows) != 1 {
+		t.Fatalf("ProjectView failed: %v", err)
+	}
+	pr := proj.Rows[0]
+	if pr.Cells[msProp.ID].Display != "Backend, Frontend" {
+		t.Fatalf("multi_select display = %q", pr.Cells[msProp.ID].Display)
+	}
+	if pr.Cells[budgetProp.ID].Display != "$125.50" || pr.Cells[pctProp.ID].Display != "42%" {
+		t.Fatalf("number format display mismatch: budget=%q pct=%q", pr.Cells[budgetProp.ID].Display, pr.Cells[pctProp.ID].Display)
+	}
+	if pr.Cells[env.props["Due"].ID].Display != "2026-06-01 → 2026-06-15" {
+		t.Fatalf("date range display = %q", pr.Cells[env.props["Due"].ID].Display)
+	}
+	if pr.Cells[cbProp.ID].Display != "Maya" || pr.Cells[lebProp.ID].Display != "Maya" || pr.Cells[ctProp.ID].Display == "" || pr.Cells[letProp.ID].Display == "" {
+		t.Fatalf("system properties mismatch: cb=%q leb=%q ct=%q let=%q",
+			pr.Cells[cbProp.ID].Display, pr.Cells[lebProp.ID].Display, pr.Cells[ctProp.ID].Display, pr.Cells[letProp.ID].Display)
+	}
+
+	// Reject invalid values across new types + read-only mutations.
+	badCases := []struct {
+		name string
+		prop store.Property
+		raw  string
+	}{
+		{"url_userinfo", urlProp, `"https://user:pass@metis.example"`},
+		{"url_js", urlProp, `"javascript:alert(1)"`},
+		{"email_display_name", emailProp, `"Maya <maya@metis.example>"`},
+		{"email_nodot", emailProp, `"maya@localhost"`},
+		{"phone_letters", phoneProp, `"call-me-now"`},
+		{"files_bad_uuid", filesProp, `[{"file_id":"bad","name":"a.txt"}]`},
+		{"date_inverted_range", env.props["Due"], `{"start":"2026-06-10","end":"2026-06-01"}`},
+		{"readonly_created_time", ctProp, `"2026-01-01"`},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := ValidateCellValue(tc.prop, json.RawMessage(tc.raw)); !errors.Is(err, ErrInvalidCellValue) {
+				t.Fatalf("expected ErrInvalidCellValue for %s, got %v", tc.name, err)
+			}
+		})
+	}
+	if _, _, err := env.svc.SetRowValues(ctx, SetRowValuesInput{
+		WorkspaceID: env.wsID, RowPageID: row.Page.ID, ActorID: env.userID,
+		Patches: []CellPatch{{PropertyID: ctProp.ID, Value: json.RawMessage(`"2026-01-01"`)}},
+	}); !errors.Is(err, ErrInvalidCellValue) {
+		t.Fatalf("expected ErrInvalidCellValue writing read-only property, got %v", err)
+	}
+}
+
+func TestTwoWayRelationsRollupsFormulasAndCycleGuards(t *testing.T) {
+	env := newDBTestEnv(t)
+	ctx := context.Background()
+
+	tasksColl, _, err := env.svc.CreateCollection(ctx, store.CreateCollectionInput{
+		WorkspaceID: env.wsID, Name: "Sprint Tasks", RowIDPrefix: "TSK", Template: "blank", CreatedBy: env.userID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ptsProp, err := env.svc.CreateProperty(ctx, env.wsID, tasksColl.ID, "Points", PropNumber, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneProp, err := env.svc.CreateProperty(ctx, env.wsID, tasksColl.ID, "Done", PropCheckbox, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Auto-create paired 2-way relation on Tasks when TwoWay=true and SyncedPropertyID=""
+	relProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Tasks", PropRelation,
+		fmt.Sprintf(`{"target_collection_id":%q,"two_way":true}`, tasksColl.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relCfg, _ := ParsePropertyConfig(relProp.Config)
+	if relCfg.SyncedPropertyID == "" {
+		t.Fatalf("expected paired synced_property_id on 2-way relation, got %s", relProp.Config)
+	}
+
+	// Rollups: sum(Points), count, percent_checked(Done), show_original(Title)
+	taskProps, _ := env.svc.ListProperties(ctx, env.wsID, tasksColl.ID)
+	var taskTitleProp store.Property
+	for _, tp := range taskProps {
+		if tp.Type == PropTitle {
+			taskTitleProp = tp
+			break
+		}
+	}
+	sumRollup, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Total Points", PropRollup,
+		fmt.Sprintf(`{"relation_property_id":%q,"target_property_id":%q,"aggregation":"sum"}`, relProp.ID, ptsProp.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pctRollup, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Done Pct", PropRollup,
+		fmt.Sprintf(`{"relation_property_id":%q,"target_property_id":%q,"aggregation":"percent_checked"}`, relProp.ID, doneProp.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origRollup, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Task Names", PropRollup,
+		fmt.Sprintf(`{"relation_property_id":%q,"target_property_id":%q,"aggregation":"show_original"}`, relProp.ID, taskTitleProp.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Formula referencing rollup + self/cycle checks
+	fScore, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Weighted", PropFormula,
+		`{"expression":"prop(\"Total Points\") * 2"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fNested, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Label", PropFormula,
+		`{"expression":"concat(prop(\"Title\"), \": \", format(prop(\"Weighted\")))"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Self-reference and cycle must be rejected.
+	if _, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "SelfRef", PropFormula,
+		`{"expression":"prop(\"SelfRef\") + 1"}`); !errors.Is(err, ErrInvalidPropertyConfig) {
+		t.Fatalf("expected ErrInvalidPropertyConfig for self-ref formula, got %v", err)
+	}
+	if _, err := env.svc.UpdateProperty(ctx, UpdatePropertyInput{
+		WorkspaceID: env.wsID, PropertyID: fScore.ID,
+		ConfigJSON: `{"expression":"length(prop(\"Label\"))"}`,
+	}); !errors.Is(err, ErrInvalidPropertyConfig) {
+		t.Fatalf("expected ErrInvalidPropertyConfig for formula cycle, got %v", err)
+	}
+
+	// Seed 3 target tasks (1 will be hidden via CanViewRow)
+	t1, err := env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: tasksColl.ID, Title: "Build", ActorID: env.userID,
+		InitialValues: map[string]json.RawMessage{ptsProp.ID: json.RawMessage(`5`), doneProp.ID: json.RawMessage(`true`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t2, err := env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: tasksColl.ID, Title: "Test", ActorID: env.userID,
+		InitialValues: map[string]json.RawMessage{ptsProp.ID: json.RawMessage(`3`), doneProp.ID: json.RawMessage(`false`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tSecret, err := env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: tasksColl.ID, Title: "Secret Task", ActorID: env.userID,
+		InitialValues: map[string]json.RawMessage{ptsProp.ID: json.RawMessage(`100`), doneProp.ID: json.RawMessage(`true`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	epic, err := env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, Title: "Epic One", ActorID: env.userID,
+		InitialValues: map[string]json.RawMessage{
+			relProp.ID: json.RawMessage(fmt.Sprintf(`[%q,%q,%q]`, t1.Page.ID, t2.Page.ID, tSecret.Page.ID)),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify reverse 2-way link synced onto t1.
+	t1Proj, _, _, err := env.svc.ProjectRow(ctx, env.wsID, t1.Page.ID)
+	if err != nil || len(t1Proj.Cells[relCfg.SyncedPropertyID].Links) != 1 {
+		t.Fatalf("expected reverse 2-way link on t1, got %+v err=%v", t1Proj.Cells[relCfg.SyncedPropertyID], err)
+	}
+
+	// Project with CanViewRow hiding tSecret -> rollup must sum 5+3=8 (never 108!), pct=50%, show_original="Build, Test"
+	proj, err := env.svc.ProjectView(ctx, ProjectViewInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID,
+		CanViewRow: func(rp store.Page) bool { return rp.ID != tSecret.Page.ID },
+	})
+	if err != nil || len(proj.Rows) != 1 {
+		t.Fatalf("ProjectView failed: %v", err)
+	}
+	er := proj.Rows[0]
+	if er.Cells[sumRollup.ID].Display != "8" || er.Cells[pctRollup.ID].Display != "50%" || er.Cells[origRollup.ID].Display != "Build, Test" {
+		t.Fatalf("ACL-filtered rollup mismatch: sum=%q pct=%q orig=%q",
+			er.Cells[sumRollup.ID].Display, er.Cells[pctRollup.ID].Display, er.Cells[origRollup.ID].Display)
+	}
+	if er.Cells[fScore.ID].Display != "16" || er.Cells[fNested.ID].Display != "Epic One: 16" {
+		t.Fatalf("formula eval mismatch: weighted=%q label=%q", er.Cells[fScore.ID].Display, er.Cells[fNested.ID].Display)
+	}
+
+	// PreviewFormula
+	prev, err := env.svc.PreviewFormulaACL(ctx, env.wsID, env.coll.ID, `prop("Total Points") + 4`, epic.Page.ID,
+		func(rp store.Page) bool { return rp.ID != tSecret.Page.ID })
+	if err != nil || !prev.Valid || prev.Display != "12" || prev.ResultType != "number" {
+		t.Fatalf("PreviewFormula mismatch: %+v err=%v", prev, err)
+	}
+	badPrev, err := env.svc.PreviewFormula(ctx, env.wsID, env.coll.ID, `unknownFunc()`, "")
+	if err != nil || badPrev.Valid || badPrev.Error == "" {
+		t.Fatalf("expected invalid PreviewFormula result, got %+v err=%v", badPrev, err)
+	}
+}
+
+func TestCompoundFiltersRelativeDatesMultiSortAggregationsAndViews(t *testing.T) {
+	env := newDBTestEnv(t)
+	ctx := context.Background()
+
+	fixedNow := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	env.svc.Now = func() time.Time { return fixedNow }
+
+	scoreProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Score", PropNumber, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	formulaProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Double", PropFormula, `{"expression":"prop(\"Score\") * 2"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chkProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Verified", PropCheckbox, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create rows: 1 assigned to userID due today, 1 unassigned due next week, 1 old.
+	_, err = env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, Title: "Today Mine", ActorID: env.userID,
+		InitialValues: map[string]json.RawMessage{
+			env.props["Owner"].ID: json.RawMessage(fmt.Sprintf("%q", env.userID)),
+			env.props["Due"].ID:   json.RawMessage(`"2026-06-10"`),
+			scoreProp.ID:          json.RawMessage(`10`),
+			chkProp.ID:            json.RawMessage(`true`),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, Title: "Next Week", ActorID: env.userID,
+		InitialValues: map[string]json.RawMessage{
+			env.props["Due"].ID: json.RawMessage(`"2026-06-14"`),
+			scoreProp.ID:        json.RawMessage(`20`),
+			chkProp.ID:          json.RawMessage(`false`),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, Title: "Old Low", ActorID: env.userID,
+		InitialValues: map[string]json.RawMessage{
+			env.props["Due"].ID: json.RawMessage(`"2026-01-01"`),
+			scoreProp.ID:        json.RawMessage(`2`),
+			chkProp.ID:          json.RawMessage(`false`),
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Test all 3 new view kinds (calendar, gallery, timeline) + compound OR filter ($me + relative date + formula >= 30) + aggregations.
+	calView, err := env.svc.CreateView(ctx, env.wsID, env.coll.ID, "Cal", ViewCalendar, env.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.CreateView(ctx, env.wsID, env.coll.ID, "Gal", ViewGallery, env.userID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.CreateView(ctx, env.wsID, env.coll.ID, "Time", ViewTimeline, env.userID); err != nil {
+		t.Fatal(err)
+	}
+
+	compoundJSON, _ := json.Marshal(FilterGroup{
+		Op: "or",
+		Rules: []FilterNode{
+			{Group: &FilterGroup{
+				Op: "and",
+				Rules: []FilterNode{
+					{Rule: &FilterRule{PropertyID: env.props["Owner"].ID, Op: "eq", Value: "$me"}},
+					{Rule: &FilterRule{PropertyID: env.props["Due"].ID, Op: "eq", Value: "today"}},
+				},
+			}},
+			{Rule: &FilterRule{PropertyID: formulaProp.ID, Op: "gte", Value: "30"}},
+		},
+	})
+	sortsJSON, _ := json.Marshal([]SortRule{
+		{PropertyID: formulaProp.ID, Dir: SortDesc},
+		{PropertyID: env.props["Title"].ID, Dir: SortAsc},
+	})
+	aggsJSON, _ := json.Marshal(map[string]string{
+		env.props["Title"].ID: "count_all",
+		scoreProp.ID:          "median",
+		formulaProp.ID:        "sum",
+		chkProp.ID:            "percent_checked",
+	})
+	fStr, sStr, aStr := string(compoundJSON), string(sortsJSON), string(aggsJSON)
+	if _, err := env.svc.UpdateViewConfig(ctx, env.wsID, calView.ID, store.UpdateViewConfigInput{
+		Filters:      &fStr,
+		Sorts:        &sStr,
+		Aggregations: &aStr,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	proj, err := env.svc.ProjectView(ctx, ProjectViewInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, ViewID: calView.ID,
+		ViewerUserID: env.userID, Now: fixedNow,
+	})
+	if err != nil {
+		t.Fatalf("ProjectView compound failed: %v", err)
+	}
+	if len(proj.Rows) != 2 || proj.Rows[0].Title != "Next Week" || proj.Rows[1].Title != "Today Mine" {
+		t.Fatalf("expected [Next Week, Today Mine], got %+v", proj.Rows)
+	}
+	if proj.Aggregations[env.props["Title"].ID].Display != "2" ||
+		proj.Aggregations[scoreProp.ID].Display != "15" ||
+		proj.Aggregations[formulaProp.ID].Display != "60" ||
+		proj.Aggregations[chkProp.ID].Display != "50%" {
+		t.Fatalf("unexpected aggregations: %+v", proj.Aggregations)
+	}
+}
+
+func TestTemplatesStarterBlocksAndCSVRoundTrip(t *testing.T) {
+	env := newDBTestEnv(t)
+	ctx := context.Background()
+
+	blocksJSON := `[{"type":"heading","text":"Checklist"},{"type":"todo","props":{"checked":false,"text":[{"t":"text","v":"Verify"}]}}]`
+	defVals := fmt.Sprintf(`{%q:"high"}`, env.props["Priority"].ID)
+	tpl, err := env.svc.CreateTemplate(ctx, CreateTemplateInput{
+		WorkspaceID:   env.wsID,
+		CollectionID:  env.coll.ID,
+		Name:          "Bug Triage",
+		Icon:          "bug",
+		DefaultValues: defVals,
+		BlocksJSON:    blocksJSON,
+		IsDefault:     true,
+		CreatedBy:     &env.userID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+
+	// Invalid starter block fails cleanly.
+	if _, err := env.svc.CreateTemplate(ctx, CreateTemplateInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, Name: "Bad",
+		BlocksJSON: `[{"type":"heading","props":{"level":9,"text":[]}}]`,
+	}); !errors.Is(err, ErrInvalidView) {
+		t.Fatalf("expected ErrInvalidView on bad template block, got %v", err)
+	}
+
+	// CreateRow using default template inherits Priority=High and starter blocks.
+	row, err := env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, Title: "=SUM(1,2)", ActorID: env.userID,
+		UseDefaultTemplate: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateRow with default template: %v", err)
+	}
+	if row.Values[env.props["Priority"].ID].Value != `"high"` {
+		t.Fatalf("expected template Priority=high, got %+v", row.Values[env.props["Priority"].ID])
+	}
+	blks, err := env.store.ListLiveBlocksByPage(ctx, row.Page.ID)
+	if err != nil || len(blks) != 2 {
+		t.Fatalf("expected 2 starter blocks, got %d err=%v", len(blks), err)
+	}
+
+	// Formula-safe CSV export.
+	csvBytes, fname, err := env.svc.ExportCollectionCSV(ctx, env.wsID, env.coll.ID, "table", env.userID, "https://metis.example", nil)
+	if err != nil || !strings.HasSuffix(fname, ".csv") {
+		t.Fatalf("ExportCollectionCSV failed: fname=%q err=%v", fname, err)
+	}
+	if !strings.Contains(string(csvBytes), "'=SUM(1,2)") {
+		t.Fatalf("expected formula-injection apostrophe prefix in CSV: %s", string(csvBytes))
+	}
+
+	// Import CSV into a new collection.
+	csvIn := "Title,Estimate,Active,Due\nAlpha,12,true,2026-07-01\nBeta,8,false,2026-07-02\n"
+	impRes, err := env.svc.ImportCollectionCSV(ctx, ImportCSVInput{
+		WorkspaceID: env.wsID, Title: "Imported Tasks", ActorID: env.userID, CSVData: []byte(csvIn),
+	})
+	if err != nil || impRes.ImportedRows != 2 || impRes.CreatedProps != 3 {
+		t.Fatalf("ImportCollectionCSV failed: %+v err=%v", impRes, err)
+	}
+	impProj, err := env.svc.ProjectView(ctx, ProjectViewInput{WorkspaceID: env.wsID, CollectionID: impRes.Collection.ID})
+	if err != nil || len(impProj.Rows) != 2 {
+		t.Fatalf("ProjectView imported collection failed: %+v err=%v", impProj, err)
+	}
+
+	// Clean up template
+	newName := "Bug Template"
+	if _, err := env.svc.UpdateTemplate(ctx, env.wsID, tpl.ID, UpdateTemplateInput{Name: &newName}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.svc.DeleteTemplate(ctx, env.wsID, tpl.ID); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestProjectViewCanViewRowACLEnforcement(t *testing.T) {

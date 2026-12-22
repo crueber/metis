@@ -146,6 +146,19 @@ metis db add-row <collection-id> \
   --prop "Priority=P1" \
   --prop "Due=2026-12-15" \
   --json
+
+# Update an existing row by page UUID or row code (e.g. TSK-001)
+metis db update-row <collection-id> <row-page-id-or-code> \
+  --title "Audit backup restore drill v2" \
+  --prop "Status=Done" \
+  --json
+
+# Export a database view as RFC 4180 formula-safe CSV
+metis db export-csv <collection-id> --view table --out tasks.csv
+
+# Import CSV into a new or existing database (from file or stdin '-')
+metis db import-csv --name "Imported Tasks" --file tasks.csv --json
+cat more.csv | metis db import-csv --collection <collection-id> --file - --json
 ` + "```" + `
 
 ### 7. Read & add comments

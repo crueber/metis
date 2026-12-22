@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -756,6 +757,12 @@ func (b *serverMCPBackend) QueryDatabase(ctx context.Context, in mcpserver.Query
 		if in.ViewID != "" {
 			args["view_id"] = in.ViewID
 		}
+		if in.Limit > 0 {
+			args["limit"] = in.Limit
+		}
+		if strings.TrimSpace(in.Cursor) != "" {
+			args["cursor"] = strings.TrimSpace(in.Cursor)
+		}
 		return forwardRemoteMCPTool[mcpserver.QueryDatabaseOutput](ctx, b.s, p.UserID, cid, "metis_query_database", args)
 	}
 	_, ws, mem, err := b.resolveWorkspace(ctx, in.WorkspaceID)
@@ -770,11 +777,35 @@ func (b *serverMCPBackend) QueryDatabase(ctx context.Context, in mcpserver.Query
 	if err != nil || hostPg.DeletedAt != nil || !b.s.canViewPageACL(ctx, nil, nil, ws, mem, hostPg) {
 		return mcpserver.QueryDatabaseOutput{}, errors.New("database collection not found")
 	}
-	proj, err := b.s.dbViewSvc.ProjectView(ctx, dbview.ProjectViewInput{
+
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	aclCtx := ctx
+	if bundle, berr := b.s.deps.Store.ResolveWorkspaceBundle(ctx, p.UserID, ws.Slug); berr == nil {
+		pageByID := make(map[string]store.Page, len(bundle.SidebarPages))
+		for _, sp := range bundle.SidebarPages {
+			pageByID[sp.ID] = sp
+		}
+		snap := bundle.ACLSnapshot
+		aclCtx = withACLBatchContext(ctx, &snap, pageByID)
+	}
+
+	proj, err := b.s.dbViewSvc.ProjectView(aclCtx, dbview.ProjectViewInput{
 		WorkspaceID:  ws.ID,
 		CollectionID: coll.ID,
 		ViewID:       strings.TrimSpace(in.ViewID),
-		Limit:        100,
+		ViewerUserID: p.UserID,
+		Limit:        limit,
+		Cursor:       strings.TrimSpace(in.Cursor),
+		CanViewRow: func(rp store.Page) bool {
+			return rp.DeletedAt == nil && b.s.canViewPageACL(aclCtx, nil, nil, ws, mem, rp)
+		},
 	})
 	if err != nil {
 		return mcpserver.QueryDatabaseOutput{}, err
@@ -785,10 +816,6 @@ func (b *serverMCPBackend) QueryDatabase(ctx context.Context, in mcpserver.Query
 	}
 	rows := make([]mcpserver.DatabaseRowSummary, 0, len(proj.Rows))
 	for _, r := range proj.Rows {
-		rowPg, rerr := b.s.deps.Store.GetPageByID(ctx, ws.ID, r.PageID)
-		if rerr != nil || rowPg.DeletedAt != nil || !b.s.canViewPageACL(ctx, nil, nil, ws, mem, rowPg) {
-			continue
-		}
 		vals := make(map[string]any, len(r.Cells))
 		for k, c := range r.Cells {
 			vals[k] = c.Display
@@ -798,7 +825,10 @@ func (b *serverMCPBackend) QueryDatabase(ctx context.Context, in mcpserver.Query
 	return mcpserver.QueryDatabaseOutput{
 		Collection: mcpserver.DatabaseSummary{ID: coll.ID, PageID: coll.PageID, Name: coll.Name, Slug: hostPg.Slug},
 		Properties: props,
+		TotalCount: proj.TotalCount,
 		Rows:       rows,
+		HasMore:    proj.HasMore,
+		NextCursor: proj.NextCursor,
 	}, nil
 }
 
@@ -849,6 +879,125 @@ func (b *serverMCPBackend) AddDatabaseRow(ctx context.Context, in mcpserver.AddD
 		RowPageID:    row.Page.ID,
 		Title:        in.Title,
 		Values:       in.Values,
+	}, nil
+}
+
+func (b *serverMCPBackend) UpdateDatabaseRow(ctx context.Context, in mcpserver.UpdateDatabaseRowInput) (mcpserver.DatabaseRowOutput, error) {
+	p, err := b.principal(ctx)
+	if err != nil {
+		return mcpserver.DatabaseRowOutput{}, err
+	}
+	if cid, wid, ok := parseRemoteWorkspaceID(in.WorkspaceID); ok {
+		args := map[string]any{
+			"workspace_id":  wid,
+			"collection_id": in.CollectionID,
+			"row_page_id":   in.RowPageID,
+		}
+		if in.Title != nil {
+			args["title"] = *in.Title
+		}
+		if in.Values != nil {
+			args["values"] = in.Values
+		}
+		return forwardRemoteMCPTool[mcpserver.DatabaseRowOutput](ctx, b.s, p.UserID, cid, "metis_update_database_row", args)
+	}
+	_, ws, mem, err := b.resolveWorkspace(ctx, in.WorkspaceID)
+	if err != nil {
+		return mcpserver.DatabaseRowOutput{}, err
+	}
+	coll, err := b.s.dbViewSvc.GetCollection(ctx, ws.ID, strings.TrimSpace(in.CollectionID))
+	if err != nil || coll.DeletedAt != nil {
+		return mcpserver.DatabaseRowOutput{}, errors.New("database collection not found")
+	}
+	hostPg, err := b.s.deps.Store.GetPageByID(ctx, ws.ID, coll.PageID)
+	if err != nil || hostPg.DeletedAt != nil || !b.s.canViewPageACL(ctx, nil, nil, ws, mem, hostPg) {
+		return mcpserver.DatabaseRowOutput{}, errors.New("database collection not found")
+	}
+	_, _, _, rowPg, err := b.resolvePage(ctx, ws.ID, in.RowPageID, acl.CapEditContent)
+	if err != nil {
+		return mcpserver.DatabaseRowOutput{}, err
+	}
+	if rowPg.Kind != "row" || rowPg.CollectionID == nil || *rowPg.CollectionID != coll.ID {
+		return mcpserver.DatabaseRowOutput{}, errors.New("database row not found")
+	}
+	if in.Title == nil && len(in.Values) == 0 {
+		return mcpserver.DatabaseRowOutput{}, errors.New("title or values is required")
+	}
+	if in.Title != nil && strings.TrimSpace(*in.Title) == "" {
+		return mcpserver.DatabaseRowOutput{}, errors.New("row title cannot be empty")
+	}
+
+	var outValues map[string]any
+	if len(in.Values) > 0 {
+		schemaProps, lerr := b.s.dbViewSvc.ListProperties(ctx, ws.ID, coll.ID)
+		if lerr != nil {
+			return mcpserver.DatabaseRowOutput{}, lerr
+		}
+		propByID := make(map[string]string, len(schemaProps))
+		propByName := make(map[string]string, len(schemaProps))
+		for _, sp := range schemaProps {
+			propByID[sp.ID] = sp.ID
+			propByName[strings.ToLower(strings.TrimSpace(sp.Name))] = sp.ID
+		}
+		keys := make([]string, 0, len(in.Values))
+		for k := range in.Values {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		patches := make([]dbview.CellPatch, 0, len(keys))
+		for _, k := range keys {
+			pid := k
+			if matched, ok := propByID[k]; ok {
+				pid = matched
+			} else if matched, ok := propByName[strings.ToLower(strings.TrimSpace(k))]; ok {
+				pid = matched
+			}
+			raw, merr := json.Marshal(in.Values[k])
+			if merr != nil {
+				return mcpserver.DatabaseRowOutput{}, merr
+			}
+			patches = append(patches, dbview.CellPatch{
+				PropertyID: pid,
+				Value:      raw,
+			})
+		}
+		_, cells, serr := b.s.dbViewSvc.SetRowValues(ctx, dbview.SetRowValuesInput{
+			WorkspaceID: ws.ID,
+			RowPageID:   rowPg.ID,
+			ActorID:     p.UserID,
+			Patches:     patches,
+		})
+		if serr != nil {
+			return mcpserver.DatabaseRowOutput{}, serr
+		}
+		outValues = make(map[string]any, len(cells))
+		for pid, cell := range cells {
+			var decoded any
+			if json.Unmarshal([]byte(cell.Value), &decoded) == nil {
+				outValues[pid] = decoded
+			} else {
+				outValues[pid] = cell.Value
+			}
+		}
+		if refreshed, rerr := b.s.deps.Store.GetPageByID(ctx, ws.ID, rowPg.ID); rerr == nil {
+			rowPg = refreshed
+		}
+	}
+
+	if in.Title != nil {
+		rowPg, err = b.s.deps.Store.RenamePage(ctx, ws.ID, rowPg.ID, strings.TrimSpace(*in.Title), p.UserID, b.s.nowFn().UTC())
+		if err != nil {
+			return mcpserver.DatabaseRowOutput{}, err
+		}
+	}
+
+	b.s.invalidatePageRender(rowPg.ID)
+	b.s.invalidatePageRender(coll.PageID)
+	return mcpserver.DatabaseRowOutput{
+		CollectionID: coll.ID,
+		RowPageID:    rowPg.ID,
+		Title:        rowPg.Title,
+		Values:       outValues,
 	}, nil
 }
 

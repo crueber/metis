@@ -380,9 +380,13 @@ func (s *Server) withMiddleware(next http.Handler) http.Handler {
 			)
 		}()
 
-		// Apply 256 KB cap on JSON payloads before dispatching.
+		// Apply 256 KB cap on JSON payloads before dispatching (3 MiB for CSV JSON import).
 		if isJSONRequest(r) && r.Body != nil {
-			r.Body = http.MaxBytesReader(gzw, r.Body, maxJSONBodyBytes)
+			limit := int64(maxJSONBodyBytes)
+			if r.URL.Path == "/api/v1/collections/import-csv" {
+				limit = 3 << 20
+			}
+			r.Body = http.MaxBytesReader(gzw, r.Body, limit)
 		}
 
 		next.ServeHTTP(targetW, r)

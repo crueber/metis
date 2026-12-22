@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -74,15 +75,47 @@ func (f *fakeBackend) ListDatabases(_ context.Context, _ ListDatabasesInput) (Li
 }
 
 func (f *fakeBackend) QueryDatabase(_ context.Context, in QueryDatabaseInput) (QueryDatabaseOutput, error) {
+	allRows := []DatabaseRowSummary{
+		{PageID: "row-1", Title: "Ship MCP", Values: map[string]any{"prop-1": "Done"}},
+		{PageID: "row-2", Title: "Add Pagination", Values: map[string]any{"prop-1": "Active"}},
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	start := 0
+	if in.Cursor == "cur-row-1" {
+		start = 1
+	}
+	end := start + limit
+	if end > len(allRows) {
+		end = len(allRows)
+	}
+	hasMore := end < len(allRows)
+	nextCur := ""
+	if hasMore {
+		nextCur = "cur-row-1"
+	}
 	return QueryDatabaseOutput{
 		Collection: DatabaseSummary{ID: in.CollectionID, PageID: "pg-db", Name: "Tasks", Slug: "tasks"},
 		Properties: []DatabaseProperty{{ID: "prop-1", Name: "Status", Type: "select"}},
-		Rows:       []DatabaseRowSummary{{PageID: "row-1", Title: "Ship MCP", Values: map[string]any{"prop-1": "Done"}}},
+		TotalCount: len(allRows),
+		Rows:       allRows[start:end],
+		HasMore:    hasMore,
+		NextCursor: nextCur,
 	}, nil
 }
 
 func (f *fakeBackend) AddDatabaseRow(_ context.Context, in AddDatabaseRowInput) (DatabaseRowOutput, error) {
 	return DatabaseRowOutput{CollectionID: in.CollectionID, RowPageID: "row-new", Title: in.Title, Values: in.Values}, nil
+}
+
+func (f *fakeBackend) UpdateDatabaseRow(_ context.Context, in UpdateDatabaseRowInput) (DatabaseRowOutput, error) {
+	title := "Updated Row"
+	if in.Title != nil {
+		title = *in.Title
+	}
+	return DatabaseRowOutput{CollectionID: in.CollectionID, RowPageID: in.RowPageID, Title: title, Values: in.Values}, nil
 }
 
 func (f *fakeBackend) ListComments(_ context.Context, _ ListCommentsInput) (ListCommentsOutput, error) {
@@ -148,8 +181,12 @@ func TestMCPToolsAndBoundary(t *testing.T) {
 		"metis_list_databases",
 		"metis_query_database",
 		"metis_add_database_row",
+		"metis_update_database_row",
 		"metis_list_comments",
 		"metis_add_comment",
+	}
+	if len(wantTools) != 18 || len(seen) != 18 {
+		t.Fatalf("expected 18 MCP tools, want=%d seen=%d", len(wantTools), len(seen))
 	}
 	for _, want := range wantTools {
 		if !seen[want] {
@@ -172,8 +209,10 @@ func TestMCPToolsAndBoundary(t *testing.T) {
 		{"metis_update_block", map[string]any{"workspace_id": "ws-1", "page_id": "pg-1", "block_id": "blk-1", "props": map[string]any{"source": "b->c"}}},
 		{"metis_upload_attachment", map[string]any{"workspace_id": "ws-1", "page_id": "pg-1", "filename": "a.txt", "mime_type": "text/plain", "content_base64": base64.StdEncoding.EncodeToString([]byte("hi"))}},
 		{"metis_list_databases", map[string]any{"workspace_id": "ws-1"}},
-		{"metis_query_database", map[string]any{"workspace_id": "ws-1", "collection_id": "db-1"}},
+		{"metis_query_database", map[string]any{"workspace_id": "ws-1", "collection_id": "db-1", "limit": 1}},
+		{"metis_query_database", map[string]any{"workspace_id": "ws-1", "collection_id": "db-1", "limit": 1, "cursor": "cur-row-1"}},
 		{"metis_add_database_row", map[string]any{"workspace_id": "ws-1", "collection_id": "db-1", "title": "Item"}},
+		{"metis_update_database_row", map[string]any{"workspace_id": "ws-1", "collection_id": "db-1", "row_page_id": "row-1", "title": "Item v2", "values": map[string]any{"prop-1": "Active"}}},
 		{"metis_list_comments", map[string]any{"workspace_id": "ws-1", "page_id": "pg-1"}},
 		{"metis_add_comment", map[string]any{"workspace_id": "ws-1", "page_id": "pg-1", "block_id": "blk-1", "body": "nice"}},
 		{"metis_delete_block", map[string]any{"workspace_id": "ws-1", "page_id": "pg-1", "block_id": "blk-1"}},
@@ -187,6 +226,61 @@ func TestMCPToolsAndBoundary(t *testing.T) {
 		if res.IsError {
 			t.Fatalf("CallTool(%s) returned IsError", c.name)
 		}
+	}
+
+	// Verify structured pagination fields from metis_query_database and update output from metis_update_database_row.
+	q1Res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_query_database",
+		Arguments: map[string]any{"workspace_id": "ws-1", "collection_id": "db-1", "limit": 1},
+	})
+	if err != nil || q1Res.IsError {
+		t.Fatalf("query page 1 failed: res=%+v err=%v", q1Res, err)
+	}
+	rawQ1, _ := json.Marshal(q1Res.StructuredContent)
+	var q1 QueryDatabaseOutput
+	if err := json.Unmarshal(rawQ1, &q1); err != nil {
+		t.Fatalf("decode q1: %v", err)
+	}
+	if q1.TotalCount != 2 || !q1.HasMore || q1.NextCursor != "cur-row-1" || len(q1.Rows) != 1 || q1.Rows[0].PageID != "row-1" {
+		t.Fatalf("unexpected q1 pagination output: %+v", q1)
+	}
+
+	q2Res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "metis_query_database",
+		Arguments: map[string]any{"workspace_id": "ws-1", "collection_id": "db-1", "limit": 1, "cursor": q1.NextCursor},
+	})
+	if err != nil || q2Res.IsError {
+		t.Fatalf("query page 2 failed: res=%+v err=%v", q2Res, err)
+	}
+	rawQ2, _ := json.Marshal(q2Res.StructuredContent)
+	var q2 QueryDatabaseOutput
+	if err := json.Unmarshal(rawQ2, &q2); err != nil {
+		t.Fatalf("decode q2: %v", err)
+	}
+	if q2.TotalCount != 2 || q2.HasMore || q2.NextCursor != "" || len(q2.Rows) != 1 || q2.Rows[0].PageID != "row-2" {
+		t.Fatalf("unexpected q2 pagination output: %+v", q2)
+	}
+
+	updRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "metis_update_database_row",
+		Arguments: map[string]any{
+			"workspace_id":  "ws-1",
+			"collection_id": "db-1",
+			"row_page_id":   "row-1",
+			"title":         "Ship MCP v2",
+			"values":        map[string]any{"prop-1": "Done"},
+		},
+	})
+	if err != nil || updRes.IsError {
+		t.Fatalf("update_database_row failed: res=%+v err=%v", updRes, err)
+	}
+	rawUpd, _ := json.Marshal(updRes.StructuredContent)
+	var updOut DatabaseRowOutput
+	if err := json.Unmarshal(rawUpd, &updOut); err != nil {
+		t.Fatalf("decode updOut: %v", err)
+	}
+	if updOut.RowPageID != "row-1" || updOut.Title != "Ship MCP v2" || updOut.Values["prop-1"] != "Done" {
+		t.Fatalf("unexpected update_database_row output: %+v", updOut)
 	}
 }
 

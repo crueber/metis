@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -193,7 +196,222 @@ func buildMemberMap(members []store.WorkspaceMember) map[string]store.WorkspaceM
 	return out
 }
 
-func mapProjectedRowToView(wsSlug string, pr dbview.ProjectedRow, propOrder []store.Property, memberByID map[string]store.WorkspaceMember) view.DatabaseRow {
+func buildViewDatabaseProperties(props []store.Property) []view.DatabaseProperty {
+	out := make([]view.DatabaseProperty, 0, len(props))
+	for _, prop := range props {
+		cfg, _ := dbview.ParsePropertyConfig(prop.Config)
+		out = append(out, view.DatabaseProperty{
+			ID:                 prop.ID,
+			Name:               prop.Name,
+			Type:               prop.Type,
+			ReadOnly:           dbview.IsReadOnlyPropertyType(prop.Type),
+			NumberFormat:       cfg.NumberFormat,
+			Currency:           cfg.Currency,
+			BarMax:             cfg.BarMax,
+			TargetCollectionID: cfg.TargetCollectionID,
+			TwoWay:             cfg.TwoWay,
+			SyncedPropertyID:   cfg.SyncedPropertyID,
+			RelationPropertyID: cfg.RelationPropertyID,
+			TargetPropertyID:   cfg.TargetPropertyID,
+			Aggregation:        cfg.Aggregation,
+			Expression:         cfg.Expression,
+			Options:            convertViewPropertyOptions(cfg),
+		})
+	}
+	return out
+}
+
+func mapViewAggregations(aggs map[string]dbview.AggregationResult) map[string]view.DatabaseAggregation {
+	if len(aggs) == 0 {
+		return nil
+	}
+	out := make(map[string]view.DatabaseAggregation, len(aggs))
+	for k, v := range aggs {
+		out[k] = view.DatabaseAggregation{
+			Fn:      v.Fn,
+			Value:   v.Value,
+			Display: v.Display,
+		}
+	}
+	return out
+}
+
+func mapViewTemplates(tpls []store.CollectionTemplate) []view.DatabaseTemplate {
+	if len(tpls) == 0 {
+		return nil
+	}
+	out := make([]view.DatabaseTemplate, 0, len(tpls))
+	for _, t := range tpls {
+		out = append(out, view.DatabaseTemplate{
+			ID:        t.ID,
+			Name:      t.Name,
+			Icon:      t.Icon,
+			IsDefault: t.IsDefault,
+		})
+	}
+	return out
+}
+
+func extractDateCellPair(rawValue string) (start, end string) {
+	trimmed := strings.TrimSpace(rawValue)
+	if trimmed == "" || trimmed == "null" {
+		return "", ""
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var dr dbview.DateRangeValue
+		if json.Unmarshal([]byte(trimmed), &dr) == nil {
+			s := dr.Start
+			e := dr.End
+			if len(s) >= 10 {
+				s = s[:10]
+			}
+			if len(e) >= 10 {
+				e = e[:10]
+			}
+			return s, e
+		}
+	}
+	var s string
+	if json.Unmarshal([]byte(trimmed), &s) == nil {
+		if len(s) >= 10 {
+			s = s[:10]
+		}
+		return s, ""
+	}
+	return "", ""
+}
+
+func resolveMultiSelectTags(cfg dbview.PropertyConfig, rawValue string) []view.PropertyOption {
+	var idsList []string
+	if json.Unmarshal([]byte(strings.TrimSpace(rawValue)), &idsList) != nil || len(idsList) == 0 {
+		return nil
+	}
+	optByKey := make(map[string]dbview.PropertyOption, len(cfg.Options)*2)
+	for _, o := range cfg.Options {
+		optByKey[strings.ToLower(o.ID)] = o
+		optByKey[strings.ToLower(o.Label)] = o
+	}
+	tags := make([]view.PropertyOption, 0, len(idsList))
+	for _, id := range idsList {
+		if o, ok := optByKey[strings.ToLower(strings.TrimSpace(id))]; ok {
+			tags = append(tags, view.PropertyOption{ID: o.ID, Label: o.Label, Color: o.Color})
+		} else if strings.TrimSpace(id) != "" {
+			tags = append(tags, view.PropertyOption{ID: id, Label: id})
+		}
+	}
+	return tags
+}
+
+func computeBarPercent(cfg dbview.PropertyConfig, sortNum *float64) (bool, int) {
+	if cfg.NumberFormat != "bar" || sortNum == nil {
+		return false, 0
+	}
+	v := *sortNum
+	var pct float64
+	if cfg.BarMax > 0 {
+		pct = (v / cfg.BarMax) * 100
+	} else if v >= 0 && v <= 1 {
+		pct = v * 100
+	} else {
+		pct = v
+	}
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	return true, int(math.Round(pct))
+}
+
+func buildDatabaseCellView(wsSlug string, prop store.Property, c dbview.ProjectedCell, memberByID map[string]store.WorkspaceMember) view.DatabaseCell {
+	cfg, _ := dbview.ParsePropertyConfig(prop.Config)
+	display := c.Display
+	var avatarInitials, avatarColor string
+	if (prop.Type == dbview.PropPerson || prop.Type == dbview.PropCreatedBy || prop.Type == dbview.PropLastEditedBy) && c.RawValue != "" && c.RawValue != "null" {
+		uid := unquoteCellString(c.RawValue)
+		if uid != "" {
+			if m, ok := memberByID[strings.ToLower(uid)]; ok {
+				display = m.DisplayName
+				avatarInitials = initialsOf(m.DisplayName)
+				avatarColor = view.AvatarClass(m.AvatarColor)
+			}
+		}
+	}
+	vc := view.DatabaseCell{
+		PropertyID:     prop.ID,
+		PropertyName:   prop.Name,
+		PropertyType:   prop.Type,
+		RawValue:       c.RawValue,
+		DisplayText:    display,
+		ReadOnly:       c.ReadOnly || dbview.IsReadOnlyPropertyType(prop.Type),
+		AvatarInitials: avatarInitials,
+		AvatarColor:    avatarColor,
+		Checked:        c.RawValue == "true",
+		Version:        c.Version,
+	}
+	switch prop.Type {
+	case dbview.PropStatus:
+		vc.StatusClass = statusClassFor(display)
+	case dbview.PropSelect:
+		if strings.EqualFold(prop.Name, "priority") {
+			vc.PriorityClass = priorityClassFor(display)
+		}
+	case dbview.PropMultiSelect:
+		vc.Tags = resolveMultiSelectTags(cfg, c.RawValue)
+	case dbview.PropURL:
+		if u := unquoteCellString(c.RawValue); u != "" {
+			vc.URL = u
+		}
+	case dbview.PropEmail:
+		if em := unquoteCellString(c.RawValue); em != "" {
+			vc.URL = "mailto:" + em
+		}
+	case dbview.PropPhone:
+		if ph := unquoteCellString(c.RawValue); ph != "" {
+			vc.URL = "tel:" + ph
+		}
+	case dbview.PropNumber, dbview.PropRollup, dbview.PropFormula:
+		vc.HasBar, vc.BarPercent = computeBarPercent(cfg, c.SortNum)
+	case dbview.PropFiles:
+		var refs []dbview.FileCellRef
+		if json.Unmarshal([]byte(c.RawValue), &refs) == nil && len(refs) > 0 {
+			filesOut := make([]view.DatabaseFileRef, 0, len(refs))
+			for _, f := range refs {
+				filesOut = append(filesOut, view.DatabaseFileRef{
+					FileID:    f.FileID,
+					Name:      f.Name,
+					Mime:      f.Mime,
+					SizeBytes: f.SizeBytes,
+					Href:      "/f/" + url.PathEscape(f.FileID),
+				})
+			}
+			vc.Files = filesOut
+		}
+	case dbview.PropRelation:
+		if len(c.Links) > 0 {
+			linksOut := make([]view.DatabaseRelationLink, 0, len(c.Links))
+			for _, l := range c.Links {
+				href := ""
+				if wsSlug != "" && l.PageID != "" {
+					href = fmt.Sprintf("/w/%s/p/%s", wsSlug, l.PageID)
+				}
+				linksOut = append(linksOut, view.DatabaseRelationLink{
+					PageID:  l.PageID,
+					Title:   l.Title,
+					RowCode: l.RowCode,
+					Href:    href,
+				})
+			}
+			vc.Links = linksOut
+		}
+	case dbview.PropDate, dbview.PropCreatedTime, dbview.PropLastEditedTime:
+		vc.DateStart, vc.DateEnd = extractDateCellPair(c.RawValue)
+	}
+	return vc
+}
+
+func mapProjectedRowToViewWithCover(wsSlug string, pr dbview.ProjectedRow, propOrder []store.Property, memberByID map[string]store.WorkspaceMember, coverPropID string) view.DatabaseRow {
 	ownerName, ownerInitials, ownerColor := "", "", ""
 	if pr.OwnerID != "" {
 		if m, ok := memberByID[strings.ToLower(pr.OwnerID)]; ok {
@@ -211,36 +429,21 @@ func mapProjectedRowToView(wsSlug string, pr dbview.ProjectedRow, propOrder []st
 		status = "To Do"
 	}
 
+	var coverURL string
 	cells := make([]view.DatabaseCell, 0, len(propOrder))
 	for _, prop := range propOrder {
 		c := pr.Cells[prop.ID]
-		display := c.Display
-		var avatarInitials, avatarColor string
-		if prop.Type == dbview.PropPerson && c.RawValue != "" && c.RawValue != "null" {
-			var uid string
-			if json.Unmarshal([]byte(c.RawValue), &uid) == nil && uid != "" {
-				if m, ok := memberByID[strings.ToLower(uid)]; ok {
-					display = m.DisplayName
-					avatarInitials = initialsOf(m.DisplayName)
-					avatarColor = view.AvatarClass(m.AvatarColor)
+		vc := buildDatabaseCellView(wsSlug, prop, c, memberByID)
+		if coverPropID != "" && prop.ID == coverPropID && coverURL == "" && len(vc.Files) > 0 {
+			for _, f := range vc.Files {
+				if strings.HasPrefix(strings.ToLower(f.Mime), "image/") && f.Href != "" {
+					coverURL = f.Href
+					break
 				}
 			}
-		}
-		vc := view.DatabaseCell{
-			PropertyID:     prop.ID,
-			PropertyName:   prop.Name,
-			PropertyType:   prop.Type,
-			RawValue:       c.RawValue,
-			DisplayText:    display,
-			AvatarInitials: avatarInitials,
-			AvatarColor:    avatarColor,
-			Checked:        c.RawValue == "true",
-			Version:        c.Version,
-		}
-		if prop.Type == dbview.PropStatus {
-			vc.StatusClass = statusClassFor(display)
-		} else if prop.Type == dbview.PropSelect && strings.EqualFold(prop.Name, "priority") {
-			vc.PriorityClass = priorityClassFor(display)
+			if coverURL == "" && vc.Files[0].Href != "" {
+				coverURL = vc.Files[0].Href
+			}
 		}
 		cells = append(cells, vc)
 	}
@@ -259,9 +462,121 @@ func mapProjectedRowToView(wsSlug string, pr dbview.ProjectedRow, propOrder []st
 		OwnerInitials: ownerInitials,
 		OwnerColor:    ownerColor,
 		DueLabel:      pr.DueDate,
+		CoverURL:      coverURL,
+		CreatedAt:     pr.CreatedAt.UTC().Format("2006-01-02 15:04"),
+		UpdatedAt:     pr.UpdatedAt.UTC().Format("2006-01-02 15:04"),
 		Cells:         cells,
 		Version:       int64(pr.PageVersion),
 	}
+}
+
+func resolveViewDatePropertyID(viewOpts map[string]any, props []store.Property, key string) string {
+	if viewOpts != nil {
+		if raw, ok := viewOpts[key].(string); ok && strings.TrimSpace(raw) != "" {
+			for _, p := range props {
+				if p.ID == raw {
+					return p.ID
+				}
+			}
+		}
+	}
+	for _, p := range props {
+		if p.Type == dbview.PropDate {
+			return p.ID
+		}
+	}
+	for _, p := range props {
+		if p.Type == dbview.PropCreatedTime {
+			return p.ID
+		}
+	}
+	return ""
+}
+
+func buildCalendarDays(kind string, viewOpts map[string]any, props []store.Property, rows []view.DatabaseRow) []view.CalendarDayGroup {
+	if kind != dbview.ViewCalendar || len(rows) == 0 {
+		return nil
+	}
+	datePropID := resolveViewDatePropertyID(viewOpts, props, "date_property_id")
+	byDate := make(map[string][]view.DatabaseRow)
+	for _, r := range rows {
+		label := "Undated"
+		if datePropID != "" {
+			for _, c := range r.Cells {
+				if c.PropertyID == datePropID && c.DateStart != "" {
+					label = c.DateStart
+					break
+				}
+			}
+		}
+		byDate[label] = append(byDate[label], r)
+	}
+	keys := make([]string, 0, len(byDate))
+	for k := range byDate {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i] == "Undated" {
+			return false
+		}
+		if keys[j] == "Undated" {
+			return true
+		}
+		return keys[i] < keys[j]
+	})
+	out := make([]view.CalendarDayGroup, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, view.CalendarDayGroup{DateLabel: k, Rows: byDate[k]})
+	}
+	return out
+}
+
+func buildTimelineRows(kind string, viewOpts map[string]any, props []store.Property, rows []view.DatabaseRow) []view.TimelineRowItem {
+	if kind != dbview.ViewTimeline || len(rows) == 0 {
+		return nil
+	}
+	startPropID := resolveViewDatePropertyID(viewOpts, props, "date_property_id")
+	if startPropID == "" {
+		startPropID = resolveViewDatePropertyID(viewOpts, props, "start_property_id")
+	}
+	endPropID := ""
+	if viewOpts != nil {
+		if raw, ok := viewOpts["end_property_id"].(string); ok && strings.TrimSpace(raw) != "" {
+			endPropID = raw
+		}
+	}
+	items := make([]view.TimelineRowItem, 0, len(rows))
+	for _, r := range rows {
+		var sDate, eDate string
+		for _, c := range r.Cells {
+			if c.PropertyID == startPropID {
+				sDate = c.DateStart
+				eDate = c.DateEnd
+			}
+			if endPropID != "" && c.PropertyID == endPropID && c.DateStart != "" {
+				eDate = c.DateStart
+			}
+		}
+		items = append(items, view.TimelineRowItem{
+			Row:       r,
+			StartDate: sDate,
+			EndDate:   eDate,
+		})
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		si, sj := items[i].StartDate, items[j].StartDate
+		if si == "" && sj == "" {
+			return false
+		}
+		if si == "" {
+			return false
+		}
+		if sj == "" {
+			return true
+		}
+		return si < sj
+	})
+	return items
 }
 
 func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, mem store.Membership, pageHrefPath, collectionID, viewParam, filterParam, sortParam, dirParam string, canEdit bool) (view.DatabaseViewData, error) {
@@ -282,6 +597,7 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		QuickFilter:  filterParam,
 		SortBy:       sortParam,
 		SortDir:      dirParam,
+		ViewerUserID: mem.UserID,
 	}
 	if mem.UserID != "" {
 		in.CanViewRow = func(rp store.Page) bool {
@@ -321,20 +637,12 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		})
 	}
 
-	props := make([]view.DatabaseProperty, 0, len(proj.Properties))
-	for _, prop := range proj.Properties {
-		cfg, _ := dbview.ParsePropertyConfig(prop.Config)
-		props = append(props, view.DatabaseProperty{
-			ID:      prop.ID,
-			Name:    prop.Name,
-			Type:    prop.Type,
-			Options: convertViewPropertyOptions(cfg),
-		})
-	}
+	props := buildViewDatabaseProperties(proj.Properties)
+	coverPropID := ptrString(proj.View.CoverPropertyID)
 
 	rows := make([]view.DatabaseRow, 0, len(proj.Rows))
 	for _, pr := range proj.Rows {
-		rows = append(rows, mapProjectedRowToView(ws.Slug, pr, proj.Properties, memberByID))
+		rows = append(rows, mapProjectedRowToViewWithCover(ws.Slug, pr, proj.Properties, memberByID, coverPropID))
 	}
 
 	boardCols := make([]view.BoardColumn, 0, len(proj.BoardColumns))
@@ -342,7 +650,7 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 	for _, col := range proj.BoardColumns {
 		colRows := make([]view.DatabaseRow, 0, len(col.Rows))
 		for _, pr := range col.Rows {
-			colRows = append(colRows, mapProjectedRowToView(ws.Slug, pr, proj.Properties, memberByID))
+			colRows = append(colRows, mapProjectedRowToViewWithCover(ws.Slug, pr, proj.Properties, memberByID, coverPropID))
 		}
 		boardCounts[col.Label] = col.Count
 		boardCols = append(boardCols, view.BoardColumn{
@@ -369,12 +677,16 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		_ = json.Unmarshal([]byte(proj.View.VisiblePropertyIDs), &visiblePropIDs)
 	}
 	var savedFilters []view.DatabaseFilterRule
-	if strings.TrimSpace(proj.View.Filters) != "" && proj.View.Filters != "[]" {
+	if strings.TrimSpace(proj.View.Filters) != "" && strings.HasPrefix(strings.TrimSpace(proj.View.Filters), "[") && proj.View.Filters != "[]" {
 		_ = json.Unmarshal([]byte(proj.View.Filters), &savedFilters)
 	}
 	var savedSorts []view.DatabaseSortRule
 	if strings.TrimSpace(proj.View.Sorts) != "" && proj.View.Sorts != "[]" {
 		_ = json.Unmarshal([]byte(proj.View.Sorts), &savedSorts)
+	}
+	var savedAggs map[string]string
+	if strings.TrimSpace(proj.View.Aggregations) != "" && proj.View.Aggregations != "{}" {
+		_ = json.Unmarshal([]byte(proj.View.Aggregations), &savedAggs)
 	}
 
 	return view.DatabaseViewData{
@@ -388,8 +700,14 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		ActiveSort:         proj.SortBy,
 		ActiveSortDir:      proj.SortDir,
 		GroupByPropertyID:  ptrString(proj.View.GroupByPropertyID),
+		CoverPropertyID:    coverPropID,
 		SavedFilters:       savedFilters,
+		FilterGroup:        proj.FilterGroup,
 		SavedSorts:         savedSorts,
+		SavedAggregations:  savedAggs,
+		Aggregations:       mapViewAggregations(proj.Aggregations),
+		ViewOptions:        proj.ViewOptions,
+		Templates:          mapViewTemplates(proj.Templates),
 		CanEdit:            canEdit,
 		TotalCount:         proj.TotalCount,
 		BoardCounts:        boardCounts,
@@ -401,6 +719,8 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		Rows:               rows,
 		Members:            dbMembers,
 		BoardColumns:       boardCols,
+		CalendarDays:       buildCalendarDays(proj.View.Kind, proj.ViewOptions, proj.Properties, rows),
+		TimelineRows:       buildTimelineRows(proj.View.Kind, proj.ViewOptions, proj.Properties, rows),
 	}, nil
 }
 
@@ -474,7 +794,20 @@ func (s *Server) renderRowDetailPage(
 	notice, errMsg string,
 ) {
 	ctx := r.Context()
-	projRow, coll, props, err := s.dbViewSvc.ProjectRow(ctx, wctx.ws.ID, page.ID)
+	aclCtx := ctx
+	if aclBatchFromContext(aclCtx) == nil && wctx.mem.UserID != "" {
+		pageByID := make(map[string]store.Page, len(sidebarPages))
+		for _, sp := range sidebarPages {
+			pageByID[sp.ID] = sp
+		}
+		if bundle, berr := s.deps.Store.ResolveWorkspaceBundle(aclCtx, wctx.mem.UserID, wctx.ws.Slug); berr == nil {
+			snap := bundle.ACLSnapshot
+			aclCtx = withACLBatchContext(aclCtx, &snap, pageByID)
+		}
+	}
+	projRow, coll, props, err := s.dbViewSvc.ProjectRowACL(aclCtx, wctx.ws.ID, page.ID, func(rp store.Page) bool {
+		return s.canViewPageACL(aclCtx, nil, nil, wctx.ws, wctx.mem, rp)
+	})
 	if err != nil {
 		w.Header().Del("ETag")
 		w.Header().Set("Cache-Control", "no-store")
@@ -498,28 +831,48 @@ func (s *Server) renderRowDetailPage(
 	for _, prop := range props {
 		cell := projRow.Cells[prop.ID]
 		cfg, _ := dbview.ParsePropertyConfig(prop.Config)
+		vc := buildDatabaseCellView(wctx.ws.Slug, prop, cell, memberByID)
 		val := unquoteCellString(cell.RawValue)
-		display := cell.Display
+		display := vc.DisplayText
 		if prop.Type == dbview.PropNumber && cell.RawValue != "" && cell.RawValue != "null" {
 			val = cell.RawValue
 		} else if prop.Type == dbview.PropTitle && val == "" {
 			val = detail.Title
 			display = detail.Title
-		} else if prop.Type == dbview.PropPerson && val != "" {
-			if m, ok := memberByID[strings.ToLower(val)]; ok {
-				display = m.DisplayName
+		}
+		opts := convertViewPropertyOptions(cfg)
+		if prop.Type == dbview.PropMultiSelect && len(vc.Tags) > 0 {
+			selectedSet := make(map[string]bool, len(vc.Tags))
+			for _, t := range vc.Tags {
+				selectedSet[strings.ToLower(t.ID)] = true
+			}
+			for i := range opts {
+				if selectedSet[strings.ToLower(opts[i].ID)] {
+					opts[i].Selected = true
+				}
 			}
 		}
 		fields = append(fields, view.RowPropertyField{
-			PropertyID:  prop.ID,
-			Name:        prop.Name,
-			Type:        prop.Type,
-			Value:       val,
-			DisplayText: display,
-			Checked:     cell.RawValue == "true",
-			Version:     cell.Version,
-			Options:     convertViewPropertyOptions(cfg),
-			Required:    prop.Type == dbview.PropTitle,
+			PropertyID:         prop.ID,
+			Name:               prop.Name,
+			Type:               prop.Type,
+			ReadOnly:           vc.ReadOnly,
+			Value:              val,
+			RawValue:           cell.RawValue,
+			DisplayText:        display,
+			Checked:            vc.Checked,
+			Version:            cell.Version,
+			Options:            opts,
+			Tags:               vc.Tags,
+			URL:                vc.URL,
+			Files:              vc.Files,
+			Links:              vc.Links,
+			DateStart:          vc.DateStart,
+			DateEnd:            vc.DateEnd,
+			TargetCollectionID: cfg.TargetCollectionID,
+			HasBar:             vc.HasBar,
+			BarPercent:         vc.BarPercent,
+			Required:           prop.Type == dbview.PropTitle,
 		})
 	}
 
@@ -623,6 +976,9 @@ func (s *Server) handleWorkspaceRowValuesPost(w http.ResponseWriter, r *http.Req
 
 	patches := make([]dbview.CellPatch, 0, len(props))
 	for _, prop := range props {
+		if dbview.IsReadOnlyPropertyType(prop.Type) {
+			continue
+		}
 		fieldKey := "prop_" + prop.ID
 		rawVal, present := r.PostForm[fieldKey]
 		var valStr string
@@ -648,6 +1004,32 @@ func (s *Server) handleWorkspaceRowValuesPost(w http.ResponseWriter, r *http.Req
 					return
 				}
 				b, _ := json.Marshal(num)
+				jsonVal = b
+			}
+		case dbview.PropMultiSelect:
+			if !present {
+				// If form didn't submit any checkboxes, skip unless marker present; if submitted, marshal slice.
+				continue
+			}
+			b, _ := json.Marshal(rawVal)
+			jsonVal = b
+		case dbview.PropDate:
+			endKey := fieldKey + "_end"
+			endVals, endPresent := r.PostForm[endKey]
+			if !present && !endPresent {
+				continue
+			}
+			endStr := ""
+			if endPresent && len(endVals) > 0 {
+				endStr = strings.TrimSpace(endVals[0])
+			}
+			if valStr == "" && endStr == "" {
+				jsonVal = json.RawMessage("null")
+			} else if endStr != "" {
+				b, _ := json.Marshal(dbview.DateRangeValue{Start: valStr, End: endStr})
+				jsonVal = b
+			} else {
+				b, _ := json.Marshal(valStr)
 				jsonVal = b
 			}
 		default:
@@ -914,6 +1296,8 @@ func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Requ
 		QuickFilter:  strings.TrimSpace(q.Get("filter")),
 		SortBy:       strings.TrimSpace(q.Get("sort")),
 		SortDir:      strings.TrimSpace(q.Get("dir")),
+		SearchQuery:  strings.TrimSpace(q.Get("q")),
+		ViewerUserID: p.UserID,
 		Limit:        limit,
 		Cursor:       strings.TrimSpace(q.Get("cursor")),
 		CanViewRow: func(rp store.Page) bool {
@@ -939,6 +1323,7 @@ func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Requ
 		members = nil
 	}
 	memberByID := buildMemberMap(members)
+	coverPropID := ptrString(proj.View.CoverPropertyID)
 
 	type apiRow struct {
 		Page     map[string]any                  `json:"page"`
@@ -953,7 +1338,7 @@ func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Requ
 	}
 	rowsOut := make([]apiRow, 0, len(proj.Rows))
 	for _, pr := range proj.Rows {
-		vr := mapProjectedRowToView(ws.Slug, pr, proj.Properties, memberByID)
+		vr := mapProjectedRowToViewWithCover(ws.Slug, pr, proj.Properties, memberByID, coverPropID)
 		rowsOut = append(rowsOut, apiRow{
 			Page: map[string]any{
 				"id":       pr.PageID,
@@ -980,6 +1365,10 @@ func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Requ
 		"quick_filter":  proj.QuickFilter,
 		"sort_by":       proj.SortBy,
 		"sort_dir":      proj.SortDir,
+		"filter_group":  proj.FilterGroup,
+		"aggregations":  proj.Aggregations,
+		"view_options":  proj.ViewOptions,
+		"templates":     proj.Templates,
 		"total_count":   proj.TotalCount,
 		"rows":          rowsOut,
 		"board_columns": proj.BoardColumns,
@@ -1010,8 +1399,10 @@ func (s *Server) handleAPICollectionRowCreate(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var body struct {
-		Title  string                     `json:"title"`
-		Values map[string]json.RawMessage `json:"values"`
+		Title              string                     `json:"title"`
+		Values             map[string]json.RawMessage `json:"values"`
+		TemplateID         string                     `json:"template_id"`
+		UseDefaultTemplate bool                       `json:"use_default_template"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &body); err != nil {
@@ -1027,10 +1418,23 @@ func (s *Server) handleAPICollectionRowCreate(w http.ResponseWriter, r *http.Req
 	if body.Values == nil {
 		body.Values = map[string]json.RawMessage{}
 	}
+	var tplDefVals map[string]json.RawMessage
+	if strings.TrimSpace(body.TemplateID) != "" {
+		if tpl, terr := s.deps.Store.GetCollectionTemplateByID(r.Context(), ws.ID, strings.TrimSpace(body.TemplateID)); terr == nil && tpl.CollectionID == coll.ID {
+			_ = json.Unmarshal([]byte(tpl.DefaultValues), &tplDefVals)
+		}
+	} else if body.UseDefaultTemplate {
+		if tpl, terr := s.deps.Store.GetDefaultCollectionTemplate(r.Context(), ws.ID, coll.ID); terr == nil {
+			_ = json.Unmarshal([]byte(tpl.DefaultValues), &tplDefVals)
+		}
+	}
 	if props, pErr := s.dbViewSvc.ListProperties(r.Context(), ws.ID, coll.ID); pErr == nil {
 		for _, pr := range props {
 			if pr.Type == dbview.PropStatus {
-				if _, exists := body.Values[pr.ID]; !exists {
+				_, inValues := body.Values[pr.ID]
+				_, inTplID := tplDefVals[pr.ID]
+				_, inTplName := tplDefVals[pr.Name]
+				if !inValues && !inTplID && !inTplName {
 					if cfg, cErr := dbview.ParsePropertyConfig(pr.Config); cErr == nil && len(cfg.Options) > 0 {
 						if b, mErr := json.Marshal(cfg.Options[0].ID); mErr == nil {
 							body.Values[pr.ID] = b
@@ -1043,11 +1447,13 @@ func (s *Server) handleAPICollectionRowCreate(w http.ResponseWriter, r *http.Req
 	}
 
 	row, err := s.dbViewSvc.CreateRow(r.Context(), dbview.CreateRowInput{
-		WorkspaceID:   ws.ID,
-		CollectionID:  coll.ID,
-		Title:         body.Title,
-		ActorID:       p.UserID,
-		InitialValues: body.Values,
+		WorkspaceID:        ws.ID,
+		CollectionID:       coll.ID,
+		Title:              body.Title,
+		ActorID:            p.UserID,
+		InitialValues:      body.Values,
+		TemplateID:         body.TemplateID,
+		UseDefaultTemplate: body.UseDefaultTemplate,
 	})
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to create row.")
@@ -1228,6 +1634,10 @@ func (s *Server) handleAPIViewPatch(w http.ResponseWriter, r *http.Request) {
 		GroupByPropertyID  *string         `json:"group_by_property_id"`
 		ClearGroupBy       bool            `json:"clear_group_by"`
 		VisiblePropertyIDs json.RawMessage `json:"visible_property_ids"`
+		CoverPropertyID    *string         `json:"cover_property_id"`
+		ClearCoverProperty bool            `json:"clear_cover_property"`
+		Aggregations       json.RawMessage `json:"aggregations"`
+		ViewOptions        json.RawMessage `json:"view_options"`
 		RowHeight          *string         `json:"row_height"`
 		ExpectedVersion    *int            `json:"expected_version"`
 		Version            *int            `json:"version"`
@@ -1252,6 +1662,12 @@ func (s *Server) handleAPIViewPatch(w http.ResponseWriter, r *http.Request) {
 		ClearGroupBy:      body.ClearGroupBy,
 		RowHeight:         body.RowHeight,
 	}
+	if body.ClearCoverProperty {
+		empty := ""
+		in.CoverPropertyID = &empty
+	} else if body.CoverPropertyID != nil {
+		in.CoverPropertyID = body.CoverPropertyID
+	}
 	if len(body.Filters) > 0 {
 		s := string(body.Filters)
 		in.Filters = &s
@@ -1264,6 +1680,24 @@ func (s *Server) handleAPIViewPatch(w http.ResponseWriter, r *http.Request) {
 		s := string(body.VisiblePropertyIDs)
 		in.VisiblePropertyIDs = &s
 	}
+	if len(body.Aggregations) > 0 {
+		var asStr string
+		if json.Unmarshal(body.Aggregations, &asStr) == nil {
+			in.Aggregations = &asStr
+		} else {
+			s := string(body.Aggregations)
+			in.Aggregations = &s
+		}
+	}
+	if len(body.ViewOptions) > 0 {
+		var asStr string
+		if json.Unmarshal(body.ViewOptions, &asStr) == nil {
+			in.ViewOptions = &asStr
+		} else {
+			s := string(body.ViewOptions)
+			in.ViewOptions = &s
+		}
+	}
 
 	updated, err := s.dbViewSvc.UpdateViewConfig(r.Context(), ws.ID, v.ID, in)
 	if err != nil {
@@ -1273,6 +1707,10 @@ func (s *Server) handleAPIViewPatch(w http.ResponseWriter, r *http.Request) {
 
 	s.invalidatePageRender(hostPage.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_view_update", "collection", updated.CollectionID, "allow", ws.ID, map[string]any{"view_id": updated.ID})
+	var respCover *string
+	if updated.CoverPropertyID != nil && *updated.CoverPropertyID != "" {
+		respCover = updated.CoverPropertyID
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"view": map[string]any{
 			"id":                   updated.ID,
@@ -1283,6 +1721,9 @@ func (s *Server) handleAPIViewPatch(w http.ResponseWriter, r *http.Request) {
 			"sorts":                updated.Sorts,
 			"group_by_property_id": updated.GroupByPropertyID,
 			"visible_property_ids": updated.VisiblePropertyIDs,
+			"cover_property_id":    respCover,
+			"aggregations":         updated.Aggregations,
+			"view_options":         updated.ViewOptions,
 			"row_height":           updated.RowHeight,
 			"version":              updated.ConfigVersion,
 		},
@@ -1312,6 +1753,35 @@ func (s *Server) handleAPIViewDelete(w http.ResponseWriter, r *http.Request) {
 	s.invalidatePageRender(hostPage.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_view_delete", "collection", v.CollectionID, "allow", ws.ID, map[string]any{"view_id": v.ID})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) checkRelationTargetACL(w http.ResponseWriter, r *http.Request, ws store.Workspace, mem store.Membership, propType, cfgStr string) bool {
+	if propType != dbview.PropRelation || strings.TrimSpace(cfgStr) == "" {
+		return true
+	}
+	cfg, err := dbview.ParsePropertyConfig(cfgStr)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Invalid property config.")
+		return false
+	}
+	if strings.TrimSpace(cfg.TargetCollectionID) == "" {
+		return true
+	}
+	targetColl, err := s.dbViewSvc.GetCollection(r.Context(), ws.ID, cfg.TargetCollectionID)
+	if err != nil {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target collection not found.", false, nil)
+		return false
+	}
+	targetHost, err := s.deps.Store.GetPageByID(r.Context(), ws.ID, targetColl.PageID)
+	if err != nil || targetHost.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, targetHost) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Target collection not found.", false, nil)
+		return false
+	}
+	if cfg.TwoWay && !s.canEditPageACL(r.Context(), w, r, ws, mem, targetHost) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have edit permission on the target collection for two-way relation.", false, nil)
+		return false
+	}
+	return true
 }
 
 // A19: POST /api/v1/collections/{collectionID}/properties
@@ -1353,6 +1823,9 @@ func (s *Server) handleAPICollectionPropertyCreate(w http.ResponseWriter, r *htt
 		} else {
 			cfgStr = string(body.Config)
 		}
+	}
+	if !s.checkRelationTargetACL(w, r, ws, mem, body.Type, cfgStr) {
+		return
 	}
 
 	prop, err := s.dbViewSvc.CreateProperty(r.Context(), ws.ID, coll.ID, body.Name, body.Type, cfgStr)
@@ -1433,6 +1906,13 @@ func (s *Server) handleAPIPropertyPatch(w http.ResponseWriter, r *http.Request) 
 			cfgStr = string(body.Config)
 		}
 	}
+	effectiveType := prop.Type
+	if body.Type != "" {
+		effectiveType = body.Type
+	}
+	if !s.checkRelationTargetACL(w, r, ws, mem, effectiveType, cfgStr) {
+		return
+	}
 
 	res, err := s.dbViewSvc.UpdateProperty(r.Context(), dbview.UpdatePropertyInput{
 		WorkspaceID:  ws.ID,
@@ -1485,4 +1965,395 @@ func (s *Server) handleAPIPropertyDelete(w http.ResponseWriter, r *http.Request)
 	s.invalidatePageRender(hostPage.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_property_delete", "collection", prop.CollectionID, "allow", ws.ID, map[string]any{"property_id": prop.ID})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// GET /api/v1/collections/{collectionID}/templates
+func (s *Server) handleAPICollectionTemplatesList(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	collectionID := strings.TrimSpace(r.PathValue("collectionID"))
+	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		return
+	}
+	tpls, err := s.dbViewSvc.ListTemplates(r.Context(), ws.ID, coll.ID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to list templates.")
+		return
+	}
+	if tpls == nil {
+		tpls = []store.CollectionTemplate{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": tpls})
+}
+
+// POST /api/v1/collections/{collectionID}/templates
+func (s *Server) handleAPICollectionTemplateCreate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	collectionID := strings.TrimSpace(r.PathValue("collectionID"))
+	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this collection.", false, nil)
+		return
+	}
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name          string          `json:"name"`
+		Icon          string          `json:"icon"`
+		DefaultValues json.RawMessage `json:"default_values"`
+		BlocksJSON    json.RawMessage `json:"blocks_json"`
+		IsDefault     bool            `json:"is_default"`
+		Position      string          `json:"position"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+	defStr := rawOrStringJSON(body.DefaultValues, "{}")
+	blocksStr := rawOrStringJSON(body.BlocksJSON, "[]")
+	uid := p.UserID
+	tpl, err := s.dbViewSvc.CreateTemplate(r.Context(), dbview.CreateTemplateInput{
+		WorkspaceID:   ws.ID,
+		CollectionID:  coll.ID,
+		Name:          body.Name,
+		Icon:          body.Icon,
+		DefaultValues: defStr,
+		BlocksJSON:    blocksStr,
+		IsDefault:     body.IsDefault,
+		Position:      body.Position,
+		CreatedBy:     &uid,
+	})
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to create template.")
+		return
+	}
+	s.invalidatePageRender(hostPage.ID)
+	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_template_create", "collection", coll.ID, "allow", ws.ID, map[string]any{"template_id": tpl.ID})
+	writeJSON(w, http.StatusCreated, map[string]any{"template": tpl})
+}
+
+// PATCH /api/v1/collections/{collectionID}/templates/{templateID}
+func (s *Server) handleAPICollectionTemplatePatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	collectionID := strings.TrimSpace(r.PathValue("collectionID"))
+	templateID := strings.TrimSpace(r.PathValue("templateID"))
+	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this collection.", false, nil)
+		return
+	}
+	existing, err := s.deps.Store.GetCollectionTemplateByID(r.Context(), ws.ID, templateID)
+	if err != nil || existing.CollectionID != coll.ID {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Template not found.", false, nil)
+		return
+	}
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name          *string         `json:"name"`
+		Icon          *string         `json:"icon"`
+		DefaultValues json.RawMessage `json:"default_values"`
+		BlocksJSON    json.RawMessage `json:"blocks_json"`
+		IsDefault     *bool           `json:"is_default"`
+		Position      *string         `json:"position"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+	in := dbview.UpdateTemplateInput{
+		Name:      body.Name,
+		Icon:      body.Icon,
+		IsDefault: body.IsDefault,
+		Position:  body.Position,
+	}
+	if len(body.DefaultValues) > 0 {
+		v := rawOrStringJSON(body.DefaultValues, "{}")
+		in.DefaultValues = &v
+	}
+	if len(body.BlocksJSON) > 0 {
+		v := rawOrStringJSON(body.BlocksJSON, "[]")
+		in.BlocksJSON = &v
+	}
+	tpl, err := s.dbViewSvc.UpdateTemplate(r.Context(), ws.ID, templateID, in)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to update template.")
+		return
+	}
+	s.invalidatePageRender(hostPage.ID)
+	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_template_update", "collection", coll.ID, "allow", ws.ID, map[string]any{"template_id": tpl.ID})
+	writeJSON(w, http.StatusOK, map[string]any{"template": tpl})
+}
+
+// DELETE /api/v1/collections/{collectionID}/templates/{templateID}
+func (s *Server) handleAPICollectionTemplateDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	collectionID := strings.TrimSpace(r.PathValue("collectionID"))
+	templateID := strings.TrimSpace(r.PathValue("templateID"))
+	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this collection.", false, nil)
+		return
+	}
+	existing, err := s.deps.Store.GetCollectionTemplateByID(r.Context(), ws.ID, templateID)
+	if err != nil || existing.CollectionID != coll.ID {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Template not found.", false, nil)
+		return
+	}
+	if err := s.dbViewSvc.DeleteTemplate(r.Context(), ws.ID, templateID); err != nil {
+		s.writeDBViewError(w, r, err, "Unable to delete template.")
+		return
+	}
+	s.invalidatePageRender(hostPage.ID)
+	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_template_delete", "collection", coll.ID, "allow", ws.ID, map[string]any{"template_id": templateID})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func rawOrStringJSON(raw json.RawMessage, fallback string) string {
+	if len(raw) == 0 {
+		return fallback
+	}
+	var asStr string
+	if json.Unmarshal(raw, &asStr) == nil {
+		if strings.TrimSpace(asStr) == "" {
+			return fallback
+		}
+		return asStr
+	}
+	return string(raw)
+}
+
+// POST /api/v1/collections/{collectionID}/formula-preview
+func (s *Server) handleAPICollectionFormulaPreview(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	collectionID := strings.TrimSpace(r.PathValue("collectionID"))
+	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		return
+	}
+	raw, ok := s.readLimitedJSON(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Expression  string `json:"expression"`
+		SampleRowID string `json:"sample_row_id"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+	aclCtx := r.Context()
+	if bundle, berr := s.deps.Store.ResolveWorkspaceBundle(aclCtx, p.UserID, ws.Slug); berr == nil {
+		pageByID := make(map[string]store.Page, len(bundle.SidebarPages))
+		for _, sp := range bundle.SidebarPages {
+			pageByID[sp.ID] = sp
+		}
+		snap := bundle.ACLSnapshot
+		aclCtx = withACLBatchContext(aclCtx, &snap, pageByID)
+	}
+	res, err := s.dbViewSvc.PreviewFormulaACL(aclCtx, ws.ID, coll.ID, body.Expression, body.SampleRowID, func(rp store.Page) bool {
+		return s.canViewPageACL(aclCtx, nil, nil, ws, mem, rp)
+	})
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to preview formula.")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// GET /api/v1/collections/{collectionID}/export.csv
+func (s *Server) handleAPICollectionExportCSV(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	collectionID := strings.TrimSpace(r.PathValue("collectionID"))
+	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		return
+	}
+	aclCtx := r.Context()
+	if bundle, berr := s.deps.Store.ResolveWorkspaceBundle(aclCtx, p.UserID, ws.Slug); berr == nil {
+		pageByID := make(map[string]store.Page, len(bundle.SidebarPages))
+		for _, sp := range bundle.SidebarPages {
+			pageByID[sp.ID] = sp
+		}
+		snap := bundle.ACLSnapshot
+		aclCtx = withACLBatchContext(aclCtx, &snap, pageByID)
+	}
+	viewParam := strings.TrimSpace(r.URL.Query().Get("view"))
+	if viewParam == "" {
+		viewParam = strings.TrimSpace(r.URL.Query().Get("view_id"))
+	}
+	data, filename, err := s.dbViewSvc.ExportCollectionCSV(aclCtx, ws.ID, coll.ID, viewParam, p.UserID, s.effectiveBaseURL(r), func(rp store.Page) bool {
+		return s.canViewPageACL(aclCtx, nil, nil, ws, mem, rp)
+	})
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to export collection CSV.")
+		return
+	}
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+// POST /api/v1/collections/import-csv
+func (s *Server) handleAPICollectionImportCSV(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	if r.Body == nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Request body is required.", false, nil)
+		return
+	}
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" && r.ContentLength != 0 {
+		low := strings.ToLower(ct)
+		if !strings.HasPrefix(low, "application/json") && !strings.HasPrefix(low, "application/problem+json") {
+			writeProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be application/json.", false, nil)
+			return
+		}
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 3<<20)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeProblem(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload Too Large", "Request body exceeds 3 MiB limit.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Failed to read request body.", false, nil)
+		return
+	}
+
+	var body struct {
+		WorkspaceID  string  `json:"workspace_id"`
+		CollectionID string  `json:"collection_id"`
+		ParentPageID *string `json:"parent_page_id"`
+		Title        string  `json:"title"`
+		CSV          string  `json:"csv"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+		return
+	}
+
+	ws, mem, err := s.resolveAPIWorkspace(r.Context(), p.UserID, body.WorkspaceID, p.WorkspaceID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+		return
+	}
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
+		return
+	}
+
+	if strings.TrimSpace(body.CollectionID) != "" {
+		coll, cerr := s.dbViewSvc.GetCollection(r.Context(), ws.ID, strings.TrimSpace(body.CollectionID))
+		if cerr != nil {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
+			return
+		}
+		hostPage, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, coll.PageID)
+		if perr != nil || hostPage.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
+			return
+		}
+		if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this collection.", false, nil)
+			return
+		}
+	} else {
+		if body.ParentPageID != nil && strings.TrimSpace(*body.ParentPageID) != "" {
+			parentPg, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, strings.TrimSpace(*body.ParentPageID))
+			if perr != nil || parentPg.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, parentPg) {
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Parent page not found.", false, nil)
+				return
+			}
+		}
+		if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, body.ParentPageID) {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to create collections here.", false, nil)
+			return
+		}
+	}
+
+	if strings.TrimSpace(body.CSV) == "" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "CSV payload is required.", false, []FieldError{{Field: "csv", Code: "required"}})
+		return
+	}
+
+	res, err := s.dbViewSvc.ImportCollectionCSV(r.Context(), dbview.ImportCSVInput{
+		WorkspaceID:  ws.ID,
+		ParentPageID: body.ParentPageID,
+		CollectionID: strings.TrimSpace(body.CollectionID),
+		Title:        body.Title,
+		ActorID:      p.UserID,
+		CSVData:      []byte(body.CSV),
+	})
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to import CSV.")
+		return
+	}
+
+	s.invalidatePageRender(res.HostPage.ID)
+	if strings.TrimSpace(body.CollectionID) == "" {
+		s.publishTreeInv(r.Context(), ws.ID)
+	}
+	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_import_csv", "collection", res.Collection.ID, "allow", ws.ID, map[string]any{"imported_rows": res.ImportedRows})
+
+	status := http.StatusCreated
+	if strings.TrimSpace(body.CollectionID) != "" {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, map[string]any{
+		"collection":    res.Collection,
+		"host_page":     res.HostPage,
+		"created_props": res.CreatedProps,
+		"imported_rows": res.ImportedRows,
+		"skipped_rows":  res.SkippedRows,
+		"href":          fmt.Sprintf("/w/%s/p/%s", ws.Slug, res.HostPage.ID),
+	})
 }

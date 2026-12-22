@@ -1666,6 +1666,12 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			append(append([]any{srcWorkspaceID}, pageArgs...), pageArgs...)...); err != nil {
 			return err
 		}
+		// Sever cross-workspace row_relation links where one endpoint stays in srcWorkspaceID.
+		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+		if _, err := tx.ExecContext(ctx, `DELETE FROM row_relation WHERE workspace_id = ? AND ((source_row_page_id IN (`+pagePH+`) AND target_row_page_id NOT IN (`+pagePH+`)) OR (source_row_page_id NOT IN (`+pagePH+`) AND target_row_page_id IN (`+pagePH+`)));`,
+			append(append(append(append([]any{srcWorkspaceID}, pageArgs...), pageArgs...), pageArgs...), pageArgs...)...); err != nil {
+			return err
+		}
 
 		// Delete old page_fts entries before mutating workspace_id (SQLite only; block_fts joins block.workspace_id directly).
 		if !s.isPostgres() {
@@ -1721,6 +1727,7 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			`UPDATE user_page_state SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE page_watch SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE row_values SET workspace_id = ? WHERE workspace_id = ? AND row_page_id IN (` + pagePH + `);`,
+			`UPDATE row_relation SET workspace_id = ? WHERE workspace_id = ? AND source_row_page_id IN (` + pagePH + `);`,
 		} {
 			qArgs := append([]any{dstWorkspaceID, srcWorkspaceID}, pageArgs...)
 			if _, err := tx.ExecContext(ctx, stmt, qArgs...); err != nil {
@@ -1739,6 +1746,7 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 				`UPDATE collection SET workspace_id = ? WHERE workspace_id = ? AND id IN (` + collPH + `);`,
 				`UPDATE property SET workspace_id = ? WHERE workspace_id = ? AND collection_id IN (` + collPH + `);`,
 				`UPDATE view SET workspace_id = ? WHERE workspace_id = ? AND collection_id IN (` + collPH + `);`,
+				`UPDATE collection_template SET workspace_id = ? WHERE workspace_id = ? AND collection_id IN (` + collPH + `);`,
 			} {
 				qArgs := append([]any{dstWorkspaceID, srcWorkspaceID}, collArgs...)
 				if _, err := tx.ExecContext(ctx, stmt, qArgs...); err != nil {
@@ -2774,12 +2782,18 @@ func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page,
 			}
 
 			propMap = make(map[string]string, len(props))
+			propTypeByOldID := make(map[string]string, len(props))
 			for _, sp := range props {
-				npID := ids.New()
-				propMap[sp.id] = npID
+				propMap[sp.id] = ids.New()
+				propTypeByOldID[sp.id] = sp.typ
+			}
+			selfCollMap := map[string]string{oldCollID: newCollID}
+			for _, sp := range props {
+				npID := propMap[sp.id]
+				remappedCfg := remapPropertyConfigJSON(sp.cfg, selfCollMap, propMap)
 				if _, err := tx.ExecContext(ctx, `INSERT INTO property (id, workspace_id, collection_id, name, type, config, position, created_at, updated_at)
 					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-					npID, in.WorkspaceID, newCollID, sp.name, sp.typ, sp.cfg, sp.pos, nowStr, nowStr); err != nil {
+					npID, in.WorkspaceID, newCollID, sp.name, sp.typ, remappedCfg, sp.pos, nowStr, nowStr); err != nil {
 					return err
 				}
 			}
@@ -2827,11 +2841,54 @@ func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page,
 					}
 				}
 				remappedVis := remapJSONIDList(sv.VisiblePropertyIDs, propMap)
-				remappedFilters := remapJSONPropertyFieldList(sv.Filters, propMap)
-				remappedSorts := remapJSONPropertyFieldList(sv.Sorts, propMap)
-				if _, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, cover_property_id, row_height, version, updated_at)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?);`,
-					nvID, in.WorkspaceID, remappedFilters, remappedSorts, nullStringPtr(remappedGroup), remappedVis, nullStringPtr(remappedCover), sv.RowHeight, nowStr); err != nil {
+				remappedFilters := remapPropertyRefsInJSON(sv.Filters, propMap)
+				remappedSorts := remapPropertyRefsInJSON(sv.Sorts, propMap)
+				remappedAggs := remapPropertyRefsInJSON(sv.Aggregations, propMap)
+				if strings.TrimSpace(remappedAggs) == "" {
+					remappedAggs = "{}"
+				}
+				remappedOpts := remapPropertyRefsInJSON(sv.ViewOptions, propMap)
+				if strings.TrimSpace(remappedOpts) == "" {
+					remappedOpts = "{}"
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO view_config (view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, cover_property_id, aggregations, view_options, row_height, version, updated_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?);`,
+					nvID, in.WorkspaceID, remappedFilters, remappedSorts, nullStringPtr(remappedGroup), remappedVis, nullStringPtr(remappedCover), remappedAggs, remappedOpts, sv.RowHeight, nowStr); err != nil {
+					return err
+				}
+			}
+
+			// Duplicate collection templates.
+			tplRows, err := tx.QueryContext(ctx, s.rebind(selectCollectionTemplateCols+` WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL ORDER BY position ASC, id ASC;`),
+				in.WorkspaceID, oldCollID)
+			if err != nil {
+				return err
+			}
+			var srcTemplates []CollectionTemplate
+			for tplRows.Next() {
+				ct, serr := scanCollectionTemplate(tplRows)
+				if serr != nil {
+					_ = tplRows.Close()
+					return serr
+				}
+				srcTemplates = append(srcTemplates, ct)
+			}
+			if serr := tplRows.Close(); serr != nil {
+				return serr
+			}
+			if err := tplRows.Err(); err != nil {
+				return err
+			}
+			for _, ct := range srcTemplates {
+				newDefVals := remapPropertyRefsInJSON(ct.DefaultValues, propMap)
+				if strings.TrimSpace(newDefVals) == "" {
+					newDefVals = "{}"
+				}
+				if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO collection_template (
+						id, workspace_id, collection_id, name, icon, default_values, blocks_json, is_default, position, created_by, created_at, updated_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`),
+					ids.New(), in.WorkspaceID, newCollID, ct.Name, ct.Icon, newDefVals, ct.BlocksJSON,
+					s.boolParam(ct.IsDefault), ct.Position, in.ActorID, nowStr, nowStr); err != nil {
 					return err
 				}
 			}
@@ -2858,13 +2915,21 @@ func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page,
 				return err
 			}
 
-			rowSeq := 0
+			rowIDMap := make(map[string]string, len(srcRows))
 			for _, sr := range srcRows {
 				if allowedRowIDs != nil && !allowedRowIDs[sr.ID] {
 					continue
 				}
+				rowIDMap[sr.ID] = ids.New()
+			}
+
+			rowSeq := 0
+			for _, sr := range srcRows {
+				newRowID, ok := rowIDMap[sr.ID]
+				if !ok {
+					continue
+				}
 				rowSeq++
-				newRowID := ids.New()
 				rowSlugBase := strings.ToLower(fmt.Sprintf("%s-%03d", rowPrefix, rowSeq))
 				rowSlug, serr := uniquePageSlugTx(ctx, tx, in.WorkspaceID, rowSlugBase, "")
 				if serr != nil {
@@ -2897,7 +2962,17 @@ func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page,
 						return err
 					}
 				}
+				if err := s.duplicatePageBlocksTx(ctx, tx, in.WorkspaceID, sr.ID, newRowID, sr.Title, in.ActorID, now, "", "", nil); err != nil {
+					return err
+				}
+			}
 
+			// Pass 2: now that all duplicated row pages exist, copy row_values, row_relation, and rebuild FTS.
+			for _, sr := range srcRows {
+				newRowID, ok := rowIDMap[sr.ID]
+				if !ok {
+					continue
+				}
 				rvRows, err := tx.QueryContext(ctx, `SELECT property_id, value, sort_text, sort_num, sort_ts FROM row_values WHERE workspace_id = ? AND row_page_id = ?;`,
 					in.WorkspaceID, sr.ID)
 				if err != nil {
@@ -2928,6 +3003,7 @@ func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page,
 					if !ok {
 						continue
 					}
+					valStr := rv.value
 					var stPtr, stsPtr *string
 					if rv.st.Valid {
 						v := rv.st.String
@@ -2942,16 +3018,66 @@ func (s *Store) DuplicatePage(ctx context.Context, in DuplicatePageInput) (Page,
 						v := rv.sn.Float64
 						snPtr = &v
 					}
+					if propTypeByOldID[rv.propID] == "relation" {
+						remappedVal, remappedIDs := remapRelationCellValueJSON(valStr, rowIDMap, false)
+						valStr = remappedVal
+						stPtr, err = s.resolveRelationSortTextTx(ctx, tx, in.WorkspaceID, remappedIDs)
+						if err != nil {
+							return err
+						}
+					}
 					if _, err := tx.ExecContext(ctx, `INSERT INTO row_values (workspace_id, row_page_id, property_id, value, sort_text, sort_num, sort_ts, version, updated_at)
 						VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?);`,
-						in.WorkspaceID, newRowID, mappedPropID, rv.value, nullStringPtr(stPtr), snPtr, nullStringPtr(stsPtr), nowStr); err != nil {
+						in.WorkspaceID, newRowID, mappedPropID, valStr, nullStringPtr(stPtr), snPtr, nullStringPtr(stsPtr), nowStr); err != nil {
 						return err
 					}
 				}
 
-				if err := s.duplicatePageBlocksTx(ctx, tx, in.WorkspaceID, sr.ID, newRowID, sr.Title, in.ActorID, now, "", "", nil); err != nil {
+				rrRows, err := tx.QueryContext(ctx, s.rebind(`
+					SELECT property_id, target_row_page_id, position
+					FROM row_relation
+					WHERE workspace_id = ? AND source_row_page_id = ?
+					ORDER BY position ASC, target_row_page_id ASC;`), in.WorkspaceID, sr.ID)
+				if err != nil {
 					return err
 				}
+				type rrRec struct {
+					propID, targetID string
+					pos              int
+				}
+				var rrs []rrRec
+				for rrRows.Next() {
+					var r rrRec
+					if serr := rrRows.Scan(&r.propID, &r.targetID, &r.pos); serr != nil {
+						_ = rrRows.Close()
+						return serr
+					}
+					rrs = append(rrs, r)
+				}
+				if serr := rrRows.Close(); serr != nil {
+					return serr
+				}
+				if err := rrRows.Err(); err != nil {
+					return err
+				}
+				for _, rr := range rrs {
+					mappedPropID, ok := propMap[rr.propID]
+					if !ok {
+						continue
+					}
+					targetID := rr.targetID
+					if mappedTgt, mok := rowIDMap[targetID]; mok {
+						targetID = mappedTgt
+					}
+					if _, err := tx.ExecContext(ctx, s.rebind(`
+						INSERT INTO row_relation (workspace_id, source_row_page_id, property_id, target_row_page_id, position, created_at)
+						VALUES (?, ?, ?, ?, ?, ?)
+						ON CONFLICT (source_row_page_id, property_id, target_row_page_id) DO NOTHING;`),
+						in.WorkspaceID, newRowID, mappedPropID, targetID, rr.pos, nowStr); err != nil {
+						return err
+					}
+				}
+
 				if err := s.RebuildPageFTSBodyTx(ctx, tx, in.WorkspaceID, newRowID); err != nil {
 					return err
 				}
@@ -3074,26 +3200,144 @@ func remapJSONIDList(raw string, idMap map[string]string) string {
 	return string(b)
 }
 
-func remapJSONPropertyFieldList(raw string, propMap map[string]string) string {
-	if strings.TrimSpace(raw) == "" || len(propMap) == 0 {
+func remapPropertyConfigJSON(raw string, collMap, propMap map[string]string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || (len(collMap) == 0 && len(propMap) == 0) {
 		return raw
 	}
-	var items []map[string]any
-	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+	var val any
+	if err := json.Unmarshal([]byte(trimmed), &val); err != nil {
 		return raw
 	}
-	for _, it := range items {
-		if pid, ok := it["property_id"].(string); ok {
-			if np, found := propMap[pid]; found {
-				it["property_id"] = np
+	changed := false
+	var walk func(k string, v any) any
+	walk = func(k string, v any) any {
+		switch node := v.(type) {
+		case map[string]any:
+			for mk, mv := range node {
+				node[mk] = walk(mk, mv)
 			}
+			return node
+		case []any:
+			for i, item := range node {
+				node[i] = walk("", item)
+			}
+			return node
+		case string:
+			switch k {
+			case "target_collection_id", "collection_id":
+				if m, ok := collMap[node]; ok && m != "" && m != node {
+					changed = true
+					return m
+				}
+			case "synced_property_id", "relation_property_id", "target_property_id", "rollup_property_id", "property_id":
+				if m, ok := propMap[node]; ok && m != "" && m != node {
+					changed = true
+					return m
+				}
+			}
+			return node
+		default:
+			return v
 		}
 	}
-	b, err := json.Marshal(items)
+	out := walk("", val)
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(out)
 	if err != nil {
 		return raw
 	}
 	return string(b)
+}
+
+func remapPropertyRefsInJSON(raw string, propMap map[string]string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(propMap) == 0 {
+		return raw
+	}
+	var val any
+	if err := json.Unmarshal([]byte(trimmed), &val); err != nil {
+		return raw
+	}
+	changed := false
+	var walk func(k string, v any) any
+	walk = func(k string, v any) any {
+		switch node := v.(type) {
+		case map[string]any:
+			remapped := make(map[string]any, len(node))
+			for mk, mv := range node {
+				newKey := mk
+				if mappedKey, ok := propMap[mk]; ok && mappedKey != "" && mappedKey != mk {
+					newKey = mappedKey
+					changed = true
+				}
+				remapped[newKey] = walk(mk, mv)
+			}
+			return remapped
+		case []any:
+			isPropIDList := k == "visible_property_ids" || k == "property_ids"
+			for i, item := range node {
+				if isPropIDList {
+					if s, ok := item.(string); ok {
+						if mapped, found := propMap[s]; found && mapped != "" && mapped != s {
+							node[i] = mapped
+							changed = true
+							continue
+						}
+					}
+				}
+				node[i] = walk("", item)
+			}
+			return node
+		case string:
+			if k == "property_id" || strings.HasSuffix(k, "_property_id") {
+				if mapped, found := propMap[node]; found && mapped != "" && mapped != node {
+					changed = true
+					return mapped
+				}
+			}
+			return node
+		default:
+			return v
+		}
+	}
+	out := walk("", val)
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return raw
+	}
+	return string(b)
+}
+
+func remapRelationCellValueJSON(raw string, pageMap map[string]string, dropUnmapped bool) (string, []string) {
+	idsList := parseRelationTargetIDs(raw)
+	if len(idsList) == 0 {
+		return "[]", nil
+	}
+	seen := make(map[string]bool, len(idsList))
+	out := make([]string, 0, len(idsList))
+	for _, id := range idsList {
+		mapped := id
+		if m, ok := pageMap[id]; ok && m != "" {
+			mapped = m
+		} else if dropUnmapped {
+			continue
+		}
+		if !seen[mapped] {
+			seen[mapped] = true
+			out = append(out, mapped)
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "[]", out
+	}
+	return string(b), out
 }
 
 func rewriteDatabaseBlockProps(rawProps, oldCollID, newCollID string, viewMap map[string]string) string {

@@ -290,22 +290,34 @@ func ParseMarkedSnippet(raw string) []SnippetPart {
 	return parts
 }
 
-// PropertyOption represents a select/status option in a database schema.
+// PropertyOption represents a select, status, or multi_select option in a database schema.
 type PropertyOption struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Color string `json:"color"`
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Color    string `json:"color"`
+	Selected bool   `json:"-"`
 }
 
 // DatabaseProperty describes a property column in an embedded database view.
 type DatabaseProperty struct {
-	ID      string           `json:"id"`
-	Name    string           `json:"name"`
-	Type    string           `json:"type"`
-	Options []PropertyOption `json:"options,omitempty"`
+	ID                 string           `json:"id"`
+	Name               string           `json:"name"`
+	Type               string           `json:"type"`
+	ReadOnly           bool             `json:"read_only,omitempty"`
+	NumberFormat       string           `json:"number_format,omitempty"`
+	Currency           string           `json:"currency,omitempty"`
+	BarMax             float64          `json:"bar_max,omitempty"`
+	TargetCollectionID string           `json:"target_collection_id,omitempty"`
+	TwoWay             bool             `json:"two_way,omitempty"`
+	SyncedPropertyID   string           `json:"synced_property_id,omitempty"`
+	RelationPropertyID string           `json:"relation_property_id,omitempty"`
+	TargetPropertyID   string           `json:"target_property_id,omitempty"`
+	Aggregation        string           `json:"aggregation,omitempty"`
+	Expression         string           `json:"expression,omitempty"`
+	Options            []PropertyOption `json:"options,omitempty"`
 }
 
-// DatabaseViewTab describes a saved view tab (Table/Board/List) on an embedded database.
+// DatabaseViewTab describes a saved view tab (Table/Board/List/Calendar/Gallery/Timeline) on an embedded database.
 type DatabaseViewTab struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -315,22 +327,48 @@ type DatabaseViewTab struct {
 	Href     string `json:"href"`
 }
 
-// DatabaseCell holds one property cell value inside a database row.
-type DatabaseCell struct {
-	PropertyID     string `json:"property_id"`
-	PropertyName   string `json:"property_name"`
-	PropertyType   string `json:"property_type"`
-	RawValue       string `json:"raw_value"`
-	DisplayText    string `json:"display_text"`
-	StatusClass    string `json:"status_class,omitempty"`
-	PriorityClass  string `json:"priority_class,omitempty"`
-	AvatarInitials string `json:"avatar_initials,omitempty"`
-	AvatarColor    string `json:"avatar_color,omitempty"`
-	Checked        bool   `json:"checked,omitempty"`
-	Version        int64  `json:"version"`
+// DatabaseFileRef describes a file attachment inside a database cell or row detail.
+type DatabaseFileRef struct {
+	FileID    string `json:"file_id"`
+	Name      string `json:"name"`
+	Mime      string `json:"mime,omitempty"`
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+	Href      string `json:"href,omitempty"`
 }
 
-// DatabaseRow holds a single row projected for Table, Board, and List views.
+// DatabaseRelationLink describes a linked row inside a relation cell or row detail.
+type DatabaseRelationLink struct {
+	PageID  string `json:"page_id"`
+	Title   string `json:"title"`
+	RowCode string `json:"row_code,omitempty"`
+	Href    string `json:"href,omitempty"`
+}
+
+// DatabaseCell holds one property cell value inside a database row.
+type DatabaseCell struct {
+	PropertyID     string                 `json:"property_id"`
+	PropertyName   string                 `json:"property_name"`
+	PropertyType   string                 `json:"property_type"`
+	RawValue       string                 `json:"raw_value"`
+	DisplayText    string                 `json:"display_text"`
+	ReadOnly       bool                   `json:"read_only,omitempty"`
+	StatusClass    string                 `json:"status_class,omitempty"`
+	PriorityClass  string                 `json:"priority_class,omitempty"`
+	AvatarInitials string                 `json:"avatar_initials,omitempty"`
+	AvatarColor    string                 `json:"avatar_color,omitempty"`
+	Checked        bool                   `json:"checked,omitempty"`
+	Tags           []PropertyOption       `json:"tags,omitempty"`
+	URL            string                 `json:"url,omitempty"`
+	Files          []DatabaseFileRef      `json:"files,omitempty"`
+	Links          []DatabaseRelationLink `json:"links,omitempty"`
+	HasBar         bool                   `json:"has_bar,omitempty"`
+	BarPercent     int                    `json:"bar_percent,omitempty"`
+	DateStart      string                 `json:"date_start,omitempty"`
+	DateEnd        string                 `json:"date_end,omitempty"`
+	Version        int64                  `json:"version"`
+}
+
+// DatabaseRow holds a single row projected for Table, Board, List, Calendar, Gallery, and Timeline views.
 type DatabaseRow struct {
 	PageID        string         `json:"page_id"`
 	RowCode       string         `json:"row_code"`
@@ -345,6 +383,9 @@ type DatabaseRow struct {
 	OwnerInitials string         `json:"owner_initials"`
 	OwnerColor    string         `json:"owner_color"`
 	DueLabel      string         `json:"due_label"`
+	CoverURL      string         `json:"cover_url,omitempty"`
+	CreatedAt     string         `json:"created_at,omitempty"`
+	UpdatedAt     string         `json:"updated_at,omitempty"`
 	Cells         []DatabaseCell `json:"cells,omitempty"`
 	Version       int64          `json:"version"`
 }
@@ -379,45 +420,92 @@ type DatabaseSortRule struct {
 	Dir        string `json:"dir"` // "asc" | "desc"
 }
 
+// DatabaseAggregation holds a computed column footer aggregation result.
+type DatabaseAggregation struct {
+	Fn      string   `json:"fn"`
+	Value   *float64 `json:"value,omitempty"`
+	Display string   `json:"display"`
+}
+
+// DatabaseTemplate describes a row template in a collection.
+type DatabaseTemplate struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Icon      string `json:"icon,omitempty"`
+	IsDefault bool   `json:"is_default,omitempty"`
+}
+
+// CalendarDayGroup groups rows under a date heading for SSR Calendar rendering.
+type CalendarDayGroup struct {
+	DateLabel string
+	Rows      []DatabaseRow
+}
+
+// TimelineRowItem pairs a row with its start/end dates for SSR Timeline rendering.
+type TimelineRowItem struct {
+	Row       DatabaseRow
+	StartDate string
+	EndDate   string
+}
+
 // DatabaseViewData holds the complete SSR/JS projection for an embedded or full-page database.
 type DatabaseViewData struct {
-	CollectionID       string               `json:"collection_id"`
-	PageID             string               `json:"page_id"`
-	WorkspaceSlug      string               `json:"workspace_slug,omitempty"`
-	Title              string               `json:"title"`
-	ActiveViewID       string               `json:"active_view_id"`
-	ActiveKind         string               `json:"active_kind"` // "table" | "board" | "list"
-	ActiveFilter       string               `json:"active_filter"`
-	ActiveSort         string               `json:"active_sort"`
-	ActiveSortDir      string               `json:"active_sort_dir,omitempty"`
-	GroupByPropertyID  string               `json:"group_by_property_id,omitempty"`
-	SavedFilters       []DatabaseFilterRule `json:"saved_filters,omitempty"`
-	SavedSorts         []DatabaseSortRule   `json:"saved_sorts,omitempty"`
-	PublicMode         bool                 `json:"public_mode,omitempty"`
-	CanEdit            bool                 `json:"can_edit"`
-	TotalCount         int                  `json:"total_count"`
-	BoardCounts        map[string]int       `json:"board_counts,omitempty"`
-	HasMore            bool                 `json:"has_more"`
-	NextCursor         string               `json:"next_cursor,omitempty"`
-	Tabs               []DatabaseViewTab    `json:"tabs"`
-	Properties         []DatabaseProperty   `json:"properties"`
-	VisiblePropertyIDs []string             `json:"visible_property_ids,omitempty"`
-	Rows               []DatabaseRow        `json:"rows"`
-	Members            []DatabaseMember     `json:"members,omitempty"`
-	BoardColumns       []BoardColumn        `json:"-"`
+	CollectionID       string                         `json:"collection_id"`
+	PageID             string                         `json:"page_id"`
+	WorkspaceSlug      string                         `json:"workspace_slug,omitempty"`
+	Title              string                         `json:"title"`
+	ActiveViewID       string                         `json:"active_view_id"`
+	ActiveKind         string                         `json:"active_kind"` // "table" | "board" | "list" | "calendar" | "gallery" | "timeline"
+	ActiveFilter       string                         `json:"active_filter"`
+	ActiveSort         string                         `json:"active_sort"`
+	ActiveSortDir      string                         `json:"active_sort_dir,omitempty"`
+	GroupByPropertyID  string                         `json:"group_by_property_id,omitempty"`
+	CoverPropertyID    string                         `json:"cover_property_id,omitempty"`
+	SavedFilters       []DatabaseFilterRule           `json:"saved_filters,omitempty"`
+	FilterGroup        any                            `json:"filter_group,omitempty"`
+	SavedSorts         []DatabaseSortRule             `json:"saved_sorts,omitempty"`
+	SavedAggregations  map[string]string              `json:"saved_aggregations,omitempty"`
+	Aggregations       map[string]DatabaseAggregation `json:"aggregations,omitempty"`
+	ViewOptions        map[string]any                 `json:"view_options,omitempty"`
+	Templates          []DatabaseTemplate             `json:"templates,omitempty"`
+	PublicMode         bool                           `json:"public_mode,omitempty"`
+	CanEdit            bool                           `json:"can_edit"`
+	TotalCount         int                            `json:"total_count"`
+	BoardCounts        map[string]int                 `json:"board_counts,omitempty"`
+	HasMore            bool                           `json:"has_more"`
+	NextCursor         string                         `json:"next_cursor,omitempty"`
+	Tabs               []DatabaseViewTab              `json:"tabs"`
+	Properties         []DatabaseProperty             `json:"properties"`
+	VisiblePropertyIDs []string                       `json:"visible_property_ids,omitempty"`
+	Rows               []DatabaseRow                  `json:"rows"`
+	Members            []DatabaseMember               `json:"members,omitempty"`
+	BoardColumns       []BoardColumn                  `json:"-"`
+	CalendarDays       []CalendarDayGroup             `json:"-"`
+	TimelineRows       []TimelineRowItem              `json:"-"`
 }
 
 // RowPropertyField holds a property editor field in S10 Row detail.
 type RowPropertyField struct {
-	PropertyID  string
-	Name        string
-	Type        string
-	Value       string
-	DisplayText string
-	Checked     bool
-	Version     int64
-	Options     []PropertyOption
-	Required    bool
+	PropertyID         string
+	Name               string
+	Type               string
+	ReadOnly           bool
+	Value              string
+	RawValue           string
+	DisplayText        string
+	Checked            bool
+	Version            int64
+	Options            []PropertyOption
+	Tags               []PropertyOption
+	URL                string
+	Files              []DatabaseFileRef
+	Links              []DatabaseRelationLink
+	DateStart          string
+	DateEnd            string
+	TargetCollectionID string
+	HasBar             bool
+	BarPercent         int
+	Required           bool
 }
 
 // RowDetailData is the ViewModel for screens/row_detail.html (S10).

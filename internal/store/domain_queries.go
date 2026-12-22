@@ -205,8 +205,27 @@ func (s *Store) GetRowPageCollectionTx(ctx context.Context, tx *sql.Tx, workspac
 }
 
 // UpsertRowCellValueTx atomically checks expected version (when > 0) and upserts a single row cell value,
-// optionally syncing title into page and page_fts / Postgres search tsvector.
+// optionally syncing title into page and page_fts / Postgres search tsvector, and maintaining row_relation
+// links for relation properties.
 func (s *Store) UpsertRowCellValueTx(ctx context.Context, tx *sql.Tx, workspaceID, rowPageID, propertyID, normVal string, sortText *string, sortNum *float64, sortTS *string, expectedVersion int64, syncTitle, actorID string, now time.Time) (int64, error) {
+	var ptype, pcfg string
+	var isRelationProp bool
+	var relTargets []string
+	var relSyncedPropID string
+	if err := tx.QueryRowContext(ctx, s.rebind(`SELECT type, config FROM property WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`),
+		workspaceID, propertyID).Scan(&ptype, &pcfg); err == nil && ptype == "relation" {
+		isRelationProp = true
+		relTargets = parseRelationTargetIDs(normVal)
+		relSyncedPropID = parseRelationConfigSyncedPropID(pcfg)
+		if sortText == nil && len(relTargets) > 0 {
+			stPtr, rerr := s.resolveRelationSortTextTx(ctx, tx, workspaceID, relTargets)
+			if rerr != nil {
+				return 0, rerr
+			}
+			sortText = stPtr
+		}
+	}
+
 	var st, sn, sts any
 	if sortText != nil {
 		st = *sortText
@@ -260,6 +279,12 @@ func (s *Store) UpsertRowCellValueTx(ctx context.Context, tx *sql.Tx, workspaceI
 			RETURNING version;`,
 			workspaceID, rowPageID, propertyID, normVal, st, sn, sts, nowStr,
 		).Scan(&nextVer); err != nil {
+			return 0, err
+		}
+	}
+
+	if isRelationProp {
+		if err := s.SyncRowRelationsTx(ctx, tx, workspaceID, rowPageID, propertyID, relTargets, relSyncedPropID, now); err != nil {
 			return 0, err
 		}
 	}

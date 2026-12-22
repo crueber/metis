@@ -50,9 +50,9 @@ erDiagram
 
 `membership` carries workspace roles (`owner`/`admin`/`member`/`guest`) since Migration `0006_drop_teamspaces` (ADR-033). Direct page grants live in `page_acl` (the most-specific ACL layer); `page.restricted` caps every descendant with the page's explicit ACL. `ACCESS_REQUEST`, `JOB`, and `LEASE` are operational and omitted from the diagram except for the lease relationship.
 
-## 3. Canonical DDL (v1 baseline; see Migrations `0005`–`0010` for current schema)
+## 3. Canonical DDL (v1 baseline; see Migrations `0005`–`0015` for current schema)
 
-The DDL below shows the v1 initial baseline (`0001`); later forward-only migrations add OIDC/OAuth/edit-protection (`0005`), drop `teamspace` and `teamspace_id`/`teamspace_role` (`0006_drop_teamspaces`, ADR-033), scope `share_link.slug` per workspace (`0007`), and add Postgres `tsvector` + `page_watch` (`0008`–`0010`). SQLite runs with `PRAGMA foreign_keys=ON`. IDs are 36-character UUIDv7 text; timestamps are ISO-8601 UTC text with milliseconds; JSON is text validated by `json_valid`; booleans are integer 0/1. §9 gives the Postgres delta. SQLite has no `alter table ... add constraint`, so the page→collection FK is inline and resolves the forward reference; parents are inserted before children.
+The DDL below shows the v1 initial baseline (`0001`); later forward-only migrations add OIDC/OAuth/edit-protection (`0005`), drop `teamspace` and `teamspace_id`/`teamspace_role` (`0006_drop_teamspaces`, ADR-033), scope `share_link.slug` per workspace (`0007`), add Postgres `tsvector` + `page_watch` (`0008`–`0010`), and expand collections in `0015_database_parity` to 20 `property.type` values, 6 `view.kind` values (`table`, `board`, `list`, `calendar`, `gallery`, `timeline`), `view_config.{aggregations,view_options}`, `row_relation`, and `collection_template`. SQLite runs with `PRAGMA foreign_keys=ON`. IDs are 36-character UUIDv7 text; timestamps are ISO-8601 UTC text with milliseconds; JSON is text validated by `json_valid`; booleans are integer 0/1. §9 gives the Postgres delta. SQLite has no `alter table ... add constraint`, so the page→collection FK is inline and resolves the forward reference; parents are inserted before children.
 
 ```sql
 create table workspace (
@@ -426,10 +426,12 @@ create table schema_migration (
 | `block` | one document block | `page_id`, `parent_block_id`, `order_key`, `type`, `version` |
 | `block_revision` | append-only before/after log | `block_id`, `block_version`, `page_version` |
 | `collection` | database schema attached to a page | `page_id`, `name`, `row_id_prefix`, `row_seq` |
-| `property` | typed column; exactly 8 v1 types | `collection_id`, `type`, `config` |
-| `view` | saved table/board/list | `collection_id`, `slug`, `kind`, `position` |
-| `view_config` | filters, sorts, grouping, visible columns | `view_id`, `filters`, `sorts` |
+| `property` | typed column; 8 v1 baseline types expanded to 20 in `0015` | `collection_id`, `type`, `config` |
+| `view` | saved table/board/list/calendar/gallery/timeline (`0015`) | `collection_id`, `slug`, `kind`, `position` |
+| `view_config` | compound filters, multi-sorts, grouping, aggregations, view options | `view_id`, `filters`, `sorts`, `aggregations`, `view_options` |
 | `row_values` | cell value plus sort projections | `row_page_id`, `property_id`, `value` |
+| `row_relation` | indexed directed/2-way row links (`0015_database_parity`) | `property_id`, `source_row_page_id`, `target_row_page_id` |
+| `collection_template` | reusable database row starter templates (`0015_database_parity`) | `collection_id`, `name`, `default_values`, `starter_blocks`, `is_default` |
 | `thread` | comment thread anchored to a block | `page_id`, `block_id`, `anchor`, `status` |
 | `comment` | message in a thread | `thread_id`, `author_id`, `body` |
 | `notification` | inbox item | `user_id`, `type`, `read_at` |

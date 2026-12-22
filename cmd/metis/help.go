@@ -226,14 +226,17 @@ func printPagesUsage(w io.Writer) {
 }
 
 func printDBUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: metis db <ls|rows|add-row> [flags]")
+	fmt.Fprintln(w, "Usage: metis db <ls|rows|add-row|update-row|export-csv|import-csv> [flags]")
 	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "List databases, query rows, and add rows.")
+	fmt.Fprintln(w, "List databases, query or update rows, and export or import CSV.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Commands:")
-	fmt.Fprintln(w, "  ls       List databases")
-	fmt.Fprintln(w, "  rows     List rows in a database collection")
-	fmt.Fprintln(w, "  add-row  Add a row to a database collection")
+	fmt.Fprintln(w, "  ls          List databases")
+	fmt.Fprintln(w, "  rows        List rows in a database collection")
+	fmt.Fprintln(w, "  add-row     Add a row to a database collection")
+	fmt.Fprintln(w, "  update-row  Update a row title or property values")
+	fmt.Fprintln(w, "  export-csv  Export a database collection view as CSV")
+	fmt.Fprintln(w, "  import-csv  Import CSV from a file or stdin into a collection")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run 'metis db <command> --help' for command flags.")
 }

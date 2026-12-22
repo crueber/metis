@@ -610,9 +610,44 @@ func runSearch(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	return 0
 }
 
-func runDB(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+func parsePropFlags(rawProps []string) (map[string]string, error) {
+	props := make(map[string]string, len(rawProps))
+	for _, item := range rawProps {
+		k, v, ok := strings.Cut(item, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("invalid --prop %q (expected Name=Value)", item)
+		}
+		props[strings.TrimSpace(k)] = v
+	}
+	return props, nil
+}
+
+func readLimitedCLIFileOrStdin(path string, stdin io.Reader, maxBytes int64) ([]byte, error) {
+	var r io.Reader
+	if path == "-" {
+		r = stdin
+	} else {
+		// #nosec G304,G703 -- user-supplied CLI --file path
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		r = f
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("csv exceeds %d MiB limit", maxBytes>>20)
+	}
+	return data, nil
+}
+
+func runDB(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: metis db <ls|rows|add-row> [flags]")
+		fmt.Fprintln(stderr, "usage: metis db <ls|rows|add-row|update-row|export-csv|import-csv> [flags]")
 		return 2
 	}
 	if isHelpArg(args[0]) || (len(args) == 1 && args[0] == "help") {
@@ -734,14 +769,10 @@ func runDB(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 			fmt.Fprintln(stderr, "usage: metis db add-row <collection-id-or-slug> --title <title> [--prop Name=Value]... [--json]")
 			return 2
 		}
-		props := make(map[string]string, len(rawProps))
-		for _, item := range rawProps {
-			k, v, ok := strings.Cut(item, "=")
-			if !ok || strings.TrimSpace(k) == "" {
-				fmt.Fprintf(stderr, "invalid --prop %q (expected Name=Value)\n", item)
-				return 2
-			}
-			props[strings.TrimSpace(k)] = v
+		props, err := parsePropFlags(rawProps)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
 		}
 		be, err := openCLIBackend(ctx, opts, getenv)
 		if err != nil {
@@ -760,8 +791,163 @@ func runDB(args []string, stdout, stderr io.Writer, getenv func(string) string) 
 		fmt.Fprintf(stdout, "created row code=%s id=%s title=%q\n", row.RowCode, row.PageID, row.Title)
 		return 0
 
+	case "update-row":
+		fs := flag.NewFlagSet("db update-row", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var title string
+		var rawProps stringSliceFlag
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&title, "title", "", "updated row title")
+		fs.Var(&rawProps, "prop", "property assignment Name=Value (repeatable)")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis db update-row <collection-id-or-slug> <row-page-id-or-code> [flags]",
+				"Update an existing row's title or property values.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return parseExit(err)
+		}
+		if fs.NArg() < 2 {
+			fmt.Fprintln(stderr, "usage: metis db update-row <collection-id-or-slug> <row-page-id-or-code> [--title <title>] [--prop Name=Value]... [--json]")
+			return 2
+		}
+		setFlags := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { setFlags[f.Name] = true })
+		var titlePtr *string
+		if setFlags["title"] {
+			titlePtr = &title
+		}
+		props, err := parsePropFlags(rawProps)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+		if titlePtr == nil && len(props) == 0 {
+			fmt.Fprintln(stderr, "error: provide at least one of --title or --prop")
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		row, err := be.UpdateDatabaseRow(ctx, opts.Workspace, fs.Arg(0), fs.Arg(1), titlePtr, props)
+		if err != nil {
+			fmt.Fprintf(stderr, "db update-row error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, map[string]any{"row": row})
+		}
+		fmt.Fprintf(stdout, "updated row id=%s code=%s title=%q\n", row.PageID, row.RowCode, row.Title)
+		return 0
+
+	case "export-csv":
+		fs := flag.NewFlagSet("db export-csv", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var viewRef, outPath string
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&viewRef, "view", "", "view slug or ID (default collection view)")
+		fs.StringVar(&outPath, "out", "", "output CSV file path (defaults to stdout)")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis db export-csv <collection-id-or-slug> [flags]",
+				"Export a database collection view as RFC 4180 formula-safe CSV.")
+		}
+		if helpRequested(rest, fs, stdout) {
+			return 0
+		}
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return parseExit(err)
+		}
+		if fs.NArg() < 1 {
+			fmt.Fprintln(stderr, "usage: metis db export-csv <collection-id-or-slug> [--view <slug|id>] [--out <path>] [--json]")
+			return 2
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		data, filename, err := be.ExportCollectionCSV(ctx, opts.Workspace, fs.Arg(0), viewRef)
+		if err != nil {
+			fmt.Fprintf(stderr, "db export-csv error: %v\n", err)
+			return 1
+		}
+		if strings.TrimSpace(outPath) != "" {
+			// #nosec G703 -- user-supplied CLI --out path
+			if err := os.WriteFile(strings.TrimSpace(outPath), data, 0o600); err != nil {
+				fmt.Fprintf(stderr, "db export-csv write error: %v\n", err)
+				return 1
+			}
+			if opts.JSON {
+				return writeCLIJSON(stdout, map[string]any{"ok": true, "file": strings.TrimSpace(outPath), "filename": filename, "bytes": len(data)})
+			}
+			fmt.Fprintf(stdout, "exported %d bytes to %s\n", len(data), strings.TrimSpace(outPath))
+			return 0
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, map[string]any{"filename": filename, "csv": string(data)})
+		}
+		if _, err := stdout.Write(data); err != nil {
+			fmt.Fprintf(stderr, "db export-csv write error: %v\n", err)
+			return 1
+		}
+		return 0
+
+	case "import-csv":
+		fs := flag.NewFlagSet("db import-csv", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		var opts cliOptions
+		var collRef, title, filePath string
+		bindCommonFlags(fs, &opts)
+		fs.StringVar(&collRef, "collection", "", "target collection ID or slug (creates a new collection when omitted)")
+		fs.StringVar(&title, "name", "", "title for a newly created collection")
+		fs.StringVar(&filePath, "file", "", "CSV file path or '-' for stdin")
+		fs.Usage = func() {
+			printCommandUsage(fs.Output(), fs, "metis db import-csv [flags]",
+				"Import CSV from a file or stdin into a new or existing database collection.")
+		}
+		if helpRequested(rest, fs, stdout) || helpWordRequested(rest, fs, stdout) {
+			return 0
+		}
+		if err := fs.Parse(reorderFlags(rest, map[string]bool{"json": true})); err != nil {
+			return parseExit(err)
+		}
+		if strings.TrimSpace(filePath) == "" {
+			fmt.Fprintln(stderr, "usage: metis db import-csv [--collection <id-or-slug>] [--name <collection-title>] --file <path|-> [--workspace <ws>] [--json]")
+			return 2
+		}
+		const maxCSVCLIBytes int64 = 2 << 20
+		csvData, err := readLimitedCLIFileOrStdin(strings.TrimSpace(filePath), stdin, maxCSVCLIBytes)
+		if err != nil {
+			fmt.Fprintf(stderr, "db import-csv read error: %v\n", err)
+			return 1
+		}
+		be, err := openCLIBackend(ctx, opts, getenv)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+		defer be.Close()
+		res, err := be.ImportCollectionCSV(ctx, opts.Workspace, collRef, title, csvData)
+		if err != nil {
+			fmt.Fprintf(stderr, "db import-csv error: %v\n", err)
+			return 1
+		}
+		if opts.JSON {
+			return writeCLIJSON(stdout, res)
+		}
+		fmt.Fprintf(stdout, "imported %d rows into %s\n", res.ImportedRows, res.Collection.Name)
+		return 0
+
 	default:
-		fmt.Fprintf(stderr, "unknown db subcommand %q (expected ls, rows, add-row)\n", sub)
+		fmt.Fprintf(stderr, "unknown db subcommand %q (expected ls, rows, add-row, update-row, export-csv, import-csv)\n", sub)
 		return 2
 	}
 }

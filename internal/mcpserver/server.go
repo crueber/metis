@@ -33,6 +33,7 @@ type Backend interface {
 	ListDatabases(ctx context.Context, in ListDatabasesInput) (ListDatabasesOutput, error)
 	QueryDatabase(ctx context.Context, in QueryDatabaseInput) (QueryDatabaseOutput, error)
 	AddDatabaseRow(ctx context.Context, in AddDatabaseRowInput) (DatabaseRowOutput, error)
+	UpdateDatabaseRow(ctx context.Context, in UpdateDatabaseRowInput) (DatabaseRowOutput, error)
 	ListComments(ctx context.Context, in ListCommentsInput) (ListCommentsOutput, error)
 	AddComment(ctx context.Context, in CommentInput) (CommentOutput, error)
 }
@@ -213,6 +214,8 @@ type QueryDatabaseInput struct {
 	WorkspaceID  string `json:"workspace_id" jsonschema:"Workspace ID"`
 	CollectionID string `json:"collection_id" jsonschema:"Database collection ID"`
 	ViewID       string `json:"view_id,omitempty" jsonschema:"Optional collection view ID"`
+	Limit        int    `json:"limit,omitempty" jsonschema:"Maximum rows to return (default 100, max 200)"`
+	Cursor       string `json:"cursor,omitempty" jsonschema:"Pagination cursor from a previous query"`
 }
 
 // DatabaseProperty describes a column in a database collection.
@@ -233,7 +236,10 @@ type DatabaseRowSummary struct {
 type QueryDatabaseOutput struct {
 	Collection DatabaseSummary      `json:"collection"`
 	Properties []DatabaseProperty   `json:"properties"`
+	TotalCount int                  `json:"total_count"`
 	Rows       []DatabaseRowSummary `json:"rows"`
+	HasMore    bool                 `json:"has_more"`
+	NextCursor string               `json:"next_cursor,omitempty"`
 }
 
 // AddDatabaseRowInput creates a new row in a database collection.
@@ -241,6 +247,15 @@ type AddDatabaseRowInput struct {
 	WorkspaceID  string         `json:"workspace_id" jsonschema:"Workspace ID"`
 	CollectionID string         `json:"collection_id" jsonschema:"Database collection ID"`
 	Title        string         `json:"title" jsonschema:"Row title"`
+	Values       map[string]any `json:"values,omitempty" jsonschema:"Optional property_id -> value map"`
+}
+
+// UpdateDatabaseRowInput updates an existing row's title and/or property values.
+type UpdateDatabaseRowInput struct {
+	WorkspaceID  string         `json:"workspace_id" jsonschema:"Workspace ID"`
+	CollectionID string         `json:"collection_id" jsonschema:"Database collection ID"`
+	RowPageID    string         `json:"row_page_id" jsonschema:"Row page ID to update"`
+	Title        *string        `json:"title,omitempty" jsonschema:"Optional updated row title"`
 	Values       map[string]any `json:"values,omitempty" jsonschema:"Optional property_id -> value map"`
 }
 
@@ -448,6 +463,14 @@ func (s *Server) registerTools() {
 		Description: "Create a new row inside a database collection.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in AddDatabaseRowInput) (*mcp.CallToolResult, DatabaseRowOutput, error) {
 		out, err := s.backend.AddDatabaseRow(ctx, in)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "metis_update_database_row",
+		Description: "Update an existing row's title and/or property values inside a database collection.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in UpdateDatabaseRowInput) (*mcp.CallToolResult, DatabaseRowOutput, error) {
+		out, err := s.backend.UpdateDatabaseRow(ctx, in)
 		return nil, out, err
 	})
 

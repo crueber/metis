@@ -1178,9 +1178,38 @@ func (s *Server) attachShareMediaQueries(nodes []view.BlockView, wsID, pageID, s
 func scrubPublicDatabaseRow(r *view.DatabaseRow) {
 	r.Href = ""
 	r.OwnerID = ""
+	r.OwnerName = ""
+	r.OwnerInitials = ""
+	r.OwnerColor = ""
+	r.CoverURL = ""
 	for i := range r.Cells {
-		if r.Cells[i].PropertyType == "person" {
+		switch r.Cells[i].PropertyType {
+		case dbview.PropPerson:
 			r.Cells[i].RawValue = ""
+			r.Cells[i].DisplayText = ""
+			r.Cells[i].AvatarInitials = ""
+			r.Cells[i].AvatarColor = ""
+		case dbview.PropCreatedBy, dbview.PropLastEditedBy:
+			r.Cells[i].RawValue = ""
+			r.Cells[i].AvatarInitials = ""
+			r.Cells[i].AvatarColor = ""
+			if r.Cells[i].DisplayText != "" {
+				r.Cells[i].DisplayText = "Member"
+			}
+		case dbview.PropEmail, dbview.PropPhone:
+			r.Cells[i].RawValue = ""
+			r.Cells[i].DisplayText = ""
+			r.Cells[i].URL = ""
+		case dbview.PropFiles:
+			r.Cells[i].RawValue = ""
+			for j := range r.Cells[i].Files {
+				r.Cells[i].Files[j].FileID = ""
+				r.Cells[i].Files[j].Href = ""
+			}
+		case dbview.PropRelation:
+			for j := range r.Cells[i].Links {
+				r.Cells[i].Links[j].Href = ""
+			}
 		}
 	}
 }
@@ -1256,20 +1285,12 @@ func (s *Server) buildPublicDatabaseViewData(ctx context.Context, sl store.Share
 		})
 	}
 
-	props := make([]view.DatabaseProperty, 0, len(proj.Properties))
-	for _, prop := range proj.Properties {
-		cfg, _ := dbview.ParsePropertyConfig(prop.Config)
-		props = append(props, view.DatabaseProperty{
-			ID:      prop.ID,
-			Name:    prop.Name,
-			Type:    prop.Type,
-			Options: convertViewPropertyOptions(cfg),
-		})
-	}
+	props := buildViewDatabaseProperties(proj.Properties)
+	coverPropID := ptrString(proj.View.CoverPropertyID)
 
 	rows := make([]view.DatabaseRow, 0, len(proj.Rows))
 	for _, pr := range proj.Rows {
-		vr := mapProjectedRowToView("", pr, proj.Properties, memberByID)
+		vr := mapProjectedRowToViewWithCover("", pr, proj.Properties, memberByID, coverPropID)
 		scrubPublicDatabaseRow(&vr)
 		rows = append(rows, vr)
 	}
@@ -1279,7 +1300,7 @@ func (s *Server) buildPublicDatabaseViewData(ctx context.Context, sl store.Share
 	for _, col := range proj.BoardColumns {
 		colRows := make([]view.DatabaseRow, 0, len(col.Rows))
 		for _, pr := range col.Rows {
-			vr := mapProjectedRowToView("", pr, proj.Properties, memberByID)
+			vr := mapProjectedRowToViewWithCover("", pr, proj.Properties, memberByID, coverPropID)
 			scrubPublicDatabaseRow(&vr)
 			colRows = append(colRows, vr)
 		}
@@ -1307,6 +1328,10 @@ func (s *Server) buildPublicDatabaseViewData(ctx context.Context, sl store.Share
 		ActiveFilter:       proj.QuickFilter,
 		ActiveSort:         proj.SortBy,
 		ActiveSortDir:      proj.SortDir,
+		CoverPropertyID:    coverPropID,
+		FilterGroup:        proj.FilterGroup,
+		Aggregations:       mapViewAggregations(proj.Aggregations),
+		ViewOptions:        proj.ViewOptions,
 		PublicMode:         true,
 		CanEdit:            false,
 		TotalCount:         proj.TotalCount,
@@ -1318,6 +1343,8 @@ func (s *Server) buildPublicDatabaseViewData(ctx context.Context, sl store.Share
 		VisiblePropertyIDs: visiblePropIDs,
 		Rows:               rows,
 		BoardColumns:       boardCols,
+		CalendarDays:       buildCalendarDays(proj.View.Kind, proj.ViewOptions, proj.Properties, rows),
+		TimelineRows:       buildTimelineRows(proj.View.Kind, proj.ViewOptions, proj.Properties, rows),
 	}, nil
 }
 

@@ -140,18 +140,20 @@ type ExportFileRef struct {
 // WorkspaceExport contains portable workspace data for ZIP/JSON export.
 // Strictly excludes password hashes, sessions, share-link secrets, invite tokens, and audit internals.
 type WorkspaceExport struct {
-	ExportedAt  time.Time        `json:"exported_at"`
-	Workspace   ExportWorkspace  `json:"workspace"`
-	Members     []ExportMember   `json:"members"`
-	Pages       []ExportPage     `json:"pages"`
-	PageACLs    []ExportPageACL  `json:"page_acls,omitempty"`
-	Blocks      []ExportBlock    `json:"blocks"`
-	Collections []Collection     `json:"collections"`
-	Properties  []Property       `json:"properties"`
-	Views       []View           `json:"views"`
-	RowValues   []ExportRowValue `json:"row_values"`
-	Threads     []ExportThread   `json:"threads"`
-	Files       []ExportFileRef  `json:"files"`
+	ExportedAt          time.Time            `json:"exported_at"`
+	Workspace           ExportWorkspace      `json:"workspace"`
+	Members             []ExportMember       `json:"members"`
+	Pages               []ExportPage         `json:"pages"`
+	PageACLs            []ExportPageACL      `json:"page_acls,omitempty"`
+	Blocks              []ExportBlock        `json:"blocks"`
+	Collections         []Collection         `json:"collections"`
+	Properties          []Property           `json:"properties"`
+	Views               []View               `json:"views"`
+	CollectionTemplates []CollectionTemplate `json:"collection_templates,omitempty"`
+	RowValues           []ExportRowValue     `json:"row_values"`
+	RowRelations        []RowRelation        `json:"row_relations,omitempty"`
+	Threads             []ExportThread       `json:"threads"`
+	Files               []ExportFileRef      `json:"files"`
 }
 
 // ExportWorkspaceSnapshot builds a complete, secret-free workspace snapshot suitable for export.
@@ -307,6 +309,12 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 			return WorkspaceExport{}, err
 		}
 		out.Views = append(out.Views, views...)
+
+		tpls, err := s.ListCollectionTemplates(ctx, workspaceID, c.ID)
+		if err != nil {
+			return WorkspaceExport{}, err
+		}
+		out.CollectionTemplates = append(out.CollectionTemplates, tpls...)
 	}
 
 	rvRows, err := s.reader.QueryContext(ctx, `
@@ -329,6 +337,31 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 		out.RowValues = append(out.RowValues, rv)
 	}
 	if err := rvRows.Close(); err != nil {
+		return WorkspaceExport{}, err
+	}
+
+	rrRows, err := s.reader.QueryContext(ctx, s.rebind(`
+		SELECT rr.workspace_id, rr.source_row_page_id, rr.property_id, rr.target_row_page_id, rr.position, rr.created_at
+		FROM row_relation rr
+		JOIN page sp ON sp.id = rr.source_row_page_id AND sp.workspace_id = rr.workspace_id
+		JOIN page tp ON tp.id = rr.target_row_page_id AND tp.workspace_id = rr.workspace_id
+		JOIN property pr ON pr.id = rr.property_id AND pr.workspace_id = rr.workspace_id
+		WHERE rr.workspace_id = ? AND sp.deleted_at IS NULL AND tp.deleted_at IS NULL AND pr.deleted_at IS NULL
+		ORDER BY rr.source_row_page_id ASC, rr.property_id ASC, rr.position ASC, rr.target_row_page_id ASC;`), workspaceID)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	for rrRows.Next() {
+		var rr RowRelation
+		var createdAt SQLTime
+		if err := rrRows.Scan(&rr.WorkspaceID, &rr.SourceRowPageID, &rr.PropertyID, &rr.TargetRowPageID, &rr.Position, &createdAt); err != nil {
+			_ = rrRows.Close()
+			return WorkspaceExport{}, err
+		}
+		rr.CreatedAt = createdAt.Time()
+		out.RowRelations = append(out.RowRelations, rr)
+	}
+	if err := rrRows.Close(); err != nil {
 		return WorkspaceExport{}, err
 	}
 
@@ -801,6 +834,11 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 				return WorkspaceExport{}, err
 			}
 			out.Views = append(out.Views, views...)
+			tpls, err := s.ListCollectionTemplates(ctx, in.WorkspaceID, c.ID)
+			if err != nil {
+				return WorkspaceExport{}, err
+			}
+			out.CollectionTemplates = append(out.CollectionTemplates, tpls...)
 		}
 
 		for _, chunk := range pageChunks {
@@ -830,12 +868,52 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 			if err := rvRows.Err(); err != nil {
 				return WorkspaceExport{}, err
 			}
+
+			// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
+			rrRows, err := s.reader.QueryContext(ctx, s.rebind(`
+				SELECT rr.workspace_id, rr.source_row_page_id, rr.property_id, rr.target_row_page_id, rr.position, rr.created_at
+				FROM row_relation rr
+				WHERE rr.workspace_id = ? AND rr.source_row_page_id IN (`+pagePH+`);`), pQueryArgs...)
+			if err != nil {
+				return WorkspaceExport{}, err
+			}
+			for rrRows.Next() {
+				var rr RowRelation
+				var createdAt SQLTime
+				if err := rrRows.Scan(&rr.WorkspaceID, &rr.SourceRowPageID, &rr.PropertyID, &rr.TargetRowPageID, &rr.Position, &createdAt); err != nil {
+					_ = rrRows.Close()
+					return WorkspaceExport{}, err
+				}
+				if _, ok := pageSet[rr.TargetRowPageID]; !ok {
+					continue
+				}
+				rr.CreatedAt = createdAt.Time()
+				out.RowRelations = append(out.RowRelations, rr)
+			}
+			if err := rrRows.Close(); err != nil {
+				return WorkspaceExport{}, err
+			}
+			if err := rrRows.Err(); err != nil {
+				return WorkspaceExport{}, err
+			}
 		}
 		sort.Slice(out.RowValues, func(i, j int) bool {
 			if out.RowValues[i].RowPageID != out.RowValues[j].RowPageID {
 				return out.RowValues[i].RowPageID < out.RowValues[j].RowPageID
 			}
 			return out.RowValues[i].PropertyID < out.RowValues[j].PropertyID
+		})
+		sort.Slice(out.RowRelations, func(i, j int) bool {
+			if out.RowRelations[i].SourceRowPageID != out.RowRelations[j].SourceRowPageID {
+				return out.RowRelations[i].SourceRowPageID < out.RowRelations[j].SourceRowPageID
+			}
+			if out.RowRelations[i].PropertyID != out.RowRelations[j].PropertyID {
+				return out.RowRelations[i].PropertyID < out.RowRelations[j].PropertyID
+			}
+			if out.RowRelations[i].Position != out.RowRelations[j].Position {
+				return out.RowRelations[i].Position < out.RowRelations[j].Position
+			}
+			return out.RowRelations[i].TargetRowPageID < out.RowRelations[j].TargetRowPageID
 		})
 	}
 
@@ -1164,6 +1242,7 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 	_ = cRows.Close()
 	var props []Property
 	var views []View
+	var tpls []CollectionTemplate
 	for _, c := range colls {
 		cp, err := s.ListProperties(ctx, workspaceID, c.ID)
 		if err != nil {
@@ -1175,6 +1254,11 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 			return nil, nil, err
 		}
 		views = append(views, cv...)
+		ct, err := s.ListCollectionTemplates(ctx, workspaceID, c.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		tpls = append(tpls, ct...)
 	}
 	if err := writeRaw(`],"collections":`); err != nil {
 		return nil, nil, err
@@ -1192,6 +1276,12 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 		return nil, nil, err
 	}
 	if err := writeVal(views); err != nil {
+		return nil, nil, err
+	}
+	if err := writeRaw(`,"collection_templates":`); err != nil {
+		return nil, nil, err
+	}
+	if err := writeVal(tpls); err != nil {
 		return nil, nil, err
 	}
 
@@ -1372,6 +1462,53 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 		return nil, nil, err
 	}
 	if err := aclRows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	// Stream row_relations
+	if err := writeRaw(`],"row_relations":[`); err != nil {
+		return nil, nil, err
+	}
+	rrRows, err := s.reader.QueryContext(ctx, s.rebind(`
+		SELECT rr.workspace_id, rr.source_row_page_id, rr.property_id, rr.target_row_page_id, rr.position, rr.created_at
+		FROM row_relation rr
+		JOIN page sp ON sp.id = rr.source_row_page_id AND sp.workspace_id = rr.workspace_id
+		JOIN page tp ON tp.id = rr.target_row_page_id AND tp.workspace_id = rr.workspace_id
+		JOIN property pr ON pr.id = rr.property_id AND pr.workspace_id = rr.workspace_id
+		WHERE rr.workspace_id = ? AND sp.deleted_at IS NULL AND tp.deleted_at IS NULL AND pr.deleted_at IS NULL
+		ORDER BY rr.source_row_page_id ASC, rr.property_id ASC, rr.position ASC, rr.target_row_page_id ASC;`), workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	first = true
+	for rrRows.Next() {
+		if err := countRow(); err != nil {
+			_ = rrRows.Close()
+			return nil, nil, err
+		}
+		var rr RowRelation
+		var createdAt SQLTime
+		if err := rrRows.Scan(&rr.WorkspaceID, &rr.SourceRowPageID, &rr.PropertyID, &rr.TargetRowPageID, &rr.Position, &createdAt); err != nil {
+			_ = rrRows.Close()
+			return nil, nil, err
+		}
+		rr.CreatedAt = createdAt.Time()
+		if !first {
+			if err := writeRaw(","); err != nil {
+				_ = rrRows.Close()
+				return nil, nil, err
+			}
+		}
+		first = false
+		if err := writeVal(rr); err != nil {
+			_ = rrRows.Close()
+			return nil, nil, err
+		}
+	}
+	if err := rrRows.Close(); err != nil {
+		return nil, nil, err
+	}
+	if err := rrRows.Err(); err != nil {
 		return nil, nil, err
 	}
 
@@ -2352,6 +2489,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 		}
 
 		propTypeByNewID := make(map[string]string, len(in.Export.Properties))
+		propCfgByNewID := make(map[string]string, len(in.Export.Properties))
 		seenCollTitleProp := make(map[string]bool)
 		seenCollPropName := make(map[string]bool)
 		for idx, pr := range in.Export.Properties {
@@ -2387,6 +2525,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			if cfg == "" || !json.Valid([]byte(cfg)) {
 				cfg = "{}"
 			}
+			cfg = remapPropertyConfigJSON(cfg, in.CollectionIDMap, in.PropertyIDMap)
 			pos := strings.TrimSpace(pr.Position)
 			if pos == "" {
 				pos = fmt.Sprintf("%04d", idx+1)
@@ -2406,6 +2545,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				return err
 			}
 			propTypeByNewID[newPID] = pr.Type
+			propCfgByNewID[newPID] = cfg
 		}
 
 		seenViewSlug := make(map[string]bool)
@@ -2419,7 +2559,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				continue
 			}
 			vKind := v.Kind
-			if vKind != "table" && vKind != "board" && vKind != "list" {
+			if !validViewKinds[vKind] {
 				vKind = "table"
 			}
 			vName := strings.TrimSpace(v.Name)
@@ -2476,9 +2616,19 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			if vis == "" || !json.Valid([]byte(vis)) {
 				vis = "[]"
 			}
-			filters = remapJSONPropertyFieldList(filters, in.PropertyIDMap)
-			sorts = remapJSONPropertyFieldList(sorts, in.PropertyIDMap)
+			aggs := strings.TrimSpace(v.Aggregations)
+			if aggs == "" || !json.Valid([]byte(aggs)) {
+				aggs = "{}"
+			}
+			viewOpts := strings.TrimSpace(v.ViewOptions)
+			if viewOpts == "" || !json.Valid([]byte(viewOpts)) {
+				viewOpts = "{}"
+			}
+			filters = remapPropertyRefsInJSON(filters, in.PropertyIDMap)
+			sorts = remapPropertyRefsInJSON(sorts, in.PropertyIDMap)
 			vis = remapJSONIDList(vis, in.PropertyIDMap)
+			aggs = remapPropertyRefsInJSON(aggs, in.PropertyIDMap)
+			viewOpts = remapPropertyRefsInJSON(viewOpts, in.PropertyIDMap)
 			rowHeight := strings.TrimSpace(v.RowHeight)
 			if rowHeight == "" {
 				rowHeight = "compact"
@@ -2488,9 +2638,63 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				cfgVer = 1
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO view_config (
-					view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, cover_property_id, row_height, version, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-				newVID, in.WorkspaceID, filters, sorts, nullStringPtr(remappedGroup), vis, nullStringPtr(remappedCover), rowHeight, cfgVer, formatTime(vUpdated)); err != nil {
+					view_id, workspace_id, filters, sorts, group_by_property_id, visible_property_ids, cover_property_id, aggregations, view_options, row_height, version, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+				newVID, in.WorkspaceID, filters, sorts, nullStringPtr(remappedGroup), vis, nullStringPtr(remappedCover), aggs, viewOpts, rowHeight, cfgVer, formatTime(vUpdated)); err != nil {
+				return err
+			}
+		}
+
+		// Import collection_templates (preserving at most one is_default per collection).
+		seenDefaultTpl := make(map[string]bool)
+		for idx, ct := range in.Export.CollectionTemplates {
+			newCID, cok := in.CollectionIDMap[ct.CollectionID]
+			if !cok || newCID == "" {
+				continue
+			}
+			tName := strings.TrimSpace(ct.Name)
+			if tName == "" {
+				tName = "Template"
+			}
+			defVals := strings.TrimSpace(ct.DefaultValues)
+			if defVals == "" || !json.Valid([]byte(defVals)) {
+				defVals = "{}"
+			}
+			defVals = remapPropertyRefsInJSON(defVals, in.PropertyIDMap)
+			blocksJSON := strings.TrimSpace(ct.BlocksJSON)
+			if blocksJSON == "" || !json.Valid([]byte(blocksJSON)) {
+				blocksJSON = "[]"
+			}
+			isDef := ct.IsDefault && !seenDefaultTpl[newCID]
+			if isDef {
+				seenDefaultTpl[newCID] = true
+			}
+			pos := strings.TrimSpace(ct.Position)
+			if pos == "" {
+				pos = fmt.Sprintf("%04d", idx+1)
+			}
+			var createdBy *string
+			if ct.CreatedBy != nil && *ct.CreatedBy != "" && existingUsers[*ct.CreatedBy] {
+				cb := *ct.CreatedBy
+				createdBy = &cb
+			} else {
+				cb := in.ActorID
+				createdBy = &cb
+			}
+			tCreated := ct.CreatedAt.UTC()
+			if tCreated.IsZero() {
+				tCreated = now
+			}
+			tUpdated := ct.UpdatedAt.UTC()
+			if tUpdated.IsZero() {
+				tUpdated = now
+			}
+			if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO collection_template (
+					id, workspace_id, collection_id, name, icon, default_values, blocks_json, is_default, position, created_by, created_at, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`),
+				ids.New(), in.WorkspaceID, newCID, tName, strings.TrimSpace(ct.Icon),
+				defVals, blocksJSON, s.boolParam(isDef), pos, nullStringPtr(createdBy),
+				formatTime(tCreated), formatTime(tUpdated)); err != nil {
 				return err
 			}
 		}
@@ -2663,6 +2867,15 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			}
 		}
 
+		pageTitleByNewID := make(map[string]string, len(importedPageByNewID))
+		for npID, sp := range importedPageByNewID {
+			t := strings.TrimSpace(sp.Title)
+			if t == "" {
+				t = "Untitled"
+			}
+			pageTitleByNewID[npID] = t
+		}
+
 		type rowValInsertRow struct {
 			newRowID  string
 			newPropID string
@@ -2675,6 +2888,7 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 		}
 		dedupRowVals := make([]rowValInsertRow, 0, len(in.Export.RowValues))
 		rowValIdx := make(map[string]int, len(in.Export.RowValues))
+		inferredRelations := make([]RowRelation, 0)
 		for _, rv := range in.Export.RowValues {
 			newRowID, ok1 := in.PageIDMap[rv.RowPageID]
 			newPropID, ok2 := in.PropertyIDMap[rv.PropertyID]
@@ -2685,7 +2899,30 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			if val == "" || !json.Valid([]byte(val)) {
 				val = "null"
 			}
-			st, sn, sts := computeSortProjections(propTypeByNewID[newPropID], val)
+			var st, sn, sts any
+			if propTypeByNewID[newPropID] == "relation" {
+				remappedVal, remappedIDs := remapRelationCellValueJSON(val, in.PageIDMap, true)
+				val = remappedVal
+				titles := make([]string, 0, len(remappedIDs))
+				for pos, tid := range remappedIDs {
+					if t := pageTitleByNewID[tid]; t != "" {
+						titles = append(titles, t)
+					}
+					inferredRelations = append(inferredRelations, RowRelation{
+						WorkspaceID:     in.WorkspaceID,
+						SourceRowPageID: newRowID,
+						PropertyID:      newPropID,
+						TargetRowPageID: tid,
+						Position:        pos,
+						CreatedAt:       now,
+					})
+				}
+				if len(titles) > 0 {
+					st = strings.Join(titles, ", ")
+				}
+			} else {
+				st, sn, sts = computeSortProjectionsWithConfig(propTypeByNewID[newPropID], propCfgByNewID[newPropID], val)
+			}
 			ver := rv.Version
 			if ver < 1 {
 				ver = 1
@@ -2730,6 +2967,62 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				ON CONFLICT (row_page_id, property_id) DO UPDATE SET
 					value = excluded.value, sort_text = excluded.sort_text, sort_num = excluded.sort_num,
 					sort_ts = excluded.sort_ts, version = excluded.version, updated_at = excluded.updated_at;`
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+				return err
+			}
+		}
+
+		// Import row_relation rows (prefer explicit RowRelations from snapshot, plus any inferred from relation cells).
+		seenRowRel := make(map[string]bool, len(in.Export.RowRelations)+len(inferredRelations))
+		rowRelsToInsert := make([]RowRelation, 0, len(in.Export.RowRelations)+len(inferredRelations))
+		for _, rr := range in.Export.RowRelations {
+			newSrc, ok1 := in.PageIDMap[rr.SourceRowPageID]
+			newProp, ok2 := in.PropertyIDMap[rr.PropertyID]
+			newTgt, ok3 := in.PageIDMap[rr.TargetRowPageID]
+			if !ok1 || !ok2 || !ok3 || newSrc == "" || newProp == "" || newTgt == "" {
+				continue
+			}
+			k := newSrc + ":" + newProp + ":" + newTgt
+			if seenRowRel[k] {
+				continue
+			}
+			seenRowRel[k] = true
+			createdAt := rr.CreatedAt.UTC()
+			if createdAt.IsZero() {
+				createdAt = now
+			}
+			rowRelsToInsert = append(rowRelsToInsert, RowRelation{
+				WorkspaceID:     in.WorkspaceID,
+				SourceRowPageID: newSrc,
+				PropertyID:      newProp,
+				TargetRowPageID: newTgt,
+				Position:        rr.Position,
+				CreatedAt:       createdAt,
+			})
+		}
+		for _, rr := range inferredRelations {
+			k := rr.SourceRowPageID + ":" + rr.PropertyID + ":" + rr.TargetRowPageID
+			if seenRowRel[k] {
+				continue
+			}
+			seenRowRel[k] = true
+			rowRelsToInsert = append(rowRelsToInsert, rr)
+		}
+		for start := 0; start < len(rowRelsToInsert); start += rowValBatchLimit {
+			end := start + rowValBatchLimit
+			if end > len(rowRelsToInsert) {
+				end = len(rowRelsToInsert)
+			}
+			chunk := rowRelsToInsert[start:end]
+			args := make([]any, 0, len(chunk)*6)
+			for _, rr := range chunk {
+				args = append(args, in.WorkspaceID, rr.SourceRowPageID, rr.PropertyID, rr.TargetRowPageID, rr.Position, formatTime(rr.CreatedAt))
+			}
+			// #nosec G202 -- repeatValuesPlaceholders only repeats a constant parameterized VALUES tuple
+			q := s.rebind(`INSERT INTO row_relation (
+					workspace_id, source_row_page_id, property_id, target_row_page_id, position, created_at
+				) VALUES ` + repeatValuesPlaceholders(`(?, ?, ?, ?, ?, ?)`, len(chunk)) + `
+				ON CONFLICT (source_row_page_id, property_id, target_row_page_id) DO NOTHING;`)
 			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return err
 			}
@@ -2813,14 +3106,6 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 		// 6. Insert blocks, page_links, and FTS entries using batched INSERTs.
 		siblingLastOrder := make(map[string]string)
 		usedSiblingOrder := make(map[string]bool)
-		pageTitleByNewID := make(map[string]string, len(importedPageByNewID))
-		for npID, sp := range importedPageByNewID {
-			t := strings.TrimSpace(sp.Title)
-			if t == "" {
-				t = "Untitled"
-			}
-			pageTitleByNewID[npID] = t
-		}
 
 		const blockBatchLimit = 50
 		type rawPageLink struct {
@@ -3154,6 +3439,11 @@ func loadExistingAppUsersTx(
 	}
 	for _, v := range exp.Views {
 		addIfValid(v.CreatedBy)
+	}
+	for _, ct := range exp.CollectionTemplates {
+		if ct.CreatedBy != nil {
+			addIfValid(*ct.CreatedBy)
+		}
 	}
 	for _, g := range exp.PageACLs {
 		if g.CreatedBy != nil {
