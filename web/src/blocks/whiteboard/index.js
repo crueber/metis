@@ -176,7 +176,7 @@ export default {
     let elements = JSON.parse(JSON.stringify(state.elements));
     let sceneError = hasMalformedProps(ctx.props) ? 'Unable to load whiteboard: invalid scene data.' : '';
     let readOnly = !!ctx.readOnly;
-    let isDark = (ctx.theme || document.documentElement.dataset.theme) === 'dark';
+    let isDark = ctx.dark ?? (ctx.theme === 'dark' || document.documentElement.dataset.themeTone === 'dark' || document.documentElement.dataset.theme === 'dark');
     let destroyed = false;
 
     let tool = readOnly ? 'pan' : 'pen';
@@ -1616,7 +1616,7 @@ export default {
     return {
       update(nextProps, meta) {
         const nextRO = !!meta?.readOnly;
-        const nextDark = (meta?.theme || document.documentElement.dataset.theme) === 'dark';
+        const nextDark = meta?.dark ?? (meta?.theme === 'dark' || document.documentElement.dataset.themeTone === 'dark' || document.documentElement.dataset.theme === 'dark');
         const prevSceneId = state.scene_file_id;
         sceneError = hasMalformedProps(nextProps) ? 'Unable to load whiteboard: invalid scene data.' : '';
         const incomingInline = Array.isArray(nextProps?.elements) ? sanitizeElements(nextProps.elements) : null;

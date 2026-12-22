@@ -132,8 +132,10 @@
 .wb-swatch.c-amber { background: var(--amber); }
 .wb-swatch.c-red { background: #B83B3B; }
 
-[data-theme="dark"] .wb-swatch.c-blue { background: #6BA3E8; }
-[data-theme="dark"] .wb-swatch.c-red { background: #E07575; }
+[data-theme="dark"] .wb-swatch.c-blue,
+[data-theme-tone="dark"] .wb-swatch.c-blue { background: #6BA3E8; }
+[data-theme="dark"] .wb-swatch.c-red,
+[data-theme-tone="dark"] .wb-swatch.c-red { background: #E07575; }
 
 .wb-viewport {
   position: relative;

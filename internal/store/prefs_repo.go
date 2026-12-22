@@ -25,6 +25,55 @@ type PageSummary struct {
 	FavoritedAt  *time.Time
 }
 
+var validThemes = map[string]bool{
+	"system":   true,
+	"light":    true,
+	"linen":    true,
+	"chalk":    true,
+	"papyrus":  true,
+	"dusk":     true,
+	"sage":     true,
+	"rose":     true,
+	"twilight": true,
+	"ash":      true,
+	"slate":    true,
+	"dark":     true,
+	"blackout": true,
+	"forest":   true,
+	"midnight": true,
+}
+
+var darkThemes = map[string]bool{
+	"twilight": true,
+	"ash":      true,
+	"slate":    true,
+	"dark":     true,
+	"blackout": true,
+	"forest":   true,
+	"midnight": true,
+}
+
+// IsValidTheme reports whether name is a supported UI color theme identifier.
+func IsValidTheme(name string) bool {
+	return validThemes[name]
+}
+
+// IsDarkTheme reports whether name belongs to the dark theme tone family.
+func IsDarkTheme(name string) bool {
+	return darkThemes[name]
+}
+
+// ThemeTone returns "dark", "light", or "system" for a theme identifier.
+func ThemeTone(name string) string {
+	if name == "" || name == "system" {
+		return "system"
+	}
+	if IsDarkTheme(name) {
+		return "dark"
+	}
+	return "light"
+}
+
 type UserPreferences struct {
 	Theme               string          `json:"theme"`
 	Density             string          `json:"density"`
@@ -248,7 +297,7 @@ func (s *Store) PatchUserPreferences(ctx context.Context, userID string, patch m
 			switch k {
 			case "theme":
 				str, ok := v.(string)
-				if !ok || (str != "light" && str != "dark" && str != "system") {
+				if !ok || !IsValidTheme(str) {
 					return fmt.Errorf("invalid theme %v", v)
 				}
 			case "density":
@@ -337,7 +386,7 @@ func decodePreferences(raw string) UserPreferences {
 	for k, v := range m {
 		switch k {
 		case "theme":
-			if s, ok := v.(string); ok && (s == "light" || s == "dark" || s == "system") {
+			if s, ok := v.(string); ok && IsValidTheme(s) {
 				prefs.Theme = s
 			}
 		case "density":

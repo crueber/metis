@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-skin="atelier-press" data-theme="{{if .Shell.ResolvedTheme}}{{.Shell.ResolvedTheme}}{{else}}system{{end}}" data-density="{{if .Shell.Density}}{{.Shell.Density}}{{else}}compact{{end}}" data-width="{{if .Shell.Width}}{{.Shell.Width}}{{else}}fixed{{end}}" data-tree-src="{{asset "blocks/sidebar/tree.js"}}">
+<html lang="en" data-skin="atelier-press" data-theme="{{if .Shell.ResolvedTheme}}{{.Shell.ResolvedTheme}}{{else}}system{{end}}" data-theme-tone="{{if .Shell.ThemeTone}}{{.Shell.ThemeTone}}{{else}}system{{end}}" data-density="{{if .Shell.Density}}{{.Shell.Density}}{{else}}compact{{end}}" data-width="{{if .Shell.Width}}{{.Shell.Width}}{{else}}fixed{{end}}" data-tree-src="{{asset "blocks/sidebar/tree.js"}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,6 +12,7 @@
   <link rel="icon" type="image/svg+xml" media="(prefers-color-scheme: light)" href="{{asset "favicon-light.svg"}}">
   <link rel="apple-touch-icon" href="{{asset "apple-touch-icon.png"}}">
   <link rel="stylesheet" href="{{asset "app.css"}}">
+  <link rel="stylesheet" href="{{asset "themes.css"}}">
   {{if .Shell.ShowPageControls}}<link rel="stylesheet" href="{{asset "cover.css"}}"><link rel="stylesheet" href="{{asset "blocks/editor/style.css"}}">{{end}}
   {{if or .Shell.ShowPageControls .Shell.IncludeDBViewScript}}<link rel="stylesheet" href="{{asset "blocks/dbview/style.css"}}">{{end}}
   {{if or .Shell.ShowPageControls .Shell.IncludeCommentsScript (hasPrefix .Shell.Screen "settings_")}}<link rel="stylesheet" href="{{asset "blocks/drawer/style.css"}}">{{end}}

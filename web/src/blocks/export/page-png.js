@@ -17,7 +17,7 @@ const COLOR_SET = new Set(['muted', 'red', 'orange', 'yellow', 'green', 'blue', 
 function readTheme() {
   const cs = getComputedStyle(document.documentElement);
   const g = (v, fb) => cs.getPropertyValue(v).trim() || fb;
-  const dark = document.documentElement.dataset.theme === 'dark';
+  const dark = document.documentElement.dataset.themeTone === 'dark' || document.documentElement.dataset.theme === 'dark';
   return {
     dark,
     bg: g('--bg-canvas', dark ? '#191816' : '#FAF8F5'),

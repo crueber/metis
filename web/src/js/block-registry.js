@@ -74,6 +74,7 @@ export async function mountBlockInstance(blockEl, type, props, host) {
   if (def.migrate && (initProps._schema_version || 1) < (def.schemaVersion || 1)) {
     initProps = clone(def.migrate(initProps, initProps._schema_version || 1) || initProps);
   }
+  const ds = document.documentElement.dataset;
   const ctx = {
     el: mountNode,
     blockId: host.blockId,
@@ -81,7 +82,8 @@ export async function mountBlockInstance(blockEl, type, props, host) {
     workspaceId: host.workspaceId,
     props: initProps,
     readOnly: !!host.readOnly,
-    theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
+    theme: ds.theme || 'light',
+    dark: ds.themeTone === 'dark' || ds.theme === 'dark',
     commit: (patch, opts = {}) => host.commit(patch, opts),
     files: host.files,
     exit: (dir) => host.exit(dir),
@@ -104,9 +106,11 @@ export function unmountBlockInstance(blockEl) {
 export function updateBlockInstance(blockEl, props, meta = {}) {
   const inst = blockEl && instances.get(blockEl);
   if (inst?.ctrl?.update) {
+    const ds = document.documentElement.dataset;
     inst.ctrl.update(clone(props), {
       readOnly: !!meta.readOnly,
-      theme: meta.theme || (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'),
+      theme: meta.theme || ds.theme || 'light',
+      dark: meta.dark ?? (ds.themeTone === 'dark' || ds.theme === 'dark'),
     });
     return true;
   }

@@ -14,6 +14,8 @@ const mkPage = (extra = {}, btnEl = null) => {
   goPage(post('/api/v1/pages', { workspace_id: bootstrap.workspace_id || undefined, title: 'Untitled', ...extra })).finally(() => { if (btnEl) btnEl.disabled = false; });
 };
 const copyMsg = (u, msg = 'Link copied') => u && copyText(u).then((ok) => (showToast(ok ? msg : 'Copy failed'), ok));
+const DARK_THEMES = new Set(['dark', 'twilight', 'ash', 'slate', 'blackout', 'forest', 'midnight']);
+const VALID_THEMES = new Set(['light', 'linen', 'chalk', 'papyrus', 'dusk', 'sage', 'rose', ...DARK_THEMES]);
 let pageAC = null, shellReady = Promise.resolve();
 
 function bindMenuToggle(trigger, menu, focusFirst = false, opt = undefined) {
@@ -59,9 +61,11 @@ function bindMenuToggle(trigger, menu, focusFirst = false, opt = undefined) {
 }
 
 function applyTheme(pref) {
-  const resolved = pref === 'dark' || pref === 'light' ? pref : window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', dark = resolved === 'dark';
+  const resolved = VALID_THEMES.has(pref) ? pref : (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const dark = DARK_THEMES.has(resolved);
   htmlEl.classList.add('theme-switching');
   htmlEl.dataset.theme = resolved;
+  htmlEl.dataset.themeTone = dark ? 'dark' : 'light';
   void htmlEl.offsetHeight;
   htmlEl.classList.remove('theme-switching');
   const tb = $('#toggle-theme');
@@ -71,7 +75,29 @@ function applyTheme(pref) {
   }
   const label = $('#theme-label');
   if (label) { label.setAttribute('aria-hidden', 'true'); label.textContent = dark ? 'Dark' : 'Light'; }
+  const act = VALID_THEMES.has(pref) ? pref : 'system';
+  for (const b of $$('#theme-menu [data-pick-theme]')) {
+    const on = b.dataset.pickTheme === act;
+    b.classList.toggle('active', on);
+    aria(b, 'checked', on);
+    if (b.lastElementChild) b.lastElementChild.textContent = on ? '✓' : '';
+  }
+  for (const c of $$('.theme-swatch-card[data-pick-theme]')) {
+    const on = c.dataset.pickTheme === act;
+    c.classList.toggle('is-active', on);
+    aria(c, 'pressed', on);
+  }
+  const sel = $('#pref_theme');
+  if (sel && sel.value !== act) sel.value = act;
 }
+
+const pickTheme = (next) => {
+  const prev = bootstrap.theme || 'system';
+  if (!next || next === prev) return;
+  applyTheme(next);
+  bootstrap.theme = next;
+  patchPref({ theme: next }).catch((err) => { applyTheme(prev); bootstrap.theme = prev; fail(err); });
+};
 
 const toggleWidth = () => {
   const prev = htmlEl.dataset.width === 'fluid' ? 'fluid' : 'fixed', next = prev === 'fluid' ? 'fixed' : 'fluid';
@@ -97,12 +123,14 @@ function boot() {
   bootstrap.theme = initialPref;
   applyTheme(initialPref);
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => { if (bootstrap.theme === 'system') applyTheme('system'); });
-  $('#toggle-theme')?.addEventListener('click', () => {
-    const prev = bootstrap.theme || htmlEl.dataset.theme || 'light', next = htmlEl.dataset.theme === 'dark' ? 'light' : 'dark';
-    applyTheme(next);
-    bootstrap.theme = next;
-    patchPref({ theme: next }).catch((err) => { applyTheme(prev); bootstrap.theme = prev; fail(err); });
-  });
+  $('#toggle-theme')?.addEventListener('click', () => pickTheme(htmlEl.dataset.themeTone === 'dark' ? 'light' : 'dark'));
+  const tBtn = $('#toggle-theme-menu'), tMenu = $('#theme-menu');
+  if (tBtn && tMenu) {
+    const setTOpen = bindMenuToggle(tBtn, tMenu, true);
+    on(tMenu, 'click', '[data-pick-theme]', (_e, it) => { setTOpen(false); pickTheme(it.dataset.pickTheme); });
+  }
+  on(document, 'click', '.theme-swatch-card[data-pick-theme]', (_e, c) => pickTheme(c.dataset.pickTheme));
+  on(document, 'change', '#pref_theme', (_e, s) => { applyTheme(s.value); bootstrap.theme = s.value; });
   const dBtn = $('#toggle-density'), dMenu = $('#density-menu');
   if (dBtn && dMenu) {
     const setDOpen = bindMenuToggle(dBtn, dMenu, true);

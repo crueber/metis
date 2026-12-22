@@ -156,23 +156,28 @@
   border-color: transparent;
 }
 
-[data-theme="dark"] .db-tag-red {
+[data-theme="dark"] .db-tag-red,
+[data-theme-tone="dark"] .db-tag-red {
   background: rgba(248, 113, 113, 0.18);
   color: #FCA5A5;
 }
 
-[data-theme="dark"] .db-tag-pink {
+[data-theme="dark"] .db-tag-pink,
+[data-theme-tone="dark"] .db-tag-pink {
   background: rgba(244, 114, 182, 0.18);
   color: #F9A8D4;
 }
 
-[data-theme="dark"] .db-tag-orange {
+[data-theme="dark"] .db-tag-orange,
+[data-theme-tone="dark"] .db-tag-orange {
   background: rgba(238, 155, 121, 0.18);
   color: var(--accent-secondary);
 }
 
 [data-theme="dark"] .db-tag-plum,
-[data-theme="dark"] .db-tag-purple {
+[data-theme="dark"] .db-tag-purple,
+[data-theme-tone="dark"] .db-tag-plum,
+[data-theme-tone="dark"] .db-tag-purple {
   background: rgba(169, 159, 209, 0.18);
 }
 

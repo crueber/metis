@@ -1742,6 +1742,7 @@ export default {
       requestAnimationFrame(fitCanvas);
     };
 
+    let lastTheme = ctx.theme || document.documentElement.dataset.theme || 'light';
     ctx.el.append(wrap);
     render();
     if (model && !readOnly && !state._preview_file_id) schedulePreviewUpload();
@@ -1750,6 +1751,9 @@ export default {
       update(nextProps, meta) {
         const next = buildProps(nextProps);
         const nextRO = !!meta?.readOnly;
+        const nextTheme = meta?.theme || document.documentElement.dataset.theme || 'light';
+        const themeChanged = nextTheme !== lastTheme;
+        lastTheme = nextTheme;
         const srcChanged = next.source !== state.source;
         const posChanged = JSON.stringify(next.pos) !== JSON.stringify(state.pos);
         const roChanged = nextRO !== readOnly;
@@ -1764,6 +1768,9 @@ export default {
         if (srcChanged || posChanged) {
           parseCurrent(state.source);
           syncCodeAndCanvas();
+        } else if (themeChanged && model) {
+          renderSVG();
+          if (!readOnly) schedulePreviewUpload();
         }
         applyHeight(state.height, false);
         if (captionEl && document.activeElement !== captionEl && captionEl.value !== state.caption) {

@@ -20,7 +20,8 @@
   --tok-bg-pink: rgba(164, 54, 102, 0.15);
 }
 
-[data-theme="dark"] {
+[data-theme="dark"],
+[data-theme-tone="dark"] {
   --tok-txt-muted: #B6AFA5;
   --tok-txt-red: #F29494;
   --tok-txt-orange: #F2AD73;

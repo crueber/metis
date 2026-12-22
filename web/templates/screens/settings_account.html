@@ -67,7 +67,7 @@
 
       <section class="settings-section" aria-labelledby="sec-appearance">
         <h2 class="settings-section-title" id="sec-appearance">Appearance</h2>
-        <p class="settings-section-desc">Choose Editorial Paper (Light), Evening Study (Dark), or follow your system preference.</p>
+        <p class="settings-section-desc">Choose Editorial Paper, Papyrus, soft whites, mid-tones, soft darks, Blackout OLED, or follow your system preference.</p>
         <div class="settings-card">
           <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/appearance">
             <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
@@ -75,9 +75,27 @@
               <div class="form-field">
                 <label for="pref_theme">Theme</label>
                 <select class="select-compact" id="pref_theme" name="theme">
-                  <option value="light"{{if eq .Theme "light"}} selected{{end}}>Light (Editorial Paper)</option>
-                  <option value="dark"{{if eq .Theme "dark"}} selected{{end}}>Dark (Evening Study)</option>
                   <option value="system"{{if or (eq .Theme "system") (eq .Theme "")}} selected{{end}}>System</option>
+                  <optgroup label="Light &amp; Soft Whites">
+                    <option value="light"{{if eq .Theme "light"}} selected{{end}}>Light (Editorial Paper)</option>
+                    <option value="linen"{{if eq .Theme "linen"}} selected{{end}}>Soft Linen</option>
+                    <option value="chalk"{{if eq .Theme "chalk"}} selected{{end}}>Warm Mist</option>
+                    <option value="papyrus"{{if eq .Theme "papyrus"}} selected{{end}}>Papyrus</option>
+                    <option value="sage"{{if eq .Theme "sage"}} selected{{end}}>Sage Leaf</option>
+                    <option value="rose"{{if eq .Theme "rose"}} selected{{end}}>Rose Paper</option>
+                  </optgroup>
+                  <optgroup label="Mid-Tones">
+                    <option value="dusk"{{if eq .Theme "dusk"}} selected{{end}}>Dusk Stone</option>
+                    <option value="twilight"{{if eq .Theme "twilight"}} selected{{end}}>Twilight Slate</option>
+                  </optgroup>
+                  <optgroup label="Soft Darks &amp; Blackout">
+                    <option value="ash"{{if eq .Theme "ash"}} selected{{end}}>Soft Charcoal</option>
+                    <option value="slate"{{if eq .Theme "slate"}} selected{{end}}>Soft Slate</option>
+                    <option value="dark"{{if eq .Theme "dark"}} selected{{end}}>Dark (Evening Study)</option>
+                    <option value="forest"{{if eq .Theme "forest"}} selected{{end}}>Pine Study</option>
+                    <option value="midnight"{{if eq .Theme "midnight"}} selected{{end}}>Midnight Indigo</option>
+                    <option value="blackout"{{if eq .Theme "blackout"}} selected{{end}}>Blackout (OLED)</option>
+                  </optgroup>
                 </select>
               </div>
               {{if .TightDensityFlag}}
@@ -98,6 +116,23 @@
                   <option value="fluid"{{if eq .Width "fluid"}} selected{{end}}>Fluid (Full width)</option>
                 </select>
               </div>
+            </div>
+            <div class="theme-swatch-grid" role="group" aria-label="Quick theme swatches">
+              <button type="button" class="theme-swatch-card{{if eq .Theme "light"}} is-active{{end}}" data-pick-theme="light" data-swatch="light"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Editorial Paper</span><span class="theme-swatch-tag">Light</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "linen"}} is-active{{end}}" data-pick-theme="linen" data-swatch="linen"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Soft Linen</span><span class="theme-swatch-tag">Light</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "chalk"}} is-active{{end}}" data-pick-theme="chalk" data-swatch="chalk"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Warm Mist</span><span class="theme-swatch-tag">Light</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "papyrus"}} is-active{{end}}" data-pick-theme="papyrus" data-swatch="papyrus"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Papyrus</span><span class="theme-swatch-tag">Warm</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "sage"}} is-active{{end}}" data-pick-theme="sage" data-swatch="sage"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Sage Leaf</span><span class="theme-swatch-tag">Light</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "rose"}} is-active{{end}}" data-pick-theme="rose" data-swatch="rose"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Rose Paper</span><span class="theme-swatch-tag">Light</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "dusk"}} is-active{{end}}" data-pick-theme="dusk" data-swatch="dusk"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Dusk Stone</span><span class="theme-swatch-tag">Mid</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "twilight"}} is-active{{end}}" data-pick-theme="twilight" data-swatch="twilight"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Twilight Slate</span><span class="theme-swatch-tag">Mid</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "ash"}} is-active{{end}}" data-pick-theme="ash" data-swatch="ash"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Soft Charcoal</span><span class="theme-swatch-tag">Dark</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "slate"}} is-active{{end}}" data-pick-theme="slate" data-swatch="slate"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Soft Slate</span><span class="theme-swatch-tag">Dark</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "dark"}} is-active{{end}}" data-pick-theme="dark" data-swatch="dark"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Evening Study</span><span class="theme-swatch-tag">Dark</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "forest"}} is-active{{end}}" data-pick-theme="forest" data-swatch="forest"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Pine Study</span><span class="theme-swatch-tag">Dark</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "midnight"}} is-active{{end}}" data-pick-theme="midnight" data-swatch="midnight"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Midnight Indigo</span><span class="theme-swatch-tag">Dark</span></span></button>
+              <button type="button" class="theme-swatch-card{{if eq .Theme "blackout"}} is-active{{end}}" data-pick-theme="blackout" data-swatch="blackout"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>Blackout</span><span class="theme-swatch-tag">OLED</span></span></button>
+              <button type="button" class="theme-swatch-card{{if or (eq .Theme "system") (eq .Theme "")}} is-active{{end}}" data-pick-theme="system" data-swatch="system"><span class="theme-swatch-preview"><span class="theme-swatch-side"></span><span class="theme-swatch-canvas"><span class="theme-swatch-ink"></span><span class="theme-swatch-acc"></span></span></span><span class="theme-swatch-meta"><span>System</span><span class="theme-swatch-tag">Auto</span></span></button>
             </div>
             <div class="settings-actions">
               <button class="btn btn-primary" type="submit">Save appearance</button>

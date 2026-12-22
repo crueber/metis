@@ -7,7 +7,8 @@
   --diff-del-bg: rgba(168, 67, 32, 0.13);
 }
 
-[data-theme="dark"] {
+[data-theme="dark"],
+[data-theme-tone="dark"] {
   --hl-comment: rgba(252, 211, 77, 0.22);
   --hl-comment-active: rgba(252, 211, 77, 0.42);
   --hl-comment-line: rgba(252, 211, 77, 0.78);

@@ -153,10 +153,11 @@ func (s *Server) buildShellData(
 	}
 
 	theme := wctx.prefs.Theme
-	if theme != "light" && theme != "dark" && theme != "system" {
+	if !store.IsValidTheme(theme) {
 		theme = "system"
 	}
 	resolvedTheme := theme
+	themeTone := store.ThemeTone(theme)
 	density := wctx.prefs.Density
 	if !store.IsValidDensity(density) {
 		density = "compact"
@@ -316,6 +317,7 @@ func (s *Server) buildShellData(
 		Screen:                   screen,
 		Theme:                    theme,
 		ResolvedTheme:            resolvedTheme,
+		ThemeTone:                themeTone,
 		Density:                  density,
 		Width:                    width,
 		TightDensityFlag:         true,

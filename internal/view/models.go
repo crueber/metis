@@ -111,6 +111,7 @@ type ShellData struct {
 	Screen                   string
 	Theme                    string
 	ResolvedTheme            string
+	ThemeTone                string
 	Density                  string
 	Width                    string
 	TightDensityFlag         bool

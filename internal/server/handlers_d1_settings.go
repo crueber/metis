@@ -312,13 +312,12 @@ func (s *Server) handleSettingsAppearancePost(w http.ResponseWriter, r *http.Req
 
 	patch := map[string]any{}
 	theme := strings.TrimSpace(r.FormValue("theme"))
-	switch theme {
-	case "light", "dark", "system":
+	if theme != "" {
+		if !store.IsValidTheme(theme) {
+			s.renderSettingsAccount(w, r, wctx, http.StatusUnprocessableEntity, "appearance", "", "Invalid theme selection.")
+			return
+		}
 		patch["theme"] = theme
-	case "":
-	default:
-		s.renderSettingsAccount(w, r, wctx, http.StatusUnprocessableEntity, "appearance", "", "Invalid theme selection.")
-		return
 	}
 
 	density := strings.TrimSpace(r.FormValue("density"))

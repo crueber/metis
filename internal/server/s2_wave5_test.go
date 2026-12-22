@@ -91,6 +91,38 @@ func TestWave5SystemThemePersistenceAndDefault(t *testing.T) {
 	if apiSys.Code != http.StatusOK || !strings.Contains(apiSys.Body.String(), `"theme":"system"`) {
 		t.Fatalf("PATCH theme=system: got %d body=%s", apiSys.Code, apiSys.Body.String())
 	}
+
+	// Verify new curated themes persist across API, appearance form, SSR HTML tone, and reject invalid names.
+	for _, tc := range []struct {
+		theme string
+		tone  string
+	}{
+		{"papyrus", "light"},
+		{"twilight", "dark"},
+		{"blackout", "dark"},
+		{"forest", "dark"},
+	} {
+		rec := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/me/preferences", ownerCookies, ownerCSRF, map[string]any{
+			"theme": tc.theme,
+		})
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"theme":"`+tc.theme+`"`) {
+			t.Fatalf("PATCH theme=%s: got %d body=%s", tc.theme, rec.Code, rec.Body.String())
+		}
+		pageRec := doAuthedReq(env, http.MethodGet, base+"/w/"+ws.Slug+"/home", ownerCookies, "", "")
+		if pageRec.Code != http.StatusOK {
+			t.Fatalf("GET home (%s): got %d", tc.theme, pageRec.Code)
+		}
+		b := pageRec.Body.String()
+		if !strings.Contains(b, `data-theme="`+tc.theme+`"`) || !strings.Contains(b, `data-theme-tone="`+tc.tone+`"`) {
+			t.Fatalf("expected data-theme=%q data-theme-tone=%q in SSR HTML", tc.theme, tc.tone)
+		}
+	}
+	badRec := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/me/preferences", ownerCookies, ownerCSRF, map[string]any{
+		"theme": "invalid-theme",
+	})
+	if badRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for invalid theme, got %d body=%s", badRec.Code, badRec.Body.String())
+	}
 }
 
 func TestWave5InboxDeepLinkBeyondPage1AndResponsive(t *testing.T) {

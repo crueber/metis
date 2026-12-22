@@ -434,6 +434,16 @@ func TestAssetGzipBudgets(t *testing.T) {
 		t.Errorf("cover.css gzipped size (%d bytes) exceeds 4 KiB (4096 bytes) limit", coverCSSGz)
 	}
 
+	themesCSSData, err := web.FS.ReadFile("static/themes.css")
+	if err != nil {
+		t.Fatalf("failed to read web/static/themes.css from embed.FS: %v", err)
+	}
+	themesCSSGz := gzipSize(t, themesCSSData)
+	t.Logf("themes.css raw=%d bytes, gzip=%d bytes (limit=6144)", len(themesCSSData), themesCSSGz)
+	if themesCSSGz > 6144 {
+		t.Errorf("themes.css gzipped size (%d bytes) exceeds 6 KiB (6144 bytes) limit", themesCSSGz)
+	}
+
 	var jsCombined bytes.Buffer
 	var jsCount int
 	var pluginCount int

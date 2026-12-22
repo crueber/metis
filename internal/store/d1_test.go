@@ -76,6 +76,24 @@ func TestD1WorkspaceMembershipAndPrefs(t *testing.T) {
 	if prefs.Theme != "dark" || prefs.Density != "tight" || !prefs.CollapsedSections["favorites"] {
 		t.Errorf("unexpected prefs: %+v", prefs)
 	}
+	for _, th := range []string{"papyrus", "linen", "chalk", "dusk", "sage", "rose", "twilight", "ash", "slate", "blackout", "forest", "midnight"} {
+		if !IsValidTheme(th) {
+			t.Errorf("expected IsValidTheme(%q) = true", th)
+		}
+		gotP, err := st.PatchUserPreferences(ctx, owner.ID, map[string]any{"theme": th})
+		if err != nil || gotP.Theme != th {
+			t.Fatalf("PatchUserPreferences(%q) failed: %+v err=%v", th, gotP, err)
+		}
+	}
+	if !IsDarkTheme("blackout") || !IsDarkTheme("twilight") || !IsDarkTheme("forest") || IsDarkTheme("papyrus") || IsDarkTheme("dusk") {
+		t.Errorf("unexpected IsDarkTheme classification")
+	}
+	if ThemeTone("papyrus") != "light" || ThemeTone("blackout") != "dark" || ThemeTone("system") != "system" {
+		t.Errorf("unexpected ThemeTone results")
+	}
+	if _, err := st.PatchUserPreferences(ctx, owner.ID, map[string]any{"theme": "neon-invalid"}); err == nil {
+		t.Errorf("expected error for invalid theme name")
+	}
 
 	updatedOwner, err := st.UpdateUserProfile(ctx, owner.ID, "Alice Owner", "America/Chicago", "#C25934")
 	if err != nil || updatedOwner.DisplayName != "Alice Owner" || updatedOwner.Timezone != "America/Chicago" {
