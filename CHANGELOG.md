@@ -7,6 +7,7 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 ### Changed
+- **Dependency Updates (`Dockerfile`, `go.mod`, `go.sum`, `e2e/package.json`, `e2e/package-lock.json`)**: Incorporated Dependabot PRs #11 (`alpine:3.25`), #12 (`coder/websocket` `v1.8.16`, `coreos/go-oidc/v3` `v3.22.0`, `modelcontextprotocol/go-sdk` `v1.9.1`, `valkey-io/valkey-go` `v1.0.81`, `golang.org/x/crypto` `v0.62.0`), and #13 (`@playwright/test` `1.66.0` and `@siteimprove/alfa-*` updates).
 - **CI & Release Cache/Artifact Policy (`.github/workflows/docker-image.yml`, `.github/workflows/release.yml`, `.forgejo/workflows/release.yml`, `.github/workflows/nightly.yml`, `.forgejo/workflows/nightly.yml`, `.github/workflows/cache-cleanup.yml`)**: Removed GitHub Actions Docker BuildKit layer caches (`type=gha`), QEMU binfmt image caching (`cache-image: false`), and build-record artifact uploads (`DOCKER_BUILD_RECORD_UPLOAD=false`) from `docker-image.yml`; disabled `actions/setup-go` caching on one-shot `release.yml` and `nightly.yml` workflows; reduced `nightly-reports` artifact retention to 3 days (`retention-days: 3`); and added a daily `.github/workflows/cache-cleanup.yml` workflow pruning GitHub Actions caches older than 3 days or scoped to tags while keeping the shared Linux `ci.yml` Go cache fast.
 
 ## [0.2.15] - 2026-12-17
