@@ -23,6 +23,7 @@ import (
 
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/config"
+	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/oidc"
 	"git.packden.us/crueber/metis/internal/store"
 )
@@ -648,11 +649,19 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 	if subPath == "" {
 		subPath = "/"
 	}
+	opsPageID, isPageOpsPost := "", false
+	if r.Method == http.MethodPost {
+		opsPageID, isPageOpsPost = parseRemotePageOpsSubPath(subPath)
+	}
 	var bufferedBody []byte
 	hasBufferedBody := false
 	if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		maxRead := int64(25 << 20)
+		if isPageOpsPost {
+			maxRead = int64(maxJSONBodyBytes) + 1
+		}
 		var rerr error
-		bufferedBody, rerr = io.ReadAll(io.LimitReader(r.Body, 25<<20))
+		bufferedBody, rerr = io.ReadAll(io.LimitReader(r.Body, maxRead))
 		_ = r.Body.Close()
 		if rerr != nil {
 			s.writeErrorResponse(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Unable to read request body.", false)
@@ -665,6 +674,10 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		if !s.requireCSRF(w, r) {
 			return
 		}
+	}
+	if isPageOpsPost && len(bufferedBody) > maxJSONBodyBytes {
+		writeProblem(w, r, http.StatusRequestEntityTooLarge, "payload_too_large", "Payload Too Large", "Request body exceeds 256 KB limit.", false, nil)
+		return
 	}
 	if !isAllowedRemoteProxyPath(subPath, r.URL.EscapedPath()) {
 		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Remote proxy path not found.", false)
@@ -695,6 +708,23 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var opsBatchID string
+	var opsBaseVersion int64
+	var opsPageTitle string
+	if isPageOpsPost {
+		opsBatchID = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		if opsBatchID == "" {
+			opsBatchID = ids.New()
+		}
+		var opsMeta struct {
+			BaseVersion int64  `json:"base_version"`
+			PageTitle   string `json:"page_title"`
+		}
+		_ = json.Unmarshal(bufferedBody, &opsMeta)
+		opsBaseVersion = opsMeta.BaseVersion
+		opsPageTitle = opsMeta.PageTitle
+	}
+
 	targetURL := normBase + subPath
 	if r.URL.RawQuery != "" {
 		targetURL += "?" + r.URL.RawQuery
@@ -717,16 +747,28 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 			upReq.Header.Set(h, v)
 		}
 	}
+	if isPageOpsPost && upReq.Header.Get("Idempotency-Key") == "" {
+		upReq.Header.Set("Idempotency-Key", opsBatchID)
+	}
 	upReq.Header.Set("Authorization", "Bearer "+tok)
 
 	// #nosec G704 -- upstream targetURL is IP-pinned via resolveAndValidateRemoteURL and redirects are disabled
 	client := federationHTTPClientForTarget(target)
 	upResp, err := client.Do(upReq) // #nosec G704 -- target validated by resolveAndValidateRemoteURL; transport IP-pinned, redirects disabled
 	if err != nil {
+		if isPageOpsPost {
+			s.enqueueRemoteOutboxAndRespond(w, r, p.UserID, connID, opsPageID, subPath, opsBatchID, opsBaseVersion, opsPageTitle, bufferedBody)
+			return
+		}
 		s.writeErrorResponse(w, r, http.StatusBadGateway, "bad_gateway", "Bad Gateway", "Remote Metis server unreachable.", true)
 		return
 	}
 	defer upResp.Body.Close()
+
+	if isPageOpsPost && (upResp.StatusCode == http.StatusBadGateway || upResp.StatusCode == http.StatusServiceUnavailable || upResp.StatusCode == http.StatusGatewayTimeout) {
+		s.enqueueRemoteOutboxAndRespond(w, r, p.UserID, connID, opsPageID, subPath, opsBatchID, opsBaseVersion, opsPageTitle, bufferedBody)
+		return
+	}
 
 	for k, vals := range upResp.Header {
 		low := strings.ToLower(k)

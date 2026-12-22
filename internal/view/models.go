@@ -527,6 +527,13 @@ type RowDetailData struct {
 	Error          string
 }
 
+// CommentReactionView holds an aggregated emoji reaction pill for a comment.
+type CommentReactionView struct {
+	Emoji   string
+	Count   int
+	Reacted bool
+}
+
 // CommentItem holds a rendered comment inside a thread.
 type CommentItem struct {
 	ID             string
@@ -540,6 +547,7 @@ type CommentItem struct {
 	IsDeleted      bool
 	IsEdited       bool
 	CanEdit        bool
+	Reactions      []CommentReactionView
 }
 
 // ThreadItem holds a flat discussion thread in the Comments drawer.
@@ -547,6 +555,9 @@ type ThreadItem struct {
 	ID           string
 	BlockID      string
 	AnchorLabel  string
+	AnchorQuote  string
+	AnchorStart  int
+	AnchorEnd    int
 	Status       string // "open" | "resolved"
 	IsResolved   bool
 	IsOrphaned   bool
@@ -868,10 +879,40 @@ type MCPInfo struct {
 	ToolCount             int    // 17
 }
 
-// SettingsData is the ViewModel for settings_account, settings_servers, settings_mcp, settings_members, and settings_workspace.
+// AuditChainStatus summarizes audit_event hash-chain verification for Settings -> Audit Log.
+type AuditChainStatus struct {
+	OK       bool   `json:"ok"`
+	Checked  int64  `json:"checked"`
+	HeadHash string `json:"head_hash,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// AuditActorOption represents a redacted workspace audit actor filter option.
+type AuditActorOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// AuditEventItem represents a redacted workspace audit log entry for SSR/API rendering.
+type AuditEventItem struct {
+	ID         string `json:"id"`
+	CreatedAt  string `json:"created_at"`
+	TimeLabel  string `json:"time_label"`
+	ActorID    string `json:"actor_id,omitempty"`
+	ActorName  string `json:"actor_name"`
+	ActorKind  string `json:"actor_kind"`
+	Action     string `json:"action"`
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id,omitempty"`
+	Outcome    string `json:"outcome"`
+	IP         string `json:"ip,omitempty"`
+	Metadata   string `json:"metadata,omitempty"`
+}
+
+// SettingsData is the ViewModel for settings_account, settings_servers, settings_mcp, settings_members, settings_workspace, and settings_audit.
 type SettingsData struct {
 	Shell                   ShellData
-	ActiveSection           string // "account" | "appearance" | "servers" | "mcp" | "members" | "workspace"
+	ActiveSection           string // "account" | "appearance" | "servers" | "mcp" | "members" | "workspace" | "audit"
 	CanManageWorkspace      bool
 	Forbidden               bool
 	Notice                  string
@@ -890,6 +931,7 @@ type SettingsData struct {
 	MFAEnrolled             bool
 	Members                 []MemberItem
 	Invites                 []InviteItem
+	WorkspaceID             string
 	WorkspaceName           string
 	WorkspaceSlug           string
 	WorkspaceTimezone       string
@@ -897,4 +939,14 @@ type SettingsData struct {
 	IsSoleOwner             bool
 	OwnerTransferCandidates []MemberItem
 	MCP                     *MCPInfo
+	AuditChain              AuditChainStatus
+	AuditActions            []string
+	AuditActors             []AuditActorOption
+	AuditEvents             []AuditEventItem
+	AuditFilterAction       string
+	AuditFilterActorID      string
+	AuditFilterSince        string
+	AuditFilterUntil        string
+	AuditHasMore            bool
+	AuditNextCursor         string
 }

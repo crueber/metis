@@ -3,7 +3,7 @@
 import { getCSRFToken, post, scopeUrl, uuidv7 } from './api.js';
 import { focusBlockEdge, getBlock, getManifest, matchPasteTarget, mountBlockInstance, resolvePluginPaste, unmountBlockInstance, updateBlockInstance } from './block-registry.js';
 import { buildStaticTableWrap, isListType, makeListProps, normalizeListItems, ownContent, readListPropsFromDOM, rebuildListBlockDOM, syncBlockVisualAttrs } from './core-blocks.js';
-import { $, $$, aria, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
+import { $, $$, aria, avatarClass, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
 import { ALLOWED_SCHEMES, focusElementAtEnd, getCaretOffset, isCaretAtEdge, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, snapGraphemeOffset, spansLength, spansPlainText, splitSpansAt } from './spans.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -428,23 +428,64 @@ export function handleListKeydown(e, blockEl, ed, ctx) {
   return false;
 }
 
-export function updateFloatingToolbar(toolbar, root, canEdit) {
-  if (!toolbar || !canEdit) return;
+export function updateFloatingToolbar(toolbar, root, canEdit, canComment = false) {
+  if (!toolbar || (!canEdit && !canComment)) return;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) { toolbar.hidden = true; return; }
   const r = sel.getRangeAt(0), a = r.commonAncestorContainer, ed = (a.nodeType === 1 ? a : a.parentElement)?.closest('.block-editable');
   const rect = ed && root.contains(ed) && ed.dataset.field !== 'code' ? r.getBoundingClientRect() : null;
   if (!rect || (!rect.width && !rect.height)) { toolbar.hidden = true; return; }
   const { anchor, focus } = getCaretOffset(ed), s = Math.min(anchor, focus), e = Math.max(anchor, focus);
-  const [, mid] = sliceSpans(readSpansFromDOM(ed), s, e);
+  const [, mid] = canEdit ? sliceSpans(readSpansFromDOM(ed), s, e) : [null, []];
   for (const b of $$('[data-fmt]', toolbar)) {
     const f = b.dataset.fmt;
-    const on = mid.length > 0 && (f === 'color' ? mid.some((x) => x.c || x.bg) : (f === 'code' || f === 'link' ? mid.every((x) => x.t === f) : mid.every((x) => (x.m || []).includes(f))));
-    aria(b, 'pressed', on);
+    if (f === 'comment') { b.classList.toggle('hidden', !canComment); continue; }
+    b.classList.toggle('hidden', !canEdit);
+    if (canEdit) {
+      const on = mid.length > 0 && (f === 'color' ? mid.some((x) => x.c || x.bg) : (f === 'code' || f === 'link' ? mid.every((x) => x.t === f) : mid.every((x) => (x.m || []).includes(f))));
+      aria(b, 'pressed', on);
+    }
   }
   toolbar.hidden = false;
   toolbar.style.top = `${Math.max(8, rect.top - 34)}px`;
   toolbar.style.left = `${Math.max(8, Math.min(window.innerWidth - 240, rect.left))}px`;
+}
+
+export function renderBlockPresence(root, peers, myUserId) {
+  if (!root) return;
+  for (const n of $$('.block-peer-badge', root)) n.remove();
+  const byBlock = new Map();
+  for (const u of peers || []) {
+    if (!u?.id || u.id === myUserId || !u.block_id) continue;
+    if (!byBlock.has(u.block_id)) byBlock.set(u.block_id, []);
+    byBlock.get(u.block_id).push(u);
+  }
+  for (const [bid, list] of byBlock) {
+    const bEl = $(`[data-block-id="${CSS.escape(bid)}"]`, root);
+    const body = bEl && ($('.block-body', bEl) || bEl);
+    if (!body) continue;
+    const u = list[0], name = (u.name || 'Member').trim();
+    body.append(el('span', { className: `block-peer-badge ${avatarClass(u.color)}`, 'aria-hidden': 'true', title: list.map((x) => x.name || 'Member').join(', ') }, list.length > 1 ? `${name} +${list.length - 1}` : name));
+  }
+}
+
+export function openSelectionComment(root) {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+  const r = sel.getRangeAt(0), anc = r.commonAncestorContainer;
+  const ed = (anc.nodeType === 1 ? anc : anc.parentElement)?.closest?.('.block-editable');
+  const bEl = ed?.closest?.('[data-block-id]');
+  if (!ed || !bEl || (root && !root.contains(bEl))) return;
+  const rawSel = sel.toString(), quote = [...rawSel.trim()].slice(0, 240).join('');
+  if (!quote) return;
+  const preR = document.createRange(), endR = document.createRange();
+  preR.setStart(ed, 0); preR.setEnd(r.startContainer, r.startOffset);
+  endR.setStart(ed, 0); endR.setEnd(r.endContainer, r.endOffset);
+  const preTxt = preR.toString(), upToEnd = endR.toString(), full = ed.textContent || '';
+  const lead = rawSel.length - rawSel.trimStart().length, trail = rawSel.length - rawSel.trimEnd().length;
+  const start = [...preTxt].length + [...rawSel.slice(0, lead)].length;
+  const end = Math.max(start, [...upToEnd].length - [...rawSel.slice(rawSel.length - trail)].length);
+  emit('metis:open-comments', { blockId: bEl.dataset.blockId, anchor: { quote, start, end, prefix: [...preTxt].slice(-64).join(''), suffix: [...full.slice(upToEnd.length)].slice(0, 64).join('') } });
 }
 
 export function showDraftBanner(banner, msg, ops, actionLabel, onAction) {

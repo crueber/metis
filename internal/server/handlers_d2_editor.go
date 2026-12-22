@@ -289,9 +289,12 @@ func (s *Server) writeBatchError(w http.ResponseWriter, r *http.Request, resp pa
 	case errors.Is(err, page.ErrStalePage), errors.Is(err, store.ErrConflict):
 		s.metrics.IncCounterWithLabels("metis_edit_batches_total", metrics.Labels{"result": "conflict"})
 		writeProblem(w, r, http.StatusConflict, "stale_page", "Page Version Stale", detail, false, fieldErrs)
-	case errors.Is(err, page.ErrTextConflict), errors.Is(err, page.ErrPropsConflict):
+	case errors.Is(err, page.ErrTextConflict):
 		s.metrics.IncCounterWithLabels("metis_edit_batches_total", metrics.Labels{"result": "conflict"})
 		writeProblem(w, r, http.StatusConflict, "text_conflict", "Block Version Conflict", detail, false, fieldErrs)
+	case errors.Is(err, page.ErrPropsConflict):
+		s.metrics.IncCounterWithLabels("metis_edit_batches_total", metrics.Labels{"result": "conflict"})
+		writeProblem(w, r, http.StatusConflict, "props_conflict", "Property Version Conflict", detail, false, fieldErrs)
 	case errors.Is(err, page.ErrLeaseHeld):
 		s.metrics.IncCounterWithLabels("metis_edit_batches_total", metrics.Labels{"result": "lease_conflict"})
 		writeProblem(w, r, http.StatusConflict, "lease_held", "Lease Held", detail, true, fieldErrs)

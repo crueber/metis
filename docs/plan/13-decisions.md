@@ -67,14 +67,14 @@ Decision log for Metis (`v1` / pre-GA). Each ADR is immutable once accepted; a r
 **Consequences:** A refresh may lose pending edits; no stale authenticated HTML; aligns with 07 §5 and supersedes 09 §8's IndexedDB line.
 **Refs:** 07 §5, 09 §8, ADR-008.
 
-### ADR-008 — Desktop-to-server durable offline sync outbox is deferred (standalone Wails desktop superseded by ADR-025)
+### ADR-008 — Standalone Wails desktop and durable remote offline sync outbox (implemented via Migration `0016`)
 
-**Status:** Superseded in part by ADR-025 (remote sync outbox remains Deferred)
-**Context:** Standalone desktop execution via Wails v3 with zero listening ports is required in v1 (ADR-025), while multi-device offline sync against a remote sharing server adds conflict/outbox complexity.
+**Status:** Accepted (standalone shell per ADR-025; durable remote sync outbox implemented in Migration `0016_collab_parity` while preserving ADR-007's browser no-Service-Worker rule)
+**Context:** Standalone desktop execution via Wails v3 with zero listening ports is required in v1 (ADR-025), and federated desktop-to-hosted editing benefits from a durable local outbox when remote upstream connections are temporarily unreachable.
 **Options:** Wails standalone + remote sync now; Wails standalone in v1 + remote sync outbox later; browser only.
-**Decision:** Standalone zero-port Wails v3 desktop (`cmd/metis-desktop`) ships in v1 over the exact same `internal/*` + `web/*` codebase (ADR-025). Multi-device desktop-to-remote-server durable offline outbox sync (§5.2 of `07-api-and-sync.md`) remains deferred to v2 after standalone and server sync semantics are proven.
-**Consequences:** Standalone desktop works offline with zero ports on day one; multi-device remote server sync waits for v2.
-**Refs:** 00 non-goals, 05 §2, 07 §5.2, ADR-025.
+**Decision:** Standalone zero-port Wails v3 desktop (`cmd/metis-desktop`) runs over the shared `internal/*` + `web/*` codebase (ADR-025), and Migration `0016_collab_parity` adds `remote_outbox` (`device_seq`, per-page FIFO claim, coalesced text ops, `202` proxy queueing on upstream failure/5xx, `409` conflict capture + retry/discard, and background replay ticker) per `07-api-and-sync.md` §5.2. Browser offline mode remains bounded to 5-minute `sessionStorage` retry without Service Workers or IndexedDB (ADR-007).
+**Consequences:** Standalone desktop works offline with zero ports and queues unreachable remote `/ops` batches cleanly until reconnected without relaxing browser offline constraints.
+**Refs:** 00 non-goals, 05 §2, 07 §5.2, ADR-007, ADR-025.
 
 ### ADR-009 — Search is SQLite FTS5, written in the content transaction
 

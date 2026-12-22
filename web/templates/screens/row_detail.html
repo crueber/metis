@@ -131,7 +131,9 @@
         {{end}}
       </div>
 
-      {{if .CanEdit}}
+      {{$canEdit := .CanEdit}}
+      {{$canComment := and .Page.CanComment (not .Page.IsArchived) (not .Shell.IsOffline)}}
+      {{if $canEdit}}
       <div class="add-block-wrap">
         <button class="add-block-btn" id="slash-trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="slash-popover">
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
@@ -140,15 +142,6 @@
         <input type="file" id="editor-image-input" accept="image/*" hidden>
         <input type="file" id="editor-file-input" hidden>
         {{template "slash_menu" (dict "Plugins" .SlashPlugins "IsRow" true)}}
-      </div>
-      <div class="format-toolbar" id="format-toolbar" role="toolbar" aria-label="Text formatting" hidden>
-        <button class="btn btn-ghost btn-xs" type="button" data-fmt="b" aria-pressed="false" title="Bold (⌘B)">B</button>
-        <button class="btn btn-ghost btn-xs" type="button" data-fmt="i" aria-pressed="false" title="Italic (⌘I)">I</button>
-        <button class="btn btn-ghost btn-xs" type="button" data-fmt="u" aria-pressed="false" title="Underline (⌘U)"><u>U</u></button>
-        <button class="btn btn-ghost btn-xs" type="button" data-fmt="s" aria-pressed="false" title="Strikethrough">S</button>
-        <button class="btn btn-ghost btn-xs" type="button" data-fmt="code" aria-pressed="false" title="Inline code (⌘E)">&lt;/&gt;</button>
-        <button class="btn btn-ghost btn-xs" type="button" data-fmt="color" aria-pressed="false" title="Text & highlight color" aria-label="Text and highlight color">A</button>
-        <button class="btn btn-ghost btn-xs" type="button" data-fmt="link" aria-pressed="false" title="Link (⌘K)">Link</button>
       </div>
       <form class="link-popover" id="link-popover" aria-label="Edit link" hidden>
         <input class="input-compact" id="link-url-input" type="text" placeholder="URL or search page..." aria-label="Link URL or search page" autocomplete="off">
@@ -166,6 +159,22 @@
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="color">Color…</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="add-child" hidden>Add nested block</button>
         <button class="ws-menu-item danger" role="menuitem" type="button" data-baction="delete">Delete</button>
+      </div>
+      {{end}}
+      {{if or $canEdit $canComment}}
+      <div class="format-toolbar" id="format-toolbar" role="toolbar" aria-label="Text formatting" data-can-edit="{{$canEdit}}" data-can-comment="{{$canComment}}" hidden>
+        {{if $canEdit}}
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="b" aria-pressed="false" title="Bold (⌘B)">B</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="i" aria-pressed="false" title="Italic (⌘I)">I</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="u" aria-pressed="false" title="Underline (⌘U)"><u>U</u></button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="s" aria-pressed="false" title="Strikethrough">S</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="code" aria-pressed="false" title="Inline code (⌘E)">&lt;/&gt;</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="color" aria-pressed="false" title="Text & highlight color" aria-label="Text and highlight color">A</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="link" aria-pressed="false" title="Link (⌘K)">Link</button>
+        {{end}}
+        {{if $canComment}}
+        <button type="button" class="btn btn-ghost btn-xs fmt-btn fmt-comment-btn" data-fmt="comment" title="Comment on selection" aria-label="Comment on selection">Comment</button>
+        {{end}}
       </div>
       {{end}}
       <div class="sr-only" id="editor-live" aria-live="polite"></div>

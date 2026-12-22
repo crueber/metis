@@ -1,0 +1,112 @@
+{{define "title"}}Audit Log — {{.Shell.Workspace.Name}} — Metis{{end}}
+{{define "content"}}
+<div class="settings-shell">
+  {{template "settings_nav" .}}
+  <div class="settings-content-wrap">
+    <div class="settings-content">
+      <div class="settings-header">
+        <h1 class="settings-title">Audit Log</h1>
+        <p class="settings-subtitle">Tamper-evident workspace security and activity trail.</p>
+      </div>
+
+      {{if .Forbidden}}
+      <div class="denied-panel" role="alert">
+        <h2>You don't have access to workspace audit logs</h2>
+        <p>Only workspace Owners and Managers can inspect or export workspace audit logs.</p>
+      </div>
+      {{else}}
+      {{if .Notice}}
+      <div class="form-notice" role="status">{{.Notice}}</div>
+      {{end}}
+      {{if .Error}}
+      <div class="form-error" role="alert">{{.Error}}</div>
+      {{end}}
+
+      <section data-island="audit-log" data-ws-id="{{.WorkspaceID}}" data-ws-slug="{{.Shell.Workspace.Slug}}">
+        <div class="audit-controls">
+          <div class="audit-chain-badge{{if .AuditChain.OK}} is-ok{{else}} is-error{{end}}" data-audit-chain-badge role="status">
+            <span>{{if .AuditChain.OK}}Hash chain verified{{else}}Hash chain mismatch{{end}}</span>
+            <span class="audit-chain-meta">{{.AuditChain.Checked}} events{{if .AuditChain.HeadHash}} · head {{.AuditChain.HeadHash}}{{end}}</span>
+          </div>
+
+          <div class="audit-export-actions">
+            <a class="btn btn-secondary btn-xs" href="/api/v1/workspaces/{{.WorkspaceID}}/audit?format=csv&download=1{{if .AuditFilterAction}}&action={{.AuditFilterAction}}{{end}}{{if .AuditFilterActorID}}&actor_id={{.AuditFilterActorID}}{{end}}{{if .AuditFilterSince}}&since={{.AuditFilterSince}}{{end}}{{if .AuditFilterUntil}}&until={{.AuditFilterUntil}}{{end}}" data-audit-export="csv">Export CSV</a>
+            <a class="btn btn-secondary btn-xs" href="/api/v1/workspaces/{{.WorkspaceID}}/audit?format=json&download=1{{if .AuditFilterAction}}&action={{.AuditFilterAction}}{{end}}{{if .AuditFilterActorID}}&actor_id={{.AuditFilterActorID}}{{end}}{{if .AuditFilterSince}}&since={{.AuditFilterSince}}{{end}}{{if .AuditFilterUntil}}&until={{.AuditFilterUntil}}{{end}}" data-audit-export="json">Export JSON</a>
+          </div>
+        </div>
+
+        <form class="audit-filter-form" id="audit-filter-form" method="GET" action="/w/{{.Shell.Workspace.Slug}}/settings/audit">
+          <div class="settings-form-row">
+            <div class="form-field">
+              <label for="audit-filter-action">Action</label>
+              <select class="select-compact" id="audit-filter-action" name="action">
+                <option value="">All actions</option>
+                {{range .AuditActions}}
+                <option value="{{.}}"{{if eq . $.AuditFilterAction}} selected{{end}}>{{.}}</option>
+                {{end}}
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="audit-filter-actor">Actor</label>
+              <select class="select-compact" id="audit-filter-actor" name="actor_id">
+                <option value="">All actors</option>
+                {{range .AuditActors}}
+                <option value="{{.ID}}"{{if eq .ID $.AuditFilterActorID}} selected{{end}}>{{.Name}}</option>
+                {{end}}
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="audit-filter-since">Since</label>
+              <input class="input-compact" id="audit-filter-since" name="since" type="date" value="{{.AuditFilterSince}}">
+            </div>
+            <div class="form-field">
+              <label for="audit-filter-until">Until</label>
+              <input class="input-compact" id="audit-filter-until" name="until" type="date" value="{{.AuditFilterUntil}}">
+            </div>
+          </div>
+          <div class="settings-actions">
+            <button class="btn btn-primary btn-xs" type="submit">Apply filters</button>
+            <a class="btn btn-ghost btn-xs" href="/w/{{.Shell.Workspace.Slug}}/settings/audit" data-audit-reset>Reset</a>
+          </div>
+        </form>
+
+        <div class="db-table-wrap" tabindex="0" role="region" aria-label="Workspace audit events">
+          <table class="db-table settings-table audit-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Actor</th>
+                <th>Action</th>
+                <th>Target</th>
+                <th>Outcome</th>
+                <th>Network</th>
+              </tr>
+            </thead>
+            <tbody data-audit-tbody>
+              {{range .AuditEvents}}
+              <tr>
+                <td title="{{.CreatedAt}}">{{.TimeLabel}}</td>
+                <td>{{.ActorName}}</td>
+                <td><code>{{.Action}}</code></td>
+                <td>{{.TargetType}}{{if .TargetID}} · <code>{{.TargetID}}</code>{{end}}</td>
+                <td><span class="badge-neutral">{{.Outcome}}</span></td>
+                <td>{{if .IP}}{{.IP}}{{else}}—{{end}}</td>
+              </tr>
+              {{else}}
+              <tr>
+                <td colspan="6">No audit events matched the current filters.</td>
+              </tr>
+              {{end}}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="settings-actions">
+          <button class="btn btn-secondary btn-xs{{if not .AuditHasMore}} hidden{{end}}" type="button" data-audit-load-more data-cursor="{{.AuditNextCursor}}"{{if not .AuditHasMore}} hidden{{end}}>Load more</button>
+        </div>
+      </section>
+      {{end}}
+    </div>
+  </div>
+</div>
+{{end}}

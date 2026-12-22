@@ -883,6 +883,7 @@ func main() {
 	defer unsubRealtime()
 
 	go startDesktopUpdateScheduler(schedulerCtx, standaloneApp, emitEvent, 5*time.Second, 1*time.Hour)
+	go startDesktopOutboxScheduler(schedulerCtx, standaloneApp, 30*time.Second)
 
 	mainWin = wailsApp.Window.NewWithOptions(mainWindowOptions(standaloneApp.ResumeHomePath(ctx)))
 
@@ -892,5 +893,27 @@ func main() {
 	if runErr != nil {
 		fmt.Fprintf(os.Stderr, "metis-desktop runtime error: %v\n", runErr)
 		os.Exit(1)
+	}
+}
+
+func startDesktopOutboxScheduler(ctx context.Context, standaloneApp *app.App, tickInterval time.Duration) {
+	if standaloneApp == nil || standaloneApp.Server() == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if tickInterval <= 0 {
+		tickInterval = 30 * time.Second
+	}
+	ticker := time.NewTicker(tickInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			_ = standaloneApp.Server().FlushDueRemoteOutboxes(ctx)
+		}
 	}
 }

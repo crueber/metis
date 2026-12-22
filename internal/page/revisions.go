@@ -98,8 +98,37 @@ func GroupRevisionSessions(revs []store.BlockRevision, gap time.Duration) []Revi
 	return sessions
 }
 
-// ListRevisionSessions returns the logical edit sessions for a page by grouping
-// its append-only block_revision rows by actor and quiet interval.
+// PageMetaSnapshot holds the versioned metadata fields of a page.
+type PageMetaSnapshot struct {
+	Title string `json:"title"`
+	Icon  string `json:"icon"`
+	Cover string `json:"cover"`
+}
+
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func nonEmptyPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+type timelineRevisionEvent struct {
+	pageVersion int64
+	actorID     string
+	blockID     string
+	createdAt   time.Time
+}
+
+// ListRevisionSessions returns the logical edit sessions for a page ordered
+// newest-first by grouping both block_revision and page_meta_revision rows by
+// actor and quiet interval, with Version set to each session's latest page_version.
 func (s *Service) ListRevisionSessions(ctx context.Context, wsID, pageID string, gap time.Duration) ([]RevisionSession, error) {
 	if s.store == nil {
 		return nil, errors.New("store is not configured")
@@ -118,7 +147,149 @@ func (s *Service) ListRevisionSessions(ctx context.Context, wsID, pageID string,
 	if err != nil {
 		return nil, err
 	}
-	return GroupRevisionSessions(revs, gap), nil
+	metaRevs, err := s.store.ListPageMetaRevisions(ctx, pageID)
+	if err != nil {
+		return nil, err
+	}
+	if len(revs) == 0 && len(metaRevs) == 0 {
+		return []RevisionSession{}, nil
+	}
+	if gap <= 0 {
+		gap = DefaultRevisionSessionGap
+	}
+
+	events := make([]timelineRevisionEvent, 0, len(revs)+len(metaRevs))
+	for _, r := range revs {
+		events = append(events, timelineRevisionEvent{
+			pageVersion: r.PageVersion,
+			actorID:     r.ActorID,
+			blockID:     r.BlockID,
+			createdAt:   r.CreatedAt,
+		})
+	}
+	for _, mr := range metaRevs {
+		events = append(events, timelineRevisionEvent{
+			pageVersion: mr.PageVersion,
+			actorID:     mr.ActorID,
+			createdAt:   mr.CreatedAt,
+		})
+	}
+
+	sort.SliceStable(events, func(i, j int) bool {
+		if events[i].pageVersion != events[j].pageVersion {
+			return events[i].pageVersion < events[j].pageVersion
+		}
+		if !events[i].createdAt.Equal(events[j].createdAt) {
+			return events[i].createdAt.Before(events[j].createdAt)
+		}
+		return events[i].blockID < events[j].blockID
+	})
+
+	sessions := make([]RevisionSession, 0, len(events))
+	var seenBlocks map[string]bool
+
+	for _, ev := range events {
+		n := len(sessions)
+		sameSession := false
+		if n > 0 {
+			cur := &sessions[n-1]
+			if cur.ActorID == ev.actorID {
+				delta := ev.createdAt.Sub(cur.EndedAt)
+				if delta >= 0 && delta <= gap {
+					sameSession = true
+				}
+			}
+		}
+
+		if !sameSession {
+			seenBlocks = map[string]bool{}
+			s := RevisionSession{
+				Version:          int(ev.pageVersion),
+				ActorID:          ev.actorID,
+				StartPageVersion: ev.pageVersion,
+				EndPageVersion:   ev.pageVersion,
+				StartedAt:        ev.createdAt,
+				EndedAt:          ev.createdAt,
+				OpCount:          1,
+			}
+			if ev.blockID != "" {
+				seenBlocks[ev.blockID] = true
+				s.BlockIDs = []string{ev.blockID}
+			} else {
+				s.BlockIDs = []string{}
+			}
+			sessions = append(sessions, s)
+			continue
+		}
+
+		cur := &sessions[n-1]
+		if ev.pageVersion > cur.EndPageVersion {
+			cur.EndPageVersion = ev.pageVersion
+			cur.Version = int(ev.pageVersion)
+		}
+		if ev.createdAt.After(cur.EndedAt) {
+			cur.EndedAt = ev.createdAt
+		}
+		cur.OpCount++
+		if ev.blockID != "" && !seenBlocks[ev.blockID] {
+			seenBlocks[ev.blockID] = true
+			cur.BlockIDs = append(cur.BlockIDs, ev.blockID)
+		}
+	}
+
+	// Return newest-first.
+	for i, j := 0, len(sessions)-1; i < j; i, j = i+1, j-1 {
+		sessions[i], sessions[j] = sessions[j], sessions[i]
+	}
+	return sessions, nil
+}
+
+// ReconstructPageMetaAtVersion reconstructs the page's Title, Icon, and Cover at
+// targetPageVersion by walking page_meta_revision rows backwards from current pg.
+func (s *Service) ReconstructPageMetaAtVersion(ctx context.Context, wsID, pageID string, targetPageVersion int64) (PageMetaSnapshot, error) {
+	if s.store == nil {
+		return PageMetaSnapshot{}, errors.New("store is not configured")
+	}
+	p, err := s.store.GetPageByID(ctx, wsID, pageID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return PageMetaSnapshot{}, ErrNotFound
+		}
+		return PageMetaSnapshot{}, err
+	}
+	if p.DeletedAt != nil {
+		return PageMetaSnapshot{}, ErrPageDeleted
+	}
+	if targetPageVersion < 1 || targetPageVersion > int64(p.Version) {
+		return PageMetaSnapshot{}, ErrNotFound
+	}
+
+	snap := PageMetaSnapshot{
+		Title: p.Title,
+		Icon:  derefStr(p.Icon),
+		Cover: derefStr(p.Cover),
+	}
+	if targetPageVersion == int64(p.Version) {
+		return snap, nil
+	}
+
+	revs, err := s.store.ListPageMetaRevisionsSince(ctx, pageID, targetPageVersion)
+	if err != nil {
+		return PageMetaSnapshot{}, err
+	}
+	for i := len(revs) - 1; i >= 0; i-- {
+		r := revs[i]
+		if r.BeforeTitle != nil || r.AfterTitle != nil {
+			snap.Title = derefStr(r.BeforeTitle)
+		}
+		if r.BeforeIcon != nil || r.AfterIcon != nil {
+			snap.Icon = derefStr(r.BeforeIcon)
+		}
+		if r.BeforeCover != nil || r.AfterCover != nil {
+			snap.Cover = derefStr(r.BeforeCover)
+		}
+	}
+	return snap, nil
 }
 
 func timePtrEqual(a, b *time.Time) bool {
@@ -535,6 +706,10 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 	if err != nil {
 		return 0, err
 	}
+	targetMeta, err := s.ReconstructPageMetaAtVersion(ctx, wsID, pageID, targetPageVersion)
+	if err != nil {
+		return 0, err
+	}
 	pg, err := s.store.GetPageByID(ctx, wsID, pageID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -546,6 +721,11 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 		return 0, ErrPageDeleted
 	}
 
+	titleChanged := targetMeta.Title != pg.Title
+	iconChanged := targetMeta.Icon != derefStr(pg.Icon)
+	coverChanged := targetMeta.Cover != derefStr(pg.Cover)
+	metaChanged := titleChanged || iconChanged || coverChanged
+
 	targetMap := make(map[string]store.Block, len(targetBlocks))
 	for _, b := range targetBlocks {
 		targetMap[b.ID] = b
@@ -556,7 +736,7 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 		now = s.Now().UTC()
 	}
 	batchID := ids.New()
-	var newPageVersion int64
+	newPageVersion := int64(pg.Version)
 
 	err = s.store.WithTx(ctx, func(tx *sql.Tx) error {
 		curBlocks, err := s.store.ListAllPageBlocksTx(ctx, tx, pageID)
@@ -568,12 +748,7 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 			curMap[b.ID] = b
 		}
 
-		newPageVersion, err = s.store.BumpPageVersionTx(ctx, tx, wsID, pageID, actorID, nil, now)
-		if err != nil {
-			return err
-		}
-
-		// Pass 1: Soft-delete live blocks that did not exist at targetPageVersion.
+		toDelete := make([]store.Block, 0)
 		for _, cur := range curBlocks {
 			if cur.DeletedAt != nil {
 				continue
@@ -581,6 +756,35 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 			if _, keep := targetMap[cur.ID]; keep {
 				continue
 			}
+			toDelete = append(toDelete, cur)
+		}
+
+		toUpdate := make([]store.Block, 0, len(targetBlocks))
+		for _, tb := range targetBlocks {
+			cur, exists := curMap[tb.ID]
+			if exists && cur.DeletedAt == nil &&
+				ptrEqual(cur.ParentBlockID, tb.ParentBlockID) &&
+				cur.Depth == tb.Depth &&
+				cur.OrderKey == tb.OrderKey &&
+				cur.Type == tb.Type &&
+				cur.Props == tb.Props &&
+				cur.PlainText == tb.PlainText {
+				continue
+			}
+			toUpdate = append(toUpdate, tb)
+		}
+
+		if len(toDelete) == 0 && len(toUpdate) == 0 && metaChanged {
+			return nil
+		}
+
+		newPageVersion, err = s.store.BumpPageVersionTx(ctx, tx, wsID, pageID, actorID, nil, now)
+		if err != nil {
+			return err
+		}
+
+		// Pass 1: Soft-delete live blocks that did not exist at targetPageVersion.
+		for _, cur := range toDelete {
 			next := cur
 			next.Version = cur.Version + 1
 			next.UpdatedBy = actorID
@@ -613,19 +817,8 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 
 		// Pass 2: Assign scratch order_keys to live blocks whose restored state differs,
 		// preventing transient unique index collisions on (page_id, parent_block_id, order_key).
-		toUpdate := make([]store.Block, 0, len(targetBlocks))
-		for _, tb := range targetBlocks {
+		for _, tb := range toUpdate {
 			cur, exists := curMap[tb.ID]
-			if exists && cur.DeletedAt == nil &&
-				ptrEqual(cur.ParentBlockID, tb.ParentBlockID) &&
-				cur.Depth == tb.Depth &&
-				cur.OrderKey == tb.OrderKey &&
-				cur.Type == tb.Type &&
-				cur.Props == tb.Props &&
-				cur.PlainText == tb.PlainText {
-				continue
-			}
-			toUpdate = append(toUpdate, tb)
 			if exists && cur.DeletedAt == nil {
 				if err := s.store.SetBlockScratchOrderKeyTx(ctx, tx, pageID, cur.ID); err != nil {
 					return err
@@ -710,6 +903,28 @@ func (s *Service) RestoreToVersion(ctx context.Context, wsID, pageID string, tar
 	})
 	if err != nil {
 		return 0, err
+	}
+
+	if titleChanged {
+		updatedPg, err := s.store.RenamePageByActor(ctx, wsID, pageID, targetMeta.Title, actorID, now, actorID)
+		if err != nil {
+			return 0, err
+		}
+		newPageVersion = int64(updatedPg.Version)
+	}
+	if iconChanged {
+		updatedPg, err := s.store.UpdatePageIconByActor(ctx, wsID, pageID, nonEmptyPtr(targetMeta.Icon), actorID, now, actorID)
+		if err != nil {
+			return 0, err
+		}
+		newPageVersion = int64(updatedPg.Version)
+	}
+	if coverChanged {
+		updatedPg, err := s.store.UpdatePageCoverByActor(ctx, wsID, pageID, nonEmptyPtr(targetMeta.Cover), actorID, now, actorID)
+		if err != nil {
+			return 0, err
+		}
+		newPageVersion = int64(updatedPg.Version)
 	}
 	return newPageVersion, nil
 }

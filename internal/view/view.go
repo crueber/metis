@@ -230,6 +230,7 @@ func NewRenderer(buildID string) (*Renderer, error) {
 		"settings_mcp",
 		"settings_members",
 		"settings_workspace",
+		"settings_audit",
 	}
 
 	compileScreen := func(layoutName string, layoutBody []byte, screen string, screenContent []byte) (screenTemplate, error) {

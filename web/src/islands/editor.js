@@ -4,8 +4,8 @@ import { del, errMsg, get, post, uuidv7 } from '../js/api.js';
 import { getBlock, getManifest, isPluginElement, registerManifests, resolveBlockDefault } from '../js/block-registry.js';
 import { highlightCodeEl, isListType, ownContent, readListPropsFromDOM, registerCoreBlocks, syncBlockVisualAttrs } from '../js/core-blocks.js';
 import { $, $$, aria, clearChildren, emit, enc, focusElement, hit, readBootstrap } from '../js/dom.js';
-import { adjacentSurvivingBlocks, applyEditableControlsDOM, applyInlineMarkdownOnType, buildConvertedProps, commitMarkdownRule, createBlockDOM, createRemoteLeaseManager, decorateColumnResizers, flushPagehideKeepalive, focusAfterBlockDelete, handleCodeTab, handleListKeydown, handleTableCellKeydown, insertBlocksBatchDOM, insertFileOrPlugin, loadMorePageBlocks, mergeBlocksDOM, mountBlockDOM, mountEditorPlugin, mountInlineDatabase, moveBlockSiblingDOM, mutateTableStructure, nextBlockSibling, observePluginTheme, prevBlockSibling, prunePendingForDelete, reconcileSnapshotBlocks, refreshTOCs, runEditorUndo, shiftDepthDOM, shouldCrossBlockArrow, showDraftBanner, startImageResize, stepBlockFocus, syncBlockDOM, syncCodeCaptionDOM, syncImageMetaDOM, syncTableBlockDOM, unmountSubtree, updateFloatingToolbar, uploadMediaProps, uploadPluginBlob } from '../js/editor-blocks.js';
-import { getTabConnId, loadRetryOps, onRealtimeStatus, savePageDraft, saveRetryOps, subscribeRealtime } from '../js/realtime.js';
+import { adjacentSurvivingBlocks, applyEditableControlsDOM, applyInlineMarkdownOnType, buildConvertedProps, commitMarkdownRule, createBlockDOM, createRemoteLeaseManager, decorateColumnResizers, flushPagehideKeepalive, focusAfterBlockDelete, handleCodeTab, handleListKeydown, handleTableCellKeydown, insertBlocksBatchDOM, insertFileOrPlugin, loadMorePageBlocks, mergeBlocksDOM, mountBlockDOM, mountEditorPlugin, mountInlineDatabase, moveBlockSiblingDOM, mutateTableStructure, nextBlockSibling, observePluginTheme, openSelectionComment, prevBlockSibling, prunePendingForDelete, reconcileSnapshotBlocks, refreshTOCs, renderBlockPresence, runEditorUndo, shiftDepthDOM, shouldCrossBlockArrow, showDraftBanner, startImageResize, stepBlockFocus, syncBlockDOM, syncCodeCaptionDOM, syncImageMetaDOM, syncTableBlockDOM, unmountSubtree, updateFloatingToolbar, uploadMediaProps, uploadPluginBlob } from '../js/editor-blocks.js';
+import { getTabConnId, loadRetryOps, onRealtimeStatus, savePageDraft, saveRetryOps, setPresenceBlock, subscribeRealtime } from '../js/realtime.js';
 import { applyColorToRange, applyFormatToCurrentSelection, applyLinkToRange, blockModelFor, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, snapGraphemeOffset, spansLength, splitSpansAt } from '../js/spans.js';
 import { showToast } from '../js/toast.js';
 
@@ -19,7 +19,7 @@ export function mountEditor() {
   const ac = new AbortController(), opt = { signal: ac.signal };
   const bootstrap = readBootstrap();
   const pageId = root.dataset.pageId || bootstrap.page_id;
-  const canEdit = root.dataset.canEdit === 'true' && bootstrap.can_edit !== false, isStand = !!bootstrap.is_standalone;
+  const canEdit = root.dataset.canEdit === 'true' && bootstrap.can_edit !== false, isStand = !!bootstrap.is_standalone, canComment = root.dataset.canComment === 'true' || !!$('#comment-reply-form'), pageTopic = `page:${pageId}`;
   if (!pageId) return;
 
   registerCoreBlocks();
@@ -287,6 +287,7 @@ export function mountEditor() {
       const sendBatch = !leasedBlockId || !leasedLeaseId ? batch : batch.map((o) => (opNeedsLease(o) && (o.block_id === leasedBlockId || (o.op === 'merge' && o.into_id === leasedBlockId)) ? { ...o, lease_id: leasedLeaseId } : o));
       try {
         const res = await post(`${pageUrl}/ops`, { base_version: pageVersion, atomic: true, client_id: connId, ops: sendBatch }, { headers: { 'Idempotency-Key': uuidv7() } });
+        if (res?.queued) { offlineSince = 0; hideStatusBanner(); hideConflictCard(); setVersionPill('offline'); if (versionPill) versionPill.textContent = 'Queued offline'; saveTransientRetry(); emit('metis:remote-outbox-change', res); return; }
         flushOk = true; leaseRetryCount = 0;
         if (typeof res?.page_version === 'number') pageVersion = res.page_version;
         for (const ap of res?.applied || []) {
@@ -294,6 +295,7 @@ export function mountEditor() {
           if (mod && typeof ap.block_version === 'number') mod.version = pendingOps.some((o) => o.block_id === ap.block_id || o.into_id === ap.block_id) ? Math.max(mod.version || 1, ap.block_version) : ap.block_version;
           const bEl = blockElById(ap.block_id); if (bEl && typeof ap.block_version === 'number') bEl.dataset.blockVersion = ap.block_version;
         }
+        if ((res?.applied || []).some((a) => a.merged)) get(snapUrl()).then((s) => applySnapshot(s, true)).catch(() => {});
         offlineSince = 0; hideStatusBanner(); hideConflictCard(); setVersionPill(pendingOps.length ? 'saving' : 'synced'); saveTransientRetry();
       } catch (err) {
         const st = err?.status || 0, errType = err?.body?.type || '';
@@ -488,7 +490,7 @@ export function mountEditor() {
     });
   }
 
-  const updateToolbar = () => updateFloatingToolbar(toolbar, root, canEdit);
+  const updateToolbar = () => updateFloatingToolbar(toolbar, root, canEdit, canComment);
   function closeLinkPopover(restore = false) {
     if (!linkPopover || linkPopover.hidden) return;
     linkPopover.hidden = true; const saved = pendingLink; pendingLink = null;
@@ -559,6 +561,7 @@ export function mountEditor() {
     if (isPluginElement(e.target)) return;
     const bEl = hit(e, '[data-block-id]');
     if (!bEl || !hit(e, '.block-editable')) return;
+    setPresenceBlock(pageTopic, bid(bEl));
     if (canEdit && !clipMod) loadClip();
     if (canEdit && !menusMod) loadMenus();
     if (btype(bEl) === 'code') { const ed = editableEl(bEl); if (ed && ed.children.length) ed.textContent = ed.textContent || ''; }
@@ -571,8 +574,9 @@ export function mountEditor() {
     if (syncMetaCtl(e, bEl)) return;
     syncBlockTextModel(bEl, true);
     if (btype(bEl) === 'code') highlightCodeEl(editableEl(bEl));
-    if (leasedBlockId === bid(bEl) && !blocksContainer.contains(e.relatedTarget)) {
-      setTimeout(() => { if (leasedBlockId === bid(bEl) && !blocksContainer.contains(document.activeElement) && !flushing && !pendingOps.length) releaseLease(); }, 150);
+    if (!blocksContainer.contains(e.relatedTarget)) {
+      setPresenceBlock(pageTopic, '');
+      if (leasedBlockId === bid(bEl)) setTimeout(() => { if (leasedBlockId === bid(bEl) && !blocksContainer.contains(document.activeElement) && !flushing && !pendingOps.length) releaseLease(); }, 150);
     }
   });
   onRoot('compositionstart', (e) => { const ed = hit(e, '.block-editable'); if (ed) ed.dataset.composing = 'true'; });
@@ -766,7 +770,7 @@ export function mountEditor() {
     if (slashOpt) { selectSlashOption(slashOpt.dataset.insert); return; }
     if (hit(e, '#slash-trigger')) { slashPopover?.hidden ? openSlashMenu(null) : closeSlashMenu(); return; }
     const fmtBtn = hit(e, '#format-toolbar [data-fmt]');
-    if (fmtBtn) { applyToolbarFormat(fmtBtn.dataset.fmt); return; }
+    if (fmtBtn) { const f = fmtBtn.dataset.fmt; f === 'comment' ? openSelectionComment(blocksContainer) : applyToolbarFormat(f); return; }
     const mentionBtn = hit(e, '[data-mention-kind]');
     if (mentionBtn && mentionTargetBlockId) { commitMention(mentionBtn); return; }
     if (hit(e, '#link-remove-btn') && pendingLink) { commitLink(null); return; }
@@ -846,7 +850,8 @@ export function mountEditor() {
   onWin('online', () => { offlineSince = 0; hideStatusBanner(); applyEditableControls(isEditableNow()); setVersionPill(pendingOps.length ? 'saving' : 'synced'); flushOps(); });
   onDoc('metis:acl-changed', (e) => { const f = e.detail; if (f?.revoked || f?.page_id === pageId) { revokedReadOnly = !!f?.revoked; applyEditableControls(isEditableNow()); showReloadBanner('Permissions updated.'); } });
 
-  const unsubRT = subscribeRealtime([`page:${pageId}`], async (frame) => {
+  const unsubRT = subscribeRealtime([pageTopic], async (frame) => {
+    if (frame.type === 'presence' && Array.isArray(frame.users)) { renderBlockPresence(blocksContainer, frame.users, bootstrap.user_id); return; }
     if (frame.type === 'lease' && frame.block_id) {
       const sameOrigin = frame.origin_conn && frame.origin_conn === connId, sameUserGranted = !frame.origin_conn && frame.state === 'granted' && frame.holder?.id === bootstrap.user_id;
       if (!sameOrigin && !sameUserGranted) renderRemoteLease(frame.block_id, frame.holder, frame.state === 'granted', frame.expires_at || '');
@@ -878,7 +883,7 @@ export function mountEditor() {
     destroy: () => {
       nav.editor = null; ac.abort(); [flushTimer, ceilingTimer, toolbarTimer].forEach(clearTimeout);
       $('#find-replace-bar', root)?._findCtrl?.close?.();
-      remoteLeases.destroy(); clearHeld(true); unsubRT(); unsubSt(); stopTheme();
+      remoteLeases.destroy(); clearHeld(true); setPresenceBlock(pageTopic, ''); unsubRT(); unsubSt(); stopTheme();
       allBlocksInOrder().forEach((b) => unmountSubtree(b, blockMap));
     },
   };

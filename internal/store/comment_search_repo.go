@@ -43,6 +43,17 @@ type Comment struct {
 	DeletedAt   *time.Time
 }
 
+type CommentReaction struct {
+	ID          string    `json:"id"`
+	WorkspaceID string    `json:"workspace_id"`
+	PageID      string    `json:"page_id"`
+	CommentID   string    `json:"comment_id"`
+	UserID      string    `json:"user_id"`
+	UserName    string    `json:"user_name,omitempty"`
+	Emoji       string    `json:"emoji"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 type ThreadPageResult struct {
 	Threads    []Thread
 	OpenCount  int
@@ -444,6 +455,138 @@ func (s *Store) CountOpenCommentsByPage(ctx context.Context, workspaceID, pageID
 			AND t.status = 'open';`,
 		workspaceID, pageID).Scan(&count)
 	return count, err
+}
+
+// AddCommentReaction idempotently adds a reaction from userID with emoji on commentID.
+func (s *Store) AddCommentReaction(ctx context.Context, wsID, pageID, commentID, userID, emoji string) (CommentReaction, error) {
+	emoji = strings.TrimSpace(emoji)
+	if wsID == "" || pageID == "" || commentID == "" || userID == "" || emoji == "" {
+		return CommentReaction{}, errors.New("workspace_id, page_id, comment_id, user_id, and emoji are required")
+	}
+	nowStr := formatTime(time.Now().UTC())
+	var out CommentReaction
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO comment_reaction (id, workspace_id, page_id, comment_id, user_id, emoji, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (comment_id, user_id, emoji) DO NOTHING;`,
+			ids.New(), wsID, pageID, commentID, userID, emoji, nowStr); err != nil {
+			return err
+		}
+		var err error
+		out, err = scanCommentReaction(tx.QueryRowContext(ctx, `
+			SELECT cr.id, cr.workspace_id, cr.page_id, cr.comment_id, cr.user_id, COALESCE(u.display_name, ''), cr.emoji, cr.created_at
+			FROM comment_reaction cr
+			LEFT JOIN app_user u ON u.id = cr.user_id
+			WHERE cr.comment_id = ? AND cr.user_id = ? AND cr.emoji = ?;`,
+			commentID, userID, emoji))
+		return err
+	})
+	return out, err
+}
+
+// RemoveCommentReaction removes a user's emoji reaction from commentID (idempotent).
+func (s *Store) RemoveCommentReaction(ctx context.Context, commentID, userID, emoji string) error {
+	emoji = strings.TrimSpace(emoji)
+	if commentID == "" || userID == "" || emoji == "" {
+		return errors.New("comment_id, user_id, and emoji are required")
+	}
+	_, err := s.writer.ExecContext(ctx, `
+		DELETE FROM comment_reaction
+		WHERE comment_id = ? AND user_id = ? AND emoji = ?;`,
+		commentID, userID, emoji)
+	return err
+}
+
+// ListCommentReactionsByCommentIDs batch-loads reactions for the given comment IDs keyed by comment_id.
+func (s *Store) ListCommentReactionsByCommentIDs(ctx context.Context, commentIDs []string) (map[string][]CommentReaction, error) {
+	out := make(map[string][]CommentReaction)
+	if len(commentIDs) == 0 {
+		return out, nil
+	}
+	seen := make(map[string]bool, len(commentIDs))
+	uniqueIDs := make([]string, 0, len(commentIDs))
+	for _, id := range commentIDs {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			uniqueIDs = append(uniqueIDs, id)
+		}
+	}
+	if len(uniqueIDs) == 0 {
+		return out, nil
+	}
+
+	const chunkSize = 500
+	for start := 0; start < len(uniqueIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		chunk := uniqueIDs[start:end]
+		inPH, args := inClauseArgs(chunk)
+		// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
+		rows, err := s.reader.QueryContext(ctx, `
+			SELECT cr.id, cr.workspace_id, cr.page_id, cr.comment_id, cr.user_id, COALESCE(u.display_name, ''), cr.emoji, cr.created_at
+			FROM comment_reaction cr
+			LEFT JOIN app_user u ON u.id = cr.user_id
+			WHERE cr.comment_id IN (`+inPH+`)
+			ORDER BY cr.created_at ASC, cr.id ASC;`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			r, err := scanCommentReaction(rows)
+			if err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			out[r.CommentID] = append(out[r.CommentID], r)
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// ListCommentReactionsByPage loads all comment reactions for pageID keyed by comment_id.
+func (s *Store) ListCommentReactionsByPage(ctx context.Context, pageID string) (map[string][]CommentReaction, error) {
+	out := make(map[string][]CommentReaction)
+	if pageID == "" {
+		return out, nil
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT cr.id, cr.workspace_id, cr.page_id, cr.comment_id, cr.user_id, COALESCE(u.display_name, ''), cr.emoji, cr.created_at
+		FROM comment_reaction cr
+		LEFT JOIN app_user u ON u.id = cr.user_id
+		WHERE cr.page_id = ?
+		ORDER BY cr.created_at ASC, cr.id ASC;`, pageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, err := scanCommentReaction(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[r.CommentID] = append(out[r.CommentID], r)
+	}
+	return out, rows.Err()
+}
+
+func scanCommentReaction(row rowScanner) (CommentReaction, error) {
+	var r CommentReaction
+	var createdAt SQLTime
+	if err := row.Scan(&r.ID, &r.WorkspaceID, &r.PageID, &r.CommentID, &r.UserID, &r.UserName, &r.Emoji, &createdAt); err != nil {
+		return CommentReaction{}, err
+	}
+	r.CreatedAt = createdAt.Time()
+	return r, nil
 }
 
 // Backlinks

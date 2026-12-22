@@ -125,7 +125,18 @@ export function subscribeRealtime(topics, fn) {
   return () => refreshSub(() => handlers.delete(entry));
 }
 
-export const sendPresence = (topic, blockId = '') => { if (topic) sendMsg({ type: 'presence', topic, ...(blockId ? { block_id: blockId } : {}) }); };
+const presenceBlocks = new Map();
+export const getPresenceBlock = (topic) => presenceBlocks.get(topic) || '';
+export const sendPresence = (topic, blockId) => {
+  if (!topic) return;
+  if (blockId !== undefined) blockId ? presenceBlocks.set(topic, blockId) : presenceBlocks.delete(topic);
+  const b = getPresenceBlock(topic);
+  sendMsg({ type: 'presence', topic, ...(b ? { block_id: b } : {}) });
+};
+export const setPresenceBlock = (topic, blockId = '') => {
+  if (!topic || getPresenceBlock(topic) === (blockId || '')) return;
+  sendPresence(topic, blockId || '');
+};
 
 const capOps = (o) => o.slice(0, 100);
 export const onRealtimeStatus = (fn) => { statusHandlers.add(fn); return () => statusHandlers.delete(fn); };

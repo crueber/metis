@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="{{asset "app.css"}}">
   {{if .Shell.ShowPageControls}}<link rel="stylesheet" href="{{asset "cover.css"}}"><link rel="stylesheet" href="{{asset "blocks/editor/style.css"}}">{{end}}
   {{if or .Shell.ShowPageControls .Shell.IncludeDBViewScript}}<link rel="stylesheet" href="{{asset "blocks/dbview/style.css"}}">{{end}}
+  {{if or .Shell.ShowPageControls .Shell.IncludeCommentsScript (hasPrefix .Shell.Screen "settings_")}}<link rel="stylesheet" href="{{asset "blocks/drawer/style.css"}}">{{end}}
   {{if .Shell.User.IsStandalone}}<script type="module" src="/wails/runtime.js"></script>{{end}}
   <script type="module" defer src="{{asset "islands/chrome.js"}}"></script>
   <script type="module" defer src="{{asset "islands/quickfind.js"}}"></script>

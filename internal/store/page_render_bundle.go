@@ -20,19 +20,20 @@ type ActiveLeaseRecord struct {
 
 // PageRenderBundle holds all auxiliary page render data loaded in a single SQL query.
 type PageRenderBundle struct {
-	Blocks       []Block
-	HasMore      bool
-	TotalBlocks  int
-	FavoriteIDs  map[string]time.Time
-	RecentStates []RecentPageState
-	UnreadCount  int
-	Threads      []Thread
-	Comments     []Comment
-	Backlinks    []Backlink
-	PageACLs     []PageACL
-	ShareLinks   []ShareLink
-	Members      []WorkspaceMember
-	Leases       []ActiveLeaseRecord
+	Blocks           []Block
+	HasMore          bool
+	TotalBlocks      int
+	FavoriteIDs      map[string]time.Time
+	RecentStates     []RecentPageState
+	UnreadCount      int
+	Threads          []Thread
+	Comments         []Comment
+	CommentReactions map[string][]CommentReaction
+	Backlinks        []Backlink
+	PageACLs         []PageACL
+	ShareLinks       []ShareLink
+	Members          []WorkspaceMember
+	Leases           []ActiveLeaseRecord
 }
 
 // RecentPageState is a lightweight user_page_state entry resolved against prefetched sidebar pages.
@@ -168,7 +169,18 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 			)
 		FROM lease l
 		LEFT JOIN app_user u ON u.id = l.holder_id
-		WHERE l.page_id = ? AND l.expires_at > ?;`
+		WHERE l.page_id = ? AND l.expires_at > ?
+		UNION ALL
+		SELECT 'reaction',
+			json_object(
+				'id', cr.id, 'workspace_id', cr.workspace_id, 'page_id', cr.page_id,
+				'comment_id', cr.comment_id, 'user_id', cr.user_id,
+				'user_name', COALESCE(u.display_name, ''),
+				'emoji', cr.emoji, 'created_at', cr.created_at
+			)
+		FROM comment_reaction cr
+		LEFT JOIN app_user u ON u.id = cr.user_id
+		WHERE cr.workspace_id = ? AND cr.page_id = ?;`
 
 	rows, err := s.reader.QueryContext(ctx, q,
 		pageID, blockLimit+1,
@@ -181,6 +193,7 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 		shareFlag, workspaceID, pageID,
 		shareFlag, workspaceID,
 		pageID, nowStr,
+		workspaceID, pageID,
 	)
 	if err != nil {
 		return PageRenderBundle{}, err
@@ -188,7 +201,8 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 	defer rows.Close()
 
 	bundle := PageRenderBundle{
-		FavoriteIDs: make(map[string]time.Time),
+		FavoriteIDs:      make(map[string]time.Time),
+		CommentReactions: make(map[string][]CommentReaction),
 	}
 
 	for rows.Next() {
@@ -514,6 +528,32 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 				}
 				bundle.Leases = append(bundle.Leases, lr)
 			}
+		case "reaction":
+			var rec struct {
+				ID          string `json:"id"`
+				WorkspaceID string `json:"workspace_id"`
+				PageID      string `json:"page_id"`
+				CommentID   string `json:"comment_id"`
+				UserID      string `json:"user_id"`
+				UserName    string `json:"user_name"`
+				Emoji       string `json:"emoji"`
+				CreatedAt   string `json:"created_at"`
+			}
+			if err := json.Unmarshal([]byte(payload), &rec); err == nil && rec.CommentID != "" {
+				r := CommentReaction{
+					ID:          rec.ID,
+					WorkspaceID: rec.WorkspaceID,
+					PageID:      rec.PageID,
+					CommentID:   rec.CommentID,
+					UserID:      rec.UserID,
+					UserName:    rec.UserName,
+					Emoji:       rec.Emoji,
+				}
+				if t, perr := parseTime(rec.CreatedAt); perr == nil {
+					r.CreatedAt = t
+				}
+				bundle.CommentReactions[r.CommentID] = append(bundle.CommentReactions[r.CommentID], r)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -560,11 +600,21 @@ func finalizePageRenderBundle(bundle *PageRenderBundle, blockLimit int) {
 	sort.Slice(bundle.ShareLinks, func(i, j int) bool {
 		return bundle.ShareLinks[i].CreatedAt.After(bundle.ShareLinks[j].CreatedAt)
 	})
+	for cid, reactions := range bundle.CommentReactions {
+		sort.Slice(reactions, func(i, j int) bool {
+			if reactions[i].CreatedAt.Equal(reactions[j].CreatedAt) {
+				return reactions[i].ID < reactions[j].ID
+			}
+			return reactions[i].CreatedAt.Before(reactions[j].CreatedAt)
+		})
+		bundle.CommentReactions[cid] = reactions
+	}
 }
 
 func (s *Store) loadPageRenderBundlePostgres(ctx context.Context, workspaceID, userID, pageID string, blockLimit int, includeShare bool, now time.Time) (PageRenderBundle, error) {
 	bundle := PageRenderBundle{
-		FavoriteIDs: make(map[string]time.Time),
+		FavoriteIDs:      make(map[string]time.Time),
+		CommentReactions: make(map[string][]CommentReaction),
 	}
 
 	blkRows, err := s.reader.QueryContext(ctx, `
@@ -875,6 +925,27 @@ func (s *Store) loadPageRenderBundlePostgres(ctx context.Context, workspaceID, u
 		bundle.Leases = append(bundle.Leases, lr)
 	}
 	if err := leaseRows.Err(); err != nil {
+		return PageRenderBundle{}, err
+	}
+
+	rxRows, err := s.reader.QueryContext(ctx, `
+		SELECT cr.id, cr.workspace_id, cr.page_id, cr.comment_id, cr.user_id, COALESCE(u.display_name, ''), cr.emoji, cr.created_at
+		FROM comment_reaction cr
+		LEFT JOIN app_user u ON u.id = cr.user_id
+		WHERE cr.workspace_id = ? AND cr.page_id = ?
+		ORDER BY cr.created_at ASC, cr.id ASC;`, workspaceID, pageID)
+	if err != nil {
+		return PageRenderBundle{}, err
+	}
+	defer rxRows.Close()
+	for rxRows.Next() {
+		r, err := scanCommentReaction(rxRows)
+		if err != nil {
+			return PageRenderBundle{}, err
+		}
+		bundle.CommentReactions[r.CommentID] = append(bundle.CommentReactions[r.CommentID], r)
+	}
+	if err := rxRows.Err(); err != nil {
 		return PageRenderBundle{}, err
 	}
 

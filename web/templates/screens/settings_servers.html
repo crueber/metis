@@ -45,8 +45,22 @@
       <section class="settings-section" aria-labelledby="sec-connected-servers">
         <h2 class="settings-section-title" id="sec-connected-servers">Connected servers</h2>
         <p class="settings-section-desc">Remote hosts and workspaces available from your workspace switcher.</p>
-        <div class="settings-card" id="settings-remotes-panel">
+        <div class="settings-card" id="settings-remotes-panel" data-outbox-panel="true">
           <p class="settings-section-desc">Loading connected servers…</p>
+        </div>
+      </section>
+
+      <section class="settings-section" aria-labelledby="sec-outbox-queue" id="settings-outbox-section" data-outbox-section>
+        <h2 class="settings-section-title" id="sec-outbox-queue">Offline sync queue</h2>
+        <p class="settings-section-desc">Pending or conflicted edits waiting to sync to connected hosted servers.</p>
+        <div class="settings-card" id="settings-outbox-panel">
+          <div class="outbox-summary-row">
+            <span class="badge-neutral" id="settings-outbox-badge" data-outbox-badge>0 pending</span>
+            <button class="btn btn-secondary btn-xs" id="settings-outbox-sync-all" data-outbox-sync type="button" hidden>Sync now</button>
+          </div>
+          <div class="outbox-list" id="settings-outbox-list" data-outbox-list>
+            <p class="settings-section-desc">No queued remote edits.</p>
+          </div>
         </div>
       </section>
 

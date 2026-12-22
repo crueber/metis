@@ -1584,7 +1584,7 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if body.Title != nil {
-		page, err = s.deps.Store.RenamePage(r.Context(), ws.ID, page.ID, *body.Title, p.UserID, now)
+		page, err = s.deps.Store.RenamePageByActor(r.Context(), ws.ID, page.ID, *body.Title, p.UserID, now, p.UserID)
 		if err != nil {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to rename page.", true, nil)
 			return
@@ -1596,7 +1596,7 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Icon must be 16 characters (64 bytes) or fewer.", false, []FieldError{{Field: "icon", Code: "too_long"}})
 			return
 		}
-		page, err = s.deps.Store.UpdatePageIcon(r.Context(), ws.ID, page.ID, validatedIcon, p.UserID, now)
+		page, err = s.deps.Store.UpdatePageIconByActor(r.Context(), ws.ID, page.ID, validatedIcon, p.UserID, now, p.UserID)
 		if err != nil {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update page icon.", true, nil)
 			return
@@ -1607,7 +1607,7 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		if !okCover {
 			return
 		}
-		page, err = s.deps.Store.UpdatePageCover(r.Context(), ws.ID, page.ID, nextCover, p.UserID, now)
+		page, err = s.deps.Store.UpdatePageCoverByActor(r.Context(), ws.ID, page.ID, nextCover, p.UserID, now, p.UserID)
 		if err != nil {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update page cover.", true, nil)
 			return
@@ -2296,6 +2296,21 @@ func (s *Server) computePageRenderETag(
 			writeInt(cm.DeletedAt.UTC().UnixNano())
 		} else {
 			writeInt(0)
+		}
+	}
+	if len(bundle.CommentReactions) > 0 {
+		rxCommentIDs := make([]string, 0, len(bundle.CommentReactions))
+		for cid := range bundle.CommentReactions {
+			rxCommentIDs = append(rxCommentIDs, cid)
+		}
+		sort.Strings(rxCommentIDs)
+		for _, cid := range rxCommentIDs {
+			writePart(cid)
+			for _, rx := range bundle.CommentReactions[cid] {
+				writePart(rx.ID)
+				writePart(rx.Emoji)
+				writePart(rx.UserID)
+			}
 		}
 	}
 

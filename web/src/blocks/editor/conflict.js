@@ -2,6 +2,58 @@ import { get, uuidv7 } from '../../js/api.js';
 import { btn, clearChildren, el } from '../../js/dom.js';
 import { spansPlainText } from '../../js/spans.js';
 
+function tokenizeWords(s) {
+  return String(s || '').split(/(\s+)/).filter(Boolean);
+}
+
+function renderTokenDiffPane(title, baseText, otherText, isMine) {
+  const wrap = el('div', 'conflict-pane', el('div', 'conflict-pane-title', title));
+  const body = el('div', null);
+  const a = tokenizeWords(baseText);
+  const b = tokenizeWords(otherText);
+  if (!a.length && !b.length) {
+    body.textContent = isMine ? '(pending edit)' : '(empty)';
+    wrap.append(body);
+    return wrap;
+  }
+  if (a.length > 300 || b.length > 300) {
+    body.append(baseText ? el(isMine ? 'ins' : 'del', isMine ? 'diff-ins' : 'diff-del', baseText) : (isMine ? '(pending edit)' : '(empty)'));
+    wrap.append(body);
+    return wrap;
+  }
+  const m = a.length, n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const tag = isMine ? 'ins' : 'del';
+  const cls = isMine ? 'diff-ins' : 'diff-del';
+  let i = 0, j = 0, eqBuf = '', chBuf = '';
+  const flushEq = () => { if (eqBuf) { body.append(document.createTextNode(eqBuf)); eqBuf = ''; } };
+  const flushCh = () => { if (chBuf) { body.append(el(tag, cls, chBuf)); chBuf = ''; } };
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      flushCh();
+      eqBuf += a[i];
+      i++; j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      flushEq();
+      chBuf += a[i];
+      i++;
+    } else {
+      j++;
+    }
+  }
+  while (i < m) { flushEq(); chBuf += a[i++]; }
+  flushCh();
+  flushEq();
+  if (!body.childNodes.length) body.textContent = isMine ? '(pending edit)' : '(empty)';
+  wrap.append(body);
+  return wrap;
+}
+
 function renderConflictCard(cardEl, onKeepMine, onKeepTheirs, onLoadBoth) {
   clearChildren(cardEl);
   const box = el('div', 'conflict-compare hidden');
@@ -15,8 +67,8 @@ function renderConflictCard(cardEl, onKeepMine, onKeepTheirs, onLoadBoth) {
         const pair = await onLoadBoth();
         if (!pair) return;
         box.append(
-          el('div', 'conflict-pane', el('div', 'conflict-pane-title', 'Your draft'), el('div', null, pair.mine || '(pending edit)')),
-          el('div', 'conflict-pane', el('div', 'conflict-pane-title', 'Latest saved'), el('div', null, pair.theirs || '(empty)'))
+          renderTokenDiffPane('Your draft', pair.mine, pair.theirs, true),
+          renderTokenDiffPane('Latest saved', pair.theirs, pair.mine, false)
         );
         box.classList.remove('hidden');
       } }))), box);

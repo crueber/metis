@@ -153,6 +153,8 @@ type WorkspaceExport struct {
 	RowValues           []ExportRowValue     `json:"row_values"`
 	RowRelations        []RowRelation        `json:"row_relations,omitempty"`
 	Threads             []ExportThread       `json:"threads"`
+	CommentReactions    []CommentReaction    `json:"comment_reactions,omitempty"`
+	PageMetaRevisions   []PageMetaRevision   `json:"page_meta_revisions,omitempty"`
 	Files               []ExportFileRef      `json:"files"`
 }
 
@@ -431,6 +433,61 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 		}
 	}
 	if err := cmRows.Close(); err != nil {
+		return WorkspaceExport{}, err
+	}
+
+	// Comment reactions on non-deleted comments/threads/pages
+	rxRows, err := s.reader.QueryContext(ctx, `
+		SELECT cr.id, cr.workspace_id, cr.page_id, cr.comment_id, cr.user_id, COALESCE(u.display_name, ''), cr.emoji, cr.created_at
+		FROM comment_reaction cr
+		LEFT JOIN app_user u ON u.id = cr.user_id
+		JOIN comment c ON c.id = cr.comment_id AND c.workspace_id = cr.workspace_id
+		JOIN thread t ON t.id = c.thread_id AND t.workspace_id = c.workspace_id
+		JOIN page p ON p.id = cr.page_id AND p.workspace_id = cr.workspace_id
+		WHERE cr.workspace_id = ? AND c.deleted_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+		ORDER BY cr.created_at ASC, cr.id ASC;`, workspaceID)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	for rxRows.Next() {
+		r, err := scanCommentReaction(rxRows)
+		if err != nil {
+			_ = rxRows.Close()
+			return WorkspaceExport{}, err
+		}
+		out.CommentReactions = append(out.CommentReactions, r)
+	}
+	if err := rxRows.Close(); err != nil {
+		return WorkspaceExport{}, err
+	}
+	if err := rxRows.Err(); err != nil {
+		return WorkspaceExport{}, err
+	}
+
+	// Page metadata revisions on non-deleted pages
+	pmrRows, err := s.reader.QueryContext(ctx, `
+		SELECT pmr.id, pmr.workspace_id, pmr.page_id, pmr.page_version, pmr.actor_id,
+			pmr.before_title, pmr.before_icon, pmr.before_cover,
+			pmr.after_title, pmr.after_icon, pmr.after_cover, pmr.created_at
+		FROM page_meta_revision pmr
+		JOIN page p ON p.id = pmr.page_id AND p.workspace_id = pmr.workspace_id
+		WHERE pmr.workspace_id = ? AND p.deleted_at IS NULL
+		ORDER BY pmr.page_id ASC, pmr.page_version ASC, pmr.id ASC;`, workspaceID)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	for pmrRows.Next() {
+		pmr, err := scanPageMetaRevision(pmrRows)
+		if err != nil {
+			_ = pmrRows.Close()
+			return WorkspaceExport{}, err
+		}
+		out.PageMetaRevisions = append(out.PageMetaRevisions, pmr)
+	}
+	if err := pmrRows.Close(); err != nil {
+		return WorkspaceExport{}, err
+	}
+	if err := pmrRows.Err(); err != nil {
 		return WorkspaceExport{}, err
 	}
 
@@ -1019,6 +1076,77 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 		}
 	}
 
+	// Comment reactions and page metadata revisions scoped to subtree pages.
+	for _, chunk := range pageChunks {
+		pagePH, pageArgs := inClauseArgs(chunk)
+		pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
+		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
+		rxRows, err := s.reader.QueryContext(ctx, `
+			SELECT cr.id, cr.workspace_id, cr.page_id, cr.comment_id, cr.user_id, COALESCE(u.display_name, ''), cr.emoji, cr.created_at
+			FROM comment_reaction cr
+			LEFT JOIN app_user u ON u.id = cr.user_id
+			JOIN comment c ON c.id = cr.comment_id AND c.workspace_id = cr.workspace_id
+			JOIN thread t ON t.id = c.thread_id AND t.workspace_id = c.workspace_id
+			WHERE cr.workspace_id = ? AND c.deleted_at IS NULL AND t.deleted_at IS NULL AND cr.page_id IN (`+pagePH+`);`, pQueryArgs...)
+		if err != nil {
+			return WorkspaceExport{}, err
+		}
+		for rxRows.Next() {
+			r, err := scanCommentReaction(rxRows)
+			if err != nil {
+				_ = rxRows.Close()
+				return WorkspaceExport{}, err
+			}
+			out.CommentReactions = append(out.CommentReactions, r)
+		}
+		if err := rxRows.Close(); err != nil {
+			return WorkspaceExport{}, err
+		}
+		if err := rxRows.Err(); err != nil {
+			return WorkspaceExport{}, err
+		}
+
+		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders
+		pmrRows, err := s.reader.QueryContext(ctx, `
+			SELECT id, workspace_id, page_id, page_version, actor_id,
+				before_title, before_icon, before_cover,
+				after_title, after_icon, after_cover, created_at
+			FROM page_meta_revision
+			WHERE workspace_id = ? AND page_id IN (`+pagePH+`);`, pQueryArgs...)
+		if err != nil {
+			return WorkspaceExport{}, err
+		}
+		for pmrRows.Next() {
+			pmr, err := scanPageMetaRevision(pmrRows)
+			if err != nil {
+				_ = pmrRows.Close()
+				return WorkspaceExport{}, err
+			}
+			out.PageMetaRevisions = append(out.PageMetaRevisions, pmr)
+		}
+		if err := pmrRows.Close(); err != nil {
+			return WorkspaceExport{}, err
+		}
+		if err := pmrRows.Err(); err != nil {
+			return WorkspaceExport{}, err
+		}
+	}
+	sort.Slice(out.CommentReactions, func(i, j int) bool {
+		if !out.CommentReactions[i].CreatedAt.Equal(out.CommentReactions[j].CreatedAt) {
+			return out.CommentReactions[i].CreatedAt.Before(out.CommentReactions[j].CreatedAt)
+		}
+		return out.CommentReactions[i].ID < out.CommentReactions[j].ID
+	})
+	sort.Slice(out.PageMetaRevisions, func(i, j int) bool {
+		if out.PageMetaRevisions[i].PageID != out.PageMetaRevisions[j].PageID {
+			return out.PageMetaRevisions[i].PageID < out.PageMetaRevisions[j].PageID
+		}
+		if out.PageMetaRevisions[i].PageVersion != out.PageMetaRevisions[j].PageVersion {
+			return out.PageMetaRevisions[i].PageVersion < out.PageMetaRevisions[j].PageVersion
+		}
+		return out.PageMetaRevisions[i].ID < out.PageMetaRevisions[j].ID
+	})
+
 	// File references scoped to subtree pages (ready / non-deleted).
 	for _, chunk := range pageChunks {
 		pagePH, pageArgs := inClauseArgs(chunk)
@@ -1512,6 +1640,97 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 		return nil, nil, err
 	}
 
+	// Stream comment_reactions
+	if err := writeRaw(`],"comment_reactions":[`); err != nil {
+		return nil, nil, err
+	}
+	rxRows, err := s.reader.QueryContext(ctx, `
+		SELECT cr.id, cr.workspace_id, cr.page_id, cr.comment_id, cr.user_id, COALESCE(u.display_name, ''), cr.emoji, cr.created_at
+		FROM comment_reaction cr
+		LEFT JOIN app_user u ON u.id = cr.user_id
+		JOIN comment c ON c.id = cr.comment_id AND c.workspace_id = cr.workspace_id
+		JOIN thread t ON t.id = c.thread_id AND t.workspace_id = c.workspace_id
+		JOIN page p ON p.id = cr.page_id AND p.workspace_id = cr.workspace_id
+		WHERE cr.workspace_id = ? AND c.deleted_at IS NULL AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+		ORDER BY cr.created_at ASC, cr.id ASC;`, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	first = true
+	for rxRows.Next() {
+		if err := countRow(); err != nil {
+			_ = rxRows.Close()
+			return nil, nil, err
+		}
+		r, err := scanCommentReaction(rxRows)
+		if err != nil {
+			_ = rxRows.Close()
+			return nil, nil, err
+		}
+		if !first {
+			if err := writeRaw(","); err != nil {
+				_ = rxRows.Close()
+				return nil, nil, err
+			}
+		}
+		first = false
+		if err := writeVal(r); err != nil {
+			_ = rxRows.Close()
+			return nil, nil, err
+		}
+	}
+	if err := rxRows.Close(); err != nil {
+		return nil, nil, err
+	}
+	if err := rxRows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	// Stream page_meta_revisions
+	if err := writeRaw(`],"page_meta_revisions":[`); err != nil {
+		return nil, nil, err
+	}
+	pmrRows, err := s.reader.QueryContext(ctx, `
+		SELECT pmr.id, pmr.workspace_id, pmr.page_id, pmr.page_version, pmr.actor_id,
+			pmr.before_title, pmr.before_icon, pmr.before_cover,
+			pmr.after_title, pmr.after_icon, pmr.after_cover, pmr.created_at
+		FROM page_meta_revision pmr
+		JOIN page p ON p.id = pmr.page_id AND p.workspace_id = pmr.workspace_id
+		WHERE pmr.workspace_id = ? AND p.deleted_at IS NULL
+		ORDER BY pmr.page_id ASC, pmr.page_version ASC, pmr.id ASC;`, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	first = true
+	for pmrRows.Next() {
+		if err := countRow(); err != nil {
+			_ = pmrRows.Close()
+			return nil, nil, err
+		}
+		pmr, err := scanPageMetaRevision(pmrRows)
+		if err != nil {
+			_ = pmrRows.Close()
+			return nil, nil, err
+		}
+		if !first {
+			if err := writeRaw(","); err != nil {
+				_ = pmrRows.Close()
+				return nil, nil, err
+			}
+		}
+		first = false
+		if err := writeVal(pmr); err != nil {
+			_ = pmrRows.Close()
+			return nil, nil, err
+		}
+	}
+	if err := pmrRows.Close(); err != nil {
+		return nil, nil, err
+	}
+	if err := pmrRows.Err(); err != nil {
+		return nil, nil, err
+	}
+
 	if err := writeRaw(`]}`); err != nil {
 		return nil, nil, err
 	}
@@ -1977,16 +2196,18 @@ type ImportWorkspaceInput struct {
 
 // ImportWorkspaceResult summarizes counts and structured warnings from an atomic workspace import.
 type ImportWorkspaceResult struct {
-	ImportedPages       int
-	ImportedRows        int
-	ImportedCollections int
-	ImportedBlocks      int
-	ImportedFiles       int
-	ImportedThreads     int
-	ImportedComments    int
-	ImportedACLs        int
-	FirstPageID         string
-	Warnings            []ImportWarning
+	ImportedPages             int
+	ImportedRows              int
+	ImportedCollections       int
+	ImportedBlocks            int
+	ImportedFiles             int
+	ImportedThreads           int
+	ImportedComments          int
+	ImportedCommentReactions  int
+	ImportedPageMetaRevisions int
+	ImportedACLs              int
+	FirstPageID               string
+	Warnings                  []ImportWarning
 }
 
 // ImportWorkspaceSnapshotTx atomically imports pages (doc, collection, row), privacy/ACL metadata,
@@ -3328,7 +3549,8 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			}
 		}
 
-		// 7. Insert threads & comments.
+		// 7. Insert threads, comments, comment_reactions, and page_meta_revisions.
+		commentIDMap := make(map[string]string)
 		for _, th := range in.Export.Threads {
 			newPageID, ok := in.PageIDMap[th.PageID]
 			if !ok || newPageID == "" {
@@ -3395,14 +3617,80 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 				if cm.EditedAt != nil && !cm.EditedAt.IsZero() {
 					editedAtVal = formatTime(cm.EditedAt.UTC())
 				}
+				newCommentID := ids.New()
 				if _, err := tx.ExecContext(ctx, `INSERT INTO comment (
 						id, workspace_id, thread_id, page_id, author_id, body, body_text, client_op_id, created_at, edited_at
 					) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?);`,
-					ids.New(), in.WorkspaceID, newThreadID, newPageID, authorID, body, cm.BodyText, formatTime(cmCreated), editedAtVal); err != nil {
+					newCommentID, in.WorkspaceID, newThreadID, newPageID, authorID, body, cm.BodyText, formatTime(cmCreated), editedAtVal); err != nil {
 					return err
+				}
+				if cm.ID != "" {
+					commentIDMap[cm.ID] = newCommentID
 				}
 				res.ImportedComments++
 			}
+		}
+
+		for _, cr := range in.Export.CommentReactions {
+			newPageID, ok := in.PageIDMap[cr.PageID]
+			if !ok || newPageID == "" {
+				continue
+			}
+			newCommentID, cok := commentIDMap[cr.CommentID]
+			if !cok || newCommentID == "" {
+				continue
+			}
+			emoji := strings.TrimSpace(cr.Emoji)
+			if emoji == "" {
+				continue
+			}
+			rxUserID := resolveUser(cr.UserID, in.ActorID)
+			rxCreated := cr.CreatedAt.UTC()
+			if rxCreated.IsZero() {
+				rxCreated = now
+			}
+			rxRes, err := tx.ExecContext(ctx, `
+				INSERT INTO comment_reaction (id, workspace_id, page_id, comment_id, user_id, emoji, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT (comment_id, user_id, emoji) DO NOTHING;`,
+				ids.New(), in.WorkspaceID, newPageID, newCommentID, rxUserID, emoji, formatTime(rxCreated))
+			if err != nil {
+				return err
+			}
+			if n, _ := rxRes.RowsAffected(); n > 0 {
+				res.ImportedCommentReactions += int(n)
+			}
+		}
+
+		for _, pmr := range in.Export.PageMetaRevisions {
+			newPageID, ok := in.PageIDMap[pmr.PageID]
+			if !ok || newPageID == "" {
+				continue
+			}
+			actorID := ""
+			if pmr.ActorID != "" {
+				actorID = resolveUser(pmr.ActorID, in.ActorID)
+			}
+			pmrCreated := pmr.CreatedAt.UTC()
+			if pmrCreated.IsZero() {
+				pmrCreated = now
+			}
+			if _, err := s.InsertPageMetaRevisionTx(ctx, tx, PageMetaRevision{
+				WorkspaceID: in.WorkspaceID,
+				PageID:      newPageID,
+				PageVersion: pmr.PageVersion,
+				ActorID:     actorID,
+				BeforeTitle: pmr.BeforeTitle,
+				BeforeIcon:  pmr.BeforeIcon,
+				BeforeCover: pmr.BeforeCover,
+				AfterTitle:  pmr.AfterTitle,
+				AfterIcon:   pmr.AfterIcon,
+				AfterCover:  pmr.AfterCover,
+				CreatedAt:   pmrCreated,
+			}); err != nil {
+				return err
+			}
+			res.ImportedPageMetaRevisions++
 		}
 
 		if _, err := tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, acl_epoch = acl_epoch + 1, updated_at = ? WHERE id = ?;`,
@@ -3464,6 +3752,12 @@ func loadExistingAppUsersTx(
 		for _, cm := range th.Comments {
 			addIfValid(cm.AuthorID)
 		}
+	}
+	for _, cr := range exp.CommentReactions {
+		addIfValid(cr.UserID)
+	}
+	for _, pmr := range exp.PageMetaRevisions {
+		addIfValid(pmr.ActorID)
 	}
 
 	existing := make(map[string]bool, len(candidates))

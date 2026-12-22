@@ -48,6 +48,7 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | H27 | GET/POST | `/w/{workspace_slug}/settings/appearance` | S | theme and density preferences | HTML / `303` |
 | H28 | GET/POST | `/w/{workspace_slug}/settings/workspace` | A | workspace name, domain, defaults, danger zone | HTML / `303` |
 | H29 | GET/POST | `/w/{workspace_slug}/settings/remotes`, `/settings/mcp` | A/M | Hosted Servers (cross-host OAuth 2.1 federation) and MCP settings (teamspace routes removed per ADR-033) | HTML / `303` |
+| H30 | GET | `/w/{workspace_slug}/settings/audit` | A | Owner/Manager Audit Log screen (chain integrity badge, filters, CSV/JSON export) | HTML |
 
 ### 2.2 JSON and WebSocket endpoints (42)
 
@@ -100,6 +101,10 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | A40 | POST | `/api/v1/workspaces/{workspaceID}/invites` | A | invite a member by email at a workspace role, optionally carrying `page_id` + `page_level` for a pending page grant | `{invite:{email,role,status}}` |
 | A41 | PATCH | `/api/v1/memberships/{membershipID}` | A | change or remove a workspace member (FR-092; Owner immutable) | `{membership:{id,role}}` |
 | A42 | PATCH | `/api/v1/pages/{pageID}/share/grants/{grantID}` | F/A | change or remove a direct page grant; `role:null` removes (FR-079) | `{grant:{id,user_id,role}}` |
+| A43 | GET | `/api/v1/pages/{pageID}/mentionables` | V | workspace member mention autocomplete candidates (zero emails leaked) | `{users:[{id,name,initials,color}]}` |
+| A44 | POST/DELETE | `/api/v1/comments/{commentID}/reactions` | C | add/remove emoji reaction and publish realtime comment invalidation | `{comment_id,reactions}` |
+| A45 | GET | `/api/v1/workspaces/{workspaceID}/audit` | A | Owner/Manager cursor-paginated audit events, chain verification, CSV/JSON export | `{events,has_more,next_cursor,chain}` |
+| A46 | GET/POST/DELETE | `/api/v1/remotes/{connID}/outbox{,/flush,/{seq}/retry,/{seq}}` | S | inspect, flush, resolve conflicts, or discard durable remote offline outbox items | `{counts,items}` / `{flushed,...}` |
 
 A10/A11/A12 intentionally allow commenters (`C` = comment, edit, or full). Share and access-request decisions are limited to a page `full` grant or workspace `owner`/`admin`; page `edit` cannot share, publish, or change general access. `A` is workspace owner/admin and may always act.
 

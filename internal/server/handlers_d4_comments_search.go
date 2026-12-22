@@ -193,6 +193,32 @@ func (s *Server) buildRecentPagesForShell(ctx context.Context, wctx workspaceCon
 	return out
 }
 
+func toViewCommentReactions(groups []comment.ReactionGroup) []view.CommentReactionView {
+	if len(groups) == 0 {
+		return nil
+	}
+	out := make([]view.CommentReactionView, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, view.CommentReactionView{
+			Emoji:   g.Emoji,
+			Count:   g.Count,
+			Reacted: g.Reacted,
+		})
+	}
+	return out
+}
+
+func truncateCommentAnchorQuote(s string, maxRunes int) string {
+	if maxRunes <= 1 || s == "" {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:maxRunes-1])) + "…"
+}
+
 func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext, pg store.Page, activeTab string, pageByID map[string]store.Page) view.DrawerData {
 	if activeTab != "backlinks" {
 		activeTab = "comments"
@@ -200,7 +226,7 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 	now := s.nowFn().UTC()
 	canView := s.makeCanViewFunc(ctx, wctx.ws, wctx.mem, pageByID)
 
-	res, err := s.commentSvc.ListThreads(ctx, wctx.ws.ID, pg.ID, "", comment.DefaultThreadLimit)
+	res, err := s.commentSvc.ListThreadsForUser(ctx, wctx.ws.ID, pg.ID, "", comment.DefaultThreadLimit, wctx.principal.UserID)
 	if err != nil {
 		return view.DrawerData{
 			PageID:        pg.ID,
@@ -242,6 +268,7 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 				IsDeleted:      cm.IsDeleted,
 				IsEdited:       cm.EditedAt != nil,
 				CanEdit:        !cm.IsDeleted && (cm.AuthorID == wctx.principal.UserID || isAdmin),
+				Reactions:      toViewCommentReactions(cm.Reactions),
 			})
 		}
 		if th.Status == comment.StatusOpen {
@@ -251,10 +278,24 @@ func (s *Server) buildPageDrawerData(ctx context.Context, wctx workspaceContext,
 		if th.BlockID != nil {
 			blockID = *th.BlockID
 		}
+		var anchorQuote string
+		var anchorStart, anchorEnd int
+		if th.AnchorData != nil {
+			anchorQuote = th.AnchorData.Quote
+			anchorStart = th.AnchorData.Start
+			anchorEnd = th.AnchorData.End
+		}
+		anchorLabel := th.AnchorLabel
+		if blockID == "" && anchorLabel == "" {
+			anchorLabel = "Page comment"
+		}
 		threadItems = append(threadItems, view.ThreadItem{
 			ID:           th.ID,
 			BlockID:      blockID,
-			AnchorLabel:  th.AnchorLabel,
+			AnchorLabel:  anchorLabel,
+			AnchorQuote:  anchorQuote,
+			AnchorStart:  anchorStart,
+			AnchorEnd:    anchorEnd,
 			Status:       th.Status,
 			IsResolved:   th.Status == comment.StatusResolved,
 			IsOrphaned:   th.Orphaned,
@@ -337,6 +378,10 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 				bodyText = "Comment deleted"
 				spans = nil
 			}
+			var rx []view.CommentReactionView
+			if !isDeleted && len(bundle.CommentReactions) > 0 {
+				rx = toViewCommentReactions(comment.AggregateReactions(bundle.CommentReactions[cm.ID], wctx.principal.UserID))
+			}
 			commentItems = append(commentItems, view.CommentItem{
 				ID:             cm.ID,
 				AuthorID:       cm.AuthorID,
@@ -349,6 +394,7 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 				IsDeleted:      isDeleted,
 				IsEdited:       cm.EditedAt != nil,
 				CanEdit:        !isDeleted && (cm.AuthorID == wctx.principal.UserID || isAdmin),
+				Reactions:      rx,
 			})
 		}
 		if th.Status == comment.StatusOpen {
@@ -362,20 +408,28 @@ func (s *Server) buildPageDrawerFromBundle(ctx context.Context, wctx workspaceCo
 				orphaned = true
 			}
 		}
+		var anc comment.ThreadAnchor
+		if trimmedAnc := strings.TrimSpace(th.Anchor); strings.HasPrefix(trimmedAnc, "{") {
+			_ = json.Unmarshal([]byte(trimmedAnc), &anc)
+			anc.Quote = strings.TrimSpace(anc.Quote)
+		}
 		anchorLabel := "Page comment"
 		if blockID != "" {
-			anchorLabel = "Block comment"
-			var anc struct {
-				Quote string `json:"quote"`
-			}
-			if json.Unmarshal([]byte(th.Anchor), &anc) == nil && strings.TrimSpace(anc.Quote) != "" {
-				anchorLabel = strings.TrimSpace(anc.Quote)
+			if orphaned {
+				anchorLabel = "anchor removed"
+			} else if anc.Quote != "" {
+				anchorLabel = fmt.Sprintf("“%s”", truncateCommentAnchorQuote(anc.Quote, comment.MaxAnchorLabelQuoteRunes))
+			} else {
+				anchorLabel = "block " + blockID
 			}
 		}
 		threadItems = append(threadItems, view.ThreadItem{
 			ID:           th.ID,
 			BlockID:      blockID,
 			AnchorLabel:  anchorLabel,
+			AnchorQuote:  anc.Quote,
+			AnchorStart:  anc.Start,
+			AnchorEnd:    anc.End,
 			Status:       th.Status,
 			IsResolved:   th.Status == comment.StatusResolved,
 			IsOrphaned:   orphaned,
@@ -516,7 +570,7 @@ func (s *Server) handleAPIPageThreadsList(w http.ResponseWriter, r *http.Request
 		}
 	}
 	cursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
-	res, err := s.commentSvc.ListThreads(r.Context(), ws.ID, pg.ID, cursor, limit)
+	res, err := s.commentSvc.ListThreadsForUser(r.Context(), ws.ID, pg.ID, cursor, limit, p.UserID)
 	if err != nil {
 		s.writeCommentError(w, r, err, "Unable to list threads.")
 		return
@@ -598,12 +652,14 @@ func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Reques
 	}
 	spans, parsedText := parseCommentBody(body.Body, body.Spans, rawText)
 	anchorJSON := "{}"
-	if len(body.Anchor) > 0 {
+	if trimmedAnchor := strings.TrimSpace(string(body.Anchor)); trimmedAnchor != "" && trimmedAnchor != "null" {
 		var sStr string
 		if json.Unmarshal(body.Anchor, &sStr) == nil {
-			anchorJSON = sStr
+			if strings.TrimSpace(sStr) != "" {
+				anchorJSON = sStr
+			}
 		} else {
-			anchorJSON = string(body.Anchor)
+			anchorJSON = trimmedAnchor
 		}
 	}
 
@@ -867,6 +923,139 @@ func (s *Server) handleAPICommentPatch(w http.ResponseWriter, r *http.Request) {
 	updated.AuthorColor = view.AvatarClass(updated.AuthorColor)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"comment": updated,
+	})
+}
+
+// GET /api/v1/pages/{pageID}/mentionables
+func (s *Server) handleAPIPageMentionables(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	pageID := strings.TrimSpace(r.PathValue("pageID"))
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to load page.")
+		return
+	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		return
+	}
+
+	members, err := s.deps.Store.ListWorkspaceMembers(r.Context(), ws.ID)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to list workspace members.", true, nil)
+		return
+	}
+
+	needle := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	type mentionableUser struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Initials string `json:"initials"`
+		Color    string `json:"color"`
+	}
+	users := make([]mentionableUser, 0, len(members))
+	for _, m := range members {
+		name := strings.TrimSpace(m.DisplayName)
+		if name == "" {
+			name = "Member"
+		}
+		if needle != "" && !strings.Contains(strings.ToLower(name), needle) {
+			continue
+		}
+		users = append(users, mentionableUser{
+			ID:       m.UserID,
+			Name:     name,
+			Initials: initialsOf(name),
+			Color:    view.AvatarClass(m.AvatarColor),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"users": users,
+	})
+}
+
+// POST /api/v1/comments/{commentID}/reactions
+func (s *Server) handleAPICommentReactionAdd(w http.ResponseWriter, r *http.Request) {
+	s.handleAPICommentReactionUpdate(w, r, true)
+}
+
+// DELETE /api/v1/comments/{commentID}/reactions
+func (s *Server) handleAPICommentReactionRemove(w http.ResponseWriter, r *http.Request) {
+	s.handleAPICommentReactionUpdate(w, r, false)
+}
+
+func (s *Server) handleAPICommentReactionUpdate(w http.ResponseWriter, r *http.Request, add bool) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	commentID := strings.TrimSpace(r.PathValue("commentID"))
+	ws, mem, cm, pg, err := s.resolveAccessibleComment(r.Context(), p.UserID, commentID)
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to load comment.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Resource not found.", false, nil)
+		return
+	}
+	if pg.DeletedAt != nil {
+		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Reacting to comments requires comment access or higher.", false, nil)
+		return
+	}
+
+	var emoji string
+	if !add {
+		emoji = strings.TrimSpace(r.URL.Query().Get("emoji"))
+	}
+	if emoji == "" && (add || r.ContentLength != 0) {
+		raw, ok := s.readLimitedJSON(w, r)
+		if !ok {
+			return
+		}
+		if len(raw) > 0 {
+			var body struct {
+				Emoji string `json:"emoji"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				writeProblem(w, r, http.StatusBadRequest, "bad_request", "Bad Request", "Invalid JSON payload.", false, nil)
+				return
+			}
+			emoji = strings.TrimSpace(body.Emoji)
+		}
+	}
+
+	var reactions []comment.ReactionGroup
+	if add {
+		reactions, err = s.commentSvc.AddReaction(r.Context(), ws.ID, pg.ID, cm.ID, p.UserID, emoji)
+	} else {
+		reactions, err = s.commentSvc.RemoveReaction(r.Context(), ws.ID, pg.ID, cm.ID, p.UserID, emoji)
+	}
+	if err != nil {
+		s.writeCommentError(w, r, err, "Unable to update reaction.")
+		return
+	}
+	if reactions == nil {
+		reactions = []comment.ReactionGroup{}
+	}
+
+	s.invalidatePageRender(pg.ID)
+	if s.hub != nil {
+		s.hub.PublishInv(ws.ID, "page:"+pg.ID, int64(pg.Version), []string{"comments"}, "")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"comment_id": cm.ID,
+		"reactions":  reactions,
 	})
 }
 

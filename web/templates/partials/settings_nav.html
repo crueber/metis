@@ -9,6 +9,7 @@
   {{end}}
   {{if .CanManageWorkspace}}
   <a class="settings-nav-item{{if eq .ActiveSection "workspace"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/settings/workspace"{{if eq .ActiveSection "workspace"}} aria-current="page"{{end}}>Workspace</a>
+  <a class="settings-nav-item{{if eq .ActiveSection "audit"}} active{{end}}" href="/w/{{.Shell.Workspace.Slug}}/settings/audit"{{if eq .ActiveSection "audit"}} aria-current="page"{{end}}>Audit Log</a>
   {{end}}
 </aside>
 {{end}}

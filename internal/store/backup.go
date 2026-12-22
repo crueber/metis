@@ -83,10 +83,13 @@ func (s *Store) ContentFingerprint(ctx context.Context) (string, error) {
 		{"collection_template", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM collection_template;"},
 		{"thread", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM thread;"},
 		{"comment", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(edited_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), '') FROM comment;"},
+		{"comment_reaction", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), '', '' FROM comment_reaction;"},
+		{"page_meta_revision", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), '', '' FROM page_meta_revision;"},
 		{"file", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), COALESCE(CAST(SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS TEXT), '0') FROM file;"},
 		{"share_link", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(revoked_at) AS TEXT), ''), '' FROM share_link;"},
 		{"page_acl", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), '', '' FROM page_acl;"},
 		{"remote_connection", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), '', '' FROM remote_connection;"},
+		{"remote_outbox", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), '', '' FROM remote_outbox;"},
 		{"app_user", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), COALESCE(CAST(MAX(deactivated_at) AS TEXT), ''), COALESCE(CAST(SUM(session_version) AS TEXT), '0') FROM app_user;"},
 		{"membership", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), '', '' FROM membership;"},
 	}
@@ -862,6 +865,9 @@ func (s *Store) DoctorVerify(ctx context.Context) (DoctorReport, error) {
 		{"session", "SELECT COUNT(*) FROM session;"},
 		{"audit_event", "SELECT COUNT(*) FROM audit_event;"},
 		{"job", "SELECT COUNT(*) FROM job;"},
+		{"comment_reaction", "SELECT COUNT(*) FROM comment_reaction;"},
+		{"page_meta_revision", "SELECT COUNT(*) FROM page_meta_revision;"},
+		{"remote_outbox", "SELECT COUNT(*) FROM remote_outbox;"},
 	}
 	for _, cq := range countQueries {
 		var cnt int64

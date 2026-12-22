@@ -127,12 +127,14 @@ func (o Op) resolvedSpans() []block.Span {
 }
 
 type AppliedOp struct {
-	OpID         string   `json:"op_id"`
-	BlockID      string   `json:"block_id"`
-	BlockVersion int64    `json:"block_version"`
-	OrderKey     string   `json:"order_key,omitempty"`
-	DeletedIDs   []string `json:"deleted_ids,omitempty"`
-	CreatedID    string   `json:"created_id,omitempty"`
+	OpID         string          `json:"op_id"`
+	BlockID      string          `json:"block_id"`
+	BlockVersion int64           `json:"block_version"`
+	OrderKey     string          `json:"order_key,omitempty"`
+	DeletedIDs   []string        `json:"deleted_ids,omitempty"`
+	CreatedID    string          `json:"created_id,omitempty"`
+	Merged       bool            `json:"merged,omitempty"`
+	MergedProps  json.RawMessage `json:"merged_props,omitempty"`
 }
 
 type RejectedOp struct {
@@ -280,21 +282,28 @@ func (s *Service) ApplyBatch(ctx context.Context, req BatchRequest) (BatchRespon
 			return nil
 		}
 
-		// 3. Structural ops require base_version == page.version.
+		// 3. Structural ops require base_version == page.version unless all intervening
+		// revisions are non-structural edits on blocks disjoint from the structural op.
 		hasStructural := batchHasStructuralOp(req.Ops)
 		if hasStructural && req.BaseVersion != pageVersion {
-			resp = BatchResponse{
-				PageVersion: pageVersion,
-				Applied:     []AppliedOp{},
-				Rejected: []RejectedOp{{
-					OpID:    req.Ops[0].OpID,
-					Code:    "stale_page",
-					Message: fmt.Sprintf("expected page version %d, got %d", pageVersion, req.BaseVersion),
-				}},
-				ServerTime: now.Format("2006-01-02T15:04:05.000Z"),
+			canRebase, rerr := s.canRebaseStructuralBatchTx(ctx, tx, req, pageVersion)
+			if rerr != nil {
+				return rerr
 			}
-			conflictErr = ErrStalePage
-			return ErrStalePage
+			if !canRebase {
+				resp = BatchResponse{
+					PageVersion: pageVersion,
+					Applied:     []AppliedOp{},
+					Rejected: []RejectedOp{{
+						OpID:    req.Ops[0].OpID,
+						Code:    "stale_page",
+						Message: fmt.Sprintf("expected page version %d, got %d", pageVersion, req.BaseVersion),
+					}},
+					ServerTime: now.Format("2006-01-02T15:04:05.000Z"),
+				}
+				conflictErr = ErrStalePage
+				return ErrStalePage
+			}
 		}
 
 		newPageVersion := pageVersion + 1
@@ -618,6 +627,82 @@ func batchHasStructuralOp(ops []Op) bool {
 		}
 	}
 	return false
+}
+
+func (s *Service) canRebaseStructuralBatchTx(ctx context.Context, tx *sql.Tx, req BatchRequest, pageVersion int64) (bool, error) {
+	if req.BaseVersion <= 0 || req.BaseVersion >= pageVersion {
+		return false, nil
+	}
+	revs, err := s.store.ListRevisionsSince(ctx, req.PageID, req.BaseVersion)
+	if err != nil {
+		return false, err
+	}
+	if len(revs) == 0 {
+		metaRevs, merr := s.store.ListPageMetaRevisionsSince(ctx, req.PageID, req.BaseVersion)
+		if merr != nil {
+			return false, merr
+		}
+		if len(metaRevs) == 0 {
+			return false, nil
+		}
+		return true, nil
+	}
+
+	involved := make(map[string]bool, len(req.Ops)*3)
+	var deleteSubtreeRoots []string
+	for _, op := range req.Ops {
+		if bid := op.targetBlockID(); bid != "" {
+			involved[bid] = true
+		}
+		if op.ParentID != nil && *op.ParentID != "" {
+			involved[*op.ParentID] = true
+		}
+		if op.AfterID != nil && *op.AfterID != "" {
+			involved[*op.AfterID] = true
+		}
+		if op.IntoID != "" {
+			involved[op.IntoID] = true
+		}
+		if op.canonicalKind() == "delete" && op.Mode != "block" && op.BlockID != "" {
+			deleteSubtreeRoots = append(deleteSubtreeRoots, op.BlockID)
+		}
+	}
+
+	if len(deleteSubtreeRoots) > 0 {
+		liveBlocks, lerr := s.store.ListLiveBlocksByPageTx(ctx, tx, req.PageID)
+		if lerr != nil {
+			return false, lerr
+		}
+		childrenByParent := make(map[string][]string)
+		for _, b := range liveBlocks {
+			if b.ParentBlockID != nil && *b.ParentBlockID != "" {
+				childrenByParent[*b.ParentBlockID] = append(childrenByParent[*b.ParentBlockID], b.ID)
+			}
+		}
+		queue := append([]string(nil), deleteSubtreeRoots...)
+		for len(queue) > 0 {
+			curID := queue[0]
+			queue = queue[1:]
+			for _, childID := range childrenByParent[curID] {
+				if !involved[childID] {
+					involved[childID] = true
+					queue = append(queue, childID)
+				}
+			}
+		}
+	}
+
+	for _, r := range revs {
+		switch r.Op {
+		case "update_text", "update_props", "set_row_value":
+		default:
+			return false, nil
+		}
+		if involved[r.BlockID] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func batchAllInserts(ops []Op) bool {
@@ -1114,13 +1199,33 @@ func (s *Service) applyUpdateTextTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
+	merged := false
+	spansToApply := op.resolvedSpans()
 	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, false) {
-		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
+		modifiedInBatch := bs != nil && bs.firstVersionInBatch[cur.ID] != 0
+		if modifiedInBatch || op.BlockVersion <= 0 || op.BlockVersion >= cur.Version {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
+		}
+		baseBlock, ok := reconstructBlockAtVersionTx(ctx, s.store, req.PageID, cur, op.BlockVersion)
+		if !ok {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
+		}
+		baseSpans, okBase := extractBlockTextSpans(baseBlock.Type, json.RawMessage(baseBlock.Props))
+		curSpans, okCur := extractBlockTextSpans(cur.Type, json.RawMessage(cur.Props))
+		if !okBase || !okCur {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrTextConflict
+		}
+		mergedSpans, okMerge := MergeSpans3Way(baseSpans, curSpans, spansToApply)
+		if !okMerge {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "text_conflict", fmt.Sprintf("concurrent text conflict at block version %d (base %d)", cur.Version, op.BlockVersion), nil), ErrTextConflict
+		}
+		spansToApply = mergedSpans
+		merged = true
 	}
 	bs.recordStartVersion(cur.ID, cur.Version)
 
 	_, oldMentions, _ := block.ExtractLinksAndMentions(cur.Type, json.RawMessage(cur.Props))
-	updatedProps, err := replaceBlockTextProps(cur.Type, json.RawMessage(cur.Props), op.resolvedSpans())
+	updatedProps, err := replaceBlockTextProps(cur.Type, json.RawMessage(cur.Props), spansToApply)
 	if err != nil {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", err.Error(), nil), fmt.Errorf("%w: %v", ErrValidation, err)
 	}
@@ -1162,12 +1267,17 @@ func (s *Service) applyUpdateTextTx(
 		return AppliedOp{}, nil, nil, nil, err
 	}
 
-	return AppliedOp{
+	ao := AppliedOp{
 		OpID:         op.OpID,
 		BlockID:      updated.ID,
 		BlockVersion: updated.Version,
 		OrderKey:     updated.OrderKey,
-	}, mentions, nil, nil, nil
+	}
+	if merged {
+		ao.Merged = true
+		ao.MergedProps = json.RawMessage(updated.Props)
+	}
+	return ao, mentions, nil, nil, nil
 }
 
 func (s *Service) applyUpdatePropsTx(
@@ -1188,10 +1298,13 @@ func (s *Service) applyUpdatePropsTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
-	if !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, false) {
-		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "props_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrPropsConflict
+	needsMerge := !bs.versionMatches(op.BlockID, cur.Version, op.BlockVersion, false)
+	if needsMerge {
+		modifiedInBatch := bs != nil && bs.firstVersionInBatch[cur.ID] != 0
+		if modifiedInBatch || op.BlockVersion <= 0 || op.BlockVersion >= cur.Version {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "props_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrPropsConflict
+		}
 	}
-	bs.recordStartVersion(cur.ID, cur.Version)
 
 	var existing map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(cur.Props), &existing); err != nil || existing == nil {
@@ -1217,6 +1330,35 @@ func (s *Service) applyUpdatePropsTx(
 		}
 	}
 
+	merged := false
+	if needsMerge {
+		baseBlock, ok := reconstructBlockAtVersionTx(ctx, s.store, req.PageID, cur, op.BlockVersion)
+		if !ok {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "props_conflict", fmt.Sprintf("expected block version %d, got %d", cur.Version, op.BlockVersion), nil), ErrPropsConflict
+		}
+		var patchAny map[string]any
+		dec := json.NewDecoder(bytes.NewReader(op.Patch))
+		dec.UseNumber()
+		if err := dec.Decode(&patchAny); err != nil || patchAny == nil {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "validation_failed", "invalid patch JSON", nil), fmt.Errorf("%w: invalid patch JSON", ErrValidation)
+		}
+		mergedMap, _, okMerge := MergeProps3Way(baseBlock.Props, cur.Props, patchAny)
+		if !okMerge {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "props_conflict", fmt.Sprintf("concurrent props conflict at block version %d (base %d)", cur.Version, op.BlockVersion), nil), ErrPropsConflict
+		}
+		nextExisting := make(map[string]json.RawMessage, len(mergedMap))
+		for k, v := range mergedMap {
+			rawVal, merr := json.Marshal(v)
+			if merr != nil {
+				return AppliedOp{}, nil, nil, nil, merr
+			}
+			nextExisting[k] = rawVal
+		}
+		existing = nextExisting
+		merged = true
+	}
+	bs.recordStartVersion(cur.ID, cur.Version)
+
 	// If editing a static table row with row_id + row_version, verify and bump row version.
 	if cur.Type == block.TypeTable && op.RowID != nil && op.RowVersion != nil {
 		var tp block.TableProps
@@ -1236,11 +1378,13 @@ func (s *Service) applyUpdatePropsTx(
 		}
 	}
 
-	for k, v := range patch {
-		if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			delete(existing, k)
-		} else {
-			existing[k] = v
+	if !merged {
+		for k, v := range patch {
+			if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+				delete(existing, k)
+			} else {
+				existing[k] = v
+			}
 		}
 	}
 	if cur.Type == block.TypeTable {
@@ -1321,12 +1465,17 @@ func (s *Service) applyUpdatePropsTx(
 		return AppliedOp{}, nil, nil, nil, err
 	}
 
-	return AppliedOp{
+	ao := AppliedOp{
 		OpID:         op.OpID,
 		BlockID:      updated.ID,
 		BlockVersion: updated.Version,
 		OrderKey:     updated.OrderKey,
-	}, mentions, nil, nil, nil
+	}
+	if merged {
+		ao.Merged = true
+		ao.MergedProps = json.RawMessage(updated.Props)
+	}
+	return ao, mentions, nil, nil, nil
 }
 
 func (s *Service) applySplitTx(

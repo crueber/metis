@@ -78,6 +78,21 @@ type PageSlugResolution struct {
 	IsAlias       bool
 }
 
+type PageMetaRevision struct {
+	ID          string    `json:"id"`
+	WorkspaceID string    `json:"workspace_id"`
+	PageID      string    `json:"page_id"`
+	PageVersion int64     `json:"page_version"`
+	ActorID     string    `json:"actor_id"`
+	BeforeTitle *string   `json:"before_title,omitempty"`
+	BeforeIcon  *string   `json:"before_icon,omitempty"`
+	BeforeCover *string   `json:"before_cover,omitempty"`
+	AfterTitle  *string   `json:"after_title,omitempty"`
+	AfterIcon   *string   `json:"after_icon,omitempty"`
+	AfterCover  *string   `json:"after_cover,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 func (s *Store) CreatePage(ctx context.Context, in CreatePageInput) (Page, error) {
 	if in.WorkspaceID == "" || in.CreatedBy == "" {
 		return Page{}, errors.New("workspace_id and created_by are required")
@@ -271,11 +286,19 @@ func (s *Store) GetPageBySlugOrAlias(ctx context.Context, workspaceID, slug stri
 }
 
 // RenamePage updates the title and cosmetic slug, recording the prior slug in page_slug_alias (12-month TTL),
-// bumping page.version and workspace.tree_version, and updating page_fts.
+// bumping page.version and workspace.tree_version, recording a page_meta_revision, and updating page_fts.
 func (s *Store) RenamePage(ctx context.Context, workspaceID, pageID, newTitle, updatedBy string, now time.Time) (Page, error) {
+	return s.RenamePageByActor(ctx, workspaceID, pageID, newTitle, updatedBy, now, "")
+}
+
+// RenamePageByActor updates the title and cosmetic slug and records a page_meta_revision attributed to actorID.
+func (s *Store) RenamePageByActor(ctx context.Context, workspaceID, pageID, newTitle, updatedBy string, now time.Time, actorID string) (Page, error) {
 	cleanTitle := strings.TrimSpace(newTitle)
 	if cleanTitle == "" {
 		cleanTitle = "Untitled"
+	}
+	if actorID == "" {
+		actorID = updatedBy
 	}
 
 	var updated Page
@@ -289,7 +312,11 @@ func (s *Store) RenamePage(ctx context.Context, workspaceID, pageID, newTitle, u
 		}
 
 		nowUTC := now.UTC()
+		if nowUTC.IsZero() {
+			nowUTC = time.Now().UTC()
+		}
 		nowStr := formatTime(nowUTC)
+		oldTitle := cur.Title
 		oldSlug := cur.Slug
 		baseSlug := normalizeSlug(cleanTitle, "untitled")
 		newSlug, err := uniquePageSlugTx(ctx, tx, workspaceID, baseSlug, cur.ID)
@@ -305,6 +332,19 @@ func (s *Store) RenamePage(ctx context.Context, workspaceID, pageID, newTitle, u
 
 		if _, err := tx.ExecContext(ctx, `UPDATE page SET title = ?, slug = ?, version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
 			cur.Title, cur.Slug, cur.Version, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
+			return err
+		}
+
+		afterTitle := cur.Title
+		if _, err := s.InsertPageMetaRevisionTx(ctx, tx, PageMetaRevision{
+			WorkspaceID: workspaceID,
+			PageID:      pageID,
+			PageVersion: int64(cur.Version),
+			ActorID:     actorID,
+			BeforeTitle: &oldTitle,
+			AfterTitle:  &afterTitle,
+			CreatedAt:   nowUTC,
+		}); err != nil {
 			return err
 		}
 
@@ -359,15 +399,28 @@ func (s *Store) RenamePage(ctx context.Context, workspaceID, pageID, newTitle, u
 }
 
 func (s *Store) UpdatePageIcon(ctx context.Context, workspaceID, pageID string, icon *string, updatedBy string, now time.Time) (Page, error) {
-	return s.updatePageAppearanceCol(ctx, workspaceID, pageID, "icon", icon, updatedBy, now)
+	return s.UpdatePageIconByActor(ctx, workspaceID, pageID, icon, updatedBy, now, "")
+}
+
+// UpdatePageIconByActor updates a live page's icon and records a page_meta_revision attributed to actorID.
+func (s *Store) UpdatePageIconByActor(ctx context.Context, workspaceID, pageID string, icon *string, updatedBy string, now time.Time, actorID string) (Page, error) {
+	return s.updatePageAppearanceCol(ctx, workspaceID, pageID, "icon", icon, updatedBy, now, actorID)
 }
 
 // UpdatePageCover updates a live page's optional JSON cover configuration and bumps page/tree versions.
 func (s *Store) UpdatePageCover(ctx context.Context, workspaceID, pageID string, cover *string, updatedBy string, now time.Time) (Page, error) {
-	return s.updatePageAppearanceCol(ctx, workspaceID, pageID, "cover", cover, updatedBy, now)
+	return s.UpdatePageCoverByActor(ctx, workspaceID, pageID, cover, updatedBy, now, "")
 }
 
-func (s *Store) updatePageAppearanceCol(ctx context.Context, workspaceID, pageID, field string, val *string, updatedBy string, now time.Time) (Page, error) {
+// UpdatePageCoverByActor updates a live page's cover and records a page_meta_revision attributed to actorID.
+func (s *Store) UpdatePageCoverByActor(ctx context.Context, workspaceID, pageID string, cover *string, updatedBy string, now time.Time, actorID string) (Page, error) {
+	return s.updatePageAppearanceCol(ctx, workspaceID, pageID, "cover", cover, updatedBy, now, actorID)
+}
+
+func (s *Store) updatePageAppearanceCol(ctx context.Context, workspaceID, pageID, field string, val *string, updatedBy string, now time.Time, actorID string) (Page, error) {
+	if actorID == "" {
+		actorID = updatedBy
+	}
 	var updated Page
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
 		cur, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, pageID))
@@ -380,20 +433,37 @@ func (s *Store) updatePageAppearanceCol(ctx context.Context, workspaceID, pageID
 		cur.Version++
 		cur.UpdatedBy = updatedBy
 		cur.UpdatedAt = now.UTC()
+		if cur.UpdatedAt.IsZero() {
+			cur.UpdatedAt = time.Now().UTC()
+		}
 		nowStr := formatTime(cur.UpdatedAt)
 
+		rev := PageMetaRevision{
+			WorkspaceID: workspaceID,
+			PageID:      pageID,
+			PageVersion: int64(cur.Version),
+			ActorID:     actorID,
+			CreatedAt:   cur.UpdatedAt,
+		}
 		var q string
 		switch field {
 		case "icon":
+			rev.BeforeIcon = cur.Icon
+			rev.AfterIcon = val
 			cur.Icon = val
 			q = `UPDATE page SET icon = ?, version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`
 		case "cover":
+			rev.BeforeCover = cur.Cover
+			rev.AfterCover = val
 			cur.Cover = val
 			q = `UPDATE page SET cover = ?, version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`
 		default:
 			return errors.New("unsupported appearance field")
 		}
 		if _, err := tx.ExecContext(ctx, q, nullStringPtr(val), cur.Version, cur.UpdatedBy, nowStr, workspaceID, pageID); err != nil {
+			return err
+		}
+		if _, err := s.InsertPageMetaRevisionTx(ctx, tx, rev); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE workspace SET tree_version = tree_version + 1, updated_at = ? WHERE id = ?;`, nowStr, workspaceID); err != nil {
@@ -403,6 +473,110 @@ func (s *Store) updatePageAppearanceCol(ctx context.Context, workspaceID, pageID
 		return nil
 	})
 	return updated, err
+}
+
+// InsertPageMetaRevisionTx inserts a page_meta_revision row inside tx.
+func (s *Store) InsertPageMetaRevisionTx(ctx context.Context, tx *sql.Tx, rev PageMetaRevision) (PageMetaRevision, error) {
+	if rev.ID == "" {
+		rev.ID = ids.New()
+	}
+	if rev.CreatedAt.IsZero() {
+		rev.CreatedAt = time.Now().UTC()
+	} else {
+		rev.CreatedAt = rev.CreatedAt.UTC()
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO page_meta_revision (
+			id, workspace_id, page_id, page_version, actor_id,
+			before_title, before_icon, before_cover,
+			after_title, after_icon, after_cover, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+		rev.ID, rev.WorkspaceID, rev.PageID, rev.PageVersion, nullString(rev.ActorID),
+		nullableTextPtr(rev.BeforeTitle), nullableTextPtr(rev.BeforeIcon), nullableTextPtr(rev.BeforeCover),
+		nullableTextPtr(rev.AfterTitle), nullableTextPtr(rev.AfterIcon), nullableTextPtr(rev.AfterCover),
+		formatTime(rev.CreatedAt),
+	)
+	if err != nil {
+		return PageMetaRevision{}, err
+	}
+	return rev, nil
+}
+
+// ListPageMetaRevisions returns all metadata revisions for pageID ordered ascending by page_version.
+func (s *Store) ListPageMetaRevisions(ctx context.Context, pageID string) ([]PageMetaRevision, error) {
+	return s.ListPageMetaRevisionsSince(ctx, pageID, 0)
+}
+
+// ListPageMetaRevisionsSince returns metadata revisions for pageID with page_version > minPageVersion.
+func (s *Store) ListPageMetaRevisionsSince(ctx context.Context, pageID string, minPageVersion int64) ([]PageMetaRevision, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, workspace_id, page_id, page_version, actor_id,
+			before_title, before_icon, before_cover,
+			after_title, after_icon, after_cover, created_at
+		FROM page_meta_revision
+		WHERE page_id = ? AND page_version > ?
+		ORDER BY page_version ASC, created_at ASC, id ASC;`, pageID, minPageVersion)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []PageMetaRevision
+	for rows.Next() {
+		r, err := scanPageMetaRevision(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func scanPageMetaRevision(row rowScanner) (PageMetaRevision, error) {
+	var r PageMetaRevision
+	var actorID, beforeTitle, beforeIcon, beforeCover, afterTitle, afterIcon, afterCover sql.NullString
+	var createdAt SQLTime
+	if err := row.Scan(
+		&r.ID, &r.WorkspaceID, &r.PageID, &r.PageVersion, &actorID,
+		&beforeTitle, &beforeIcon, &beforeCover,
+		&afterTitle, &afterIcon, &afterCover, &createdAt,
+	); err != nil {
+		return PageMetaRevision{}, err
+	}
+	r.ActorID = actorID.String
+	if beforeTitle.Valid {
+		v := beforeTitle.String
+		r.BeforeTitle = &v
+	}
+	if beforeIcon.Valid {
+		v := beforeIcon.String
+		r.BeforeIcon = &v
+	}
+	if beforeCover.Valid {
+		v := beforeCover.String
+		r.BeforeCover = &v
+	}
+	if afterTitle.Valid {
+		v := afterTitle.String
+		r.AfterTitle = &v
+	}
+	if afterIcon.Valid {
+		v := afterIcon.String
+		r.AfterIcon = &v
+	}
+	if afterCover.Valid {
+		v := afterCover.String
+		r.AfterCover = &v
+	}
+	r.CreatedAt = createdAt.Time()
+	return r, nil
+}
+
+func nullableTextPtr(s *string) any {
+	if s == nil {
+		return nil
+	}
+	return *s
 }
 
 // ListSidebarPages lists live, non-archived pages visible to viewerUserID in workspaceID.
@@ -1718,8 +1892,10 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			`UPDATE page_acl SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE block SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE block_revision SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
+			`UPDATE page_meta_revision SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE thread SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE comment SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
+			`UPDATE comment_reaction SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE file SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE share_link SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,
 			`UPDATE notification SET workspace_id = ? WHERE workspace_id = ? AND page_id IN (` + pagePH + `);`,

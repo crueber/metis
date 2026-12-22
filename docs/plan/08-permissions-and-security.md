@@ -153,12 +153,12 @@ Legend: **✓** allowed · **◐** partial/scoped (footnote) · **○** own reso
 | Action | Middleware | Representative routes |
 |---|---|---|
 | `view` | `requirePage(view)` | `GET /w/{ws}/p/{id}`, `GET /api/v1/pages/{id}`, `GET /w/{ws}/p/{id}/comments`, export |
-| `comment` | `requirePage(comment)` + CSRF | `POST /w/{ws}/p/{id}/comments`, `PATCH /api/v1/comments/{id}`, resolve |
+| `comment` | `requirePage(comment)` + CSRF | `POST /api/v1/pages/{id}/threads`, replies, resolve, `POST/DELETE /api/v1/comments/{id}/reactions` |
 | `edit_content` | `requirePage(edit_content)` + CSRF + lease for text | `POST /api/v1/pages/{id}/ops`, title PATCH |
 | `create` | `requireParent(create)` | `POST /api/v1/pages`, `POST /api/v1/files`, subpage create |
 | `share` | `requirePage(share)` + step-up if link policy changed | `POST /api/v1/pages/{id}/share-links`, invite, general access; page `full` or workspace owner/admin only |
 | `delete` | `requirePage(delete)` + CSRF | `DELETE /api/v1/pages/{id}`, block delete, comment moderation |
-| `administer` | `requireWorkspace(admin)` | settings, members, audit, retention |
+| `administer` | `requireWorkspace(admin)` | settings, members, `/settings/audit` + `GET /api/v1/workspaces/{id}/audit`, retention |
 
 Routes are registered through a wrapper that requires an explicit capability; a route registered without one fails startup in development and returns `500` in production. This is the deny-by-default guard against IDOR/BOLA regressions.
 

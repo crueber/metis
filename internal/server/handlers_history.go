@@ -88,9 +88,8 @@ func (s *Server) handleAPIPageHistoryList(w http.ResponseWriter, r *http.Request
 
 	now := time.Now().UTC()
 	out := make([]historySessionWire, 0, len(sessions))
-	// Return newest logical version first for immediate scanning.
-	for i := len(sessions) - 1; i >= 0; i-- {
-		sess := sessions[i]
+	// ListRevisionSessions already returns sessions ordered newest-first.
+	for i, sess := range sessions {
 		name := actorNames[sess.ActorID]
 		if name == "" {
 			name = "Workspace member"
@@ -108,7 +107,7 @@ func (s *Server) handleAPIPageHistoryList(w http.ResponseWriter, r *http.Request
 			TimeLabel:        formatRelativeTime(now, sess.EndedAt),
 			OpCount:          sess.OpCount,
 			BlockCount:       len(sess.BlockIDs),
-			IsCurrent:        i == len(sessions)-1,
+			IsCurrent:        i == 0,
 		})
 	}
 
@@ -150,6 +149,11 @@ func (s *Server) handleAPIPageHistoryVersionGet(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	compareMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("compare")))
+	if compareMode != "current" {
+		compareMode = "prev"
+	}
+
 	blocks, err := s.pageSvc.ReconstructBlocksAtVersion(r.Context(), ws.ID, pg.ID, ver)
 	if err != nil {
 		if errors.Is(err, page.ErrNotFound) {
@@ -157,6 +161,32 @@ func (s *Server) handleAPIPageHistoryVersionGet(w http.ResponseWriter, r *http.R
 			return
 		}
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to reconstruct version.", true, nil)
+		return
+	}
+	meta, err := s.pageSvc.ReconstructPageMetaAtVersion(r.Context(), ws.ID, pg.ID, ver)
+	if err != nil {
+		if errors.Is(err, page.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Version not found.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to reconstruct version metadata.", true, nil)
+		return
+	}
+
+	compareVer := ver - 1
+	if compareMode == "current" {
+		compareVer = int64(pg.Version)
+	} else if compareVer < 1 {
+		compareVer = 1
+	}
+
+	diffRes, err := s.pageSvc.DiffPageVersions(r.Context(), ws.ID, pg.ID, compareVer, ver)
+	if err != nil {
+		if errors.Is(err, page.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Version not found.", false, nil)
+			return
+		}
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to compute version diff.", true, nil)
 		return
 	}
 
@@ -171,9 +201,14 @@ func (s *Server) handleAPIPageHistoryVersionGet(w http.ResponseWriter, r *http.R
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"page_id":      pg.ID,
-		"page_version": ver,
-		"blocks":       wireBlocks,
+		"page_id":         pg.ID,
+		"page_version":    ver,
+		"compare_version": compareVer,
+		"compare_mode":    compareMode,
+		"meta":            meta,
+		"meta_diff":       diffRes.MetaDiff,
+		"diff":            diffRes,
+		"blocks":          wireBlocks,
 	})
 }
 
@@ -220,9 +255,11 @@ func (s *Server) handleAPIPageHistoryVersionRestore(w http.ResponseWriter, r *ht
 		return
 	}
 
+	s.invalidatePageRender(pg.ID)
 	if s.hub != nil {
-		s.hub.PublishInv(ws.ID, "page:"+pg.ID, newVer, []string{"blocks"}, "")
+		s.hub.PublishInv(ws.ID, "page:"+pg.ID, newVer, []string{"blocks", "meta"}, "")
 	}
+	s.publishTreeInv(r.Context(), ws.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "page_version_restore", "page", pg.ID, "allow", ws.ID, map[string]any{
 		"restored_from_version": ver,
 		"new_page_version":      newVer,

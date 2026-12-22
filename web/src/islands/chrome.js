@@ -388,6 +388,8 @@ function rebindPageChrome() {
     e.stopPropagation();
     ico('togglePicker', { btn: iconBtn, pop: iconPop, bootstrap, pg, pageSel, patch, showToast, fail });
   });
+  if ($('[data-island="audit-log"]')) import('/static/blocks/audit/index.js').then((m) => m.default?.()).catch(fail);
+  if (remotePrefix || $('#settings-remotes-panel')) fed().then((m) => m.default.initRemoteOutboxBanner?.()).catch(() => {});
 }
 
 boot();

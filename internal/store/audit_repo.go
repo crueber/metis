@@ -51,6 +51,35 @@ type AuditEvent struct {
 	CreatedAt   time.Time
 }
 
+type AuditFilter struct {
+	WorkspaceID string
+	Action      string
+	ActorID     string
+	TargetType  string
+	Outcome     string
+	Since       string
+	Until       string
+	Cursor      string
+	Limit       int
+}
+
+type AuditActorFacet struct {
+	ActorID     string `json:"actor_id"`
+	DisplayName string `json:"display_name"`
+	Email       string `json:"email"`
+}
+
+type AuditFacets struct {
+	Actions []string          `json:"actions"`
+	Actors  []AuditActorFacet `json:"actors"`
+}
+
+type AuditPageResult struct {
+	Items      []AuditEvent `json:"items"`
+	HasMore    bool         `json:"has_more"`
+	NextCursor string       `json:"next_cursor,omitempty"`
+}
+
 // SystemAuditWorkspaceID is the canonical scope used for instance-level authentication and security events
 // that occur outside a specific workspace (e.g., login failures, signups, password resets).
 const SystemAuditWorkspaceID = "system"
@@ -361,23 +390,179 @@ func (s *Store) ListAuditEvents(ctx context.Context, workspaceID string, limit, 
 
 	var events []AuditEvent
 	for rows.Next() {
-		var evt AuditEvent
-		var actorID, targetID, reqID, ip, ua, piiDigest, prevHash sql.NullString
-		var createdAt SQLTime
-		if err := rows.Scan(&evt.ID, &evt.WorkspaceID, &actorID, &evt.ActorKind, &evt.Action, &evt.TargetType, &targetID, &evt.Outcome, &reqID, &evt.Metadata, &ip, &ua, &piiDigest, &prevHash, &evt.Hash, &createdAt); err != nil {
+		evt, err := scanAuditEvent(rows)
+		if err != nil {
 			return nil, err
 		}
-		evt.ActorID = actorID.String
-		evt.TargetID = targetID.String
-		evt.RequestID = reqID.String
-		evt.IP = ip.String
-		evt.UserAgent = ua.String
-		evt.PIIDigest = piiDigest.String
-		evt.PrevHash = prevHash.String
-		evt.CreatedAt = createdAt.Time()
 		events = append(events, evt)
 	}
 	return events, rows.Err()
+}
+
+// ListAuditEventsFiltered returns cursor-paginated audit events matching filter predicates.
+func (s *Store) ListAuditEventsFiltered(ctx context.Context, f AuditFilter) (AuditPageResult, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	var conds []string
+	var args []any
+
+	if f.WorkspaceID != "" {
+		conds = append(conds, "workspace_id = ?")
+		args = append(args, f.WorkspaceID)
+	}
+	if f.Action != "" {
+		conds = append(conds, "action = ?")
+		args = append(args, f.Action)
+	}
+	if f.ActorID != "" {
+		conds = append(conds, "actor_id = ?")
+		args = append(args, f.ActorID)
+	}
+	if f.TargetType != "" {
+		conds = append(conds, "target_type = ?")
+		args = append(args, f.TargetType)
+	}
+	if f.Outcome != "" {
+		conds = append(conds, "outcome = ?")
+		args = append(args, f.Outcome)
+	}
+	if sVal := strings.TrimSpace(f.Since); sVal != "" {
+		t, err := parseTime(sVal)
+		if err != nil {
+			return AuditPageResult{}, fmt.Errorf("invalid since timestamp: %w", err)
+		}
+		conds = append(conds, "created_at >= ?")
+		args = append(args, formatTime(t))
+	}
+	if uVal := strings.TrimSpace(f.Until); uVal != "" {
+		t, err := parseTime(uVal)
+		if err != nil {
+			return AuditPageResult{}, fmt.Errorf("invalid until timestamp: %w", err)
+		}
+		conds = append(conds, "created_at <= ?")
+		args = append(args, formatTime(t))
+	}
+	if f.Cursor != "" {
+		sortKey, lastID, err := ids.DecodeCursor(f.Cursor)
+		if err != nil {
+			return AuditPageResult{}, err
+		}
+		t, err := parseTime(sortKey)
+		if err != nil {
+			return AuditPageResult{}, fmt.Errorf("invalid cursor timestamp: %w", err)
+		}
+		tsStr := formatTime(t)
+		conds = append(conds, "(created_at < ? OR (created_at = ? AND id < ?))")
+		args = append(args, tsStr, tsStr, lastID)
+	}
+
+	whereClause := ""
+	if len(conds) > 0 {
+		whereClause = " WHERE " + strings.Join(conds, " AND ")
+	}
+	args = append(args, limit+1)
+
+	// #nosec G202 -- predicates are static literals; all filter values are bound via ?
+	query := `SELECT id, workspace_id, actor_id, actor_kind, action, target_type, target_id, outcome, request_id, metadata, ip, user_agent, pii_digest, prev_hash, hash, created_at
+		FROM audit_event` + whereClause + ` ORDER BY created_at DESC, id DESC LIMIT ?;`
+	rows, err := s.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return AuditPageResult{}, err
+	}
+	defer rows.Close()
+
+	var items []AuditEvent
+	for rows.Next() {
+		evt, err := scanAuditEvent(rows)
+		if err != nil {
+			return AuditPageResult{}, err
+		}
+		items = append(items, evt)
+	}
+	if err := rows.Err(); err != nil {
+		return AuditPageResult{}, err
+	}
+
+	var res AuditPageResult
+	if len(items) > limit {
+		res.HasMore = true
+		items = items[:limit]
+		last := items[len(items)-1]
+		res.NextCursor = ids.EncodeCursor(formatTime(last.CreatedAt), last.ID)
+	}
+	res.Items = items
+	return res, nil
+}
+
+// ListWorkspaceAuditFacets returns distinct actions and actors recorded in audit_event for wsID.
+func (s *Store) ListWorkspaceAuditFacets(ctx context.Context, wsID string) (AuditFacets, error) {
+	var facets AuditFacets
+
+	aRows, err := s.reader.QueryContext(ctx, `
+		SELECT DISTINCT action
+		FROM audit_event
+		WHERE workspace_id = ?
+		ORDER BY action ASC;`, wsID)
+	if err != nil {
+		return AuditFacets{}, err
+	}
+	for aRows.Next() {
+		var action string
+		if err := aRows.Scan(&action); err != nil {
+			_ = aRows.Close()
+			return AuditFacets{}, err
+		}
+		facets.Actions = append(facets.Actions, action)
+	}
+	if err := aRows.Close(); err != nil {
+		return AuditFacets{}, err
+	}
+	if err := aRows.Err(); err != nil {
+		return AuditFacets{}, err
+	}
+
+	uRows, err := s.reader.QueryContext(ctx, `
+		SELECT DISTINCT a.actor_id, COALESCE(u.display_name, ''), COALESCE(u.email, '')
+		FROM audit_event a
+		LEFT JOIN app_user u ON u.id = a.actor_id
+		WHERE a.workspace_id = ? AND a.actor_id IS NOT NULL
+		ORDER BY COALESCE(u.display_name, '') ASC, a.actor_id ASC;`, wsID)
+	if err != nil {
+		return AuditFacets{}, err
+	}
+	defer uRows.Close()
+	for uRows.Next() {
+		var af AuditActorFacet
+		if err := uRows.Scan(&af.ActorID, &af.DisplayName, &af.Email); err != nil {
+			return AuditFacets{}, err
+		}
+		facets.Actors = append(facets.Actors, af)
+	}
+	return facets, uRows.Err()
+}
+
+func scanAuditEvent(row rowScanner) (AuditEvent, error) {
+	var evt AuditEvent
+	var actorID, targetID, reqID, ip, ua, piiDigest, prevHash sql.NullString
+	var createdAt SQLTime
+	if err := row.Scan(&evt.ID, &evt.WorkspaceID, &actorID, &evt.ActorKind, &evt.Action, &evt.TargetType, &targetID, &evt.Outcome, &reqID, &evt.Metadata, &ip, &ua, &piiDigest, &prevHash, &evt.Hash, &createdAt); err != nil {
+		return AuditEvent{}, err
+	}
+	evt.ActorID = actorID.String
+	evt.TargetID = targetID.String
+	evt.RequestID = reqID.String
+	evt.IP = ip.String
+	evt.UserAgent = ua.String
+	evt.PIIDigest = piiDigest.String
+	evt.PrevHash = prevHash.String
+	evt.CreatedAt = createdAt.Time()
+	return evt, nil
 }
 
 // AuditChainHead returns the total audit event count and latest hash head for daily digest verification.

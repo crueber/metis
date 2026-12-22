@@ -18,7 +18,7 @@
     {{if .Threads}}
       <div class="thread-stack" id="comment-thread-list">
         {{range .Threads}}
-        <article class="thread-group{{if .IsResolved}} is-resolved{{end}}" data-thread-id="{{.ID}}" data-thread-status="{{.Status}}">
+        <article class="thread-group{{if .IsResolved}} is-resolved{{end}}" data-thread-id="{{.ID}}" data-thread-status="{{.Status}}" data-block-id="{{.BlockID}}" data-anchor-quote="{{.AnchorQuote}}" data-anchor-start="{{.AnchorStart}}" data-anchor-end="{{.AnchorEnd}}">
           <div class="anchor-banner">
             <span>{{if .IsOrphaned}}Anchor removed{{else if .BlockID}}<a class="text-link" href="#b-{{.BlockID}}">Anchored on <span class="anchor-code">{{.AnchorLabel}}</span></a>{{else}}Page discussion{{end}} · <span class="thread-reply-count" data-thread-count>{{.CommentCount}} {{if eq .CommentCount 1}}comment{{else}}comments{{end}}</span></span>
             {{if $.CanComment}}
@@ -39,6 +39,17 @@
                 <span class="comment-time">{{.CreatedLabel}}{{if .IsEdited}} · edited{{end}}</span>
               </div>
               <div class="comment-text">{{if .IsDeleted}}<em>Comment deleted</em>{{else if .RichHTML}}{{.RichHTML}}{{else}}{{.BodyText}}{{end}}</div>
+              {{if not .IsDeleted}}
+              {{$cid := .ID}}
+              <div class="comment-reactions" data-comment-reactions="{{$cid}}">
+                {{range .Reactions}}
+                <button class="reaction-pill{{if .Reacted}} active{{end}}" type="button" data-react-comment="{{$cid}}" data-react-emoji="{{.Emoji}}" aria-pressed="{{if .Reacted}}true{{else}}false{{end}}"><span class="reaction-emoji">{{.Emoji}}</span><span class="reaction-count">{{.Count}}</span></button>
+                {{end}}
+                {{if $.CanComment}}
+                <button class="reaction-add-btn" type="button" data-react-picker="{{$cid}}" aria-label="Add reaction">+</button>
+                {{end}}
+              </div>
+              {{end}}
               {{if and $.CanComment .CanEdit (not .IsDeleted)}}
               <div class="comment-actions">
                 <button class="btn btn-ghost btn-xs" type="button" data-comment-edit="{{.ID}}">Edit</button>
@@ -82,8 +93,25 @@
   <div class="drawer-footer{{if or (eq .ActiveTab "backlinks") (eq .ActiveTab "history")}} hidden{{end}}" id="drawer-reply-footer">
     <form class="reply-form" id="comment-reply-form" method="POST" action="/api/v1/pages/{{.PageID}}/threads">
       <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-      <textarea class="input-compact reply-textarea" id="comment-reply-input" name="body" rows="1" placeholder="Reply or start thread..." autocomplete="off" aria-label="Comment text"></textarea>
-      <button class="btn btn-accent reply-submit" id="comment-reply-submit" type="submit" disabled>Send</button>
+      <div class="comment-anchor-preview hidden" id="comment-anchor-preview">
+        <span class="comment-anchor-quote" data-anchor-quote-text></span>
+        <button class="btn btn-ghost btn-xs" type="button" data-anchor-clear aria-label="Clear quoted selection">×</button>
+      </div>
+      <div class="comment-toolbar" role="toolbar" aria-label="Comment formatting">
+        <button class="btn btn-ghost btn-xs" type="button" data-cfmt="b" title="Bold" aria-label="Bold">B</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-cfmt="i" title="Italic" aria-label="Italic">I</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-cfmt="s" title="Strikethrough" aria-label="Strikethrough">S</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-cfmt="code" title="Code" aria-label="Inline code">&lt;/&gt;</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-cfmt="link" title="Link" aria-label="Insert link">Link</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-cfmt="mention" title="Mention user" aria-label="Mention user">@</button>
+      </div>
+      <div class="comment-composer-row">
+        <div class="comment-composer-wrap">
+          <div id="comment-reply-input" class="comment-rich-input reply-textarea input-compact" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Write a comment" data-placeholder="Add a comment…"></div>
+          <div id="comment-mention-menu" class="comment-mention-pop hidden" role="listbox" aria-label="Mention user"></div>
+        </div>
+        <button class="btn btn-accent reply-submit" id="comment-reply-submit" type="submit" disabled>Send</button>
+      </div>
     </form>
   </div>
   {{end}}

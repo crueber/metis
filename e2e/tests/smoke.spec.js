@@ -161,9 +161,10 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await page.click('#page-menu-btn');
       await page.click('#page-menu [data-paction="history"]');
       await expect(page.locator('#right-drawer')).not.toHaveClass(/hidden/);
-      await expect(page.locator('#page-history-list .history-card').first()).toContainText('v1', { timeout: 5000 });
-      await page.click('#page-history-list [data-history-preview]');
-      await expect(page.locator('#page-history-list .history-preview')).toContainText('Section One', { timeout: 5000 });
+      await expect(page.locator('#page-history-list .history-card').first()).toContainText(/v\d+/, { timeout: 5000 });
+      await expect(page.locator('#page-history-list .history-card').first()).toContainText('Current', { timeout: 5000 });
+      await page.locator('#page-history-list .history-card').first().locator('[data-history-compare]').click();
+      await expect(page.locator('#page-history-list .history-diff')).toContainText('Verify accessibility', { timeout: 5000 });
       await expectNoA11yViolations(page, 'S04-Editor');
       await page.click('#close-drawer');
       await monitor.assertClean('S04');

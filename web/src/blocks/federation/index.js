@@ -1,6 +1,7 @@
-import { get as apiGet, post as apiPost, remotePrefix } from '../../js/api.js';
-import { $, aria, focusElement, getFocusable, on, readBootstrap } from '../../js/dom.js';
-import { subscribeRealtime } from '../../js/realtime.js';
+import { del as apiDel, errMsg, get as apiGet, post as apiPost, remotePrefix, scopeUrl } from '../../js/api.js';
+import { $, aria, btn, clearChildren, el, enc, focusElement, getFocusable, on, readBootstrap } from '../../js/dom.js';
+import { onRealtimeStatus, subscribeRealtime } from '../../js/realtime.js';
+import { showToast } from '../../js/toast.js';
 import { syncPageHeader, syncSidebarTree } from '../sidebar/tree.js';
 
 let xferSeq = 0;
@@ -1251,4 +1252,139 @@ export default {
       if (search && search.value) search.dispatchEvent(new Event('input'));
     });
   },
+  initRemoteOutboxBanner() {
+    ensureOutboxListeners();
+    refreshOutboxBanner();
+  },
 };
+
+let outboxListenersBound = false;
+let outboxRefreshSeq = 0;
+
+function ensureDrawerStyle() {
+  if (!$('link[href*="blocks/drawer/style.css"]')) {
+    document.head?.append(el('link', { rel: 'stylesheet', href: scopeUrl('/static/blocks/drawer/style.css') }));
+  }
+}
+
+function ensureOutboxListeners() {
+  if (outboxListenersBound) return;
+  outboxListenersBound = true;
+  document.addEventListener('metis:remote-outbox-change', () => refreshOutboxBanner());
+  window.addEventListener('online', () => refreshOutboxBanner());
+  onRealtimeStatus((st) => {
+    if (st === 'connected') refreshOutboxBanner();
+  });
+}
+
+async function refreshOutboxBanner() {
+  const seq = ++outboxRefreshSeq;
+  const host = $('.settings-content') || $('.page-canvas') || $('#main-content');
+  const existing = $('#remote-sync-banner');
+  let connIDs = [];
+  if (remotePrefix.startsWith('/r/')) {
+    connIDs = [decodeURIComponent(remotePrefix.slice(3))];
+  } else if ($('#settings-remotes-panel')) {
+    try {
+      const rem = await apiGet('/api/v1/remotes', { local: true });
+      connIDs = (rem?.remotes || []).map((r) => r.id).filter(Boolean);
+    } catch { return; }
+  } else {
+    existing?.remove();
+    return;
+  }
+  if (!connIDs.length || !host) { existing?.remove(); return; }
+
+  const results = await Promise.all(connIDs.map((cid) => (
+    apiGet(`/api/v1/remotes/${enc(cid)}/outbox`, { local: true })
+      .then((res) => ({ cid, res }))
+      .catch(() => null)
+  )));
+  if (seq !== outboxRefreshSeq) return;
+
+  let pending = 0, conflict = 0, dead = 0;
+  const syncConns = new Set();
+  const issues = [];
+  for (const entry of results) {
+    if (!entry?.res) continue;
+    const { cid, res } = entry;
+    const c = res.counts || res;
+    const p = Number(c.pending || 0) + Number(c.sending || 0);
+    const cf = Number(c.conflict || 0);
+    const d = Number(c.dead || 0);
+    pending += p;
+    conflict += cf;
+    dead += d;
+    if (p > 0) syncConns.add(cid);
+    for (const it of res.items || []) {
+      if (it.state === 'conflict' || it.state === 'dead') issues.push({ cid, item: it });
+    }
+  }
+
+  if (pending === 0 && conflict === 0 && dead === 0) {
+    existing?.remove();
+    return;
+  }
+  ensureDrawerStyle();
+  const banner = existing || el('div', { id: 'remote-sync-banner', className: 'remote-sync-banner', role: 'status', 'aria-live': 'polite' });
+  clearChildren(banner);
+
+  const parts = [];
+  if (pending > 0) parts.push(`${pending} pending ${pending === 1 ? 'change' : 'changes'}`);
+  if (conflict > 0) parts.push(`${conflict} sync ${conflict === 1 ? 'conflict' : 'conflicts'}`);
+  if (dead > 0) parts.push(`${dead} failed`);
+  const summary = el('span', null, `Remote sync: ${parts.join(' · ')}`);
+  const actions = el('span', 'settings-inline-row');
+  if (syncConns.size > 0) {
+    const syncBtn = btn('btn-xs btn-accent', 'Sync now', {
+      onClick: async () => {
+        syncBtn.disabled = true;
+        try {
+          await Promise.all([...syncConns].map((cid) => apiPost(`/api/v1/remotes/${enc(cid)}/outbox/flush`, {}, { local: true })));
+          showToast('Remote sync complete');
+        } catch (err) {
+          showToast(errMsg(err, 'Remote sync failed'));
+        }
+        refreshOutboxBanner();
+      },
+    });
+    actions.append(syncBtn);
+  }
+  banner.append(summary, actions);
+
+  if (issues.length) {
+    const list = el('div', 'remote-sync-conflicts');
+    for (const { cid, item } of issues) {
+      const label = `${item.page_title || item.page_id || 'Page'}: ${item.last_error || item.state}`;
+      const row = el('div', 'remote-sync-conflict-row',
+        el('span', null, label),
+        el('span', 'settings-inline-row',
+          btn('btn-xs', 'Retry', {
+            onClick: async (ev) => {
+              ev.currentTarget.disabled = true;
+              try {
+                await apiPost(`/api/v1/remotes/${enc(cid)}/outbox/${enc(item.device_seq)}/retry`, {}, { local: true });
+                showToast('Queued for retry');
+              } catch (err) { showToast(errMsg(err, 'Retry failed')); }
+              refreshOutboxBanner();
+            },
+          }),
+          btn('btn-ghost btn-xs danger', 'Discard', {
+            onClick: async (ev) => {
+              ev.currentTarget.disabled = true;
+              try {
+                await apiDel(`/api/v1/remotes/${enc(cid)}/outbox/${enc(item.device_seq)}`, { local: true });
+                showToast('Outbox item discarded');
+              } catch (err) { showToast(errMsg(err, 'Discard failed')); }
+              refreshOutboxBanner();
+            },
+          })
+        )
+      );
+      list.append(row);
+    }
+    banner.append(list);
+  }
+
+  if (!banner.parentElement) host.prepend(banner);
+}
