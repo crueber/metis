@@ -311,7 +311,8 @@ func (s *Server) denyUnauthorized(w http.ResponseWriter, r *http.Request) {
 func isPublicFormRoute(pattern string) bool {
 	switch pattern {
 	case "GET /login",
-		"GET /invites/{token}", "POST /invites/{token}":
+		"GET /invites/{token}", "POST /invites/{token}",
+		"GET /oauth/authorize":
 		return true
 	default:
 		return false

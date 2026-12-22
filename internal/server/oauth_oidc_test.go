@@ -391,9 +391,47 @@ func TestOAuth21FlowDiscoveryDCRPKCEAndBearerMiddleware(t *testing.T) {
 	if recAuthz.Code != http.StatusOK {
 		t.Fatalf("authed GET /oauth/authorize expected 200 consent page, got %d (%s)", recAuthz.Code, recAuthz.Body.String())
 	}
+	if rp := recAuthz.Header().Get("Referrer-Policy"); rp != "strict-origin-when-cross-origin" {
+		t.Fatalf("authed GET /oauth/authorize Referrer-Policy = %q, want strict-origin-when-cross-origin", rp)
+	}
+	if csp := recAuthz.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self' metis:") {
+		t.Fatalf("authed GET /oauth/authorize CSP = %q, want form-action 'self' metis:", csp)
+	}
 	consentBody := recAuthz.Body.String()
 	if !strings.Contains(consentBody, "Metis Desktop") || !strings.Contains(consentBody, "metis://oauth") || !strings.Contains(consentBody, "metis:write") {
 		t.Fatalf("consent page missing client/redirect/scope details:\n%s", consentBody)
+	}
+
+	// 4a-bis. Loopback redirect_uri client includes http://127.0.0.1:<port> in CSP form-action.
+	loopbackDCRBody := `{"client_name":"Metis Loopback","redirect_uris":["http://127.0.0.1:43210/oauth/callback"],"grant_types":["authorization_code","refresh_token"],"token_endpoint_auth_method":"none"}`
+	reqLoopDCR := httptest.NewRequest(http.MethodPost, base+"/oauth/register", strings.NewReader(loopbackDCRBody))
+	reqLoopDCR.Header.Set("Content-Type", "application/json")
+	recLoopDCR := env.serve(reqLoopDCR)
+	if recLoopDCR.Code != http.StatusCreated {
+		t.Fatalf("loopback DCR expected 201, got %d (%s)", recLoopDCR.Code, recLoopDCR.Body.String())
+	}
+	var loopDCR struct {
+		ClientID string `json:"client_id"`
+	}
+	if err := json.Unmarshal(recLoopDCR.Body.Bytes(), &loopDCR); err != nil || loopDCR.ClientID == "" {
+		t.Fatalf("loopback DCR unmarshal failed: %v", err)
+	}
+	loopAuthzPath := "/oauth/authorize?response_type=code&client_id=" + url.QueryEscape(loopDCR.ClientID) +
+		"&redirect_uri=" + url.QueryEscape("http://127.0.0.1:43210/oauth/callback") +
+		"&scope=" + url.QueryEscape("mcp metis:read metis:write") +
+		"&state=st-loop-1&code_challenge=" + url.QueryEscape(challenge) + "&code_challenge_method=S256"
+	reqLoopAuthz := httptest.NewRequest(http.MethodGet, base+loopAuthzPath, nil)
+	reqLoopAuthz.AddCookie(sessCookie)
+	reqLoopAuthz.AddCookie(csrfCookie)
+	recLoopAuthz := env.serve(reqLoopAuthz)
+	if recLoopAuthz.Code != http.StatusOK {
+		t.Fatalf("loopback GET /oauth/authorize expected 200, got %d (%s)", recLoopAuthz.Code, recLoopAuthz.Body.String())
+	}
+	if rp := recLoopAuthz.Header().Get("Referrer-Policy"); rp != "strict-origin-when-cross-origin" {
+		t.Fatalf("loopback GET /oauth/authorize Referrer-Policy = %q, want strict-origin-when-cross-origin", rp)
+	}
+	if csp := recLoopAuthz.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action 'self' http://127.0.0.1:43210") {
+		t.Fatalf("loopback GET /oauth/authorize CSP = %q, want form-action 'self' http://127.0.0.1:43210", csp)
 	}
 
 	// 4b. Consent POST without CSRF or with Sec-Fetch-Site: cross-site is rejected 403.

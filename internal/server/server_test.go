@@ -411,7 +411,7 @@ func TestMiddlewareStaticHealthReadyzMetrics(t *testing.T) {
 	if rp := recHealth.Header().Get("Referrer-Policy"); rp != "no-referrer" {
 		t.Fatalf("expected no-referrer on public route, got %q", rp)
 	}
-	for _, formPath := range []string{"/login", "/invites/tok123"} {
+	for _, formPath := range []string{"/login", "/invites/tok123", "/oauth/authorize"} {
 		recForm := env.serve(httptest.NewRequest(http.MethodGet, "https://metis.example.com"+formPath, nil))
 		if rp := recForm.Header().Get("Referrer-Policy"); rp != "strict-origin-when-cross-origin" {
 			t.Fatalf("GET %s Referrer-Policy = %q, want strict-origin-when-cross-origin", formPath, rp)

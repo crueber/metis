@@ -467,6 +467,24 @@ func (s *Server) parseOAuthAuthorizeParams(r *http.Request, fromForm bool) (oaut
 	}, "", ""
 }
 
+func oauthConsentFormActionSource(rawRedirectURI string) string {
+	u, err := url.Parse(strings.TrimSpace(rawRedirectURI))
+	if err != nil {
+		return ""
+	}
+	switch scheme := strings.ToLower(u.Scheme); scheme {
+	case "http", "https":
+		if u.Host == "" || strings.ContainsAny(u.Host, " \t\r\n;,") {
+			return ""
+		}
+		return scheme + "://" + u.Host
+	case "metis":
+		return "metis:"
+	default:
+		return ""
+	}
+}
+
 func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 	params, errCode, errDesc := s.parseOAuthAuthorizeParams(r, false)
 	if errCode != "" {
@@ -478,6 +496,11 @@ func (s *Server) handleOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
 	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" || p.IsBearer {
 		http.Redirect(w, r, oidcRedirectWithNext(r.URL.RequestURI()), http.StatusFound) // #nosec G710 -- oidcRedirectWithNext always returns a local /auth/oidc/login relative URL
 		return
+	}
+
+	if src := oauthConsentFormActionSource(params.RedirectURI); src != "" {
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'none'; base-uri 'self'; form-action 'self' "+src+"; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'")
 	}
 
 	csrfTok := s.ensureCSRFCookie(w, r, p.SessionID)
