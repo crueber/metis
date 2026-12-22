@@ -564,6 +564,24 @@ func chunkStrings(vals []string, size int) [][]string {
 // ExportPageSubtreeSnapshot builds a secret-free snapshot covering RootPageID and either
 // only its own hosted collections/rows (IncludeSubpages=false) or its full live descendant
 // subtree (IncludeSubpages=true). Soft-deleted descendants are excluded.
+func extractEmbeddedDatabaseCollectionID(propsJSON string) string {
+	trimmed := strings.TrimSpace(propsJSON)
+	if trimmed == "" {
+		return ""
+	}
+	var payload struct {
+		CollectionID string `json:"collection_id"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return ""
+	}
+	cid := strings.TrimSpace(payload.CollectionID)
+	if cid == "" {
+		return ""
+	}
+	return strings.ToLower(cid)
+}
+
 func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubtreeInput) (WorkspaceExport, error) {
 	if strings.TrimSpace(in.WorkspaceID) == "" || strings.TrimSpace(in.RootPageID) == "" {
 		return WorkspaceExport{}, errors.New("workspace_id and root_page_id are required")
@@ -589,6 +607,7 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 	collSet := map[string]struct{}{}
 	frontier := []string{root.ID}
 	checkedCollPages := map[string]struct{}{}
+	embeddedHostParent := map[string]string{}
 
 	for {
 		beforePages, beforeColls := len(pageSet), len(collSet)
@@ -666,6 +685,83 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 			if err := cRows.Err(); err != nil {
 				return WorkspaceExport{}, err
 			}
+
+			// Discover databases embedded via type='database' blocks even if their collection host page lives outside pageSet.
+			// #nosec G202 -- pPH only expands fixed "?,?" placeholders for parameterized IDs
+			bRows, berr := s.reader.QueryContext(ctx, `SELECT page_id, props FROM block WHERE workspace_id = ? AND deleted_at IS NULL AND type = 'database' AND page_id IN (`+pPH+`) ORDER BY page_id, order_key, id;`, cArgs...)
+			if berr != nil {
+				return WorkspaceExport{}, berr
+			}
+			embedderByColl := make(map[string]string)
+			var candidateColls []string
+			for bRows.Next() {
+				var embedPageID, rawProps string
+				if serr := bRows.Scan(&embedPageID, &rawProps); serr != nil {
+					_ = bRows.Close()
+					return WorkspaceExport{}, serr
+				}
+				cid := extractEmbeddedDatabaseCollectionID(rawProps)
+				if cid == "" {
+					continue
+				}
+				if _, seen := collSet[cid]; seen {
+					continue
+				}
+				if _, queued := embedderByColl[cid]; !queued {
+					embedderByColl[cid] = embedPageID
+					candidateColls = append(candidateColls, cid)
+				}
+			}
+			if cerr := bRows.Close(); cerr != nil {
+				return WorkspaceExport{}, cerr
+			}
+			if err := bRows.Err(); err != nil {
+				return WorkspaceExport{}, err
+			}
+			if len(candidateColls) > 0 {
+				sort.Strings(candidateColls)
+				for _, ccChunk := range chunkStrings(candidateColls, exportInClauseChunkSize) {
+					ccPH, ccArgs := inClauseArgs(ccChunk)
+					ecArgs := append([]any{in.WorkspaceID}, ccArgs...)
+					// #nosec G202 -- ccPH only expands fixed "?,?" placeholders for parameterized IDs
+					ecRows, eerr := s.reader.QueryContext(ctx, `
+						SELECT c.id, c.page_id
+						FROM collection c
+						JOIN page p ON p.workspace_id = c.workspace_id AND p.id = c.page_id AND p.deleted_at IS NULL
+						WHERE c.workspace_id = ? AND c.deleted_at IS NULL AND c.id IN (`+ccPH+`);`, ecArgs...)
+					if eerr != nil {
+						return WorkspaceExport{}, eerr
+					}
+					for ecRows.Next() {
+						var cid, hostPageID string
+						if serr := ecRows.Scan(&cid, &hostPageID); serr != nil {
+							_ = ecRows.Close()
+							return WorkspaceExport{}, serr
+						}
+						if _, seen := collSet[cid]; !seen {
+							collSet[cid] = struct{}{}
+							newColls = append(newColls, cid)
+						}
+						if _, exists := pageSet[hostPageID]; !exists {
+							pageSet[hostPageID] = struct{}{}
+							if embPID := embedderByColl[cid]; embPID != "" {
+								embeddedHostParent[hostPageID] = embPID
+							}
+							if len(pageSet) > maxPages {
+								_ = ecRows.Close()
+								return WorkspaceExport{}, ErrExportTooLarge
+							}
+						}
+					}
+					if cerr := ecRows.Close(); cerr != nil {
+						return WorkspaceExport{}, cerr
+					}
+					if err := ecRows.Err(); err != nil {
+						return WorkspaceExport{}, err
+					}
+				}
+			}
+
 			for _, pid := range chunk {
 				checkedCollPages[pid] = struct{}{}
 			}
@@ -705,7 +801,7 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 			}
 		}
 
-		if !in.IncludeSubpages || (len(pageSet) == beforePages && len(collSet) == beforeColls && len(frontier) == 0) {
+		if len(pageSet) == beforePages && len(collSet) == beforeColls && (!in.IncludeSubpages || len(frontier) == 0) {
 			break
 		}
 	}
@@ -744,8 +840,8 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 	allPageIDs := sortedKeys(pageSet)
 	pageChunks := chunkStrings(allPageIDs, exportInClauseChunkSize)
 
-	var nonRootPages []ExportPage
-	var rootExport *ExportPage
+	scannedByID := make(map[string]Page, len(allPageIDs))
+	exportPages := make([]ExportPage, 0, len(allPageIDs))
 	for _, chunk := range pageChunks {
 		pagePH, pageArgs := inClauseArgs(chunk)
 		pQueryArgs := append([]any{in.WorkspaceID}, pageArgs...)
@@ -760,26 +856,8 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 				_ = pRows.Close()
 				return WorkspaceExport{}, err
 			}
-			ep := buildExportPage(p, memberUserByMemID)
-			if ep.Kind != "row" {
-				if ep.Depth >= root.Depth {
-					ep.Depth -= root.Depth
-				} else {
-					ep.Depth = 0
-				}
-			}
-			if ep.ID == root.ID {
-				ep.ParentPageID = nil
-				cp := ep
-				rootExport = &cp
-				continue
-			}
-			if ep.ParentPageID != nil {
-				if _, ok := pageSet[*ep.ParentPageID]; !ok {
-					ep.ParentPageID = nil
-				}
-			}
-			nonRootPages = append(nonRootPages, ep)
+			scannedByID[p.ID] = p
+			exportPages = append(exportPages, buildExportPage(p, memberUserByMemID))
 		}
 		if err := pRows.Close(); err != nil {
 			return WorkspaceExport{}, err
@@ -787,6 +865,65 @@ func (s *Store) ExportPageSubtreeSnapshot(ctx context.Context, in ExportPageSubt
 		if err := pRows.Err(); err != nil {
 			return WorkspaceExport{}, err
 		}
+	}
+
+	epByID := make(map[string]ExportPage, len(exportPages))
+	for i := range exportPages {
+		ep := exportPages[i]
+		if ep.Kind != "row" {
+			if ep.ID == root.ID {
+				ep.ParentPageID = nil
+			} else if ep.ParentPageID != nil {
+				if _, ok := pageSet[*ep.ParentPageID]; !ok {
+					ep.ParentPageID = nil
+				}
+			}
+			if ep.ParentPageID == nil && ep.ID != root.ID {
+				if embID, ok := embeddedHostParent[ep.ID]; ok {
+					if embPage, exists := scannedByID[embID]; !exists || embPage.Kind == "row" {
+						embID = root.ID
+					}
+					embCopy := embID
+					ep.ParentPageID = &embCopy
+				}
+			}
+		}
+		epByID[ep.ID] = ep
+	}
+
+	calcRelativeDepth := func(id string) int {
+		seen := make(map[string]bool)
+		depth := 0
+		curID := id
+		for curID != "" && curID != root.ID && depth <= MaxPageDepth+2 {
+			if seen[curID] {
+				break
+			}
+			seen[curID] = true
+			curEP, ok := epByID[curID]
+			if !ok || curEP.ParentPageID == nil || *curEP.ParentPageID == "" {
+				break
+			}
+			depth++
+			curID = *curEP.ParentPageID
+		}
+		return depth
+	}
+
+	var nonRootPages []ExportPage
+	var rootExport *ExportPage
+	for i := range exportPages {
+		ep := epByID[exportPages[i].ID]
+		if ep.Kind != "row" {
+			if ep.ID == root.ID {
+				ep.Depth = 0
+				cp := ep
+				rootExport = &cp
+				continue
+			}
+			ep.Depth = calcRelativeDepth(ep.ID)
+		}
+		nonRootPages = append(nonRootPages, ep)
 	}
 	sort.Slice(nonRootPages, func(i, j int) bool {
 		if nonRootPages[i].Depth != nonRootPages[j].Depth {
@@ -2215,6 +2352,7 @@ type ImportWorkspaceInput struct {
 	PropertyIDMap      map[string]string
 	ViewIDMap          map[string]string
 	BlockIDMap         map[string]string
+	FileIDMap          map[string]string
 	Blocks             []PreparedImportBlock
 	Files              []PreparedImportFile
 	CommentBodies      map[string]string
@@ -3172,6 +3310,9 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 					st = strings.Join(titles, ", ")
 				}
 			} else {
+				if propTypeByNewID[newPropID] == "files" && len(in.FileIDMap) > 0 {
+					val = remapFilesCellValueJSON(val, in.FileIDMap)
+				}
 				st, sn, sts = computeSortProjectionsWithConfig(propTypeByNewID[newPropID], propCfgByNewID[newPropID], val)
 			}
 			ver := rv.Version

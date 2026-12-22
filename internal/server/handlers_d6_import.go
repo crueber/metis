@@ -606,6 +606,7 @@ func (s *Server) importWorkspaceExportWithOptions(
 		PropertyIDMap:      propIDMap,
 		ViewIDMap:          viewIDMap,
 		BlockIDMap:         blockIDMap,
+		FileIDMap:          fileIDMap,
 		Blocks:             preparedBlocks,
 		Files:              preparedFiles,
 		CommentBodies:      commentBodies,

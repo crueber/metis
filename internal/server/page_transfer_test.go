@@ -776,3 +776,275 @@ func TestPageTransferCrossHostLargeSubtreeDedupAndMissingBlob(t *testing.T) {
 		t.Fatalf("expected positive explicit Content-Length without chunked encoding, got ContentLength=%d chunked=%v", cl, chunked)
 	}
 }
+
+func TestPageTransferCrossHostWithEmbeddedDatabase(t *testing.T) {
+	ctx := context.Background()
+
+	// Remote sharing server (hosted OIDC mode)
+	remoteEnv := newTestEnv(t, false, false)
+	remoteSrv := httptest.NewServer(remoteEnv.server.Handler())
+	defer remoteSrv.Close()
+	remoteEnv.server.deps.Config.BaseURL = remoteSrv.URL
+	remoteEnv.server.deps.Config.OIDCIssuer = remoteSrv.URL
+	remoteEnv.server.deps.Config.FederationAllowPrivateNetwork = true
+	remoteEnv.auth = auth.NewService(remoteEnv.store, auth.Config{
+		SecretKey: []byte(remoteEnv.server.deps.Config.SecretKey),
+		BaseURL:   remoteSrv.URL,
+		Now:       func() time.Time { return remoteEnv.now },
+	})
+
+	remCookies, _ := createSessionAndCSRF(t, remoteEnv, remoteSrv.URL, "rem-db@example.com", "Rem DB Owner", []string{"metis_admin"})
+	remOwner, err := remoteEnv.store.GetUserByEmail(ctx, "rem-db@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remWS, err := remoteEnv.store.CreateWorkspaceWithKind(ctx, "rem-shared-db", "Remote Shared DB", remOwner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remToks := issueOAuthTokensForUser(t, remoteEnv, remoteSrv.URL, remCookies[0], "http://127.0.0.1/cb")
+
+	// Local standalone desktop server connected to remoteSrv
+	localEnv := newTestEnv(t, false, true)
+	localEnv.server.deps.Config.FederationAllowPrivateNetwork = true
+	localOwnerID := localEnv.server.deps.StandaloneOwner.UserID
+	localWS, err := localEnv.store.GetWorkspaceByID(ctx, localEnv.server.deps.StandaloneOwner.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accEnc, err := sealRemoteToken(localEnv.server.secretKey, remToks.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := localEnv.store.CreateRemoteConnection(ctx, store.RemoteConnection{
+		UserID:         localOwnerID,
+		Name:           "Packden Remote",
+		ServerURL:      remoteSrv.URL,
+		AccessTokenEnc: accEnc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a local doc page at root embedding a root-level collection with a custom property, board view, and row.
+	localDoc, err := localEnv.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: localWS.ID,
+		Title:       "Roadmap Notes",
+		CreatedBy:   localOwnerID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localColl, _, err := localEnv.store.CreateCollection(ctx, store.CreateCollectionInput{
+		WorkspaceID: localWS.ID,
+		Name:        "Sprint Tasks",
+		Template:    "blank",
+		CreatedBy:   localOwnerID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notesProp, err := localEnv.store.CreateProperty(ctx, localWS.ID, localColl.ID, "Summary", "text", "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boardView, err := localEnv.store.CreateView(ctx, localWS.ID, localColl.ID, "Board", "board", localOwnerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowRes, err := localEnv.store.CreateCollectionRow(ctx, localWS.ID, localColl.ID, "Deploy Shared DB", localOwnerID, map[string]string{
+		notesProp.ID: `"Synced cleanly"`,
+	}, localEnv.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := localEnv.store.WithTx(ctx, func(tx *sql.Tx) error {
+		_, berr := localEnv.store.InsertBlockTx(ctx, tx, store.Block{
+			ID:          ids.New(),
+			WorkspaceID: localWS.ID,
+			PageID:      localDoc.ID,
+			OrderKey:    "V",
+			Type:        "database",
+			Props:       fmt.Sprintf(`{"collection_id":%q,"view_id":%q,"props_schema_version":1}`, localColl.ID, boardView.ID),
+			Version:     1,
+			CreatedBy:   localOwnerID,
+			UpdatedBy:   localOwnerID,
+			CreatedAt:   localEnv.now,
+			UpdatedAt:   localEnv.now,
+		})
+		return berr
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Move Local -> Remote Shared Workspace.
+	recMove := doTransferJSON(t, localEnv, "wails://", nil, localEnv.server.deps.StandaloneOwner.SessionID, map[string]any{
+		"mode":                "move",
+		"include_subpages":    true,
+		"source_workspace_id": localWS.ID,
+		"source_page_id":      localDoc.ID,
+		"target_conn_id":      rc.ID,
+		"target_workspace_id": remWS.ID,
+	})
+	if recMove.Code != http.StatusOK {
+		t.Fatalf("local->remote move with embedded database failed: %d %s", recMove.Code, recMove.Body.String())
+	}
+	var mvRes transferResponse
+	if err := json.Unmarshal(recMove.Body.Bytes(), &mvRes); err != nil {
+		t.Fatal(err)
+	}
+	if !mvRes.SourceDeleted || mvRes.ImportedCollections != 1 || mvRes.ImportedRows != 1 || mvRes.ImportedPages < 2 {
+		t.Fatalf("expected embedded collection & row transferred to remote, got %+v", mvRes)
+	}
+
+	// Verify destination HTML page on remote server renders live hydrated data-island="dbview" (not "Embedded collection (")!
+	reqRemPage := httptest.NewRequest(http.MethodGet, remoteSrv.URL+"/w/"+remWS.Slug+"/p/"+mvRes.FirstPageID, nil)
+	for _, ck := range remCookies {
+		reqRemPage.AddCookie(ck)
+	}
+	recRemPage := remoteEnv.serve(reqRemPage)
+	if recRemPage.Code != http.StatusOK {
+		t.Fatalf("GET remote moved page expected 200, got %d (%s)", recRemPage.Code, recRemPage.Body.String())
+	}
+	body := recRemPage.Body.String()
+	if !strings.Contains(body, `data-island="dbview"`) || !strings.Contains(body, "Deploy Shared DB") {
+		t.Fatalf("remote page missing hydrated embedded database or row:\n%s", body)
+	}
+	if strings.Contains(body, "Embedded collection (") {
+		t.Fatalf("remote page rendered broken dangling embedded database placeholder")
+	}
+
+	// Verify unused local collection rows vs deleted local doc: localDoc is in Trash while rowRes wasn't duplicated under old parent.
+	if goneDoc, err := localEnv.store.GetPageByID(ctx, localWS.ID, localDoc.ID); err != nil || goneDoc.DeletedAt == nil {
+		t.Fatalf("expected local doc soft-deleted after move, got pg=%+v err=%v", goneDoc, err)
+	}
+	_ = rowRes
+}
+
+func TestPageTransferSameHostMoveExclusivelyAndSharedEmbeddedDatabase(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, false, true)
+	ownerID := env.server.deps.StandaloneOwner.UserID
+	srcWS, err := env.store.GetWorkspaceByID(ctx, env.server.deps.StandaloneOwner.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstWS, err := env.store.CreateWorkspaceWithKind(ctx, "same-host-dst", "Same Host Dst", ownerID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Exclusively embedded database moves atomically across workspaces on the same host.
+	docExcl, _ := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: srcWS.ID, Title: "Exclusive Doc", CreatedBy: ownerID})
+	collExcl, hostExcl, err := env.store.CreateCollection(ctx, store.CreateCollectionInput{WorkspaceID: srcWS.ID, Name: "Exclusive DB", Template: "blank", CreatedBy: ownerID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateCollectionRow(ctx, srcWS.ID, collExcl.ID, "Exclusive Row", ownerID, nil, env.now); err != nil {
+		t.Fatal(err)
+	}
+	exclViews, err := env.store.ListViews(ctx, srcWS.ID, collExcl.ID)
+	if err != nil || len(exclViews) == 0 {
+		t.Fatalf("ListViews(collExcl): err=%v views=%+v", err, exclViews)
+	}
+	if err := env.store.WithTx(ctx, func(tx *sql.Tx) error {
+		_, berr := env.store.InsertBlockTx(ctx, tx, store.Block{
+			ID:          ids.New(),
+			WorkspaceID: srcWS.ID,
+			PageID:      docExcl.ID,
+			OrderKey:    "V",
+			Type:        "database",
+			Props:       fmt.Sprintf(`{"collection_id":%q,"view_id":%q,"props_schema_version":1}`, collExcl.ID, exclViews[0].ID),
+			Version:     1,
+			CreatedBy:   ownerID,
+			UpdatedBy:   ownerID,
+			CreatedAt:   env.now,
+			UpdatedAt:   env.now,
+		})
+		return berr
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mvExcl := doTransferJSON(t, env, "wails://", nil, env.server.deps.StandaloneOwner.SessionID, map[string]any{
+		"mode":                "move",
+		"include_subpages":    true,
+		"source_workspace_id": srcWS.ID,
+		"source_page_id":      docExcl.ID,
+		"target_workspace_id": dstWS.ID,
+	})
+	if mvExcl.Code != http.StatusOK {
+		t.Fatalf("same-host exclusive move failed: %d %s", mvExcl.Code, mvExcl.Body.String())
+	}
+	if _, err := env.store.GetCollectionByID(ctx, dstWS.ID, collExcl.ID); err != nil {
+		t.Fatalf("expected exclusive collection %s in dstWS: %v", collExcl.ID, err)
+	}
+	if mh, err := env.store.GetPageByID(ctx, dstWS.ID, hostExcl.ID); err != nil || mh.ParentPageID == nil || *mh.ParentPageID != docExcl.ID {
+		t.Fatalf("expected exclusive host nested under %s in dstWS, got %+v err=%v", docExcl.ID, mh, err)
+	}
+
+	// 2. Shared embedded database (used by both docSharedA and docSharedB) clones to dstWS on move
+	// while keeping collShared live in srcWS for docSharedB!
+	docSharedA, _ := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: srcWS.ID, Title: "Shared Doc A", CreatedBy: ownerID})
+	docSharedB, _ := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: srcWS.ID, Title: "Shared Doc B", CreatedBy: ownerID})
+	collShared, _, err := env.store.CreateCollection(ctx, store.CreateCollectionInput{WorkspaceID: srcWS.ID, Name: "Shared DB", Template: "blank", CreatedBy: ownerID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.CreateCollectionRow(ctx, srcWS.ID, collShared.ID, "Shared Row 1", ownerID, nil, env.now); err != nil {
+		t.Fatal(err)
+	}
+	sharedViews, err := env.store.ListViews(ctx, srcWS.ID, collShared.ID)
+	if err != nil || len(sharedViews) == 0 {
+		t.Fatalf("ListViews(collShared): err=%v views=%+v", err, sharedViews)
+	}
+	for _, pid := range []string{docSharedA.ID, docSharedB.ID} {
+		pidCopy := pid
+		if err := env.store.WithTx(ctx, func(tx *sql.Tx) error {
+			_, berr := env.store.InsertBlockTx(ctx, tx, store.Block{
+				ID:          ids.New(),
+				WorkspaceID: srcWS.ID,
+				PageID:      pidCopy,
+				OrderKey:    "V",
+				Type:        "database",
+				Props:       fmt.Sprintf(`{"collection_id":%q,"view_id":%q,"props_schema_version":1}`, collShared.ID, sharedViews[0].ID),
+				Version:     1,
+				CreatedBy:   ownerID,
+				UpdatedBy:   ownerID,
+				CreatedAt:   env.now,
+				UpdatedAt:   env.now,
+			})
+			return berr
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mvShared := doTransferJSON(t, env, "wails://", nil, env.server.deps.StandaloneOwner.SessionID, map[string]any{
+		"mode":                "move",
+		"include_subpages":    true,
+		"source_workspace_id": srcWS.ID,
+		"source_page_id":      docSharedA.ID,
+		"target_workspace_id": dstWS.ID,
+	})
+	if mvShared.Code != http.StatusOK {
+		t.Fatalf("same-host shared move failed: %d %s", mvShared.Code, mvShared.Body.String())
+	}
+	var sharedOut transferResponse
+	if err := json.Unmarshal(mvShared.Body.Bytes(), &sharedOut); err != nil {
+		t.Fatal(err)
+	}
+	if !sharedOut.SourceDeleted || sharedOut.ImportedCollections != 1 || sharedOut.ImportedRows != 1 {
+		t.Fatalf("expected shared fallback copy+soft-delete counts, got %+v", sharedOut)
+	}
+	// Source page docSharedB still renders its live database in srcWS.
+	recSrcB := env.serve(httptest.NewRequest(http.MethodGet, "wails:///w/"+srcWS.Slug+"/p/"+docSharedB.ID, nil))
+	if recSrcB.Code != http.StatusOK || !strings.Contains(recSrcB.Body.String(), "Shared Row 1") {
+		t.Fatalf("expected src docSharedB to keep live Shared DB, code=%d body=%s", recSrcB.Code, recSrcB.Body.String())
+	}
+	// Moved page in dstWS renders hydrated Shared DB copy (never dangling placeholder).
+	recDstA := env.serve(httptest.NewRequest(http.MethodGet, "wails:///w/"+dstWS.Slug+"/p/"+sharedOut.FirstPageID, nil))
+	if recDstA.Code != http.StatusOK || !strings.Contains(recDstA.Body.String(), "Shared Row 1") || strings.Contains(recDstA.Body.String(), "Embedded collection (") {
+		t.Fatalf("expected dst Shared Doc A to render hydrated DB copy, code=%d body=%s", recDstA.Code, recDstA.Body.String())
+	}
+}

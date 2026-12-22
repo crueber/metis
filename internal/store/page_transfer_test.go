@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -544,5 +546,272 @@ func TestExportAndImportLargeSubtreePerformanceAndIntegrity(t *testing.T) {
 	blExisting, err := st.ListBacklinks(ctx, dstWS.ID, existingDst.ID)
 	if err != nil || len(blExisting) != 1 || blExisting[0].SourcePageID != pageIDMap[deepLeafID] {
 		t.Fatalf("expected backlink to existing dst page, got %+v err=%v", blExisting, err)
+	}
+}
+
+func TestExportAndMovePageWithRootHostedEmbeddedDatabase(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	st, err := Open(ctx, tmpDir, filepath.Join(tmpDir, "metis.db"), Options{NoLock: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	owner, wsSrc, err := st.EnsureStandaloneOwner(ctx, "emb-owner@local.metis", "", "Owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsDst, err := st.CreateWorkspaceWithKind(ctx, "emb-dst", "Emb Dst", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Doc page at root embeds a collection whose host page ALSO lives at root (parent_page_id IS NULL), matching /database UI behavior.
+	docPage, err := st.CreatePage(ctx, CreatePageInput{
+		WorkspaceID: wsSrc.ID,
+		Title:       "Project Notes",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll, collHost, err := st.CreateCollection(ctx, CreateCollectionInput{
+		WorkspaceID: wsSrc.ID,
+		Name:        "Embedded Tasks",
+		Template:    "blank",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	filesProp, err := st.CreateProperty(ctx, wsSrc.ID, coll.ID, "Spec File", "files", "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	boardView, err := st.CreateView(ctx, wsSrc.ID, coll.ID, "Board", "board", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a sibling child under an unrelated parent just to verify non-subtree docs are never pulled in.
+	unrelatedDoc, err := st.CreatePage(ctx, CreatePageInput{
+		WorkspaceID: wsSrc.ID,
+		Title:       "Unrelated Page",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unrelatedDoc
+
+	oldFileID := ids.New()
+	sha := strings.Repeat("a", 64)
+	rowRes, err := st.CreateCollectionRow(ctx, wsSrc.ID, coll.ID, "Ship Theme", owner.ID, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WithTx(ctx, func(tx *sql.Tx) error {
+		rowPID := rowRes.Page.ID
+		if _, ferr := st.CreateFileRecordTx(ctx, tx, FileRecord{
+			ID:          oldFileID,
+			WorkspaceID: wsSrc.ID,
+			PageID:      &rowPID,
+			UploaderID:  owner.ID,
+			Name:        "spec.png",
+			MIME:        "image/png",
+			SizeBytes:   42,
+			SHA256:      sha,
+			StorageKey:  "blobs/" + sha,
+			Status:      "ready",
+			CreatedAt:   now,
+		}); ferr != nil {
+			return ferr
+		}
+		_, berr := st.InsertBlockTx(ctx, tx, Block{
+			ID:          ids.New(),
+			WorkspaceID: wsSrc.ID,
+			PageID:      docPage.ID,
+			OrderKey:    "V",
+			Type:        "database",
+			Props:       fmt.Sprintf(`{"collection_id":%q,"view_id":%q,"props_schema_version":1}`, coll.ID, boardView.ID),
+			Version:     1,
+			CreatedBy:   owner.ID,
+			UpdatedBy:   owner.ID,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
+		return berr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cellJSON := fmt.Sprintf(`[{"file_id":%q,"name":"spec.png","mime":"image/png","size_bytes":42}]`, oldFileID)
+	if _, _, err := st.SetRowValues(ctx, wsSrc.ID, rowRes.Page.ID, owner.ID, []RowValuePatch{{
+		PropertyID: filesProp.ID,
+		Value:      cellJSON,
+	}}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Export with IncludeSubpages=false still pulls in collections embedded directly on docPage.
+	expSingle, err := st.ExportPageSubtreeSnapshot(ctx, ExportPageSubtreeInput{
+		WorkspaceID:     wsSrc.ID,
+		RootPageID:      docPage.ID,
+		IncludeSubpages: false,
+	})
+	if err != nil {
+		t.Fatalf("ExportPageSubtreeSnapshot(single): %v", err)
+	}
+	if len(expSingle.Collections) != 1 || expSingle.Collections[0].ID != coll.ID {
+		t.Fatalf("expected embedded collection %s in single-page export, got %+v", coll.ID, expSingle.Collections)
+	}
+	var exportedHost ExportPage
+	var foundRow, foundDoc bool
+	for _, ep := range expSingle.Pages {
+		switch ep.ID {
+		case docPage.ID:
+			foundDoc = true
+		case collHost.ID:
+			exportedHost = ep
+		case rowRes.Page.ID:
+			foundRow = true
+		case unrelatedDoc.ID:
+			t.Fatalf("unrelated page %s leaked into export", unrelatedDoc.ID)
+		}
+	}
+	if !foundDoc || exportedHost.ID != collHost.ID || !foundRow {
+		t.Fatalf("missing expected pages in export: doc=%v host=%v row=%v", foundDoc, exportedHost.ID, foundRow)
+	}
+	if exportedHost.ParentPageID == nil || *exportedHost.ParentPageID != docPage.ID {
+		t.Fatalf("expected pulled-in host page parent=%s, got %v", docPage.ID, exportedHost.ParentPageID)
+	}
+
+	// 2. Import into wsDst with mapped IDs + FileIDMap and verify rewritten database props + files cell.
+	pageIDMap := map[string]string{
+		docPage.ID:     ids.New(),
+		collHost.ID:    ids.New(),
+		rowRes.Page.ID: ids.New(),
+	}
+	collIDMap := map[string]string{coll.ID: ids.New()}
+	propIDMap := map[string]string{}
+	for _, pr := range expSingle.Properties {
+		propIDMap[pr.ID] = ids.New()
+	}
+	viewIDMap := map[string]string{}
+	for _, v := range expSingle.Views {
+		viewIDMap[v.ID] = ids.New()
+	}
+	newFileID := ids.New()
+	fileIDMap := map[string]string{oldFileID: newFileID}
+	rwMaps := PropsRewriteMaps{
+		SrcWorkspaceSlug: expSingle.Workspace.Slug,
+		DstWorkspaceSlug: wsDst.Slug,
+		FileIDMap:        fileIDMap,
+		PageIDMap:        pageIDMap,
+		CollectionIDMap:  collIDMap,
+		ViewIDMap:        viewIDMap,
+	}
+	prepBlocks := make([]PreparedImportBlock, 0, len(expSingle.Blocks))
+	blockIDMap := make(map[string]string, len(expSingle.Blocks))
+	for _, b := range expSingle.Blocks {
+		nb := ids.New()
+		blockIDMap[b.ID] = nb
+		rwProps, _ := RewritePropsLinksAndIDs(b.Props, rwMaps)
+		prepBlocks = append(prepBlocks, PreparedImportBlock{
+			SourceID:  b.ID,
+			NewID:     nb,
+			NewPageID: pageIDMap[b.PageID],
+			OrderKey:  b.OrderKey,
+			Type:      b.Type,
+			Props:     rwProps,
+			PlainText: b.PlainText,
+			CreatedBy: owner.ID,
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
+	}
+	var prepFiles []PreparedImportFile
+	for _, fl := range expSingle.Files {
+		prepFiles = append(prepFiles, PreparedImportFile{
+			SourceID:   fl.ID,
+			NewID:      newFileID,
+			NewPageID:  pageIDMap[*fl.PageID],
+			UploaderID: owner.ID,
+			Name:       fl.Name,
+			MIME:       fl.MIME,
+			SizeBytes:  fl.SizeBytes,
+			SHA256:     fl.SHA256,
+			StorageKey: fl.StorageKey,
+			CreatedAt:  fl.CreatedAt,
+		})
+	}
+	impRes, err := st.ImportWorkspaceSnapshotTx(ctx, ImportWorkspaceInput{
+		WorkspaceID:     wsDst.ID,
+		ActorID:         owner.ID,
+		StripPrivacy:    true,
+		Export:          &expSingle,
+		PageIDMap:       pageIDMap,
+		CollectionIDMap: collIDMap,
+		PropertyIDMap:   propIDMap,
+		ViewIDMap:       viewIDMap,
+		BlockIDMap:      blockIDMap,
+		FileIDMap:       fileIDMap,
+		Blocks:          prepBlocks,
+		Files:           prepFiles,
+		Now:             now,
+	})
+	if err != nil {
+		t.Fatalf("ImportWorkspaceSnapshotTx: %v", err)
+	}
+	if impRes.ImportedCollections != 1 || impRes.ImportedRows != 1 || impRes.ImportedFiles != 1 {
+		t.Fatalf("unexpected import counts: %+v", impRes)
+	}
+
+	dstBlocks, err := st.ListLiveBlocksByPage(ctx, pageIDMap[docPage.ID])
+	if err != nil || len(dstBlocks) != 1 {
+		t.Fatalf("ListLiveBlocksByPage(dstDoc): err=%v blocks=%+v", err, dstBlocks)
+	}
+	var dbProps struct {
+		CollectionID string `json:"collection_id"`
+		ViewID       string `json:"view_id"`
+	}
+	if err := json.Unmarshal([]byte(dstBlocks[0].Props), &dbProps); err != nil {
+		t.Fatal(err)
+	}
+	if dbProps.CollectionID != collIDMap[coll.ID] || dbProps.ViewID != viewIDMap[boardView.ID] {
+		t.Fatalf("database props not remapped cleanly: got coll=%q view=%q want coll=%q view=%q",
+			dbProps.CollectionID, dbProps.ViewID, collIDMap[coll.ID], viewIDMap[boardView.ID])
+	}
+
+	dstRowVals, err := st.ListRowCellValues(ctx, wsDst.ID, pageIDMap[rowRes.Page.ID])
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotFileVal := ""
+	if rv, ok := dstRowVals[propIDMap[filesProp.ID]]; ok {
+		gotFileVal = rv.Value
+	}
+	if !strings.Contains(gotFileVal, newFileID) || strings.Contains(gotFileVal, oldFileID) {
+		t.Fatalf("expected files cell file_id remapped to %s (not %s), got %s", newFileID, oldFileID, gotFileVal)
+	}
+
+	// 3. Same-host MovePageToWorkspace moves exclusively embedded collection + host page into wsDst cleanly.
+	movedDoc, err := st.MovePageToWorkspace(ctx, wsSrc.ID, wsDst.ID, docPage.ID, owner.ID, now)
+	if err != nil {
+		t.Fatalf("MovePageToWorkspace(doc with root-hosted collection): %v", err)
+	}
+	if movedDoc.WorkspaceID != wsDst.ID {
+		t.Fatalf("expected moved doc in %s, got %s", wsDst.ID, movedDoc.WorkspaceID)
+	}
+	if _, err := st.GetCollectionByID(ctx, wsDst.ID, coll.ID); err != nil {
+		t.Fatalf("expected moved collection %s in dst workspace %s: %v", coll.ID, wsDst.ID, err)
+	}
+	movedHost, err := st.GetPageByID(ctx, wsDst.ID, collHost.ID)
+	if err != nil || movedHost.ParentPageID == nil || *movedHost.ParentPageID != docPage.ID {
+		t.Fatalf("expected moved host page nested under %s in dst workspace, got pg=%+v err=%v", docPage.ID, movedHost, err)
+	}
+	if _, err := st.GetCollectionByID(ctx, wsSrc.ID, coll.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected collection %s removed from src workspace %s, got err=%v", coll.ID, wsSrc.ID, err)
 	}
 }

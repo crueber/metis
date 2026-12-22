@@ -7,6 +7,9 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+### Fixed
+- **Preserve Embedded Databases on Cross-Host & Cross-Workspace Page Transfer (`internal/store/export_repo.go`, `internal/store/page_repo.go`, `internal/server/handlers_page_transfer.go`, `internal/server/handlers_d6_import.go`, `web/src/blocks/federation/index.js`)**: Extended `ExportPageSubtreeSnapshot` and `collectMoveSubtreeTx` to discover `database` blocks on transferred pages and pull in their referenced collections (plus host pages, properties, views, templates, rows, `row_values`, `row_relation`, and row files) even when the collection host page was created outside the page's parent-child subtree; remapped `files` property cell `file_id` references via `FileIDMap` in `ImportWorkspaceSnapshotTx`; fell back cleanly to snapshot copy + soft-delete during same-host cross-workspace moves when an embedded database is also shared with unmoved pages in the source workspace; and flushed pending editor ops before submitting `POST /api/v1/transfer` so newly inserted `/database` blocks are always persisted prior to transfer.
+
 ## [0.3.4] - 2026-12-22
 
 ### Fixed

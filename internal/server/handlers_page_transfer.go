@@ -708,31 +708,41 @@ func (s *Server) handleLocalPageTransfer(w http.ResponseWriter, r *http.Request,
 			}
 			return
 		}
-		moved, merr := s.deps.Store.MovePageToWorkspace(r.Context(), srcWS.ID, targetWS.ID, srcPage.ID, userID, now)
-		if merr != nil {
-			if errors.Is(merr, store.ErrInvalidMove) {
-				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", merr.Error(), false, nil)
-				return
-			}
-			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to move page to target workspace.", true, nil)
+		hasSharedEmbedded, serr := s.deps.Store.HasSharedEmbeddedCollection(r.Context(), srcWS.ID, srcPage.ID)
+		if serr != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to inspect embedded collections for move.", true, nil)
 			return
 		}
-		s.publishTreeInv(r.Context(), srcWS.ID)
-		s.publishTreeInv(r.Context(), targetWS.ID)
-		writeJSON(w, http.StatusOK, transferResponse{
-			Mode:          "move",
-			PageID:        moved.ID,
-			FirstPageID:   moved.ID,
-			WorkspaceID:   targetWS.ID,
-			WorkspaceSlug: targetWS.Slug,
-			SourceDeleted: false,
-			ImportedPages: 1,
-			Warnings:      []store.ImportWarning{},
-		})
-		return
+		if !hasSharedEmbedded {
+			moved, merr := s.deps.Store.MovePageToWorkspace(r.Context(), srcWS.ID, targetWS.ID, srcPage.ID, userID, now)
+			if merr != nil {
+				if errors.Is(merr, store.ErrInvalidMove) {
+					writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", merr.Error(), false, nil)
+					return
+				}
+				writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to move page to target workspace.", true, nil)
+				return
+			}
+			s.publishTreeInv(r.Context(), srcWS.ID)
+			s.publishTreeInv(r.Context(), targetWS.ID)
+			writeJSON(w, http.StatusOK, transferResponse{
+				Mode:          "move",
+				PageID:        moved.ID,
+				FirstPageID:   moved.ID,
+				WorkspaceID:   targetWS.ID,
+				WorkspaceSlug: targetWS.Slug,
+				SourceDeleted: false,
+				ImportedPages: 1,
+				Warnings:      []store.ImportWarning{},
+			})
+			return
+		}
+		// If an embedded database is also referenced outside the moved subtree in srcWS, copy its snapshot
+		// into targetWS and soft-delete the moved source doc page so unmoved pages keep their database.
+		includeSubpages = true
 	}
 
-	// Copy locally in-memory without temp ZIP serialization.
+	// Copy locally in-memory without temp ZIP serialization (or move fallback with shared embedded collections).
 	exp, err := s.deps.Store.ExportPageSubtreeSnapshot(r.Context(), store.ExportPageSubtreeInput{
 		WorkspaceID:     srcWS.ID,
 		RootPageID:      srcPage.ID,
@@ -744,7 +754,7 @@ func (s *Server) handleLocalPageTransfer(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to prepare page copy.", true, nil)
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to prepare page transfer.", true, nil)
 		return
 	}
 	if !s.verifySubtreeExportReadable(r.Context(), w, r, srcWS, srcMem, srcPage.ID, exp) {
@@ -771,8 +781,22 @@ func (s *Server) handleLocalPageTransfer(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to copy page.", true, nil)
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to transfer page.", true, nil)
 		return
+	}
+
+	sourceDeleted := false
+	sourceDeleteWarning := ""
+	statusCode := http.StatusCreated
+	if req.Mode == "move" {
+		statusCode = http.StatusOK
+		if summary.FirstPageID != "" && summary.ImportedPages >= 1 {
+			if derr := s.softDeleteTransferSource(r.Context(), userID, "", srcPage.ID); derr != nil {
+				sourceDeleteWarning = "Transferred to destination, but failed to move source page to trash: " + derr.Error()
+			} else {
+				sourceDeleted = true
+			}
+		}
 	}
 
 	s.publishTreeInv(r.Context(), targetWS.ID)
@@ -780,13 +804,14 @@ func (s *Server) handleLocalPageTransfer(w http.ResponseWriter, r *http.Request,
 	if warnings == nil {
 		warnings = []store.ImportWarning{}
 	}
-	writeJSON(w, http.StatusCreated, transferResponse{
-		Mode:                "copy",
+	writeJSON(w, statusCode, transferResponse{
+		Mode:                req.Mode,
 		PageID:              summary.FirstPageID,
 		FirstPageID:         summary.FirstPageID,
 		WorkspaceID:         targetWS.ID,
 		WorkspaceSlug:       targetWS.Slug,
-		SourceDeleted:       false,
+		SourceDeleted:       sourceDeleted,
+		SourceDeleteWarning: sourceDeleteWarning,
 		ImportedPages:       summary.ImportedPages,
 		ImportedRows:        summary.ImportedRows,
 		ImportedCollections: summary.ImportedCollections,

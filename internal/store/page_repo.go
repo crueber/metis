@@ -1373,7 +1373,7 @@ func (s *Store) ValidateMovePageToWorkspace(ctx context.Context, srcWorkspaceID,
 		} else if err != nil {
 			return err
 		}
-		pageSet, _, err := collectMoveSubtreeTx(ctx, tx, srcWorkspaceID, pageID)
+		pageSet, _, _, _, err := collectMoveSubtreeTx(ctx, tx, srcWorkspaceID, pageID)
 		if err != nil {
 			return err
 		}
@@ -1381,9 +1381,31 @@ func (s *Store) ValidateMovePageToWorkspace(ctx context.Context, srcWorkspaceID,
 	})
 }
 
-func collectMoveSubtreeTx(ctx context.Context, tx *sql.Tx, srcWorkspaceID, pageID string) (map[string]struct{}, map[string]struct{}, error) {
+// HasSharedEmbeddedCollection reports whether moving pageID out of srcWorkspaceID touches
+// an embedded database collection whose host page lives outside pageID's parent-child subtree
+// and is still referenced by unmoved pages or unmoved child pages in srcWorkspaceID.
+func (s *Store) HasSharedEmbeddedCollection(ctx context.Context, srcWorkspaceID, pageID string) (bool, error) {
+	if srcWorkspaceID == "" || pageID == "" {
+		return false, nil
+	}
+	var hasShared bool
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		_, _, _, sharedColls, err := collectMoveSubtreeTx(ctx, tx, srcWorkspaceID, pageID)
+		if err != nil {
+			return err
+		}
+		hasShared = len(sharedColls) > 0
+		return nil
+	})
+	return hasShared, err
+}
+
+func collectMoveSubtreeTx(ctx context.Context, tx *sql.Tx, srcWorkspaceID, pageID string) (map[string]struct{}, map[string]struct{}, map[string]string, []string, error) {
 	pageSet := map[string]struct{}{pageID: {}}
 	collSet := map[string]struct{}{}
+	pulledHostParent := map[string]string{}
+	sharedSet := map[string]struct{}{}
+
 	expandParents := func() error {
 		for {
 			added := false
@@ -1419,29 +1441,183 @@ func collectMoveSubtreeTx(ctx context.Context, tx *sql.Tx, srcWorkspaceID, pageI
 		}
 	}
 
+	isCollReferencedOutside := func(outsideBlocks []struct {
+		collID    string
+		ownerColl string
+	}, cid, hostPageID string) (bool, error) {
+		for _, ob := range outsideBlocks {
+			if ob.collID == cid && ob.ownerColl != cid {
+				return true, nil
+			}
+		}
+		childRows, err := tx.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND parent_page_id = ? AND deleted_at IS NULL AND kind != 'row';`, srcWorkspaceID, hostPageID)
+		if err != nil {
+			return false, err
+		}
+		defer childRows.Close()
+		for childRows.Next() {
+			var childID string
+			if err := childRows.Scan(&childID); err != nil {
+				return false, err
+			}
+			if _, ok := pageSet[childID]; !ok {
+				return true, nil
+			}
+		}
+		return false, childRows.Err()
+	}
+
 	for {
-		beforePages, beforeColls := len(pageSet), len(collSet)
+		beforePages, beforeColls, beforeShared := len(pageSet), len(collSet), len(sharedSet)
 		if err := expandParents(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		inPH, inArgs := inClauseArgs(sortedKeys(pageSet))
 		args := append([]any{srcWorkspaceID}, inArgs...)
 		// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
 		cRows, err := tx.QueryContext(ctx, `SELECT id FROM collection WHERE workspace_id = ? AND page_id IN (`+inPH+`);`, args...)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		for cRows.Next() {
 			var cid string
 			if err := cRows.Scan(&cid); err != nil {
 				_ = cRows.Close()
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			collSet[cid] = struct{}{}
 		}
 		_ = cRows.Close()
 		if err := cRows.Err(); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, nil, err
+		}
+
+		// Also inspect live database blocks on moved pages for embedded collections hosted elsewhere in srcWorkspaceID.
+		// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
+		bRows, berr := tx.QueryContext(ctx, `
+			SELECT b.page_id, b.props
+			FROM block b
+			JOIN page p ON p.workspace_id = b.workspace_id AND p.id = b.page_id AND p.deleted_at IS NULL
+			WHERE b.workspace_id = ? AND b.deleted_at IS NULL AND b.type = 'database' AND b.page_id IN (`+inPH+`)
+			ORDER BY b.page_id, b.order_key, b.id;`, args...)
+		if berr != nil {
+			return nil, nil, nil, nil, berr
+		}
+		embedderByColl := make(map[string]string)
+		var candidateColls []string
+		for bRows.Next() {
+			var embedPageID, rawProps string
+			if serr := bRows.Scan(&embedPageID, &rawProps); serr != nil {
+				_ = bRows.Close()
+				return nil, nil, nil, nil, serr
+			}
+			cid := extractEmbeddedDatabaseCollectionID(rawProps)
+			if cid == "" {
+				continue
+			}
+			if _, ok := collSet[cid]; ok {
+				continue
+			}
+			if _, ok := sharedSet[cid]; ok {
+				continue
+			}
+			if _, queued := embedderByColl[cid]; !queued {
+				embedderByColl[cid] = embedPageID
+				candidateColls = append(candidateColls, cid)
+			}
+		}
+		_ = bRows.Close()
+		if err := bRows.Err(); err != nil {
+			return nil, nil, nil, nil, err
+		}
+
+		if len(candidateColls) > 0 {
+			sort.Strings(candidateColls)
+			ccPH, ccArgs := inClauseArgs(candidateColls)
+			ecArgs := append([]any{srcWorkspaceID}, ccArgs...)
+			// #nosec G202 -- ccPH only expands fixed "?,?" placeholders for parameterized IDs
+			ecRows, eerr := tx.QueryContext(ctx, `
+				SELECT c.id, c.page_id
+				FROM collection c
+				JOIN page p ON p.workspace_id = c.workspace_id AND p.id = c.page_id AND p.deleted_at IS NULL
+				WHERE c.workspace_id = ? AND c.deleted_at IS NULL AND c.id IN (`+ccPH+`);`, ecArgs...)
+			if eerr != nil {
+				return nil, nil, nil, nil, eerr
+			}
+			type hostCand struct {
+				cid    string
+				hostID string
+			}
+			var candidates []hostCand
+			var needOutsideCheck bool
+			for ecRows.Next() {
+				var item hostCand
+				if serr := ecRows.Scan(&item.cid, &item.hostID); serr != nil {
+					_ = ecRows.Close()
+					return nil, nil, nil, nil, serr
+				}
+				if _, ok := pageSet[item.hostID]; !ok {
+					needOutsideCheck = true
+				}
+				candidates = append(candidates, item)
+			}
+			_ = ecRows.Close()
+			if err := ecRows.Err(); err != nil {
+				return nil, nil, nil, nil, err
+			}
+
+			var outsideBlocks []struct {
+				collID    string
+				ownerColl string
+			}
+			if needOutsideCheck {
+				// #nosec G202 -- inPH only expands fixed "?,?" placeholders for parameterized IDs
+				oRows, oerr := tx.QueryContext(ctx, `
+					SELECT b.props, COALESCE(p.collection_id, '')
+					FROM block b
+					JOIN page p ON p.workspace_id = b.workspace_id AND p.id = b.page_id AND p.deleted_at IS NULL
+					WHERE b.workspace_id = ? AND b.deleted_at IS NULL AND b.type = 'database' AND b.page_id NOT IN (`+inPH+`);`, args...)
+				if oerr != nil {
+					return nil, nil, nil, nil, oerr
+				}
+				for oRows.Next() {
+					var rawProps, ownerColl string
+					if serr := oRows.Scan(&rawProps, &ownerColl); serr != nil {
+						_ = oRows.Close()
+						return nil, nil, nil, nil, serr
+					}
+					if ocid := extractEmbeddedDatabaseCollectionID(rawProps); ocid != "" {
+						outsideBlocks = append(outsideBlocks, struct {
+							collID    string
+							ownerColl string
+						}{collID: ocid, ownerColl: ownerColl})
+					}
+				}
+				_ = oRows.Close()
+				if err := oRows.Err(); err != nil {
+					return nil, nil, nil, nil, err
+				}
+			}
+
+			for _, item := range candidates {
+				if _, inSet := pageSet[item.hostID]; inSet {
+					collSet[item.cid] = struct{}{}
+					continue
+				}
+				shared, serr := isCollReferencedOutside(outsideBlocks, item.cid, item.hostID)
+				if serr != nil {
+					return nil, nil, nil, nil, serr
+				}
+				if shared {
+					sharedSet[item.cid] = struct{}{}
+					continue
+				}
+				collSet[item.cid] = struct{}{}
+				pageSet[item.hostID] = struct{}{}
+				if embPID := embedderByColl[item.cid]; embPID != "" {
+					pulledHostParent[item.hostID] = embPID
+				}
+			}
 		}
 
 		if len(collSet) > 0 {
@@ -1450,26 +1626,26 @@ func collectMoveSubtreeTx(ctx context.Context, tx *sql.Tx, srcWorkspaceID, pageI
 			// #nosec G202 -- cPH only expands fixed "?,?" placeholders for parameterized IDs
 			rpRows, err := tx.QueryContext(ctx, `SELECT id FROM page WHERE workspace_id = ? AND collection_id IN (`+cPH+`);`, rpArgs...)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			for rpRows.Next() {
 				var pid string
 				if err := rpRows.Scan(&pid); err != nil {
 					_ = rpRows.Close()
-					return nil, nil, err
+					return nil, nil, nil, nil, err
 				}
 				pageSet[pid] = struct{}{}
 			}
 			_ = rpRows.Close()
 			if err := rpRows.Err(); err != nil {
-				return nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 		}
-		if len(pageSet) == beforePages && len(collSet) == beforeColls {
+		if len(pageSet) == beforePages && len(collSet) == beforeColls && len(sharedSet) == beforeShared {
 			break
 		}
 	}
-	return pageSet, collSet, nil
+	return pageSet, collSet, pulledHostParent, sortedKeys(sharedSet), nil
 }
 
 func (s *Store) checkMoveSubtreeACLTx(
@@ -1736,8 +1912,8 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			return err
 		}
 
-		// Collect full subtree of pages and hosted collections (fixed point).
-		pageSet, collSet, err := collectMoveSubtreeTx(ctx, tx, srcWorkspaceID, pageID)
+		// Collect full subtree of pages and hosted/exclusively-embedded collections (fixed point).
+		pageSet, collSet, pulledHostParent, _, err := collectMoveSubtreeTx(ctx, tx, srcWorkspaceID, pageID)
 		if err != nil {
 			return err
 		}
@@ -1855,17 +2031,32 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 			}
 		}
 
-		// Reparent all moved pages to dstWorkspaceID; root resets parent & depth, descendants shift depth.
+		// Reparent all moved pages to dstWorkspaceID; root and pulled-in collection hosts reset parent & depth.
+		resetIDs := []string{pageID}
+		for hid := range pulledHostParent {
+			if hid != pageID {
+				resetIDs = append(resetIDs, hid)
+			}
+		}
+		sort.Strings(resetIDs)
+		resetPH, resetArgs := inClauseArgs(resetIDs)
+
 		ownerExpr := `CASE WHEN owner_member_id IS NOT NULL THEN ? ELSE NULL END`
 		if s.isPostgres() {
 			ownerExpr = `CASE WHEN owner_member_id IS NOT NULL THEN CAST(? AS uuid) ELSE NULL END`
 		}
-		// #nosec G202 -- pagePH only expands fixed "?,?" placeholders for parameterized IDs
+		updArgs := make([]any, 0, 12+len(resetArgs)*2+len(pageArgs))
+		updArgs = append(updArgs, dstWorkspaceID)
+		updArgs = append(updArgs, resetArgs...)
+		updArgs = append(updArgs, resetArgs...)
+		updArgs = append(updArgs, cur.Depth, cur.Depth, pageID, orderKey, ownerMemberVal, updatedBy, nowStr, srcWorkspaceID)
+		updArgs = append(updArgs, pageArgs...)
+		// #nosec G202 -- resetPH and pagePH only expand fixed "?,?" placeholders for parameterized IDs
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE page
 			SET workspace_id = ?,
-				parent_page_id = CASE WHEN id = ? THEN NULL ELSE parent_page_id END,
-				depth = CASE WHEN id = ? THEN 0 WHEN kind = 'row' THEN 0 WHEN depth - ? < 0 THEN 0 ELSE depth - ? END,
+				parent_page_id = CASE WHEN id IN (`+resetPH+`) THEN NULL ELSE parent_page_id END,
+				depth = CASE WHEN id IN (`+resetPH+`) THEN 0 WHEN kind = 'row' THEN 0 WHEN depth - ? < 0 THEN 0 ELSE depth - ? END,
 				order_key = CASE WHEN id = ? THEN ? ELSE order_key END,
 				owner_member_id = `+ownerExpr+`,
 				version = version + 1,
@@ -1873,8 +2064,32 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 				updated_by = ?,
 				updated_at = ?
 			WHERE workspace_id = ? AND id IN (`+pagePH+`);`,
-			append([]any{dstWorkspaceID, pageID, pageID, cur.Depth, cur.Depth, pageID, orderKey, ownerMemberVal, updatedBy, nowStr, srcWorkspaceID}, pageArgs...)...); err != nil {
+			updArgs...); err != nil {
 			return err
+		}
+
+		// Nest pulled-in embedded collection host pages under their embedding moved page in dstWorkspaceID.
+		pulledHostIDs := make([]string, 0, len(pulledHostParent))
+		for hid := range pulledHostParent {
+			pulledHostIDs = append(pulledHostIDs, hid)
+		}
+		sort.Strings(pulledHostIDs)
+		for _, hostID := range pulledHostIDs {
+			embID := pulledHostParent[hostID]
+			if embID == "" {
+				embID = pageID
+			}
+			var embDepth int
+			var embKind string
+			if qerr := tx.QueryRowContext(ctx, `SELECT depth, kind FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, dstWorkspaceID, embID).Scan(&embDepth, &embKind); qerr != nil || embKind == "row" {
+				embID = pageID
+				embDepth = 0
+			}
+			if embID != hostID && embDepth+1 <= MaxPageDepth {
+				if _, uerr := tx.ExecContext(ctx, `UPDATE page SET parent_page_id = ?, depth = ? WHERE workspace_id = ? AND id = ?;`, embID, embDepth+1, dstWorkspaceID, hostID); uerr != nil {
+					return uerr
+				}
+			}
 		}
 
 		// Rewrite internal span/prop page links on moved blocks to target dstSlug cleanly.
@@ -3514,6 +3729,34 @@ func remapRelationCellValueJSON(raw string, pageMap map[string]string, dropUnmap
 		return "[]", out
 	}
 	return string(b), out
+}
+
+func remapFilesCellValueJSON(raw string, fileIDMap map[string]string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(fileIDMap) == 0 {
+		return raw
+	}
+	var items []map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &items); err != nil {
+		return raw
+	}
+	changed := false
+	for i := range items {
+		if fid, ok := items[i]["file_id"].(string); ok && fid != "" {
+			if mapped, exists := fileIDMap[fid]; exists && mapped != "" && mapped != fid {
+				items[i]["file_id"] = mapped
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return raw
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return raw
+	}
+	return string(b)
 }
 
 func rewriteDatabaseBlockProps(rawProps, oldCollID, newCollID string, viewMap map[string]string) string {

@@ -1417,6 +1417,7 @@ export default {
           : null;
 
         try {
+          await window.__metisNav?.editor?.flush?.();
           const res = await st.post('/api/v1/transfer', payload, { local: true });
           if (slowTimer) clearTimeout(slowTimer);
           modal.close();
