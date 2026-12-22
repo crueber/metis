@@ -155,6 +155,21 @@ test.describe('Metis 12 Named Smoke Journeys', () => {
       await todoEd.type('Verify accessibility');
       await page.waitForResponse((r) => r.url().includes(`/api/v1/pages/${sharedPageId}/ops`));
 
+      // Verify SSR and client-created block drag handles render matching 12x12 SVG icons (never fallback text)
+      const handles = await page.evaluate(() => [...document.querySelectorAll('#page-blocks .block-handle')].map((h) => {
+        const s = h.querySelector('svg');
+        return {
+          hasSvg: !!s,
+          w: s?.getAttribute('width') || '',
+          h: s?.getAttribute('height') || '',
+          text: (h.textContent || '').trim(),
+        };
+      }));
+      expect(handles.length).toBeGreaterThanOrEqual(2);
+      for (const h of handles) {
+        expect(h).toEqual({ hasSvg: true, w: '12', h: '12', text: '' });
+      }
+
       await page.reload({ waitUntil: 'networkidle' });
       await expect(page.locator('#page-blocks')).toContainText('Section One');
       await expect(page.locator('#page-blocks')).toContainText('Verify accessibility');

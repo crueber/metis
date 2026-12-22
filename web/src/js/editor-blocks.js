@@ -2,7 +2,7 @@
 
 import { getCSRFToken, post, scopeUrl, uuidv7 } from './api.js';
 import { focusBlockEdge, getBlock, getManifest, matchPasteTarget, mountBlockInstance, resolvePluginPaste, unmountBlockInstance, updateBlockInstance } from './block-registry.js';
-import { buildStaticTableWrap, isListType, makeListProps, normalizeListItems, ownContent, readListPropsFromDOM, rebuildListBlockDOM, syncBlockVisualAttrs } from './core-blocks.js';
+import { buildStaticTableWrap, isListType, makeListProps, normalizeListItems, ownContent, readListPropsFromDOM, rebuildListBlockDOM, svgIcon, syncBlockVisualAttrs } from './core-blocks.js';
 import { $, $$, aria, avatarClass, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
 import { ALLOWED_SCHEMES, focusElementAtEnd, getCaretOffset, isCaretAtEdge, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, snapGraphemeOffset, spansLength, spansPlainText, splitSpansAt } from './spans.js';
 
@@ -159,7 +159,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     dataset: { blockId: id, blockType: type, blockVersion: 1, depth, editorState: 'warm' },
   });
   if (canEdit) {
-    node.append(el('button', { className: 'block-handle', type: 'button', 'aria-label': 'Block menu', dataset: { blockMenuTrigger: id }, textContent: '⋮⋮' }));
+    node.append(el('button', { className: 'block-handle', type: 'button', 'aria-label': 'Block menu', dataset: { blockMenuTrigger: id } }, svgIcon(['M5.5 4h.01M10.5 4h.01M5.5 8h.01M10.5 8h.01M5.5 12h.01M10.5 12h.01'], 12)));
   }
   const content = el('div', 'block-content');
   const def = getBlock(type);
