@@ -7,6 +7,8 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-22
+
 ### Fixed
 - **Automatic Recalculation of Database `Calculate` Aggregations and Formula/Rollup Cells (`web/src/islands/dbview.js`, `web/src/blocks/dbview/controls.js`, `web/src/blocks/dbview/views.js`)**: Triggered sequence-guarded recalculation and in-place DOM patching (`tfoot` `Calculate` buttons, derived `formula`/`rollup`/`last_edited_*` table cells, and `#row-peek-panel` fields) whenever inline cells change (including `number`/`date` `change` events), rows are added or deleted, or quick/search filters change—without stealing active input focus while typing or tabbing—while slimming eager `dbview.js` to `8.7 KiB` gzip by lazy-loading `initRowProperties` from `controls.js`.
 
