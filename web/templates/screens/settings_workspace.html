@@ -84,6 +84,35 @@
         </div>
       </section>
 
+      <section class="settings-section" aria-labelledby="sec-ws-external-import">
+        <h2 class="settings-section-title" id="sec-ws-external-import">Import from Notion or Obsidian / Markdown</h2>
+        <p class="settings-section-desc">Preview page hierarchy, CSV databases, media, and internal links before importing into this workspace.</p>
+        <div class="settings-card" id="ext-import-panel" data-workspace-id="{{.Shell.Workspace.ID}}" data-workspace-slug="{{.Shell.Workspace.Slug}}">
+          <div class="ext-import-controls">
+            <div class="form-field ext-import-source-field">
+              <label for="ext-import-source">Source format</label>
+              <select class="select-compact" id="ext-import-source" name="source">
+                <option value="notion">Notion (.zip)</option>
+                <option value="markdown">Obsidian / Markdown (.zip)</option>
+              </select>
+            </div>
+            <div class="form-field ext-import-file-field">
+              <span class="ext-import-label" id="ext-import-file-label">Archive (.zip)</span>
+              <div class="ext-import-actions">
+                <label class="btn btn-secondary file-picker-btn" for="ext-import-file">
+                  <input class="file-picker-input" id="ext-import-file" name="file" type="file" accept=".zip,application/zip" aria-labelledby="ext-import-file-label">
+                  <span id="ext-import-filename">Choose .zip…</span>
+                </label>
+                <button class="btn btn-secondary" id="btn-ext-import-preview" type="button" disabled>Preview archive</button>
+                <button class="btn btn-primary" id="btn-ext-import-run" type="button" disabled>Import into workspace</button>
+              </div>
+            </div>
+          </div>
+          <div id="ext-import-status" class="ext-import-status" role="status" aria-live="polite" hidden></div>
+          <div id="ext-import-preview" class="ext-import-preview" hidden></div>
+        </div>
+      </section>
+
       <section class="settings-section" aria-labelledby="sec-danger">
         <h2 class="settings-section-title" id="sec-danger">Danger zone</h2>
         <p class="settings-section-desc">Irreversible workspace ownership and deletion actions.</p>

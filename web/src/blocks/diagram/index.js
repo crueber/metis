@@ -1,5 +1,7 @@
 // Metis Built-in Diagram Block Plugin (ADR-030)
 // Drag-and-drop visual diagram editor backed by Mermaid-compatible source under the hood.
+import { post as apiPost } from '../../js/api.js';
+import { readBootstrap } from '../../js/dom.js';
 import {
   STARTER_TEMPLATES,
   extractSearchText,
@@ -8,6 +10,7 @@ import {
   layoutDiagram,
   parseMermaid,
   renderLayoutToPNG,
+  renderLayoutToSVG,
   routeEdgePath,
   serializeMermaid,
 } from './engine.js';
@@ -1216,7 +1219,7 @@ export default {
         }, 'Delete'));
       }
 
-      paletteEl.replaceChildren(addGroup, tools, selBar);
+      paletteEl.replaceChildren(...[addGroup, tools, selBar].filter(Boolean));
     };
 
     const syncCodeAndCanvas = () => {
@@ -1338,6 +1341,35 @@ export default {
       }
     };
 
+    const downloadSVG = async () => {
+      if (!layout) return;
+      try {
+        const filename = `${state.kind || 'diagram'}.svg`;
+        const svg = renderLayoutToSVG(layout, readThemePalette());
+        const isStandalone = Boolean(
+          readBootstrap()?.is_standalone
+          || document.documentElement.dataset.standalone === '1'
+          || window.location.protocol === 'wails:'
+          || window.location.hostname === 'wails.localhost'
+        );
+        if (isStandalone) {
+          const res = await apiPost('/_desktop/save-svg', { filename, svg }, { local: true });
+          ctx.toast?.(res?.cancelled ? 'SVG export cancelled' : `Saved ${res?.name || filename}`);
+          return;
+        }
+        const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+        const u = URL.createObjectURL(blob);
+        const a = node('a', { href: u, download: filename, hidden: true });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(u), 2000);
+        ctx.toast?.(`Downloaded ${filename}`);
+      } catch {
+        ctx.toast?.('Unable to export SVG');
+      }
+    };
+
     const copyMermaid = async () => {
       try {
         await navigator.clipboard.writeText(state.source || '');
@@ -1434,11 +1466,12 @@ export default {
 
       const copyBtn = node('button', { type: 'button', className: 'btn btn-ghost btn-xs', onClick: copyMermaid }, 'Copy');
       const pngBtn = node('button', { type: 'button', className: 'btn btn-ghost btn-xs', onClick: downloadPNG }, 'PNG');
+      const svgBtn = node('button', { type: 'button', className: 'btn btn-ghost btn-xs dia-btn', title: 'Download SVG', 'aria-label': 'Download SVG', onClick: downloadSVG }, 'SVG');
       primaryFocusEl = copyBtn;
 
       const head = node('div', 'dia-head',
         node('div', 'dia-meta', node('span', { className: 'dia-badge', 'aria-hidden': 'true' }, 'DIA'), typeSelect, modeBtns),
-        node('div', 'dia-actions', zoomGrp, copyBtn, pngBtn)
+        node('div', 'dia-actions', zoomGrp, copyBtn, pngBtn, svgBtn)
       );
 
       paletteEl = node('div', 'dia-palette');

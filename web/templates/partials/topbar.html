@@ -79,6 +79,9 @@
           {{if not .User.IsStandalone}}<button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="copy-link">Copy page link</button>{{end}}
           <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="watch" data-watching="{{if .IsPageWatching}}1{{else}}0{{end}}">{{if .IsPageWatching}}Stop watching{{else}}Watch page{{end}}</button>
           <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="export-png">Export as PNG</button>
+          <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="export-md">Export as Markdown</button>
+          <button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="export-html">Export as HTML</button>
+          {{if .CanEdit}}<button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="save-template">Save as template</button>{{end}}
           {{if .CanArchive}}<div class="ws-menu-sep" role="separator"></div><button class="ws-menu-item" role="menuitem" tabindex="-1" type="button" data-paction="archive" data-archived="{{if .IsPageArchived}}1{{else}}0{{end}}">{{if .IsPageArchived}}Unarchive page{{else}}Archive page{{end}}</button>{{end}}
           {{if .CanEdit}}<button class="ws-menu-item danger" role="menuitem" tabindex="-1" type="button" data-paction="delete">Delete page</button>{{end}}
         </div>

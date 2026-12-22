@@ -72,6 +72,7 @@ func (s *Store) ContentFingerprint(ctx context.Context) (string, error) {
 	}{
 		{"workspace", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), COALESCE(CAST(SUM(tree_version + acl_epoch) AS TEXT), '0') FROM workspace;"},
 		{"page", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), COALESCE(CAST(MAX(archived_at) AS TEXT), '') FROM page;"},
+		{"page_template", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(created_at) AS TEXT), ''), '' FROM page_template;"},
 		{"block", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM block;"},
 		{"block_revision", "SELECT COUNT(*), COALESCE(CAST(MAX(created_at) AS TEXT), ''), '', '' FROM block_revision;"},
 		{"collection", "SELECT COUNT(*), COALESCE(CAST(MAX(updated_at) AS TEXT), ''), COALESCE(CAST(MAX(deleted_at) AS TEXT), ''), '' FROM collection;"},
@@ -868,6 +869,7 @@ func (s *Store) DoctorVerify(ctx context.Context) (DoctorReport, error) {
 		{"comment_reaction", "SELECT COUNT(*) FROM comment_reaction;"},
 		{"page_meta_revision", "SELECT COUNT(*) FROM page_meta_revision;"},
 		{"remote_outbox", "SELECT COUNT(*) FROM remote_outbox;"},
+		{"page_template", "SELECT COUNT(*) FROM page_template;"},
 	}
 	for _, cq := range countQueries {
 		var cnt int64

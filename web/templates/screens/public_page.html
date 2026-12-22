@@ -1,5 +1,25 @@
 {{define "title"}}{{.Title}}{{end}}
 {{define "content"}}
+{{if .SiteNav}}
+<div class="public-site-layout">
+  <div class="public-nav-backdrop" id="public-nav-backdrop" aria-hidden="true"></div>
+  <nav id="public-site-nav" class="public-site-nav" aria-label="Site pages">
+    <div class="public-site-nav-head">
+      <a class="public-site-nav-root" href="{{.SiteRootHref}}">{{.SiteRootTitle}}</a>
+    </div>
+    <ul class="public-site-nav-list">
+      {{range .SiteNav}}
+      <li class="public-site-nav-item depth-{{if gt .Depth 4}}4{{else}}{{.Depth}}{{end}}" data-depth="{{.Depth}}">
+        <a class="public-site-nav-link{{if .IsCurrent}} is-current{{end}}" href="{{.Href}}"{{if .IsCurrent}} aria-current="page"{{end}}>
+          {{if .Icon}}<span class="public-site-nav-icon" aria-hidden="true">{{.Icon}}</span>{{end}}
+          <span class="public-site-nav-label">{{.Title}}</span>
+        </a>
+      </li>
+      {{end}}
+    </ul>
+  </nav>
+  <main class="public-main">
+{{end}}
 <article class="public-canvas">
   {{if .Notice}}<div class="form-notice" role="status">{{.Notice}}</div>{{end}}
   {{if .Error}}<div class="form-error" role="alert">{{.Error}}</div>{{end}}
@@ -80,4 +100,8 @@
   </footer>
   {{end}}
 </article>
+{{if .SiteNav}}
+  </main>
+</div>
+{{end}}
 {{end}}

@@ -31,7 +31,7 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | H10 | GET | `/w/{workspace_slug}/d/{collectionSlug}?view={viewSlug}` | V | `301` to `/w/{workspace_slug}/p/{page_id}?view={viewSlug}`; collections have no separate canonical URL | `301` |
 | H11 | GET | `/w/{workspace_slug}/search` | M | full search page, Quick Find `⌘K` fallback | HTML |
 | H12 | GET | `/p/{slug}` | P | legacy short link; resolves workspace then | `301` canonical `/w/{workspace_slug}/p/{page_id}` |
-| H13 | GET | `/pub/{workspace_slug}/{slug}` (legacy `/pub/{slug}`) | L/P | published read-only page, strips chrome | HTML |
+| H13 | GET | `/pub/{workspace_slug}/{slug}` (legacy `/pub/{slug}`, site child `/pub/{ws}/{slug}/{subPageID}`) | L/P | published read-only page/site with OG SEO & optional nav sidebar, strips app chrome | HTML |
 | H14 | GET | `/healthz` | P | liveness only | `200 text/plain` |
 | H15 | GET | `/readyz` | P | DB + FTS + migrations ready | `200`/`503` JSON |
 | H16 | GET | `/signup` | P | account signup form | HTML |
@@ -105,6 +105,11 @@ Labels: **Decision**, **Proposal**, **Assumption**.
 | A44 | POST/DELETE | `/api/v1/comments/{commentID}/reactions` | C | add/remove emoji reaction and publish realtime comment invalidation | `{comment_id,reactions}` |
 | A45 | GET | `/api/v1/workspaces/{workspaceID}/audit` | A | Owner/Manager cursor-paginated audit events, chain verification, CSV/JSON export | `{events,has_more,next_cursor,chain}` |
 | A46 | GET/POST/DELETE | `/api/v1/remotes/{connID}/outbox{,/flush,/{seq}/retry,/{seq}}` | S | inspect, flush, resolve conflicts, or discard durable remote offline outbox items | `{counts,items}` / `{flushed,...}` |
+| A47 | POST | `/api/v1/workspaces/{workspaceID}/import/{notion,markdown}` | A | Notion/Obsidian `.zip` importer with `dry_run=1` preview, hierarchy, CSV DBs, & media | `{preview\|imported_pages,...}` |
+| A48 | GET | `/api/v1/pages/{pageID}/export` | V | single-page `.md`/`.html` or ACL-pruned subtree `.zip` with media (`include_subpages=1`) | file / ZIP |
+| A49 | GET/POST/PATCH/DELETE | `/api/v1/workspaces/{workspaceID}/templates{,/{templateID}}` | M | workspace reusable page templates (`Save as template` + Template Gallery CRUD) | `{template}` / `{templates}` |
+| A50 | POST | `/api/v1/pub/duplicate` | S | clone `allow_duplicate` published page into caller's workspace (`RedirectURL`) | `{page,redirect_url}` |
+| H31 | GET | `/robots.txt`, `/sitemap.xml` | P | crawler directives & active `allow_index=1` published page/site XML sitemap | text / XML |
 
 A10/A11/A12 intentionally allow commenters (`C` = comment, edit, or full). Share and access-request decisions are limited to a page `full` grant or workspace `owner`/`admin`; page `edit` cannot share, publish, or change general access. `A` is workspace owner/admin and may always act.
 

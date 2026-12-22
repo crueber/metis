@@ -27,37 +27,61 @@ type PageACL struct {
 }
 
 type ShareLink struct {
-	ID           string
-	WorkspaceID  string
-	PageID       *string
-	Kind         string // page, publish
-	Slug         string
-	TokenHash    *string
-	Role         string // view, comment
-	PasswordHash *string
-	AllowIndex   bool
-	MaxUses      *int
-	UseCount     int
-	ExpiresAt    *time.Time
-	RevokedAt    *time.Time
-	CreatedBy    string
-	CreatedAt    time.Time
-	LastUsedAt   *time.Time
+	ID              string
+	WorkspaceID     string
+	PageID          *string
+	Kind            string // page, publish
+	Slug            string
+	TokenHash       *string
+	Role            string // view, comment
+	PasswordHash    *string
+	AllowIndex      bool
+	IncludeSubpages bool `json:"include_subpages"`
+	CustomSlug      bool `json:"custom_slug"`
+	AllowDuplicate  bool `json:"allow_duplicate"`
+	MaxUses         *int
+	UseCount        int
+	ExpiresAt       *time.Time
+	RevokedAt       *time.Time
+	CreatedBy       string
+	CreatedAt       time.Time
+	LastUsedAt      *time.Time
+}
+
+type PublishedSitemapEntry struct {
+	WorkspaceID   string
+	WorkspaceSlug string
+	PageID        string
+	PageTitle     string
+	PageUpdatedAt time.Time
+	ShareLink     ShareLink
 }
 
 type CreateShareLinkInput struct {
-	WorkspaceID  string
-	PageID       *string
-	Kind         string
-	Slug         string
-	TokenHash    *string
-	Role         string
-	PasswordHash *string
-	AllowIndex   bool
-	MaxUses      *int
-	ExpiresAt    *time.Time
-	CreatedBy    string
-	Now          time.Time
+	WorkspaceID     string
+	PageID          *string
+	Kind            string
+	Slug            string
+	TokenHash       *string
+	Role            string
+	PasswordHash    *string
+	AllowIndex      bool
+	IncludeSubpages bool
+	CustomSlug      bool
+	AllowDuplicate  bool
+	MaxUses         *int
+	ExpiresAt       *time.Time
+	CreatedBy       string
+	Now             time.Time
+}
+
+type UpdatePublishedShareLinkOptionsInput struct {
+	AllowIndex      *bool
+	IncludeSubpages *bool
+	CustomSlug      *bool
+	AllowDuplicate  *bool
+	Slug            *string
+	Now             time.Time
 }
 
 type WorkspaceInvite struct {
@@ -290,7 +314,7 @@ func (s *Store) CreateShareLink(ctx context.Context, in CreateShareLinkInput) (S
 		baseSlug := slug
 		for i := 2; i < 1000; i++ {
 			var exists int
-			err := tx.QueryRowContext(ctx, `SELECT 1 FROM share_link WHERE workspace_id = ? AND slug = ?;`, in.WorkspaceID, slug).Scan(&exists)
+			err := tx.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM share_link WHERE workspace_id = ? AND slug = ?;`), in.WorkspaceID, slug).Scan(&exists)
 			if errors.Is(err, sql.ErrNoRows) {
 				break
 			}
@@ -301,6 +325,9 @@ func (s *Store) CreateShareLink(ctx context.Context, in CreateShareLinkInput) (S
 		}
 
 		allowIdx := s.boolParam(in.AllowIndex)
+		includeSub := s.boolParam(in.IncludeSubpages)
+		customSlug := s.boolParam(in.CustomSlug)
+		allowDup := s.boolParam(in.AllowDuplicate)
 		var expVal any
 		if in.ExpiresAt != nil {
 			expVal = formatTime(*in.ExpiresAt)
@@ -311,29 +338,34 @@ func (s *Store) CreateShareLink(ctx context.Context, in CreateShareLinkInput) (S
 		}
 
 		out = ShareLink{
-			ID:           ids.New(),
-			WorkspaceID:  in.WorkspaceID,
-			PageID:       in.PageID,
-			Kind:         in.Kind,
-			Slug:         slug,
-			TokenHash:    in.TokenHash,
-			Role:         in.Role,
-			PasswordHash: in.PasswordHash,
-			AllowIndex:   in.AllowIndex,
-			MaxUses:      in.MaxUses,
-			UseCount:     0,
-			ExpiresAt:    in.ExpiresAt,
-			CreatedBy:    in.CreatedBy,
-			CreatedAt:    in.Now.UTC(),
+			ID:              ids.New(),
+			WorkspaceID:     in.WorkspaceID,
+			PageID:          in.PageID,
+			Kind:            in.Kind,
+			Slug:            slug,
+			TokenHash:       in.TokenHash,
+			Role:            in.Role,
+			PasswordHash:    in.PasswordHash,
+			AllowIndex:      in.AllowIndex,
+			IncludeSubpages: in.IncludeSubpages,
+			CustomSlug:      in.CustomSlug,
+			AllowDuplicate:  in.AllowDuplicate,
+			MaxUses:         in.MaxUses,
+			UseCount:        0,
+			ExpiresAt:       in.ExpiresAt,
+			CreatedBy:       in.CreatedBy,
+			CreatedAt:       in.Now.UTC(),
 		}
 
-		if _, err := tx.ExecContext(ctx, `INSERT INTO share_link (
+		if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO share_link (
 				id, workspace_id, page_id, kind, slug, token_hash, role, password_hash,
-				allow_index, max_uses, use_count, expires_at, created_by, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?);`,
+				allow_index, include_subpages, custom_slug, allow_duplicate,
+				max_uses, use_count, expires_at, created_by, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?);`),
 			out.ID, out.WorkspaceID, nullStringPtr(out.PageID), out.Kind, out.Slug,
 			nullStringPtr(out.TokenHash), out.Role, nullStringPtr(out.PasswordHash),
-			allowIdx, maxUsesVal, expVal, out.CreatedBy, nowStr); err != nil {
+			allowIdx, includeSub, customSlug, allowDup,
+			maxUsesVal, expVal, out.CreatedBy, nowStr); err != nil {
 			return err
 		}
 
@@ -348,7 +380,7 @@ func (s *Store) CreateShareLink(ctx context.Context, in CreateShareLinkInput) (S
 }
 
 func (s *Store) GetShareLinkByTokenHash(ctx context.Context, tokenHash string) (ShareLink, error) {
-	sl, err := scanShareLink(s.writer.QueryRowContext(ctx, selectShareLinkCols+` WHERE token_hash = ?;`, tokenHash))
+	sl, err := scanShareLink(s.writer.QueryRowContext(ctx, s.rebind(selectShareLinkCols+` WHERE token_hash = ?;`), tokenHash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ShareLink{}, ErrNotFound
 	}
@@ -356,7 +388,7 @@ func (s *Store) GetShareLinkByTokenHash(ctx context.Context, tokenHash string) (
 }
 
 func (s *Store) GetShareLinkByID(ctx context.Context, workspaceID, shareLinkID string) (ShareLink, error) {
-	sl, err := scanShareLink(s.writer.QueryRowContext(ctx, selectShareLinkCols+` WHERE workspace_id = ? AND id = ?;`, workspaceID, shareLinkID))
+	sl, err := scanShareLink(s.writer.QueryRowContext(ctx, s.rebind(selectShareLinkCols+` WHERE workspace_id = ? AND id = ?;`), workspaceID, shareLinkID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ShareLink{}, ErrNotFound
 	}
@@ -367,11 +399,11 @@ func (s *Store) GetPublishedPageByWorkspaceAndSlug(ctx context.Context, workspac
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	sl, err := scanShareLink(s.reader.QueryRowContext(ctx, selectShareLinkColsJoined+`
+	sl, err := scanShareLink(s.reader.QueryRowContext(ctx, s.rebind(selectShareLinkColsJoined+`
 		JOIN workspace w ON w.id = sl.workspace_id
 		WHERE w.slug = ? AND w.deleted_at IS NULL
 			AND sl.kind = 'publish' AND sl.slug = ? AND sl.revoked_at IS NULL
-			AND (sl.expires_at IS NULL OR sl.expires_at > ?);`, workspaceSlug, slug, formatTime(now)))
+			AND (sl.expires_at IS NULL OR sl.expires_at > ?);`), workspaceSlug, slug, formatTime(now)))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ShareLink{}, Page{}, ErrNotFound
 	}
@@ -392,11 +424,11 @@ func (s *Store) GetPublishedPageBySlug(ctx context.Context, slug string, now tim
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	rows, err := s.reader.QueryContext(ctx, selectShareLinkColsJoined+`
+	rows, err := s.reader.QueryContext(ctx, s.rebind(selectShareLinkColsJoined+`
 		JOIN workspace w ON w.id = sl.workspace_id
 		WHERE w.deleted_at IS NULL AND sl.kind = 'publish' AND sl.slug = ? AND sl.revoked_at IS NULL
 			AND (sl.expires_at IS NULL OR sl.expires_at > ?)
-		LIMIT 2;`, slug, formatTime(now))
+		LIMIT 2;`), slug, formatTime(now))
 	if err != nil {
 		return ShareLink{}, Page{}, err
 	}
@@ -428,7 +460,7 @@ func (s *Store) GetPublishedPageBySlug(ctx context.Context, slug string, now tim
 }
 
 func (s *Store) ListPageShareLinks(ctx context.Context, workspaceID, pageID string) ([]ShareLink, error) {
-	rows, err := s.reader.QueryContext(ctx, selectShareLinkCols+` WHERE workspace_id = ? AND page_id = ? AND revoked_at IS NULL ORDER BY created_at DESC;`, workspaceID, pageID)
+	rows, err := s.reader.QueryContext(ctx, s.rebind(selectShareLinkCols+` WHERE workspace_id = ? AND page_id = ? AND revoked_at IS NULL ORDER BY created_at DESC;`), workspaceID, pageID)
 	if err != nil {
 		return nil, err
 	}
@@ -445,6 +477,44 @@ func (s *Store) ListPageShareLinks(ctx context.Context, workspaceID, pageID stri
 	return links, rows.Err()
 }
 
+// ListIndexablePublishedPages returns all active, non-expired, indexable published pages
+// across live workspaces ordered deterministically by workspace slug, publish slug, and link ID.
+func (s *Store) ListIndexablePublishedPages(ctx context.Context) ([]PublishedSitemapEntry, error) {
+	nowStr := formatTime(time.Now().UTC())
+	rows, err := s.reader.QueryContext(ctx, s.rebind(`
+		SELECT w.id, w.slug, p.id, p.title, p.updated_at, `+shareLinkColsJoined+`
+		FROM share_link sl
+		JOIN workspace w ON w.id = sl.workspace_id
+		JOIN page p ON p.workspace_id = sl.workspace_id AND p.id = sl.page_id
+		WHERE sl.kind = 'publish'
+			AND sl.allow_index = ?
+			AND sl.revoked_at IS NULL
+			AND (sl.expires_at IS NULL OR sl.expires_at > ?)
+			AND w.deleted_at IS NULL
+			AND p.deleted_at IS NULL
+		ORDER BY w.slug ASC, sl.slug ASC, sl.id ASC;`),
+		s.boolParam(true), nowStr)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var entries []PublishedSitemapEntry
+	for rows.Next() {
+		var entry PublishedSitemapEntry
+		var pageUpdatedAt SQLTime
+		var slHelper shareLinkScanDest
+		dests := append([]any{&entry.WorkspaceID, &entry.WorkspaceSlug, &entry.PageID, &entry.PageTitle, &pageUpdatedAt}, slHelper.ptrs()...)
+		if err := rows.Scan(dests...); err != nil {
+			return nil, err
+		}
+		entry.PageUpdatedAt = pageUpdatedAt.Time()
+		entry.ShareLink = slHelper.build()
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
+}
+
 func (s *Store) ReactivatePublishedShareLink(ctx context.Context, workspaceID, pageID string, allowIndex bool, now time.Time) (ShareLink, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -452,16 +522,16 @@ func (s *Store) ReactivatePublishedShareLink(ctx context.Context, workspaceID, p
 	idxParam := s.boolParam(allowIndex)
 	var out ShareLink
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		sl, err := scanShareLink(tx.QueryRowContext(ctx, selectShareLinkCols+`
+		sl, err := scanShareLink(tx.QueryRowContext(ctx, s.rebind(selectShareLinkCols+`
 			WHERE workspace_id = ? AND page_id = ? AND kind = 'publish' AND revoked_at IS NOT NULL
-			ORDER BY created_at DESC, id DESC LIMIT 1;`, workspaceID, pageID))
+			ORDER BY created_at DESC, id DESC LIMIT 1;`), workspaceID, pageID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE share_link SET revoked_at = NULL, allow_index = ? WHERE id = ?;`, idxParam, sl.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE share_link SET revoked_at = NULL, allow_index = ? WHERE id = ?;`), idxParam, sl.ID); err != nil {
 			return err
 		}
 		if _, _, err := s.BumpACLEpochTx(ctx, tx, workspaceID, pageID, now); err != nil {
@@ -475,6 +545,78 @@ func (s *Store) ReactivatePublishedShareLink(ctx context.Context, workspaceID, p
 	return out, err
 }
 
+// UpdatePublishedShareLinkOptions updates publish-specific options and optional custom slug on an active published share link.
+func (s *Store) UpdatePublishedShareLinkOptions(ctx context.Context, workspaceID, linkID string, in UpdatePublishedShareLinkOptionsInput) (ShareLink, error) {
+	now := in.Now.UTC()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var out ShareLink
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		cur, err := scanShareLink(tx.QueryRowContext(ctx, s.rebind(selectShareLinkCols+`
+			WHERE workspace_id = ? AND id = ? AND kind = 'publish' AND revoked_at IS NULL;`),
+			workspaceID, linkID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		if in.Slug != nil {
+			nextSlug := normalizeSlug(*in.Slug, "")
+			if nextSlug == "" {
+				return errors.New("publish slug cannot be empty")
+			}
+			var taken int
+			cerr := tx.QueryRowContext(ctx, s.rebind(`SELECT 1 FROM share_link WHERE workspace_id = ? AND slug = ? AND id != ?;`),
+				workspaceID, nextSlug, cur.ID).Scan(&taken)
+			if cerr == nil {
+				return fmt.Errorf("%w: publish slug already in use", ErrConflict)
+			}
+			if !errors.Is(cerr, sql.ErrNoRows) {
+				return cerr
+			}
+			cur.Slug = nextSlug
+		}
+		if in.AllowIndex != nil {
+			cur.AllowIndex = *in.AllowIndex
+		}
+		if in.IncludeSubpages != nil {
+			cur.IncludeSubpages = *in.IncludeSubpages
+		}
+		if in.CustomSlug != nil {
+			cur.CustomSlug = *in.CustomSlug
+		}
+		if in.AllowDuplicate != nil {
+			cur.AllowDuplicate = *in.AllowDuplicate
+		}
+
+		if _, err := tx.ExecContext(ctx, s.rebind(`
+			UPDATE share_link
+			SET slug = ?, allow_index = ?, include_subpages = ?, custom_slug = ?, allow_duplicate = ?
+			WHERE workspace_id = ? AND id = ?;`),
+			cur.Slug, s.boolParam(cur.AllowIndex), s.boolParam(cur.IncludeSubpages),
+			s.boolParam(cur.CustomSlug), s.boolParam(cur.AllowDuplicate),
+			workspaceID, cur.ID); err != nil {
+			if isUniqueViolation(err) {
+				return fmt.Errorf("%w: publish slug already in use", ErrConflict)
+			}
+			return err
+		}
+		var pageID string
+		if cur.PageID != nil {
+			pageID = *cur.PageID
+		}
+		if _, _, err := s.BumpACLEpochTx(ctx, tx, workspaceID, pageID, now); err != nil {
+			return err
+		}
+		out = cur
+		return nil
+	})
+	return out, err
+}
+
 func (s *Store) RevokeShareLink(ctx context.Context, workspaceID, linkID string, now time.Time) error {
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -482,8 +624,8 @@ func (s *Store) RevokeShareLink(ctx context.Context, workspaceID, linkID string,
 	nowStr := formatTime(now)
 	return s.WithTx(ctx, func(tx *sql.Tx) error {
 		var pageID sql.NullString
-		err := tx.QueryRowContext(ctx, `UPDATE share_link SET revoked_at = ?
-			WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL RETURNING page_id;`,
+		err := tx.QueryRowContext(ctx, s.rebind(`UPDATE share_link SET revoked_at = ?
+			WHERE workspace_id = ? AND id = ? AND revoked_at IS NULL RETURNING page_id;`),
 			nowStr, workspaceID, linkID).Scan(&pageID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
@@ -501,12 +643,12 @@ func (s *Store) IncrementShareLinkUse(ctx context.Context, linkID string, now ti
 		now = time.Now().UTC()
 	}
 	nowStr := formatTime(now)
-	res, err := s.writer.ExecContext(ctx, `
+	res, err := s.writer.ExecContext(ctx, s.rebind(`
 		UPDATE share_link
 		SET use_count = use_count + 1, last_used_at = ?
 		WHERE id = ? AND revoked_at IS NULL
 			AND (expires_at IS NULL OR expires_at > ?)
-			AND (max_uses IS NULL OR use_count < max_uses);`,
+			AND (max_uses IS NULL OR use_count < max_uses);`),
 		nowStr, linkID, nowStr)
 	if err != nil {
 		return err
@@ -525,7 +667,7 @@ func (s *Store) UpdatePageShareSettings(ctx context.Context, workspaceID, pageID
 
 	var updated Page
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		cur, err := scanPage(tx.QueryRowContext(ctx, selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, pageID))
+		cur, err := scanPage(tx.QueryRowContext(ctx, s.rebind(selectPageColumns+` WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`), workspaceID, pageID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -542,13 +684,13 @@ func (s *Store) UpdatePageShareSettings(ctx context.Context, workspaceID, pageID
 		if restricted != nil {
 			cur.Restricted = *restricted
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE page SET general_role = ?, restricted = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+		if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE page SET general_role = ?, restricted = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`),
 			nullStringPtr(cur.GeneralRole), s.boolParam(cur.Restricted), nowStr, workspaceID, pageID); err != nil {
 			return err
 		}
 
 		if allowIndex != nil {
-			if _, err := tx.ExecContext(ctx, `UPDATE share_link SET allow_index = ? WHERE workspace_id = ? AND page_id = ? AND kind = 'publish' AND revoked_at IS NULL;`,
+			if _, err := tx.ExecContext(ctx, s.rebind(`UPDATE share_link SET allow_index = ? WHERE workspace_id = ? AND page_id = ? AND kind = 'publish' AND revoked_at IS NULL;`),
 				s.boolParam(*allowIndex), workspaceID, pageID); err != nil {
 				return err
 			}
@@ -1291,8 +1433,10 @@ func (s *Store) CountBlobReferencesTx(ctx context.Context, tx *sql.Tx, sha256 st
 
 // --- Scanners ---
 
-const selectShareLinkCols = `SELECT id, workspace_id, page_id, kind, slug, token_hash, role, password_hash, allow_index, max_uses, use_count, expires_at, revoked_at, created_by, created_at, last_used_at FROM share_link`
-const selectShareLinkColsJoined = `SELECT sl.id, sl.workspace_id, sl.page_id, sl.kind, sl.slug, sl.token_hash, sl.role, sl.password_hash, sl.allow_index, sl.max_uses, sl.use_count, sl.expires_at, sl.revoked_at, sl.created_by, sl.created_at, sl.last_used_at FROM share_link sl`
+const shareLinkColNames = `id, workspace_id, page_id, kind, slug, token_hash, role, password_hash, allow_index, include_subpages, custom_slug, allow_duplicate, max_uses, use_count, expires_at, revoked_at, created_by, created_at, last_used_at`
+const shareLinkColsJoined = `sl.id, sl.workspace_id, sl.page_id, sl.kind, sl.slug, sl.token_hash, sl.role, sl.password_hash, sl.allow_index, sl.include_subpages, sl.custom_slug, sl.allow_duplicate, sl.max_uses, sl.use_count, sl.expires_at, sl.revoked_at, sl.created_by, sl.created_at, sl.last_used_at`
+const selectShareLinkCols = `SELECT ` + shareLinkColNames + ` FROM share_link`
+const selectShareLinkColsJoined = `SELECT ` + shareLinkColsJoined + ` FROM share_link sl`
 const selectInviteCols = `SELECT id, workspace_id, email, workspace_role, page_id, page_role, token_hash, invited_by, expires_at, accepted_at, revoked_at, created_at FROM workspace_invite`
 const selectNotificationCols = `SELECT id, workspace_id, user_id, type, actor_id, page_id, thread_id, comment_id, access_request_id, is_mention, payload, read_at, created_at, expires_at FROM notification`
 const selectNotificationColsJoined = `SELECT n.id, n.workspace_id, n.user_id, n.type, n.actor_id, n.page_id, n.thread_id, n.comment_id, n.access_request_id, n.is_mention, n.payload, n.read_at, n.created_at, n.expires_at FROM notification n`
@@ -1314,38 +1458,67 @@ func scanPageACL(row rowScanner) (PageACL, error) {
 	return g, nil
 }
 
-func scanShareLink(row rowScanner) (ShareLink, error) {
-	var sl ShareLink
-	var pageID, tokenHash, passHash sql.NullString
-	var expAt, revAt, lastUsedAt SQLNullTime
-	var maxUses sql.NullInt64
-	var allowIdx SQLBool
-	var createdAt SQLTime
-	if err := row.Scan(&sl.ID, &sl.WorkspaceID, &pageID, &sl.Kind, &sl.Slug, &tokenHash, &sl.Role, &passHash, &allowIdx, &maxUses, &sl.UseCount, &expAt, &revAt, &sl.CreatedBy, &createdAt, &lastUsedAt); err != nil {
-		return ShareLink{}, err
+type shareLinkScanDest struct {
+	sl              ShareLink
+	pageID          sql.NullString
+	tokenHash       sql.NullString
+	passHash        sql.NullString
+	expAt           SQLNullTime
+	revAt           SQLNullTime
+	lastUsedAt      SQLNullTime
+	maxUses         sql.NullInt64
+	allowIdx        SQLBool
+	includeSubpages SQLBool
+	customSlug      SQLBool
+	allowDuplicate  SQLBool
+	createdAt       SQLTime
+}
+
+func (d *shareLinkScanDest) ptrs() []any {
+	return []any{
+		&d.sl.ID, &d.sl.WorkspaceID, &d.pageID, &d.sl.Kind, &d.sl.Slug,
+		&d.tokenHash, &d.sl.Role, &d.passHash,
+		&d.allowIdx, &d.includeSubpages, &d.customSlug, &d.allowDuplicate,
+		&d.maxUses, &d.sl.UseCount, &d.expAt, &d.revAt,
+		&d.sl.CreatedBy, &d.createdAt, &d.lastUsedAt,
 	}
-	sl.AllowIndex = bool(allowIdx)
-	if pageID.Valid {
-		v := pageID.String
+}
+
+func (d *shareLinkScanDest) build() ShareLink {
+	sl := d.sl
+	sl.AllowIndex = bool(d.allowIdx)
+	sl.IncludeSubpages = bool(d.includeSubpages)
+	sl.CustomSlug = bool(d.customSlug)
+	sl.AllowDuplicate = bool(d.allowDuplicate)
+	if d.pageID.Valid {
+		v := d.pageID.String
 		sl.PageID = &v
 	}
-	if tokenHash.Valid {
-		v := tokenHash.String
+	if d.tokenHash.Valid {
+		v := d.tokenHash.String
 		sl.TokenHash = &v
 	}
-	if passHash.Valid {
-		v := passHash.String
+	if d.passHash.Valid {
+		v := d.passHash.String
 		sl.PasswordHash = &v
 	}
-	if maxUses.Valid {
-		v := int(maxUses.Int64)
+	if d.maxUses.Valid {
+		v := int(d.maxUses.Int64)
 		sl.MaxUses = &v
 	}
-	sl.ExpiresAt = expAt.Ptr()
-	sl.RevokedAt = revAt.Ptr()
-	sl.CreatedAt = createdAt.Time()
-	sl.LastUsedAt = lastUsedAt.Ptr()
-	return sl, nil
+	sl.ExpiresAt = d.expAt.Ptr()
+	sl.RevokedAt = d.revAt.Ptr()
+	sl.CreatedAt = d.createdAt.Time()
+	sl.LastUsedAt = d.lastUsedAt.Ptr()
+	return sl
+}
+
+func scanShareLink(row rowScanner) (ShareLink, error) {
+	var d shareLinkScanDest
+	if err := row.Scan(d.ptrs()...); err != nil {
+		return ShareLink{}, err
+	}
+	return d.build(), nil
 }
 
 func scanWorkspaceInvite(row rowScanner) (WorkspaceInvite, error) {

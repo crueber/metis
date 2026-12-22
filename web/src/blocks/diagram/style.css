@@ -101,6 +101,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.dia-block .btn-xs {
+  min-width: 24px;
+  min-height: 24px;
+}
+
 .dia-block .btn.is-active {
   background: var(--accent-tint);
   color: var(--accent-ink);
@@ -138,7 +143,12 @@
 }
 
 .dia-pal-chip {
-  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  min-width: 24px;
+  min-height: 26px;
+  height: 26px;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: var(--r-sm);

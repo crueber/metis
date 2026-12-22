@@ -754,3 +754,272 @@ func TestDesktopStandaloneAllowsPrivateFederationByDefault(t *testing.T) {
 		}
 	})
 }
+
+func TestDesktopMultiWindowHandlers(t *testing.T) {
+	ctx := context.Background()
+	standaloneApp, err := newDesktopStandaloneApp(ctx, t.TempDir(), "test-ver", "test-sha")
+	if err != nil {
+		t.Fatalf("newDesktopStandaloneApp: %v", err)
+	}
+	defer func() { _ = standaloneApp.Close(ctx) }()
+
+	var openedPaths []string
+	closeCount := 0
+	var newErr, closeErr error
+	h := newDesktopHandlerWithBridgesAndWindows(
+		standaloneApp,
+		newDesktopOAuthCoordinator(standaloneApp, nil),
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		nil,
+		func(p string) error {
+			if newErr != nil {
+				return newErr
+			}
+			openedPaths = append(openedPaths, p)
+			return nil
+		},
+		func() error {
+			if closeErr != nil {
+				return closeErr
+			}
+			closeCount++
+			return nil
+		},
+	)
+
+	// Extract valid standalone CSRF token
+	homeReq := httptest.NewRequest(http.MethodGet, "wails://wails.localhost"+standaloneApp.DefaultHomePath(), nil)
+	homeRec := httptest.NewRecorder()
+	h.ServeHTTP(homeRec, homeReq)
+	if homeRec.Code != http.StatusOK {
+		t.Fatalf("GET home = %d", homeRec.Code)
+	}
+	const metaPrefix = `<meta name="csrf-token" content="`
+	htmlBody := homeRec.Body.String()
+	mi := strings.Index(htmlBody, metaPrefix)
+	if mi < 0 {
+		t.Fatal("missing csrf-token meta tag")
+	}
+	rest := htmlBody[mi+len(metaPrefix):]
+	csrfTok := rest[:strings.IndexByte(rest, '"')]
+
+	// 1. Method checks
+	for _, path := range []string{"/_desktop/window/new", "/_desktop/window/close"} {
+		req := httptest.NewRequest(http.MethodGet, "wails://wails.localhost"+path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET %s status = %d, want 405", path, rec.Code)
+		}
+	}
+
+	// 2. Missing CSRF and cross-origin checks
+	for _, path := range []string{"/_desktop/window/new", "/_desktop/window/close"} {
+		noCSRF := httptest.NewRequest(http.MethodPost, "wails://wails.localhost"+path, strings.NewReader("{}"))
+		noCSRF.Header.Set("Origin", "wails://wails.localhost")
+		rec1 := httptest.NewRecorder()
+		h.ServeHTTP(rec1, noCSRF)
+		if rec1.Code != http.StatusForbidden {
+			t.Fatalf("missing CSRF POST %s = %d, want 403", path, rec1.Code)
+		}
+
+		badOrigin := httptest.NewRequest(http.MethodPost, "wails://wails.localhost"+path, strings.NewReader("{}"))
+		badOrigin.Header.Set("Origin", "https://evil.example")
+		badOrigin.Header.Set("X-CSRF-Token", csrfTok)
+		rec2 := httptest.NewRecorder()
+		h.ServeHTTP(rec2, badOrigin)
+		if rec2.Code != http.StatusForbidden {
+			t.Fatalf("cross-origin POST %s = %d, want 403", path, rec2.Code)
+		}
+	}
+
+	// 3. Path validation on /_desktop/window/new
+	for _, bad := range []string{`{"path":"https://evil.example/a"}`, `{"path":"//evil.example/a"}`, `{"path":"javascript:alert(1)"}`} {
+		req := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/window/new", strings.NewReader(bad))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "wails://wails.localhost")
+		req.Header.Set("X-CSRF-Token", csrfTok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad window path %s = %d, want 400", bad, rec.Code)
+		}
+	}
+
+	// 4. Valid /_desktop/window/new (explicit path + empty default)
+	reqNew := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/window/new", strings.NewReader(`{"path":"/w/my-ws/home?tab=1"}`))
+	reqNew.Header.Set("Content-Type", "application/json")
+	reqNew.Header.Set("Origin", "wails://wails.localhost")
+	reqNew.Header.Set("X-CSRF-Token", csrfTok)
+	recNew := httptest.NewRecorder()
+	h.ServeHTTP(recNew, reqNew)
+	if recNew.Code != http.StatusOK || !strings.Contains(recNew.Body.String(), `"ok":true`) {
+		t.Fatalf("POST /_desktop/window/new = %d body=%s", recNew.Code, recNew.Body.String())
+	}
+
+	reqDefault := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/window/new", strings.NewReader(`{}`))
+	reqDefault.Header.Set("Content-Type", "application/json")
+	reqDefault.Header.Set("Origin", "wails://wails.localhost")
+	reqDefault.Header.Set("X-CSRF-Token", csrfTok)
+	recDefault := httptest.NewRecorder()
+	h.ServeHTTP(recDefault, reqDefault)
+	if recDefault.Code != http.StatusOK {
+		t.Fatalf("POST /_desktop/window/new default = %d body=%s", recDefault.Code, recDefault.Body.String())
+	}
+	if len(openedPaths) != 2 || openedPaths[0] != "/w/my-ws/home?tab=1" || openedPaths[1] != "/" {
+		t.Fatalf("openedPaths = %#v", openedPaths)
+	}
+
+	// 5. Valid /_desktop/window/close
+	reqClose := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/window/close", strings.NewReader(`{}`))
+	reqClose.Header.Set("Origin", "wails://wails.localhost")
+	reqClose.Header.Set("X-CSRF-Token", csrfTok)
+	recClose := httptest.NewRecorder()
+	h.ServeHTTP(recClose, reqClose)
+	if recClose.Code != http.StatusOK || closeCount != 1 || !strings.Contains(recClose.Body.String(), `"ok":true`) {
+		t.Fatalf("POST /_desktop/window/close = %d closeCount=%d body=%s", recClose.Code, closeCount, recClose.Body.String())
+	}
+
+	// 6. Error propagation & nil callbacks (500 / 503)
+	newErr = errors.New("boom")
+	reqNewErr := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/window/new", strings.NewReader(`{}`))
+	reqNewErr.Header.Set("Origin", "wails://wails.localhost")
+	reqNewErr.Header.Set("X-CSRF-Token", csrfTok)
+	recNewErr := httptest.NewRecorder()
+	h.ServeHTTP(recNewErr, reqNewErr)
+	if recNewErr.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on newWindow error, got %d", recNewErr.Code)
+	}
+	newErr = nil
+
+	closeErr = errors.New("boom")
+	reqCloseErr := httptest.NewRequest(http.MethodPost, "wails://wails.localhost/_desktop/window/close", strings.NewReader(`{}`))
+	reqCloseErr.Header.Set("Origin", "wails://wails.localhost")
+	reqCloseErr.Header.Set("X-CSRF-Token", csrfTok)
+	recCloseErr := httptest.NewRecorder()
+	h.ServeHTTP(recCloseErr, reqCloseErr)
+	if recCloseErr.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 on closeWindow error, got %d", recCloseErr.Code)
+	}
+
+	hNil := newDesktopHandler(standaloneApp, nil, nil, nil, nil, nil)
+	for _, path := range []string{"/_desktop/window/new", "/_desktop/window/close"} {
+		req := httptest.NewRequest(http.MethodPost, "wails://wails.localhost"+path, strings.NewReader(`{}`))
+		req.Header.Set("Origin", "wails://wails.localhost")
+		req.Header.Set("X-CSRF-Token", csrfTok)
+		rec := httptest.NewRecorder()
+		hNil.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("nil callback %s = %d, want 503", path, rec.Code)
+		}
+	}
+}
+
+func TestDesktopSaveSVGHandler(t *testing.T) {
+	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	saveDir := t.TempDir()
+	var nextSavePath string
+	var suggested []string
+	h := desktopFileOpenHandler(base, nil, nil, nil, func(name string) (string, error) {
+		suggested = append(suggested, name)
+		return nextSavePath, nil
+	}, nil)
+
+	const deskCSRF = "desktop-svg-csrf"
+	makeReq := func(method string, payload any, withCSRF bool, origin string) *http.Request {
+		var body io.Reader
+		if payload != nil {
+			b, _ := json.Marshal(payload)
+			body = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, "wails://wails.localhost/_desktop/save-svg", body)
+		req.Header.Set("Content-Type", "application/json")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if withCSRF {
+			req.Header.Set("X-CSRF-Token", deskCSRF)
+			req.AddCookie(&http.Cookie{Name: "metis_csrf", Value: deskCSRF})
+		}
+		return req
+	}
+
+	// 1. Method / CSRF / Origin guards
+	recGet := httptest.NewRecorder()
+	h.ServeHTTP(recGet, makeReq(http.MethodGet, nil, true, "wails://wails.localhost"))
+	if recGet.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /_desktop/save-svg = %d, want 405", recGet.Code)
+	}
+
+	recNoCSRF := httptest.NewRecorder()
+	h.ServeHTTP(recNoCSRF, makeReq(http.MethodPost, map[string]string{"filename": "a", "svg": "<svg></svg>"}, false, "wails://wails.localhost"))
+	if recNoCSRF.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF /_desktop/save-svg = %d, want 403", recNoCSRF.Code)
+	}
+
+	recBadOrigin := httptest.NewRecorder()
+	h.ServeHTTP(recBadOrigin, makeReq(http.MethodPost, map[string]string{"filename": "a", "svg": "<svg></svg>"}, true, "https://evil.example"))
+	if recBadOrigin.Code != http.StatusForbidden {
+		t.Fatalf("bad origin /_desktop/save-svg = %d, want 403", recBadOrigin.Code)
+	}
+
+	// 2. Invalid non-SVG payloads -> 415
+	for _, garbage := range []string{"not svg at all", "<html><body>hi</body></html>", "<svg>unclosed"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, makeReq(http.MethodPost, map[string]string{"filename": "bad", "svg": garbage}, true, "wails://wails.localhost"))
+		if rec.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("non-SVG %q = %d, want 415", garbage, rec.Code)
+		}
+	}
+
+	// 3. Disallowed <script> inside SVG -> 422
+	recScript := httptest.NewRecorder()
+	h.ServeHTTP(recScript, makeReq(http.MethodPost, map[string]string{"filename": "xss", "svg": `<svg xmlns="http://www.w3.org/2000/svg"><SCRIPT>alert(1)</SCRIPT></svg>`}, true, "wails://wails.localhost"))
+	if recScript.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("script SVG = %d, want 422", recScript.Code)
+	}
+
+	// 4. Oversized payload (> 5 MiB) -> 413
+	hugeSVG := `<svg xmlns="http://www.w3.org/2000/svg">` + strings.Repeat("a", (5<<20)+100) + `</svg>`
+	recHuge := httptest.NewRecorder()
+	h.ServeHTTP(recHuge, makeReq(http.MethodPost, map[string]string{"filename": "big", "svg": hugeSVG}, true, "wails://wails.localhost"))
+	if recHuge.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized SVG = %d, want 413", recHuge.Code)
+	}
+
+	// 5. Valid SVG saved atomically
+	targetSVG := filepath.Join(saveDir, "architecture.svg")
+	nextSavePath = targetSVG
+	validSVG := `<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>`
+	recOK := httptest.NewRecorder()
+	h.ServeHTTP(recOK, makeReq(http.MethodPost, map[string]string{"filename": "../Architecture Diagram", "svg": validSVG}, true, "wails://wails.localhost"))
+	if recOK.Code != http.StatusOK || !strings.Contains(recOK.Body.String(), `"saved":true`) {
+		t.Fatalf("valid POST /_desktop/save-svg = %d body=%s", recOK.Code, recOK.Body.String())
+	}
+	if len(suggested) == 0 || suggested[len(suggested)-1] != "Architecture Diagram.svg" {
+		t.Fatalf("suggested filename = %v, want Architecture Diagram.svg", suggested)
+	}
+	written, err := os.ReadFile(targetSVG)
+	if err != nil {
+		t.Fatalf("read saved svg: %v", err)
+	}
+	if !strings.HasPrefix(string(written), "<svg ") {
+		t.Fatalf("saved svg = %q", string(written))
+	}
+
+	// 6. Cancelled save dialog
+	nextSavePath = ""
+	recCancel := httptest.NewRecorder()
+	h.ServeHTTP(recCancel, makeReq(http.MethodPost, map[string]string{"filename": "cancel", "svg": `<svg><rect/></svg>`}, true, "wails://wails.localhost"))
+	if recCancel.Code != http.StatusOK || !strings.Contains(recCancel.Body.String(), `"cancelled":true`) {
+		t.Fatalf("cancelled POST /_desktop/save-svg = %d body=%s", recCancel.Code, recCancel.Body.String())
+	}
+}

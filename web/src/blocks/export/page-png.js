@@ -1,9 +1,10 @@
 // Metis Whole-Page PNG Exporter (lazy-loaded ES module, zero external dependencies).
 // Composites the live page DOM (title + all core & plugin blocks) onto a HiDPI 2D <canvas>
 // in the active light/dark theme without SVG foreignObject tainting.
-import { get, scopeUrl } from '../../js/api.js';
-import { $, $$, aria, btn, clearChildren, el, focusElement, on, setTabActive } from '../../js/dom.js';
+import { get, post as apiPost, scopeUrl } from '../../js/api.js';
+import { $, $$, aria, btn, clearChildren, el, focusElement, on, readBootstrap, setTabActive } from '../../js/dom.js';
 import { spansPlainText } from '../../js/spans.js';
+import { showToast as defaultShowToast } from '../../js/toast.js';
 
 const PAGE_W = 860;
 const PAD_X = 56;
@@ -1182,6 +1183,9 @@ async function exportCurrentPagePNG({ showToast } = {}) {
 }
 
 export function initShareModal({ modal, openBtn, getLastTrigger, clearTrigger, bootstrap, pg, isOn, enc, patch, post, del, fail, showToast, copyMsg }) {
+  if (!$('link[href*="blocks/federation/style.css"]')) {
+    document.head?.append(el('link', { rel: 'stylesheet', href: scopeUrl('/static/blocks/federation/style.css') }));
+  }
   const pageId = modal.dataset.pageId || bootstrap.page_id, pageApi = pageId ? pg(pageId) : '';
   const closeModal = () => {
     if (modal.open) modal.close();
@@ -1229,23 +1233,100 @@ export function initShareModal({ modal, openBtn, getLastTrigger, clearTrigger, b
     const prev = generalSel.dataset.currentRole || '', next = generalSel.value;
     if (pageApi) patch(`${pageApi}/share`, { general_role: next || null }).then(() => { generalSel.dataset.currentRole = next; showToast('Updated access'); }).catch((err) => { generalSel.value = prev; fail(err); });
   });
-  const pubToggle = $('#pub-toggle', modal), indexToggle = $('#index-toggle', modal), pubBox = $('#pub-url-box', modal), pubField = $('#pub-url-field', modal), copyPubBtn = $('#copy-pub-url', modal);
-  const savePublish = async (pubChecked, idxChecked) => {
-    const res = await patch(`${pageApi}/share`, { published: pubChecked, allow_index: idxChecked });
-    pubBox?.classList.toggle('is-suppressed', !pubChecked);
-    if (copyPubBtn) copyPubBtn.disabled = !pubChecked;
-    if (pubField) pubField.textContent = res?.publish?.url || (pubChecked ? pubField.textContent : 'Not published');
+  const pubToggle = $('#pub-toggle', modal);
+  const indexToggle = $('#index-toggle', modal);
+  const subpagesToggle = $('#pub-subpages-toggle', modal);
+  const duplicateToggle = $('#pub-duplicate-toggle', modal);
+  const customSlugInput = $('#pub-custom-slug', modal);
+  const customSlugSave = $('#pub-slug-save', modal);
+  const pubBox = $('#pub-url-box', modal);
+  const pubField = $('#pub-url-field', modal);
+  const copyPubBtn = $('#copy-pub-url', modal);
+
+  const syncPublishUI = (pub, fallbackPubChecked) => {
+    const isPub = pub?.published != null ? Boolean(pub.published) : Boolean(fallbackPubChecked);
+    if (pubToggle) aria(pubToggle, 'checked', isPub);
+    if (indexToggle && pub?.allow_index != null) aria(indexToggle, 'checked', Boolean(pub.allow_index));
+    if (subpagesToggle && pub?.include_subpages != null) aria(subpagesToggle, 'checked', Boolean(pub.include_subpages));
+    if (duplicateToggle && pub?.allow_duplicate != null) aria(duplicateToggle, 'checked', Boolean(pub.allow_duplicate));
+    if (customSlugInput && isPub && pub?.custom_slug != null) {
+      customSlugInput.value = String(pub.custom_slug || '');
+    }
+    pubBox?.classList.toggle('is-suppressed', !isPub);
+    if (copyPubBtn) copyPubBtn.disabled = !isPub;
+    if (pubField) {
+      pubField.textContent = isPub
+        ? (pub?.url || pubField.textContent || 'Published')
+        : 'Not published';
+    }
   };
-  const bindSwitch = (b, key, onMsg) => b?.addEventListener('click', async () => {
+
+  const readPublishPayload = (overrides = {}) => {
+    const payload = {
+      published: isOn(pubToggle, 'aria-checked'),
+      allow_index: isOn(indexToggle, 'aria-checked'),
+      ...(subpagesToggle ? { include_subpages: isOn(subpagesToggle, 'aria-checked') } : {}),
+      ...(duplicateToggle ? { allow_duplicate: isOn(duplicateToggle, 'aria-checked') } : {}),
+      ...overrides,
+    };
+    if (overrides.custom_slug === undefined && payload.published && !isOn(pubToggle, 'aria-checked') && customSlugInput) {
+      const pendingSlug = customSlugInput.value.trim();
+      if (pendingSlug) payload.custom_slug = pendingSlug;
+    }
+    return payload;
+  };
+
+  const savePublish = async (overrides = {}) => {
+    const payload = readPublishPayload(overrides);
+    const res = await patch(`${pageApi}/share`, payload);
+    syncPublishUI(res?.publish, payload.published);
+    return res;
+  };
+
+  const bindSwitch = (b, field, onMsg) => b?.addEventListener('click', async () => {
     const prev = isOn(b, 'aria-checked'), next = !prev;
     aria(b, 'checked', next);
     try {
-      await savePublish(key === 'pub' ? next : isOn(pubToggle, 'aria-checked'), key === 'idx' ? next : isOn(indexToggle, 'aria-checked'));
+      await savePublish({ [field]: next });
       if (onMsg) showToast(onMsg(next));
-    } catch (err) { aria(b, 'checked', prev); fail(err); }
+    } catch (err) {
+      aria(b, 'checked', prev);
+      fail(err);
+    }
   });
-  bindSwitch(pubToggle, 'pub', (n) => (n ? 'Page published' : 'Page unpublished'));
-  bindSwitch(indexToggle, 'idx');
+  bindSwitch(pubToggle, 'published', (n) => (n ? 'Page published' : 'Page unpublished'));
+  bindSwitch(indexToggle, 'allow_index');
+  bindSwitch(subpagesToggle, 'include_subpages', (n) => (n ? 'Subpages included in public site' : 'Subpages excluded from public site'));
+  bindSwitch(duplicateToggle, 'allow_duplicate', (n) => (n ? 'Visitors can duplicate as template' : 'Duplicate as template disabled'));
+
+  const applyCustomSlug = async () => {
+    if (!pageApi || !customSlugInput) return;
+    const slugVal = customSlugInput.value.trim();
+    if (customSlugSave) customSlugSave.disabled = true;
+    try {
+      const wasPublished = isOn(pubToggle, 'aria-checked');
+      const res = await savePublish({
+        published: wasPublished ? true : undefined,
+        custom_slug: slugVal,
+      });
+      if (res?.publish?.published) {
+        showToast(slugVal ? 'Custom URL slug applied' : 'Reverted to opaque publish ID');
+      } else {
+        showToast(slugVal ? 'Slug validated — publish page to activate link' : 'Custom slug cleared');
+      }
+    } catch (err) {
+      fail(err);
+    } finally {
+      if (customSlugSave) customSlugSave.disabled = false;
+    }
+  };
+  customSlugSave?.addEventListener('click', applyCustomSlug);
+  customSlugInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      applyCustomSlug();
+    }
+  });
   $('#create-share-link-btn', modal)?.addEventListener('click', async () => {
     if (!pageApi) return;
     const role = $('#share-link-role', modal)?.value || 'view';
@@ -1275,13 +1356,82 @@ export function initShareModal({ modal, openBtn, getLastTrigger, clearTrigger, b
   if (!openBtn.dataset.boundShare) openBtn.dataset.boundShare = '1';
 }
 
-export async function exportWorkspace({ btn, bootstrap, isDesk, post, enc, scopeUrl, showToast, fail }) {
+function parseContentDispositionFilename(hdr) {
+  const s = String(hdr || '');
+  const star = /filename\*=UTF-8''([^;\r\n]+)/i.exec(s);
+  if (star?.[1]) {
+    try {
+      const dec = decodeURIComponent(star[1].trim()).replace(/[/\\]/g, '_');
+      if (dec) return dec;
+    } catch {}
+  }
+  const plain = /filename="?([^";\r\n]+)"?/i.exec(s);
+  if (plain?.[1]) {
+    const clean = plain[1].trim().replace(/[/\\]/g, '_');
+    if (clean) return clean;
+  }
+  return '';
+}
+
+export async function exportPageDocument(pageId, format = 'md', includeSubpages = false, deps = {}) {
+  const boot = deps.bootstrap || readBootstrap();
+  const pid = String(pageId || boot.page_id || '').trim();
+  if (!pid) return null;
+  const fmt = String(format || 'md').toLowerCase() === 'html' ? 'html' : 'md';
+  const inc = Boolean(includeSubpages);
+  const encFn = deps.enc || encodeURIComponent;
+  const scopeFn = deps.scopeUrl || scopeUrl;
+  const postFn = deps.post || apiPost;
+  const toastFn = deps.showToast || defaultShowToast;
+  const desk = deps.isDesk != null
+    ? Boolean(deps.isDesk)
+    : Boolean(boot.is_standalone || location.protocol === 'wails:' || location.hostname === 'wails.localhost');
+  const titleHint = (document.querySelector('#page-title-h1')?.textContent || 'page').trim();
+  const stem = sanitizeFilename(titleHint).replace(/\.png$/i, '') || 'page';
+  const fallbackFilename = `${stem}.${inc ? 'zip' : fmt}`;
+  const url = scopeFn(`/api/v1/pages/${encFn(pid)}/export?format=${encFn(fmt)}&include_subpages=${inc ? '1' : '0'}`);
+
+  if (desk) {
+    const u = new URL(url, location.href);
+    const out = await postFn('/_desktop/open-file', { path: u.pathname + u.search, filename: fallbackFilename, save: true });
+    toastFn?.(out?.cancelled ? 'Export cancelled' : `Saved ${out?.name || fallbackFilename}`);
+    return out;
+  }
+
+  const resp = await fetch(url, { credentials: 'same-origin' });
+  if (!resp.ok) {
+    const errBody = (resp.headers.get('Content-Type') || '').toLowerCase().includes('json')
+      ? await resp.json().catch(() => null)
+      : null;
+    throw new Error(errBody?.detail || errBody?.title || `Export failed (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const dlName = parseContentDispositionFilename(resp.headers.get('Content-Disposition')) || fallbackFilename;
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = dlName;
+  a.hidden = true;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+  toastFn?.(`Downloaded ${dlName}`);
+  return { downloaded: true, name: dlName };
+}
+
+export function exportCurrentPageDocument(format = 'md', includeSubpages = false, deps = {}) {
+  const boot = deps.bootstrap || readBootstrap();
+  return exportPageDocument(boot.page_id, format, includeSubpages, deps);
+}
+
+export async function exportWorkspace({ btn, bootstrap, isDesk, post, enc, scopeUrl: scopeFn, showToast, fail }) {
   const wsId = btn.dataset.workspaceId || bootstrap.workspace_id;
   if (!wsId) return;
   btn.disabled = true;
   try {
     const res = await post(`/api/v1/workspaces/${enc(wsId)}/export`, {});
-    const dl = scopeUrl(res?.export?.download_url || res?.download_url);
+    const dl = (scopeFn || scopeUrl)(res?.export?.download_url || res?.download_url);
     if (!dl) throw new Error('Missing export URL');
     if (isDesk) {
       const u = new URL(dl, location.href);
@@ -1292,4 +1442,11 @@ export async function exportWorkspace({ btn, bootstrap, isDesk, post, enc, scope
   finally { btn.disabled = false; }
 }
 
-export default { renderCurrentPagePNGBlob, exportCurrentPagePNG, initShareModal, exportWorkspace };
+export default {
+  renderCurrentPagePNGBlob,
+  exportCurrentPagePNG,
+  exportPageDocument,
+  exportCurrentPageDocument,
+  initShareModal,
+  exportWorkspace,
+};

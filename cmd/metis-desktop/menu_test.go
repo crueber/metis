@@ -50,41 +50,58 @@ func TestBuildDesktopMenuDarwinItemsAndActions(t *testing.T) {
 		t.Fatalf("missing Help submenu: %+v", helpMenuItem)
 	}
 
-	newPageItem := fileMenuItem.GetSubmenu().FindByLabel("New Page")
-	if newPageItem == nil {
-		t.Fatal("missing File -> New Page menu item")
+	accelFor := func(darwin, other string) string {
+		if runtime.GOOS == "darwin" {
+			return darwin
+		}
+		return other
 	}
-	if newPageItem.GetAccelerator() == "" {
-		t.Fatal("File -> New Page missing accelerator")
+	wantItems := map[string]string{
+		"New Tab":            accelFor("Cmd+T", "Ctrl+T"),
+		"New Page":           accelFor("Cmd+N", "Ctrl+N"),
+		"New Top-Level Page": accelFor("Cmd+Shift+N", "Ctrl+Shift+N"),
+		"New Window":         accelFor("Cmd+Option+N", "Alt+Ctrl+N"),
+		"Close Tab":          accelFor("Cmd+W", "Ctrl+W"),
+		"Close Window":       accelFor("Cmd+Shift+W", "Ctrl+Shift+W"),
 	}
-
-	newRootItem := fileMenuItem.GetSubmenu().FindByLabel("New Top-Level Page")
-	if newRootItem == nil {
-		t.Fatal("missing File -> New Top-Level Page menu item")
-	}
-	if newRootItem.GetAccelerator() == "" {
-		t.Fatal("File -> New Top-Level Page missing accelerator")
+	for label, wantAccel := range wantItems {
+		item := fileMenuItem.GetSubmenu().FindByLabel(label)
+		if item == nil {
+			t.Fatalf("missing File -> %s menu item", label)
+		}
+		if gotAccel := item.GetAccelerator(); gotAccel != wantAccel {
+			t.Fatalf("File -> %s accelerator = %q, want %q", label, gotAccel, wantAccel)
+		}
 	}
 
 	shortcutsItem := helpMenuItem.GetSubmenu().FindByLabel("Keyboard Shortcuts")
 	if shortcutsItem == nil {
 		t.Fatal("missing Help -> Keyboard Shortcuts menu item")
 	}
-	if shortcutsItem.GetAccelerator() == "" {
-		t.Fatal("Help -> Keyboard Shortcuts missing accelerator")
+	wantHelpAccel := accelFor("Cmd+/", "Ctrl+/")
+	if shortcutsItem.GetAccelerator() != wantHelpAccel {
+		t.Fatalf("Help -> Keyboard Shortcuts accelerator = %q, want %q", shortcutsItem.GetAccelerator(), wantHelpAccel)
 	}
 
-	for _, action := range []string{"new-page", "new-root-page", "shortcuts"} {
+	for _, action := range []string{"new-tab", "new-page", "new-root-page", "new-window", "close-tab", "shortcuts"} {
 		fn, ok := actions[action]
 		if !ok || fn == nil {
 			t.Fatalf("missing click handler for action %q", action)
 		}
 		fn(nil)
 	}
+	if fn, ok := actions["close-window"]; !ok || fn == nil {
+		t.Fatal("missing click handler for action close-window")
+	} else {
+		fn(nil)
+	}
 
 	want := []emittedEvent{
+		{name: "metis:shortcut", payload: map[string]string{"action": "new-tab"}},
 		{name: "metis:shortcut", payload: map[string]string{"action": "new-page"}},
 		{name: "metis:shortcut", payload: map[string]string{"action": "new-root-page"}},
+		{name: "metis:shortcut", payload: map[string]string{"action": "new-window"}},
+		{name: "metis:shortcut", payload: map[string]string{"action": "close-tab"}},
 		{name: "metis:shortcut", payload: map[string]string{"action": "shortcuts"}},
 	}
 	if !reflect.DeepEqual(events, want) {
@@ -138,7 +155,20 @@ func TestBuildDesktopMenuDarwinWithApplicationIncludesAppMenu(t *testing.T) {
 	if menu.FindByRole(application.WindowMenu) == nil {
 		t.Fatal("expected WindowMenu role")
 	}
-	if menu.FindByRole(application.CloseWindow) == nil {
-		t.Fatal("expected CloseWindow role in File menu")
+	fileMenu := menu.FindByLabel("File")
+	if fileMenu == nil || fileMenu.GetSubmenu() == nil {
+		t.Fatal("expected File submenu")
+	}
+	wantCloseTab := "Ctrl+W"
+	wantCloseWin := "Ctrl+Shift+W"
+	if runtime.GOOS == "darwin" {
+		wantCloseTab = "Cmd+W"
+		wantCloseWin = "Cmd+Shift+W"
+	}
+	if ct := fileMenu.GetSubmenu().FindByLabel("Close Tab"); ct == nil || ct.GetAccelerator() != wantCloseTab {
+		t.Fatalf("expected File -> Close Tab with %s, got %+v", wantCloseTab, ct)
+	}
+	if cw := fileMenu.GetSubmenu().FindByLabel("Close Window"); cw == nil || cw.GetAccelerator() != wantCloseWin {
+		t.Fatalf("expected File -> Close Window with %s, got %+v", wantCloseWin, cw)
 	}
 }

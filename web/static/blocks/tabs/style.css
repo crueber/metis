@@ -1,0 +1,160 @@
+/* Desktop Multi-Tab Strip Lazy Stylesheet (served at /static/blocks/tabs/style.css) */
+
+.desktop-tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  min-height: 34px;
+  background-color: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border-hairline);
+  max-width: 100%;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.dt-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.dt-list::-webkit-scrollbar {
+  display: none;
+}
+
+.dt-tab-item {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 210px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background-color: var(--bg-surface);
+  color: var(--ink-secondary);
+  transition: background-color 0.1s ease, border-color 0.1s ease, color 0.1s ease;
+}
+
+.dt-tab-item:hover {
+  background-color: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.dt-tab-item.is-active {
+  background-color: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.dt-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: var(--hit-min);
+  padding: 2px 4px 2px 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: var(--fs-chrome);
+  font-weight: 500;
+  line-height: 1.25;
+  cursor: pointer;
+  text-align: left;
+}
+
+.dt-tab-item.is-active .dt-tab {
+  font-weight: 600;
+}
+
+.dt-tab-icon {
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.dt-tab-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dt-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: var(--hit-min);
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--fs-chrome);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dt-tab-close:hover {
+  background-color: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.dt-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dt-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: var(--hit-min);
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background-color: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-size: var(--fs-chrome);
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.1s ease, border-color 0.1s ease;
+}
+
+.dt-action-btn:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+@media (max-width: 640px) {
+  .dt-tab-item {
+    max-width: 148px;
+  }
+}
+
+@media (max-width: 480px) {
+  .desktop-tab-strip {
+    padding: 4px 8px;
+  }
+
+  .dt-action-btn {
+    padding: 2px 7px;
+  }
+
+  .dt-action-label {
+    display: none;
+  }
+}

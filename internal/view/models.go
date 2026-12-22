@@ -690,42 +690,70 @@ type ShareLinkItem struct {
 
 // ShareModalData holds state for partials/share_modal.html (S7).
 type ShareModalData struct {
-	PageID        string
-	PageTitle     string
-	WorkspaceID   string
-	WorkspaceSlug string
-	WorkspaceName string
-	CanonicalURL  string
-	CSRFToken     string
-	CanShare      bool
-	IsStandalone  bool
-	GeneralRole   string // "" (Only invited) | "view" | "comment" | "edit"
-	Restricted    bool
-	Published     bool
-	AllowIndex    bool
-	PublicURL     string
-	Grants        []ShareGrantRow
-	Links         []ShareLinkItem
+	PageID          string
+	PageTitle       string
+	WorkspaceID     string
+	WorkspaceSlug   string
+	WorkspaceName   string
+	CanonicalURL    string
+	CSRFToken       string
+	CanShare        bool
+	IsStandalone    bool
+	GeneralRole     string // "" (Only invited) | "view" | "comment" | "edit"
+	Restricted      bool
+	Published       bool
+	AllowIndex      bool
+	IncludeSubpages bool
+	CustomSlug      string
+	AllowDuplicate  bool
+	PublicURL       string
+	Grants          []ShareGrantRow
+	Links           []ShareLinkItem
+}
+
+// PublicNavItem represents a page link in a published Metis Site subtree navigation tree.
+type PublicNavItem struct {
+	PageID    string
+	Title     string
+	Icon      string
+	Href      string
+	Depth     int
+	IsCurrent bool
+	ParentID  string
 }
 
 // PublicPageData is the ViewModel for the chrome-free public/share-link renderer (ADR-006).
 type PublicPageData struct {
-	Title            string
-	Icon             string
-	Cover            PageCoverView
-	Kind             string // "publish" | "share"
-	AllowIndex       bool
-	AllowComment     bool
-	PasswordRequired bool
-	ActionURL        string
-	CommentActionURL string
-	CSRFToken        string
-	UnlockToken      string
-	Error            string
-	Notice           string
-	BlockTree        []BlockView
-	Database         *DatabaseViewData
-	Comments         []CommentItem
+	Title               string
+	Icon                string
+	Cover               PageCoverView
+	Kind                string // "publish" | "share"
+	AllowIndex          bool
+	AllowComment        bool
+	PasswordRequired    bool
+	ActionURL           string
+	CommentActionURL    string
+	CSRFToken           string
+	UnlockToken         string
+	Error               string
+	Notice              string
+	BlockTree           []BlockView
+	Database            *DatabaseViewData
+	Comments            []CommentItem
+	OGTitle             string
+	OGDescription       string
+	OGURL               string
+	OGImage             string
+	OGType              string
+	CanonicalURL        string
+	SiteName            string
+	SiteRootTitle       string
+	SiteRootHref        string
+	SiteNav             []PublicNavItem
+	AllowDuplicate      bool
+	DuplicateSourceWS   string
+	DuplicateSourceSlug string
+	IsAuthed            bool
 }
 
 // InboxItemView represents a single notification row in screens/inbox.html (S5).

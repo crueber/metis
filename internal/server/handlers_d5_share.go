@@ -8,12 +8,17 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"net/url"
+	"regexp"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
@@ -85,8 +90,8 @@ func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceCon
 		}
 	}
 
-	var published, allowIndex bool
-	var publicURL string
+	var published, allowIndex, includeSubpages, allowDuplicate bool
+	var customSlug, publicURL string
 	var shareLinks []view.ShareLinkItem
 	base := s.effectiveBaseURL(r)
 	for _, l := range linksRaw {
@@ -96,6 +101,11 @@ func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceCon
 		if l.Kind == "publish" {
 			published = true
 			allowIndex = l.AllowIndex
+			includeSubpages = l.IncludeSubpages
+			allowDuplicate = l.AllowDuplicate
+			if l.CustomSlug {
+				customSlug = l.Slug
+			}
 			publicURL = fmt.Sprintf("%s/pub/%s/%s", base, wctx.ws.Slug, l.Slug)
 			continue
 		}
@@ -126,22 +136,25 @@ func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceCon
 	}
 
 	return view.ShareModalData{
-		PageID:        pg.ID,
-		PageTitle:     fallbackTitle(pg.Title),
-		WorkspaceID:   wctx.ws.ID,
-		WorkspaceSlug: wctx.ws.Slug,
-		WorkspaceName: wctx.ws.Name,
-		CanonicalURL:  fmt.Sprintf("%s/w/%s/p/%s", base, wctx.ws.Slug, pg.ID),
-		CSRFToken:     csrfTok,
-		CanShare:      canShare,
-		IsStandalone:  wctx.principal.IsStandalone,
-		GeneralRole:   ptrString(pg.GeneralRole),
-		Restricted:    pg.Restricted,
-		Published:     published,
-		AllowIndex:    allowIndex,
-		PublicURL:     publicURL,
-		Grants:        grants,
-		Links:         shareLinks,
+		PageID:          pg.ID,
+		PageTitle:       fallbackTitle(pg.Title),
+		WorkspaceID:     wctx.ws.ID,
+		WorkspaceSlug:   wctx.ws.Slug,
+		WorkspaceName:   wctx.ws.Name,
+		CanonicalURL:    fmt.Sprintf("%s/w/%s/p/%s", base, wctx.ws.Slug, pg.ID),
+		CSRFToken:       csrfTok,
+		CanShare:        canShare,
+		IsStandalone:    wctx.principal.IsStandalone,
+		GeneralRole:     ptrString(pg.GeneralRole),
+		Restricted:      pg.Restricted,
+		Published:       published,
+		AllowIndex:      allowIndex,
+		IncludeSubpages: includeSubpages,
+		CustomSlug:      customSlug,
+		AllowDuplicate:  allowDuplicate,
+		PublicURL:       publicURL,
+		Grants:          grants,
+		Links:           shareLinks,
 	}
 }
 
@@ -197,15 +210,18 @@ func (s *Server) handleAPIPageShareGet(w http.ResponseWriter, r *http.Request) {
 	wctx := workspaceContext{ws: ws, mem: mem, principal: p}
 	modal := s.buildShareModalData(r.Context(), r, wctx, pg, dec.Caps.Has(acl.CapShare))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"page_id":      pg.ID,
-		"can_share":    modal.CanShare,
-		"general_role": modal.GeneralRole,
-		"restricted":   modal.Restricted,
-		"published":    modal.Published,
-		"allow_index":  modal.AllowIndex,
-		"public_url":   modal.PublicURL,
-		"grants":       modal.Grants,
-		"links":        modal.Links,
+		"page_id":          pg.ID,
+		"can_share":        modal.CanShare,
+		"general_role":     modal.GeneralRole,
+		"restricted":       modal.Restricted,
+		"published":        modal.Published,
+		"allow_index":      modal.AllowIndex,
+		"include_subpages": modal.IncludeSubpages,
+		"custom_slug":      modal.CustomSlug,
+		"allow_duplicate":  modal.AllowDuplicate,
+		"public_url":       modal.PublicURL,
+		"grants":           modal.Grants,
+		"links":            modal.Links,
 	})
 }
 
@@ -366,6 +382,33 @@ func (s *Server) handleAPIShareLinkDelete(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusNoContent)
 }
 
+var customSlugPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])?$`)
+
+var reservedCustomSlugs = map[string]bool{
+	"admin":       true,
+	"api":         true,
+	"auth":        true,
+	"login":       true,
+	"logout":      true,
+	"oauth":       true,
+	"pub":         true,
+	"s":           true,
+	"w":           true,
+	"r":           true,
+	"f":           true,
+	"robots.txt":  true,
+	"sitemap.xml": true,
+	"healthz":     true,
+	"readyz":      true,
+	"metrics":     true,
+	"static":      true,
+	"mcp":         true,
+}
+
+func isValidCustomPublishSlug(slug string) bool {
+	return customSlugPattern.MatchString(slug) && !reservedCustomSlugs[slug]
+}
+
 // A29: PATCH /api/v1/pages/{pageID}/share
 func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCSRF(w, r) {
@@ -392,10 +435,13 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var body struct {
-		GeneralRole *string `json:"general_role"`
-		Restricted  *bool   `json:"restricted"`
-		Published   *bool   `json:"published"`
-		AllowIndex  *bool   `json:"allow_index"`
+		GeneralRole     *string `json:"general_role"`
+		Restricted      *bool   `json:"restricted"`
+		Published       *bool   `json:"published"`
+		AllowIndex      *bool   `json:"allow_index"`
+		IncludeSubpages *bool   `json:"include_subpages"`
+		AllowDuplicate  *bool   `json:"allow_duplicate"`
+		CustomSlug      *string `json:"custom_slug"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &body); err != nil {
@@ -422,7 +468,30 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	var hasCustomSlug, clearCustomSlug bool
+	var nextCustomSlug string
+	if body.CustomSlug != nil {
+		hasCustomSlug = true
+		trimmed := strings.TrimSpace(*body.CustomSlug)
+		if trimmed == "" {
+			clearCustomSlug = true
+		} else {
+			if !isValidCustomPublishSlug(trimmed) {
+				writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Invalid or reserved custom slug.", false, []FieldError{{Field: "custom_slug", Code: "invalid"}})
+				return
+			}
+			nextCustomSlug = trimmed
+		}
+	}
+
 	now := s.nowFn().UTC()
+	if nextCustomSlug != "" {
+		if _, existingPg, serr := s.deps.Store.GetPublishedPageByWorkspaceAndSlug(r.Context(), ws.Slug, nextCustomSlug, now); serr == nil && existingPg.ID != pg.ID {
+			writeProblem(w, r, http.StatusConflict, "slug_taken", "Conflict", "Custom slug is already in use by another published page.", false, []FieldError{{Field: "custom_slug", Code: "slug_taken"}})
+			return
+		}
+	}
+
 	restrictedPtr := body.Restricted
 	if restrictedPtr == nil && hasGeneralRole && (pg.OwnerMemberID == nil || *pg.OwnerMemberID == "") {
 		if clearGeneralRole {
@@ -440,10 +509,16 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	var pubSlug, pubURL string
-	var isPublished, allowIdx bool
+	var pubSlug, pubURL, customSlugOut string
+	var isPublished, allowIdx, includeSubpages, allowDuplicate, isCustomSlug bool
 	if body.AllowIndex != nil {
 		allowIdx = *body.AllowIndex
+	}
+	if body.IncludeSubpages != nil {
+		includeSubpages = *body.IncludeSubpages
+	}
+	if body.AllowDuplicate != nil {
+		allowDuplicate = *body.AllowDuplicate
 	}
 
 	existingLinks, _ := s.deps.Store.ListPageShareLinks(r.Context(), ws.ID, pg.ID)
@@ -455,46 +530,118 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	applyPublishUpdates := func(link store.ShareLink) (store.ShareLink, bool) {
+		opts := store.UpdatePublishedShareLinkOptionsInput{
+			AllowIndex:      body.AllowIndex,
+			IncludeSubpages: body.IncludeSubpages,
+			AllowDuplicate:  body.AllowDuplicate,
+			Now:             now,
+		}
+		needUpdate := body.AllowIndex != nil || body.IncludeSubpages != nil || body.AllowDuplicate != nil
+		if hasCustomSlug {
+			if clearCustomSlug {
+				if link.CustomSlug || !isOpaquePublishSlug(link.Slug) {
+					genSlug, genErr := generateOpaquePublishSlug()
+					if genErr != nil {
+						writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate publish link.", true, nil)
+						return link, false
+					}
+					f := false
+					opts.Slug = &genSlug
+					opts.CustomSlug = &f
+					needUpdate = true
+				}
+			} else {
+				t := true
+				opts.Slug = &nextCustomSlug
+				opts.CustomSlug = &t
+				needUpdate = true
+			}
+		}
+		if !needUpdate {
+			return link, true
+		}
+		updatedLink, uerr := s.deps.Store.UpdatePublishedShareLinkOptions(r.Context(), ws.ID, link.ID, opts)
+		if uerr != nil {
+			if errors.Is(uerr, store.ErrConflict) {
+				writeProblem(w, r, http.StatusConflict, "slug_taken", "Conflict", "Custom slug is already in use by another published page.", false, []FieldError{{Field: "custom_slug", Code: "slug_taken"}})
+				return link, false
+			}
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to update publish settings.", true, nil)
+			return link, false
+		}
+		return updatedLink, true
+	}
+
 	if body.Published != nil {
 		if *body.Published {
 			isPublished = true
 			if activePub == nil {
 				reused, rerr := s.deps.Store.ReactivatePublishedShareLink(r.Context(), ws.ID, pg.ID, allowIdx, now)
-				if rerr == nil && isOpaquePublishSlug(reused.Slug) {
-					pubSlug = reused.Slug
-					allowIdx = reused.AllowIndex
+				if rerr == nil && (reused.CustomSlug || isOpaquePublishSlug(reused.Slug)) {
+					updatedLink, ok := applyPublishUpdates(reused)
+					if !ok {
+						return
+					}
+					pubSlug = updatedLink.Slug
+					allowIdx = updatedLink.AllowIndex
+					includeSubpages = updatedLink.IncludeSubpages
+					allowDuplicate = updatedLink.AllowDuplicate
+					isCustomSlug = updatedLink.CustomSlug
 				} else {
 					if rerr == nil {
 						_ = s.deps.Store.RevokeShareLink(r.Context(), ws.ID, reused.ID, now)
 					}
-					genSlug, genErr := generateOpaquePublishSlug()
-					if genErr != nil {
-						writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate publish link.", true, nil)
-						return
+					if hasCustomSlug && !clearCustomSlug {
+						pubSlug = nextCustomSlug
+						isCustomSlug = true
+					} else {
+						genSlug, genErr := generateOpaquePublishSlug()
+						if genErr != nil {
+							writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to generate publish link.", true, nil)
+							return
+						}
+						pubSlug = genSlug
+						isCustomSlug = false
 					}
-					pubSlug = genSlug
 					createdPub, cerr := s.deps.Store.CreateShareLink(r.Context(), store.CreateShareLinkInput{
-						WorkspaceID: ws.ID,
-						PageID:      &pg.ID,
-						Kind:        "publish",
-						Slug:        pubSlug,
-						Role:        "view",
-						AllowIndex:  allowIdx,
-						CreatedBy:   p.UserID,
-						Now:         now,
+						WorkspaceID:     ws.ID,
+						PageID:          &pg.ID,
+						Kind:            "publish",
+						Slug:            pubSlug,
+						Role:            "view",
+						AllowIndex:      allowIdx,
+						IncludeSubpages: includeSubpages,
+						CustomSlug:      isCustomSlug,
+						AllowDuplicate:  allowDuplicate,
+						CreatedBy:       p.UserID,
+						Now:             now,
 					})
 					if cerr != nil {
 						writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to publish page.", true, nil)
 						return
 					}
+					if isCustomSlug && createdPub.Slug != pubSlug {
+						_ = s.deps.Store.RevokeShareLink(r.Context(), ws.ID, createdPub.ID, now)
+						writeProblem(w, r, http.StatusConflict, "slug_taken", "Conflict", "Custom slug is already in use by another published page.", false, []FieldError{{Field: "custom_slug", Code: "slug_taken"}})
+						return
+					}
 					pubSlug = createdPub.Slug
 					allowIdx = createdPub.AllowIndex
+					includeSubpages = createdPub.IncludeSubpages
+					allowDuplicate = createdPub.AllowDuplicate
+					isCustomSlug = createdPub.CustomSlug
 				}
 			} else {
-				pubSlug = activePub.Slug
-				if body.AllowIndex == nil {
-					allowIdx = activePub.AllowIndex
+				updatedLink, ok := applyPublishUpdates(*activePub)
+				if !ok {
+					return
 				}
+				pubSlug = updatedLink.Slug
+				allowIdx = updatedLink.AllowIndex
+				includeSubpages = updatedLink.IncludeSubpages
+				allowDuplicate = updatedLink.AllowDuplicate
+				isCustomSlug = updatedLink.CustomSlug
 			}
 			pubURL = fmt.Sprintf("%s/pub/%s/%s", s.effectiveBaseURL(r), ws.Slug, pubSlug)
 		} else {
@@ -508,11 +655,19 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 		}
 	} else if activePub != nil {
 		isPublished = true
-		pubSlug = activePub.Slug
-		if body.AllowIndex == nil {
-			allowIdx = activePub.AllowIndex
+		updatedLink, ok := applyPublishUpdates(*activePub)
+		if !ok {
+			return
 		}
+		pubSlug = updatedLink.Slug
+		allowIdx = updatedLink.AllowIndex
+		includeSubpages = updatedLink.IncludeSubpages
+		allowDuplicate = updatedLink.AllowDuplicate
+		isCustomSlug = updatedLink.CustomSlug
 		pubURL = fmt.Sprintf("%s/pub/%s/%s", s.effectiveBaseURL(r), ws.Slug, pubSlug)
+	}
+	if isPublished && isCustomSlug {
+		customSlugOut = pubSlug
 	}
 
 	purgeSlug := pubSlug
@@ -531,10 +686,13 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 			"restricted":   updatedPg.Restricted,
 		},
 		"publish": map[string]any{
-			"published":   isPublished,
-			"slug":        pubSlug,
-			"url":         pubURL,
-			"allow_index": allowIdx,
+			"published":        isPublished,
+			"slug":             pubSlug,
+			"url":              pubURL,
+			"allow_index":      allowIdx,
+			"include_subpages": includeSubpages,
+			"custom_slug":      customSlugOut,
+			"allow_duplicate":  allowDuplicate,
 		},
 	})
 }
@@ -1372,10 +1530,10 @@ func (s *Server) attachPublicDatabases(ctx context.Context, sl store.ShareLink, 
 	}
 }
 
-func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, sl store.ShareLink, wsID, pageID, shareLinkID, qView, basePublicURL string) ([]view.BlockView, error) {
+func (s *Server) buildReadOnlyPublicBlockTreeWithRaw(ctx context.Context, sl store.ShareLink, wsID, pageID, shareLinkID, qView, basePublicURL string) ([]view.BlockView, []store.Block, error) {
 	rawBlocks, err := s.deps.Store.ListLiveBlocksWindow(ctx, pageID, initialPageBlockLimit, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	inputs := make([]view.BlockInput, 0, len(rawBlocks))
 	for _, b := range rawBlocks {
@@ -1398,7 +1556,227 @@ func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, sl store.Shar
 		}
 		s.attachPublicDatabases(ctx, sl, tree, qView, basePublicURL)
 	}
+	return tree, rawBlocks, err
+}
+
+func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, sl store.ShareLink, wsID, pageID, shareLinkID, qView, basePublicURL string) ([]view.BlockView, error) {
+	tree, _, err := s.buildReadOnlyPublicBlockTreeWithRaw(ctx, sl, wsID, pageID, shareLinkID, qView, basePublicURL)
 	return tree, err
+}
+
+const maxPublishedSubtreePages = 500
+
+func (s *Server) buildPublishedSubtree(ctx context.Context, ws store.Workspace, sl store.ShareLink, rootPg store.Page, creatorMem *store.Membership) ([]store.Page, error) {
+	if !sl.IncludeSubpages || creatorMem == nil || ws.DeletedAt != nil || rootPg.DeletedAt != nil || rootPg.ArchivedAt != nil {
+		return nil, nil
+	}
+	allPages, err := s.deps.Store.ListSidebarPages(ctx, ws.ID, creatorMem.UserID)
+	if err != nil {
+		return nil, err
+	}
+
+	pageByID := make(map[string]store.Page, len(allPages)+1)
+	childrenByParent := make(map[string][]store.Page)
+	for _, p := range allPages {
+		pageByID[p.ID] = p
+		if p.ParentPageID != nil && *p.ParentPageID != "" {
+			childrenByParent[*p.ParentPageID] = append(childrenByParent[*p.ParentPageID], p)
+		}
+	}
+	pageByID[rootPg.ID] = rootPg
+
+	for pid, kids := range childrenByParent {
+		sort.SliceStable(kids, func(i, j int) bool {
+			if kids[i].OrderKey != kids[j].OrderKey {
+				return kids[i].OrderKey < kids[j].OrderKey
+			}
+			if !kids[i].CreatedAt.Equal(kids[j].CreatedAt) {
+				return kids[i].CreatedAt.Before(kids[j].CreatedAt)
+			}
+			return kids[i].ID < kids[j].ID
+		})
+		childrenByParent[pid] = kids
+	}
+
+	aclCtx := withACLBatchContext(ctx, nil, pageByID)
+	out := make([]store.Page, 0, 16)
+	visited := map[string]bool{rootPg.ID: true}
+	out = append(out, rootPg)
+
+	var walk func(parentID string)
+	walk = func(parentID string) {
+		if len(out) >= maxPublishedSubtreePages {
+			return
+		}
+		for _, child := range childrenByParent[parentID] {
+			if len(out) >= maxPublishedSubtreePages {
+				return
+			}
+			if visited[child.ID] {
+				continue
+			}
+			visited[child.ID] = true
+			if child.Restricted || child.DeletedAt != nil || child.ArchivedAt != nil || child.Kind == "row" {
+				continue
+			}
+			if child.OwnerMemberID != nil && *child.OwnerMemberID != "" {
+				if rootPg.OwnerMemberID == nil || *child.OwnerMemberID != *rootPg.OwnerMemberID {
+					continue
+				}
+			}
+			if !acl.Authorize(s.buildPageEvalInput(aclCtx, ws, *creatorMem, child), acl.CapView).Allowed {
+				continue
+			}
+			out = append(out, child)
+			walk(child.ID)
+		}
+	}
+	walk(rootPg.ID)
+	return out, nil
+}
+
+func (s *Server) isPageInPublishedSubtree(ctx context.Context, sl store.ShareLink, targetPageID string) bool {
+	if !sl.IncludeSubpages || sl.PageID == nil || *sl.PageID == "" || targetPageID == "" {
+		return false
+	}
+	ws, err := s.deps.Store.GetWorkspaceByID(ctx, sl.WorkspaceID)
+	if err != nil || ws.DeletedAt != nil {
+		return false
+	}
+	rootPg, err := s.deps.Store.GetPageByID(ctx, sl.WorkspaceID, *sl.PageID)
+	if err != nil || rootPg.DeletedAt != nil {
+		return false
+	}
+	if !s.evalShareLinkDecision(ctx, sl, rootPg).Allowed {
+		return false
+	}
+	creatorUser, uerr := s.deps.Store.GetUserByID(ctx, sl.CreatedBy)
+	creatorMem, merr := s.deps.Store.GetWorkspaceMembership(ctx, sl.WorkspaceID, sl.CreatedBy)
+	if uerr != nil || creatorUser.DeactivatedAt != nil || merr != nil {
+		return false
+	}
+	subtree, err := s.buildPublishedSubtree(ctx, ws, sl, rootPg, &creatorMem)
+	if err != nil {
+		return false
+	}
+	for _, p := range subtree {
+		if p.ID == targetPageID {
+			return true
+		}
+	}
+	return false
+}
+
+var internalPageHrefPattern = regexp.MustCompile(`href="(/w/[^"/]+/p/([0-9a-fA-F-]+)((?:[?#][^"]*)?))"`)
+var internalPageURLPattern = regexp.MustCompile(`^/w/[^/]+/p/([0-9a-fA-F-]+)((?:[?#].*)?)$`)
+
+func rewritePublicSiteHTML(raw template.HTML, hrefByID map[string]string) template.HTML {
+	if len(hrefByID) == 0 || raw == "" {
+		return raw
+	}
+	s := string(raw)
+	if !strings.Contains(s, "/w/") {
+		return raw
+	}
+	replaced := internalPageHrefPattern.ReplaceAllStringFunc(s, func(match string) string {
+		sub := internalPageHrefPattern.FindStringSubmatch(match)
+		if len(sub) < 4 {
+			return match
+		}
+		targetHref, ok := hrefByID[strings.ToLower(sub[2])]
+		if !ok {
+			return match
+		}
+		return `href="` + targetHref + sub[3] + `"`
+	})
+	// #nosec G203 -- targetHref is strictly /pub/{ws}/{slug}[/{id}] derived from escaped slugs/UUIDs; suffix is preserved from already-escaped HTML.
+	return template.HTML(replaced)
+}
+
+func rewritePublicSiteLinks(nodes []view.BlockView, hrefByID map[string]string) {
+	if len(hrefByID) == 0 {
+		return
+	}
+	for i := range nodes {
+		nodes[i].RichHTML = rewritePublicSiteHTML(nodes[i].RichHTML, hrefByID)
+		for j := range nodes[i].ListItems {
+			nodes[i].ListItems[j].RichHTML = rewritePublicSiteHTML(nodes[i].ListItems[j].RichHTML, hrefByID)
+		}
+		for ri := range nodes[i].TableRows {
+			for ci := range nodes[i].TableRows[ri] {
+				nodes[i].TableRows[ri][ci] = rewritePublicSiteHTML(nodes[i].TableRows[ri][ci], hrefByID)
+			}
+		}
+		if strings.HasPrefix(nodes[i].BookmarkURL, "/w/") {
+			if sub := internalPageURLPattern.FindStringSubmatch(nodes[i].BookmarkURL); len(sub) >= 3 {
+				if targetHref, ok := hrefByID[strings.ToLower(sub[1])]; ok {
+					nodes[i].BookmarkURL = targetHref + sub[2]
+				}
+			}
+		}
+		if len(nodes[i].Children) > 0 {
+			rewritePublicSiteLinks(nodes[i].Children, hrefByID)
+		}
+	}
+}
+
+func isTextDescriptionBlock(blockType string) bool {
+	switch blockType {
+	case "paragraph", "heading", "blockquote", "callout", "toggle", "bullet_list", "numbered_list", "todo":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractPublicOGDescription(rawBlocks []store.Block) string {
+	for _, b := range rawBlocks {
+		if !isTextDescriptionBlock(b.Type) {
+			continue
+		}
+		txt := strings.Join(strings.Fields(strings.TrimSpace(b.PlainText)), " ")
+		if txt == "" {
+			continue
+		}
+		if utf8.RuneCountInString(txt) <= 160 {
+			return txt
+		}
+		runes := []rune(txt)
+		return strings.TrimSpace(string(runes[:159])) + "…"
+	}
+	return ""
+}
+
+func findFirstPublicImageURL(nodes []view.BlockView) string {
+	for _, n := range nodes {
+		if n.Type == "image" && n.FileID != "" && n.MediaQuery != "" {
+			return "/f/" + url.PathEscape(n.FileID) + n.MediaQuery
+		}
+		if n.PreviewFileID != "" && n.MediaQuery != "" {
+			return "/f/" + url.PathEscape(n.PreviewFileID) + n.MediaQuery
+		}
+		if len(n.Children) > 0 {
+			if found := findFirstPublicImageURL(n.Children); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Server) hasAuthenticatedSession(r *http.Request) bool {
+	if p, ok := auth.PrincipalFromContext(r.Context()); ok && p.Kind == auth.PrincipalUser && p.UserID != "" {
+		return true
+	}
+	if s.deps.Auth == nil || r == nil {
+		return false
+	}
+	if tok := readCookieAny(r, auth.SessionCookieName, auth.DevSessionCookieName); tok != "" {
+		if _, _, err := s.deps.Auth.ValidateSession(r.Context(), tok); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) evalShareLinkDecision(ctx context.Context, sl store.ShareLink, pg store.Page) acl.Decision {
@@ -1434,6 +1812,130 @@ func (s *Server) evalShareLinkDecision(ctx context.Context, sl store.ShareLink, 
 		RestrictedGrantRole:    creatorRole,
 	}
 	return acl.Authorize(in, acl.CapView)
+}
+
+func (s *Server) renderPublishedSitePage(w http.ResponseWriter, r *http.Request, sl store.ShareLink, rootPg, targetPg store.Page, wsSlugRoute string) {
+	ctx := r.Context()
+	ws, werr := s.deps.Store.GetWorkspaceByID(ctx, sl.WorkspaceID)
+	if werr != nil || ws.DeletedAt != nil {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
+		return
+	}
+
+	siteRootHref := "/pub/" + url.PathEscape(ws.Slug) + "/" + url.PathEscape(sl.Slug)
+	if wsSlugRoute == "" {
+		siteRootHref = "/pub/" + url.PathEscape(sl.Slug)
+	}
+	currentHref := siteRootHref
+	if targetPg.ID != rootPg.ID {
+		currentHref = siteRootHref + "/" + url.PathEscape(targetPg.ID)
+	}
+
+	var siteNav []view.PublicNavItem
+	var hrefByID map[string]string
+	if sl.IncludeSubpages {
+		if creatorMem, merr := s.deps.Store.GetWorkspaceMembership(ctx, sl.WorkspaceID, sl.CreatedBy); merr == nil {
+			if subtree, serr := s.buildPublishedSubtree(ctx, ws, sl, rootPg, &creatorMem); serr == nil && len(subtree) > 0 {
+				depthByID := map[string]int{rootPg.ID: 0}
+				hrefByID = make(map[string]string, len(subtree))
+				siteNav = make([]view.PublicNavItem, 0, len(subtree))
+				for _, item := range subtree {
+					d := 0
+					parentID := ptrString(item.ParentPageID)
+					if item.ID != rootPg.ID {
+						if pd, ok := depthByID[parentID]; ok {
+							d = pd + 1
+						} else {
+							d = 1
+						}
+						depthByID[item.ID] = d
+					} else {
+						parentID = ""
+					}
+					href := siteRootHref
+					if item.ID != rootPg.ID {
+						href = siteRootHref + "/" + url.PathEscape(item.ID)
+					}
+					hrefByID[strings.ToLower(item.ID)] = href
+					siteNav = append(siteNav, view.PublicNavItem{
+						PageID:    item.ID,
+						Title:     fallbackTitle(item.Title),
+						Icon:      ptrString(item.Icon),
+						Href:      href,
+						Depth:     d,
+						IsCurrent: item.ID == targetPg.ID,
+						ParentID:  parentID,
+					})
+				}
+			}
+		}
+	}
+
+	qView := strings.TrimSpace(r.URL.Query().Get("view"))
+	tree, rawBlocks, err := s.buildReadOnlyPublicBlockTreeWithRaw(ctx, sl, sl.WorkspaceID, targetPg.ID, sl.ID, qView, currentHref)
+	if err != nil {
+		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to render published page.")
+		return
+	}
+	if len(hrefByID) > 0 {
+		rewritePublicSiteLinks(tree, hrefByID)
+	}
+
+	var pubDB *view.DatabaseViewData
+	if targetPg.Kind == "collection" {
+		if coll, cerr := s.dbViewSvc.GetCollectionByPageID(ctx, sl.WorkspaceID, targetPg.ID); cerr == nil {
+			if dbData, derr := s.buildPublicDatabaseViewData(ctx, sl, coll.ID, qView, currentHref); derr == nil {
+				pubDB = &dbData
+			}
+		}
+	}
+
+	cover := s.buildPageCoverView(targetPg.Cover, sl.WorkspaceID, targetPg.ID, sl.ID)
+	baseOrigin := strings.TrimRight(s.effectiveBaseURL(r), "/")
+	canonicalURL := baseOrigin + currentHref
+	ogImage := ""
+	if cover.HasCover && cover.ImageURL != "" {
+		ogImage = baseOrigin + cover.ImageURL
+	} else if firstImg := findFirstPublicImageURL(tree); firstImg != "" {
+		ogImage = baseOrigin + firstImg
+	}
+	siteName := strings.TrimSpace(ws.Name)
+	if siteName == "" {
+		siteName = "Metis"
+	}
+	title := fallbackTitle(targetPg.Title)
+
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	if !sl.AllowIndex {
+		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	}
+
+	if err := s.deps.View.Render(w, http.StatusOK, "public_page", view.PublicPageData{
+		Title:               title,
+		Icon:                ptrString(targetPg.Icon),
+		Cover:               cover,
+		Kind:                "publish",
+		AllowIndex:          sl.AllowIndex,
+		BlockTree:           tree,
+		Database:            pubDB,
+		OGTitle:             title,
+		OGDescription:       extractPublicOGDescription(rawBlocks),
+		OGURL:               canonicalURL,
+		OGImage:             ogImage,
+		OGType:              "article",
+		CanonicalURL:        canonicalURL,
+		SiteName:            siteName,
+		SiteRootTitle:       fallbackTitle(rootPg.Title),
+		SiteRootHref:        siteRootHref,
+		SiteNav:             siteNav,
+		AllowDuplicate:      sl.AllowDuplicate,
+		DuplicateSourceWS:   ws.Slug,
+		DuplicateSourceSlug: sl.Slug,
+		IsAuthed:            s.hasAuthenticatedSession(r),
+	}); err != nil {
+		s.logger.Error("public page render error", "request_id", RequestIDFromContext(ctx), "error", err)
+	}
 }
 
 // H13: GET /pub/{ws}/{slug} (canonical) and GET /pub/{slug} (legacy fallback)
@@ -1495,44 +1997,190 @@ func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	basePublicURL := "/pub/" + url.PathEscape(slug)
-	if wsSlug != "" {
-		basePublicURL = "/pub/" + url.PathEscape(wsSlug) + "/" + url.PathEscape(slug)
-	}
-	qView := strings.TrimSpace(r.URL.Query().Get("view"))
+	s.renderPublishedSitePage(w, r, sl, pg, pg, wsSlug)
+}
 
-	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), sl, sl.WorkspaceID, pg.ID, sl.ID, qView, basePublicURL)
-	if err != nil {
-		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to render published page.")
+// GET /pub/{ws}/{slug}/{subPageID}
+func (s *Server) handlePublicSiteSubpageGet(w http.ResponseWriter, r *http.Request) {
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyPublicPage, s.clientIP(r)); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
+		return
+	}
+	wsSlug := strings.TrimSpace(r.PathValue("ws"))
+	slug := strings.TrimSpace(r.PathValue("slug"))
+	subPageID := strings.TrimSpace(r.PathValue("subPageID"))
+	if wsSlug == "" || slug == "" || subPageID == "" {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
 		return
 	}
 
-	var pubDB *view.DatabaseViewData
-	if pg.Kind == "collection" {
-		if coll, cerr := s.dbViewSvc.GetCollectionByPageID(r.Context(), sl.WorkspaceID, pg.ID); cerr == nil {
-			if dbData, derr := s.buildPublicDatabaseViewData(r.Context(), sl, coll.ID, qView, basePublicURL); derr == nil {
-				pubDB = &dbData
+	now := s.nowFn().UTC()
+	sl, rootPg, err := s.deps.Store.GetPublishedPageByWorkspaceAndSlug(r.Context(), wsSlug, slug, now)
+	if errors.Is(err, store.ErrNotFound) {
+		alias, aerr := s.deps.Store.GetPublishedPageAliasByWorkspaceAndSlug(r.Context(), wsSlug, slug, now)
+		if aerr == nil && alias.Page.DeletedAt == nil && alias.Link.IncludeSubpages {
+			if dec := s.evalShareLinkDecision(r.Context(), alias.Link, alias.Page); dec.Allowed &&
+				alias.NewWorkspaceSlug != "" && alias.Link.Slug != "" &&
+				(alias.NewWorkspaceSlug != wsSlug || alias.Link.Slug != slug) {
+				w.Header().Set("Referrer-Policy", "no-referrer")
+				w.Header().Set("Cache-Control", "no-store")
+				if !alias.Link.AllowIndex {
+					w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+				}
+				http.Redirect(w, r, fmt.Sprintf("/pub/%s/%s/%s", url.PathEscape(alias.NewWorkspaceSlug), url.PathEscape(alias.Link.Slug), url.PathEscape(subPageID)), http.StatusMovedPermanently)
+				return
+			}
+		} else if aerr != nil && !errors.Is(aerr, store.ErrNotFound) {
+			err = aerr
+		}
+	}
+	if errors.Is(err, store.ErrNotFound) || rootPg.DeletedAt != nil || !sl.IncludeSubpages {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
+		return
+	}
+	if err != nil {
+		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to load published page.")
+		return
+	}
+
+	if !s.evalShareLinkDecision(r.Context(), sl, rootPg).Allowed {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
+		return
+	}
+
+	if subPageID == rootPg.ID {
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cache-Control", "no-store")
+		if !sl.AllowIndex {
+			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+		}
+		http.Redirect(w, r, fmt.Sprintf("/pub/%s/%s", url.PathEscape(wsSlug), url.PathEscape(slug)), http.StatusMovedPermanently)
+		return
+	}
+
+	ws, werr := s.deps.Store.GetWorkspaceByID(r.Context(), sl.WorkspaceID)
+	creatorUser, uerr := s.deps.Store.GetUserByID(r.Context(), sl.CreatedBy)
+	creatorMem, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), sl.WorkspaceID, sl.CreatedBy)
+	if werr != nil || ws.DeletedAt != nil || uerr != nil || creatorUser.DeactivatedAt != nil || merr != nil {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
+		return
+	}
+
+	subtree, serr := s.buildPublishedSubtree(r.Context(), ws, sl, rootPg, &creatorMem)
+	if serr != nil {
+		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to load published site.")
+		return
+	}
+	var targetPg *store.Page
+	for i := range subtree {
+		if subtree[i].ID == subPageID {
+			targetPg = &subtree[i]
+			break
+		}
+	}
+	if targetPg == nil {
+		s.renderErrorPage(w, http.StatusNotFound, "Not Found", "Published page not found.")
+		return
+	}
+
+	s.renderPublishedSitePage(w, r, sl, rootPg, *targetPg, wsSlug)
+}
+
+// GET /robots.txt
+func (s *Server) handleRobotsTxt(w http.ResponseWriter, r *http.Request) {
+	origin := strings.TrimRight(s.effectiveBaseURL(r), "/")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.WriteHeader(http.StatusOK)
+	_, _ = fmt.Fprintf(w, "User-agent: *\nAllow: /pub/\nDisallow: /api/\nDisallow: /w/\nDisallow: /r/\nDisallow: /s/\nDisallow: /auth/\nDisallow: /oauth/\nSitemap: %s/sitemap.xml\n", origin)
+}
+
+type sitemapURL struct {
+	Loc     string `xml:"loc"`
+	LastMod string `xml:"lastmod,omitempty"`
+}
+
+type sitemapURLSet struct {
+	XMLName xml.Name     `xml:"urlset"`
+	Xmlns   string       `xml:"xmlns,attr"`
+	URLs    []sitemapURL `xml:"url"`
+}
+
+// GET /sitemap.xml
+func (s *Server) handleSitemapXML(w http.ResponseWriter, r *http.Request) {
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyPublicPage, s.clientIP(r)); !allowed {
+		s.writeRateLimited(w, r, retryAfter, "error", nil)
+		return
+	}
+	entries, err := s.deps.Store.ListIndexablePublishedPages(r.Context())
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to build sitemap.", true, nil)
+		return
+	}
+
+	base := strings.TrimRight(s.effectiveBaseURL(r), "/")
+	const maxSitemapURLs = 50000
+	seen := make(map[string]bool, len(entries))
+	urls := make([]sitemapURL, 0, len(entries))
+
+	for _, entry := range entries {
+		if len(urls) >= maxSitemapURLs {
+			break
+		}
+		rootPg, perr := s.deps.Store.GetPageByID(r.Context(), entry.WorkspaceID, entry.PageID)
+		if perr != nil || rootPg.DeletedAt != nil {
+			continue
+		}
+		if !s.evalShareLinkDecision(r.Context(), entry.ShareLink, rootPg).Allowed {
+			continue
+		}
+		rootLoc := fmt.Sprintf("%s/pub/%s/%s", base, url.PathEscape(entry.WorkspaceSlug), url.PathEscape(entry.ShareLink.Slug))
+		if !seen[rootLoc] {
+			seen[rootLoc] = true
+			urls = append(urls, sitemapURL{
+				Loc:     rootLoc,
+				LastMod: entry.PageUpdatedAt.UTC().Format(time.RFC3339),
+			})
+		}
+		if entry.ShareLink.IncludeSubpages && len(urls) < maxSitemapURLs {
+			ws, werr := s.deps.Store.GetWorkspaceByID(r.Context(), entry.WorkspaceID)
+			creatorMem, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), entry.WorkspaceID, entry.ShareLink.CreatedBy)
+			if werr == nil && merr == nil {
+				if subtree, serr := s.buildPublishedSubtree(r.Context(), ws, entry.ShareLink, rootPg, &creatorMem); serr == nil {
+					for _, sub := range subtree {
+						if len(urls) >= maxSitemapURLs {
+							break
+						}
+						if sub.ID == rootPg.ID {
+							continue
+						}
+						subLoc := rootLoc + "/" + url.PathEscape(sub.ID)
+						if !seen[subLoc] {
+							seen[subLoc] = true
+							urls = append(urls, sitemapURL{
+								Loc:     subLoc,
+								LastMod: sub.UpdatedAt.UTC().Format(time.RFC3339),
+							})
+						}
+					}
+				}
 			}
 		}
 	}
 
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	payload, err := xml.MarshalIndent(sitemapURLSet{
+		Xmlns: "http://www.sitemaps.org/schemas/sitemap/0.9",
+		URLs:  urls,
+	}, "", "  ")
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to encode sitemap.", true, nil)
+		return
+	}
+	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if !sl.AllowIndex {
-		w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-	}
-
-	if err := s.deps.View.Render(w, http.StatusOK, "public_page", view.PublicPageData{
-		Title:      fallbackTitle(pg.Title),
-		Icon:       ptrString(pg.Icon),
-		Cover:      s.buildPageCoverView(pg.Cover, sl.WorkspaceID, pg.ID, sl.ID),
-		Kind:       "publish",
-		AllowIndex: sl.AllowIndex,
-		BlockTree:  tree,
-		Database:   pubDB,
-	}); err != nil {
-		s.logger.Error("public page render error", "request_id", RequestIDFromContext(r.Context()), "error", err)
-	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(xml.Header))
+	_, _ = w.Write(payload)
 }
 
 // H23: GET /s/{token}

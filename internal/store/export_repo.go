@@ -155,6 +155,7 @@ type WorkspaceExport struct {
 	Threads             []ExportThread       `json:"threads"`
 	CommentReactions    []CommentReaction    `json:"comment_reactions,omitempty"`
 	PageMetaRevisions   []PageMetaRevision   `json:"page_meta_revisions,omitempty"`
+	PageTemplates       []PageTemplate       `json:"page_templates,omitempty"`
 	Files               []ExportFileRef      `json:"files"`
 }
 
@@ -490,6 +491,12 @@ func (s *Store) ExportWorkspaceSnapshot(ctx context.Context, workspaceID string)
 	if err := pmrRows.Err(); err != nil {
 		return WorkspaceExport{}, err
 	}
+
+	pageTpls, err := s.ListPageTemplates(ctx, workspaceID)
+	if err != nil {
+		return WorkspaceExport{}, err
+	}
+	out.PageTemplates = pageTpls
 
 	// File references (ready / non-deleted)
 	fRows, err := s.reader.QueryContext(ctx, selectFileCols+` WHERE workspace_id = ? AND deleted_at IS NULL AND status = 'ready' ORDER BY created_at ASC;`, workspaceID)
@@ -1731,6 +1738,28 @@ func (s *Store) StreamWorkspaceExportJSON(ctx context.Context, workspaceID strin
 		return nil, nil, err
 	}
 
+	// Stream page_templates
+	if err := writeRaw(`],"page_templates":[`); err != nil {
+		return nil, nil, err
+	}
+	pageTpls, err := s.ListPageTemplates(ctx, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, pt := range pageTpls {
+		if err := countRow(); err != nil {
+			return nil, nil, err
+		}
+		if i > 0 {
+			if err := writeRaw(","); err != nil {
+				return nil, nil, err
+			}
+		}
+		if err := writeVal(pt); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	if err := writeRaw(`]}`); err != nil {
 		return nil, nil, err
 	}
@@ -2205,6 +2234,7 @@ type ImportWorkspaceResult struct {
 	ImportedComments          int
 	ImportedCommentReactions  int
 	ImportedPageMetaRevisions int
+	ImportedPageTemplates     int
 	ImportedACLs              int
 	FirstPageID               string
 	Warnings                  []ImportWarning
@@ -3698,6 +3728,57 @@ func (s *Store) ImportWorkspaceSnapshotTx(ctx context.Context, in ImportWorkspac
 			return err
 		}
 
+		if len(in.Export.PageTemplates) > 0 {
+			fileIDMap := make(map[string]string, len(in.Files))
+			for _, fl := range in.Files {
+				if fl.SourceID != "" && fl.NewID != "" {
+					fileIDMap[fl.SourceID] = fl.NewID
+				}
+			}
+			for _, pt := range in.Export.PageTemplates {
+				name := strings.TrimSpace(pt.Name)
+				if name == "" {
+					name = "Untitled Template"
+				}
+				desc := strings.TrimSpace(pt.Description)
+				blocksJSON := strings.TrimSpace(pt.BlocksJSON)
+				if blocksJSON == "" || !json.Valid([]byte(blocksJSON)) {
+					blocksJSON = "[]"
+				}
+				var impCover *string
+				if pt.Cover != nil && strings.TrimSpace(*pt.Cover) != "" {
+					if pc, ok := ParsePageCover(*pt.Cover); ok && pc.Kind == "image" {
+						if mappedFileID, fok := fileIDMap[pc.FileID]; fok && mappedFileID != "" {
+							pc.FileID = mappedFileID
+							if normCover, _, nerr := NormalizePageCover(pc); nerr == nil {
+								impCover = &normCover
+							}
+						}
+					} else {
+						cCopy := strings.TrimSpace(*pt.Cover)
+						impCover = &cCopy
+					}
+				}
+				createdBy := resolveUser(pt.CreatedBy, in.ActorID)
+				ptCreated := pt.CreatedAt.UTC()
+				if ptCreated.IsZero() {
+					ptCreated = now
+				}
+				ptUpdated := pt.UpdatedAt.UTC()
+				if ptUpdated.IsZero() {
+					ptUpdated = now
+				}
+				if _, err := tx.ExecContext(ctx, s.rebind(`INSERT INTO page_template (
+						id, workspace_id, name, description, icon, cover, blocks_json, created_by, created_at, updated_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`),
+					ids.New(), in.WorkspaceID, name, desc, nullStringPtr(trimOptionalPtr(pt.Icon)),
+					nullStringPtr(impCover), blocksJSON, createdBy, formatTime(ptCreated), formatTime(ptUpdated)); err != nil {
+					return err
+				}
+				res.ImportedPageTemplates++
+			}
+		}
+
 		if in.BeforeCommit != nil {
 			if err := in.BeforeCommit(); err != nil {
 				return err
@@ -3758,6 +3839,9 @@ func loadExistingAppUsersTx(
 	}
 	for _, pmr := range exp.PageMetaRevisions {
 		addIfValid(pmr.ActorID)
+	}
+	for _, pt := range exp.PageTemplates {
+		addIfValid(pt.CreatedBy)
 	}
 
 	existing := make(map[string]bool, len(candidates))

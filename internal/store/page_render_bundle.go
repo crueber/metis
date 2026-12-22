@@ -144,6 +144,7 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 				'id', sl.id, 'workspace_id', sl.workspace_id, 'page_id', sl.page_id,
 				'kind', sl.kind, 'slug', sl.slug, 'token_hash', sl.token_hash, 'role', sl.role,
 				'password_hash', sl.password_hash, 'allow_index', sl.allow_index,
+				'include_subpages', sl.include_subpages, 'custom_slug', sl.custom_slug, 'allow_duplicate', sl.allow_duplicate,
 				'max_uses', sl.max_uses, 'use_count', sl.use_count,
 				'expires_at', sl.expires_at, 'revoked_at', sl.revoked_at,
 				'created_by', sl.created_by, 'created_at', sl.created_at, 'last_used_at', sl.last_used_at
@@ -424,37 +425,43 @@ func (s *Store) LoadPageRenderBundle(ctx context.Context, workspaceID, userID, p
 			}
 		case "share_link":
 			var rec struct {
-				ID           string  `json:"id"`
-				WorkspaceID  string  `json:"workspace_id"`
-				PageID       *string `json:"page_id"`
-				Kind         string  `json:"kind"`
-				Slug         string  `json:"slug"`
-				TokenHash    *string `json:"token_hash"`
-				Role         string  `json:"role"`
-				PasswordHash *string `json:"password_hash"`
-				AllowIndex   int     `json:"allow_index"`
-				MaxUses      *int    `json:"max_uses"`
-				UseCount     int     `json:"use_count"`
-				ExpiresAt    *string `json:"expires_at"`
-				RevokedAt    *string `json:"revoked_at"`
-				CreatedBy    string  `json:"created_by"`
-				CreatedAt    string  `json:"created_at"`
-				LastUsedAt   *string `json:"last_used_at"`
+				ID              string  `json:"id"`
+				WorkspaceID     string  `json:"workspace_id"`
+				PageID          *string `json:"page_id"`
+				Kind            string  `json:"kind"`
+				Slug            string  `json:"slug"`
+				TokenHash       *string `json:"token_hash"`
+				Role            string  `json:"role"`
+				PasswordHash    *string `json:"password_hash"`
+				AllowIndex      int     `json:"allow_index"`
+				IncludeSubpages int     `json:"include_subpages"`
+				CustomSlug      int     `json:"custom_slug"`
+				AllowDuplicate  int     `json:"allow_duplicate"`
+				MaxUses         *int    `json:"max_uses"`
+				UseCount        int     `json:"use_count"`
+				ExpiresAt       *string `json:"expires_at"`
+				RevokedAt       *string `json:"revoked_at"`
+				CreatedBy       string  `json:"created_by"`
+				CreatedAt       string  `json:"created_at"`
+				LastUsedAt      *string `json:"last_used_at"`
 			}
 			if err := json.Unmarshal([]byte(payload), &rec); err == nil {
 				sl := ShareLink{
-					ID:           rec.ID,
-					WorkspaceID:  rec.WorkspaceID,
-					PageID:       rec.PageID,
-					Kind:         rec.Kind,
-					Slug:         rec.Slug,
-					TokenHash:    rec.TokenHash,
-					Role:         rec.Role,
-					PasswordHash: rec.PasswordHash,
-					AllowIndex:   rec.AllowIndex == 1,
-					MaxUses:      rec.MaxUses,
-					UseCount:     rec.UseCount,
-					CreatedBy:    rec.CreatedBy,
+					ID:              rec.ID,
+					WorkspaceID:     rec.WorkspaceID,
+					PageID:          rec.PageID,
+					Kind:            rec.Kind,
+					Slug:            rec.Slug,
+					TokenHash:       rec.TokenHash,
+					Role:            rec.Role,
+					PasswordHash:    rec.PasswordHash,
+					AllowIndex:      rec.AllowIndex == 1,
+					IncludeSubpages: rec.IncludeSubpages == 1,
+					CustomSlug:      rec.CustomSlug == 1,
+					AllowDuplicate:  rec.AllowDuplicate == 1,
+					MaxUses:         rec.MaxUses,
+					UseCount:        rec.UseCount,
+					CreatedBy:       rec.CreatedBy,
 				}
 				if rec.ExpiresAt != nil {
 					if t, perr := parseTime(*rec.ExpiresAt); perr == nil {
@@ -827,51 +834,17 @@ func (s *Store) loadPageRenderBundlePostgres(ctx context.Context, workspaceID, u
 			return PageRenderBundle{}, err
 		}
 
-		slRows, err := s.reader.QueryContext(ctx, `
-			SELECT sl.id, sl.workspace_id, sl.page_id, sl.kind, sl.slug, sl.token_hash, sl.role,
-				sl.password_hash, sl.allow_index, sl.max_uses, sl.use_count,
-				sl.expires_at, sl.revoked_at, sl.created_by, sl.created_at, sl.last_used_at
-			FROM share_link sl
-			WHERE sl.workspace_id = ? AND sl.page_id = ?;`, workspaceID, pageID)
+		slRows, err := s.reader.QueryContext(ctx, s.rebind(selectShareLinkColsJoined+`
+			WHERE sl.workspace_id = ? AND sl.page_id = ?;`), workspaceID, pageID)
 		if err != nil {
 			return PageRenderBundle{}, err
 		}
 		defer slRows.Close()
 		for slRows.Next() {
-			var sl ShareLink
-			var pID, tokenHash, pwHash sql.NullString
-			var allowIndex SQLBool
-			var maxUses sql.NullInt64
-			var expiresAt, revokedAt, lastUsedAt SQLNullTime
-			var createdAt SQLTime
-			if err := slRows.Scan(
-				&sl.ID, &sl.WorkspaceID, &pID, &sl.Kind, &sl.Slug, &tokenHash, &sl.Role,
-				&pwHash, &allowIndex, &maxUses, &sl.UseCount,
-				&expiresAt, &revokedAt, &sl.CreatedBy, &createdAt, &lastUsedAt,
-			); err != nil {
-				return PageRenderBundle{}, err
+			sl, serr := scanShareLink(slRows)
+			if serr != nil {
+				return PageRenderBundle{}, serr
 			}
-			if pID.Valid {
-				v := pID.String
-				sl.PageID = &v
-			}
-			if tokenHash.Valid {
-				v := tokenHash.String
-				sl.TokenHash = &v
-			}
-			if pwHash.Valid {
-				v := pwHash.String
-				sl.PasswordHash = &v
-			}
-			sl.AllowIndex = bool(allowIndex)
-			if maxUses.Valid {
-				v := int(maxUses.Int64)
-				sl.MaxUses = &v
-			}
-			sl.ExpiresAt = expiresAt.Ptr()
-			sl.RevokedAt = revokedAt.Ptr()
-			sl.CreatedAt = createdAt.Time()
-			sl.LastUsedAt = lastUsedAt.Ptr()
 			bundle.ShareLinks = append(bundle.ShareLinks, sl)
 		}
 		if err := slRows.Err(); err != nil {

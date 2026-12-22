@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -89,14 +90,100 @@ func newDesktopHandlerWithBridgesAndQuit(standaloneApp *app.App, oauthCoord *des
 }
 
 func newDesktopHandlerWithBridgesAndLifecycle(standaloneApp *app.App, oauthCoord *desktopOAuthCoordinator, rtBridge *desktopRemoteRealtimeBridge, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string), quitApp func(), armRestart func(string, bool)) http.Handler {
+	return newDesktopHandlerWithBridgesAndWindows(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, onTempDir, quitApp, armRestart, nil, nil)
+}
+
+func newDesktopHandlerWithBridgesAndWindows(standaloneApp *app.App, oauthCoord *desktopOAuthCoordinator, rtBridge *desktopRemoteRealtimeBridge, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), onTempDir func(string), quitApp func(), armRestart func(string, bool), newWindow func(string) error, closeWindow func() error) http.Handler {
 	var verifyCSRF func(string) bool
 	if standaloneApp != nil {
 		verifyCSRF = standaloneApp.VerifyStandaloneCSRFToken
 	}
 	base := desktopFileOpenHandlerWithCSRF(wailsRedirectHandler(standaloneApp.Handler()), openFile, openURL, printPage, saveFile, onTempDir, verifyCSRF)
-	withOAuth := desktopOAuthMiddleware(base, oauthCoord, verifyCSRF)
+	withWindows := desktopWindowMiddleware(base, newWindow, closeWindow, verifyCSRF)
+	withOAuth := desktopOAuthMiddleware(withWindows, oauthCoord, verifyCSRF)
 	withRT := desktopRealtimeMiddleware(withOAuth, rtBridge, verifyCSRF)
 	return desktopUpdaterMiddleware(withRT, quitApp, armRestart, verifyCSRF)
+}
+
+func desktopWindowMiddleware(next http.Handler, newWindow func(string) error, closeWindow func() error, verifyCSRF func(string) bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/_desktop/window/new":
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !verifyDesktopSameOriginAndCSRF(r, verifyCSRF) {
+				http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
+				return
+			}
+			raw, err := io.ReadAll(io.LimitReader(r.Body, 8*1024+1))
+			if err != nil {
+				http.Error(w, "invalid request body", http.StatusBadRequest)
+				return
+			}
+			if len(raw) > 8*1024 {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			var body struct {
+				Path string `json:"path"`
+			}
+			if len(bytes.TrimSpace(raw)) > 0 {
+				if err := json.Unmarshal(raw, &body); err != nil {
+					http.Error(w, "invalid json", http.StatusBadRequest)
+					return
+				}
+			}
+			path := strings.TrimSpace(body.Path)
+			if path == "" {
+				path = "/"
+			}
+			if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+				http.Error(w, "invalid window path", http.StatusBadRequest)
+				return
+			}
+			if u, perr := url.Parse(path); perr != nil || u.Scheme != "" || u.Host != "" || !strings.HasPrefix(u.Path, "/") {
+				http.Error(w, "invalid window path", http.StatusBadRequest)
+				return
+			}
+			if newWindow == nil {
+				http.Error(w, "desktop window creation unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := newWindow(path); err != nil {
+				http.Error(w, "unable to create window", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "path": path})
+			return
+		case "/_desktop/window/close":
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !verifyDesktopSameOriginAndCSRF(r, verifyCSRF) {
+				http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
+				return
+			}
+			if closeWindow == nil {
+				http.Error(w, "desktop window close unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if err := closeWindow(); err != nil {
+				http.Error(w, "unable to close window", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
+		default:
+			next.ServeHTTP(w, r)
+		}
+	})
 }
 
 func desktopOAuthMiddleware(next http.Handler, oauthCoord *desktopOAuthCoordinator, verifyCSRF func(string) bool) http.Handler {
@@ -287,6 +374,72 @@ func desktopFileOpenHandlerWithCSRF(next http.Handler, openFile func(string) err
 			_ = json.NewEncoder(w).Encode(map[string]any{"opened": true, "name": name})
 			return
 		}
+		if r.URL.Path == "/_desktop/save-svg" {
+			if r.Method != http.MethodPost {
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			if !verifyDesktopSameOriginAndCSRF(r, verifyStandalone) {
+				http.Error(w, "forbidden: invalid origin or csrf token", http.StatusForbidden)
+				return
+			}
+			const maxSVGBytes = 5 << 20
+			const maxSVGReqBytes = maxSVGBytes + 64*1024
+			raw, err := io.ReadAll(io.LimitReader(r.Body, maxSVGReqBytes+1))
+			if err != nil {
+				http.Error(w, "invalid request body", http.StatusBadRequest)
+				return
+			}
+			if len(raw) > maxSVGReqBytes {
+				http.Error(w, "svg payload too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			var body struct {
+				Filename string `json:"filename"`
+				SVG      string `json:"svg"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				http.Error(w, "invalid json", http.StatusBadRequest)
+				return
+			}
+			if len(body.SVG) > maxSVGBytes {
+				http.Error(w, "svg payload too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			svgBytes, errStatus, errMsg := validateDesktopSVGPayload(body.SVG)
+			if errStatus != 0 {
+				http.Error(w, errMsg, errStatus)
+				return
+			}
+			if saveFile == nil {
+				http.Error(w, "desktop save dialog unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			name := resolveSafeDesktopFilename("", body.Filename)
+			if !strings.HasSuffix(strings.ToLower(name), ".svg") {
+				name += ".svg"
+			}
+			destPath, serr := saveFile(name)
+			if serr != nil {
+				http.Error(w, "unable to save file", http.StatusInternalServerError)
+				return
+			}
+			destPath = strings.TrimSpace(destPath)
+			if destPath == "" {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusOK)
+				_ = json.NewEncoder(w).Encode(map[string]any{"saved": false, "cancelled": true})
+				return
+			}
+			if err := writeFileAtomic(destPath, svgBytes, 0o600); err != nil {
+				http.Error(w, "unable to write saved svg", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"saved": true, "path": destPath, "name": filepath.Base(destPath)})
+			return
+		}
 		if r.URL.Path != "/_desktop/open-file" {
 			next.ServeHTTP(w, r)
 			return
@@ -395,6 +548,57 @@ func desktopFileOpenHandlerWithCSRF(next http.Handler, openFile func(string) err
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]any{"opened": true, "name": name})
 	})
+}
+
+func validateDesktopSVGPayload(rawSVG string) ([]byte, int, string) {
+	trimmed := strings.TrimSpace(rawSVG)
+	trimmed = strings.TrimPrefix(trimmed, "\xef\xbb\xbf")
+	trimmed = strings.TrimSpace(trimmed)
+	if strings.HasPrefix(strings.ToLower(trimmed), "<?xml") {
+		if end := strings.Index(trimmed, "?>"); end >= 0 {
+			trimmed = strings.TrimSpace(trimmed[end+2:])
+		}
+	}
+	lower := strings.ToLower(trimmed)
+	if !(strings.HasPrefix(lower, "<svg>") || strings.HasPrefix(lower, "<svg ") || strings.HasPrefix(lower, "<svg\t") || strings.HasPrefix(lower, "<svg\n") || strings.HasPrefix(lower, "<svg\r")) || !strings.Contains(lower, "</svg>") {
+		return nil, http.StatusUnsupportedMediaType, "unsupported media type: expected svg"
+	}
+	if strings.Contains(lower, "<script") {
+		return nil, http.StatusUnprocessableEntity, "svg contains disallowed script element"
+	}
+	return []byte(trimmed), 0, ""
+}
+
+func writeFileAtomic(destPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(destPath)
+	tmp, err := os.CreateTemp(dir, ".metis-save-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	// #nosec G304 -- destPath is explicitly chosen by the user via the native Save dialog
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func parseAllowedDesktopDownloadPath(raw string) (*url.URL, bool) {
@@ -655,6 +859,10 @@ func newWailsOptionsWithHooks(standaloneApp *app.App, openFile func(string) erro
 }
 
 func newWailsOptionsWithLifecycle(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), emitEvent func(string, any), quitApp func(), armRestart func(string, bool), onBeforeShutdown func(), postShutdown func()) application.Options {
+	return newWailsOptionsWithWindows(standaloneApp, openFile, openURL, printPage, saveFile, emitEvent, quitApp, armRestart, onBeforeShutdown, postShutdown, nil, nil)
+}
+
+func newWailsOptionsWithWindows(standaloneApp *app.App, openFile func(string) error, openURL func(string) error, printPage func() error, saveFile func(string) (string, error), emitEvent func(string, any), quitApp func(), armRestart func(string, bool), onBeforeShutdown func(), postShutdown func(), newWindow func(string) error, closeWindow func() error) application.Options {
 	var tempMu sync.Mutex
 	var tempDirs []string
 	trackTempDir := func(dir string) {
@@ -673,7 +881,7 @@ func newWailsOptionsWithLifecycle(standaloneApp *app.App, openFile func(string) 
 			ProgramName:   "metis-desktop",
 		},
 		Assets: application.AssetOptions{
-			Handler: newDesktopHandlerWithBridgesAndLifecycle(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, trackTempDir, quitApp, armRestart),
+			Handler: newDesktopHandlerWithBridgesAndWindows(standaloneApp, oauthCoord, rtBridge, openFile, openURL, printPage, saveFile, trackTempDir, quitApp, armRestart, newWindow, closeWindow),
 		},
 		OnShutdown: func() {
 			if onBeforeShutdown != nil {
@@ -697,11 +905,18 @@ func newWailsOptionsWithLifecycle(standaloneApp *app.App, openFile func(string) 
 }
 
 func mainWindowOptions(initialURL string) application.WebviewWindowOptions {
+	return mainWindowOptionsWithName("main", initialURL)
+}
+
+func mainWindowOptionsWithName(name, initialURL string) application.WebviewWindowOptions {
+	if strings.TrimSpace(name) == "" {
+		name = "main"
+	}
 	if initialURL == "" {
 		initialURL = "/"
 	}
 	return application.WebviewWindowOptions{
-		Name:      "main",
+		Name:      name,
 		Title:     "Metis",
 		Width:     1280,
 		Height:    800,
@@ -801,6 +1016,18 @@ func main() {
 
 	var wailsApp *application.App
 	var mainWin *application.WebviewWindow
+	var windowSeq atomic.Uint64
+	currentWindow := func() application.Window {
+		if wailsApp != nil {
+			if win := wailsApp.Window.Current(); win != nil {
+				return win
+			}
+		}
+		if mainWin != nil {
+			return mainWin
+		}
+		return nil
+	}
 	openFile := func(path string) error {
 		if wailsApp == nil {
 			return fmt.Errorf("desktop app not initialized")
@@ -814,11 +1041,12 @@ func main() {
 		return wailsApp.Browser.OpenURL(u)
 	}
 	printPage := func() error {
-		if mainWin == nil {
+		target := currentWindow()
+		if target == nil {
 			return fmt.Errorf("desktop window not initialized")
 		}
 		go func() {
-			_ = mainWin.Print()
+			_ = target.Print()
 		}()
 		return nil
 	}
@@ -837,11 +1065,35 @@ func main() {
 		}
 		if strings.HasSuffix(strings.ToLower(suggestedName), ".zip") {
 			dlg.AddFilter("ZIP archives", "*.zip")
+		} else if strings.HasSuffix(strings.ToLower(suggestedName), ".svg") {
+			dlg.AddFilter("SVG images", "*.svg")
 		}
-		if mainWin != nil {
-			dlg.AttachToWindow(mainWin)
+		if target := currentWindow(); target != nil {
+			dlg.AttachToWindow(target)
 		}
 		return dlg.PromptForSingleSelection()
+	}
+	newWindow := func(path string) error {
+		if wailsApp == nil {
+			return fmt.Errorf("desktop app not initialized")
+		}
+		if strings.TrimSpace(path) == "" {
+			path = standaloneApp.DefaultHomePath()
+		}
+		seq := windowSeq.Add(1)
+		win := wailsApp.Window.NewWithOptions(mainWindowOptionsWithName(fmt.Sprintf("metis-%d", seq), path))
+		if win == nil {
+			return fmt.Errorf("unable to create window")
+		}
+		return nil
+	}
+	closeWindow := func() error {
+		target := currentWindow()
+		if target == nil {
+			return fmt.Errorf("desktop window not initialized")
+		}
+		target.Close()
+		return nil
 	}
 	emitEvent := func(ev string, payload any) {
 		if wailsApp != nil {
@@ -857,7 +1109,7 @@ func main() {
 	schedulerCtx, schedulerCancel := context.WithCancel(context.Background())
 	defer schedulerCancel()
 
-	wailsApp = application.New(newWailsOptionsWithLifecycle(
+	wailsApp = application.New(newWailsOptionsWithWindows(
 		standaloneApp,
 		openFile,
 		openURL,
@@ -868,6 +1120,8 @@ func main() {
 		restartCoord.Arm,
 		schedulerCancel,
 		restartCoord.Execute,
+		newWindow,
+		closeWindow,
 	))
 	if menu := buildDesktopMenu(runtime.GOOS, emitEvent); menu != nil {
 		wailsApp.Menu.Set(menu)

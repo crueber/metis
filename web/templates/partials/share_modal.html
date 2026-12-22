@@ -120,6 +120,31 @@
       <button class="switch" id="index-toggle" role="switch" aria-checked="{{if .AllowIndex}}true{{else}}false{{end}}" aria-label="Allow search-engine indexing" type="button"{{if or (not .CanShare) .IsStandalone}} disabled{{end}}></button>
     </div>
 
+    <div class="toggle-row">
+      <div>
+        <div class="access-name">Include subpages (Metis Site)</div>
+        <div class="access-sub">Expose non-restricted child pages with sidebar navigation.</div>
+      </div>
+      <button class="switch" id="pub-subpages-toggle" role="switch" aria-checked="{{if .IncludeSubpages}}true{{else}}false{{end}}" aria-label="Include subpages (Metis Site)" type="button"{{if or (not .CanShare) .IsStandalone}} disabled{{end}}></button>
+    </div>
+
+    <div class="toggle-row">
+      <div>
+        <div class="access-name">Allow duplicate as template</div>
+        <div class="access-sub">Signed-in visitors can copy this page into their workspace.</div>
+      </div>
+      <button class="switch" id="pub-duplicate-toggle" role="switch" aria-checked="{{if .AllowDuplicate}}true{{else}}false{{end}}" aria-label="Allow duplicate as template" type="button"{{if or (not .CanShare) .IsStandalone}} disabled{{end}}></button>
+    </div>
+
+    <div class="form-field pub-slug-field">
+      <label class="access-name" for="pub-custom-slug">Custom URL slug (optional)</label>
+      <div class="settings-inline-row pub-slug-row">
+        <input class="input-compact" id="pub-custom-slug" type="text" value="{{.CustomSlug}}" placeholder="engineering-handbook" autocomplete="off" spellcheck="false" aria-describedby="pub-custom-slug-hint"{{if or (not .CanShare) .IsStandalone}} disabled{{end}}>
+        <button class="btn btn-xs" id="pub-slug-save" type="button"{{if or (not .CanShare) .IsStandalone}} disabled{{end}}>Apply slug</button>
+      </div>
+      <div class="access-sub" id="pub-custom-slug-hint">Use <code>a-z</code>, <code>0-9</code>, and <code>-</code>; leave empty to revert to the opaque 12-hex ID.</div>
+    </div>
+
     <div class="pub-url-box{{if not .Published}} is-suppressed{{end}}" id="pub-url-box">
       <div class="pub-url-field" id="pub-url-field">{{if .PublicURL}}{{.PublicURL}}{{else}}Not published{{end}}</div>
       <button class="btn btn-xs" id="copy-pub-url" type="button"{{if not .Published}} disabled{{end}}>Copy URL</button>

@@ -25,6 +25,7 @@ func materializeRoutePattern(pattern string) (string, string) {
 	replacer := strings.NewReplacer(
 		"{ws}", "nonexistent-ws",
 		"{pageID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1001",
+		"{subPageID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1019",
 		"{collectionSlug}", "tasks",
 		"{slug}", "sample-slug",
 		"{blockID}", "0193f0c4-7a2e-7c31-9d0a-2b6f5e8a1003",
@@ -322,10 +323,10 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 			continue
 		}
 		var req *http.Request
-		if rt.pattern == "POST /api/v1/files" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/import" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/pages/import" {
+		if rt.pattern == "POST /api/v1/files" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/import" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/import/notion" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/import/markdown" || rt.pattern == "POST /api/v1/workspaces/{workspaceID}/pages/import" {
 			req = httptest.NewRequest(method, base+path, strings.NewReader("x"))
 			switch rt.pattern {
-			case "POST /api/v1/workspaces/{workspaceID}/import":
+			case "POST /api/v1/workspaces/{workspaceID}/import", "POST /api/v1/workspaces/{workspaceID}/import/notion", "POST /api/v1/workspaces/{workspaceID}/import/markdown":
 				req.ContentLength = maxImportArchiveBytes + 512*1024
 			case "POST /api/v1/workspaces/{workspaceID}/pages/import":
 				req.ContentLength = maxSubtreeBundleBytes + (2 << 20)

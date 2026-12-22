@@ -666,9 +666,20 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
 			return
 		}
-		if !s.evalShareLinkDecision(r.Context(), sl, pg).Allowed {
+		if sl.PageID == nil || *sl.PageID == "" {
 			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Share access revoked or expired.", false)
 			return
+		}
+		if claims.PageID == *sl.PageID {
+			if !s.evalShareLinkDecision(r.Context(), sl, pg).Allowed {
+				s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Share access revoked or expired.", false)
+				return
+			}
+		} else {
+			if sl.Kind != "publish" || !sl.IncludeSubpages || !s.isPageInPublishedSubtree(r.Context(), sl, claims.PageID) {
+				s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Share access revoked or expired.", false)
+				return
+			}
 		}
 		rec, ferr := s.deps.Store.GetFileByID(r.Context(), claims.WorkspaceID, fileID)
 		if ferr != nil || rec.DeletedAt != nil || rec.Status != "ready" {

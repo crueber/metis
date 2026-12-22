@@ -6,7 +6,7 @@ import { $, $$, aria, ask, avatarClass, clearChildren, copyText, el, emit, enc, 
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
-const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m)), fed = () => import('/static/blocks/federation/index.js'), tree = (fn, ...a) => import(htmlEl.dataset.treeSrc || '/static/blocks/sidebar/tree.js').then((m) => m.default[fn](...a)), exp = () => import('/static/blocks/export/page-png.js'), cov = (fn, ...a) => import('/static/blocks/cover/index.js').then((m) => m.default[fn](...a)).catch(fail), ico = (fn, ...a) => import('/static/blocks/emoji/index.js').then((m) => m.default[fn](...a)).catch(fail);
+const bootstrap = readBootstrap(), htmlEl = document.documentElement, isDesk = bootstrap.is_standalone || location.protocol === 'wails:', fail = (err, m = 'Request failed') => showToast(errMsg(err, m)), fed = () => import('/static/blocks/federation/index.js'), tree = (fn, ...a) => import(htmlEl.dataset.treeSrc || '/static/blocks/sidebar/tree.js').then((m) => m.default[fn](...a)), exp = () => import('/static/blocks/export/page-png.js'), cov = (fn, ...a) => import('/static/blocks/cover/index.js').then((m) => m.default[fn](...a)).catch(fail), ico = (fn, ...a) => import('/static/blocks/emoji/index.js').then((m) => m.default[fn](...a)).catch(fail), tpl = (fn, ...a) => import('/static/blocks/templates/index.js').then((m) => m.default[fn](...a)).catch(fail);
 const pageHref = (slug, id) => scopeUrl(`/w/${enc(slug)}/p/${enc(id)}`), goHome = (s) => location.assign(scopeUrl(`/w/${enc(s || '')}/home`)), pg = (id, s = '') => `/api/v1/pages/${enc(id)}${s}`, pageSel = (id) => `.nav-item[data-page-id="${CSS.escape(id)}"]`, isOn = (b, a = 'aria-pressed') => b?.getAttribute(a) === 'true', patchPref = (p) => patch('/api/v1/me/preferences', p);
 const goPage = (p) => p.then((r) => { const id = r?.page?.id || r?.id; if (id && bootstrap.workspace_slug) location.assign(pageHref(bootstrap.workspace_slug, id)); else showToast('Created'); }).catch(fail);
 const mkPage = (extra = {}, btnEl = null) => {
@@ -142,6 +142,7 @@ function boot() {
   if (newTrig && newMenu) {
     const setNewOpen = bindMenuToggle(newTrig, newMenu, true);
     on(newMenu, 'click', '[data-tpl]', (_e, it) => { setNewOpen(false); mkPage({ ...ctxExtra(), template: it.dataset.tpl, ...(it.dataset.kind ? { kind: it.dataset.kind } : {}), title: '' }, it); });
+    on(newMenu, 'click', '[data-open-tpl-gallery]', () => { setNewOpen(false); tpl('openTemplateGallery', { bootstrap, get, post, patch, del, fail, showToast, ask, opener: newTrig, mkPage: (ex, b) => mkPage({ ...ctxExtra(), ...ex }, b) }); });
   }
 
   // Tablist arrow navigation
@@ -155,8 +156,11 @@ function boot() {
     if (next) { focusElement(next); next.click(); }
   });
 
-  // Desktop print / external links / file open
+  // Desktop print / external links / file open & optional multi-tab strip
   if (isDesk) fed().then((m) => m.default.initDesktop({ post, showToast, fail })).catch(fail);
+  if (isDesk || new URLSearchParams(location.search).get('desktop_tabs') === '1' || localStorage.getItem('metis_tabs') === '1') {
+    import('/static/blocks/tabs/index.js').then((m) => m.default.initDesktopTabs({ bootstrap, post, showToast, fail })).catch(fail);
+  }
 
   on(document, 'click', 'a[href="#main-content"]', (e) => {
     const m = $('#main-content');
@@ -365,6 +369,8 @@ function rebindPageChrome() {
       if (act === 'history') return emit('metis:open-history');
       if (act === 'print') return window.print();
       if (act === 'export-png') return expPng();
+      if (act === 'export-md' || act === 'export-html') return exp().then((m) => m.default.exportPageDocument(pid, act.slice(7), false, { post, isDesk, showToast, fail })).catch(fail);
+      if (act === 'save-template') return tpl('saveCurrentPageAsTemplate', { bootstrap, post, fail, showToast, opener });
       if (act === 'toggle-edit-protect' || act === 'toggle-protect-managers') return fed().then((m) => m.default.togglePageProtection(act, it, { patch, fail, showToast, pageId: pid })).catch(fail);
       if (act === 'copy-link') return copyMsg($('#copy-share-link')?.dataset?.canonicalUrl || location.href);
       if (act === 'move') return openMove(undefined, opener);

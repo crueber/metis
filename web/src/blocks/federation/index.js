@@ -1,8 +1,14 @@
 import { del as apiDel, errMsg, get as apiGet, post as apiPost, remotePrefix, scopeUrl } from '../../js/api.js';
-import { $, aria, btn, clearChildren, el, enc, focusElement, getFocusable, on, readBootstrap } from '../../js/dom.js';
+import { $, aria, ask as defaultAsk, btn, clearChildren, el, enc, focusElement, getFocusable, on, readBootstrap } from '../../js/dom.js';
 import { onRealtimeStatus, subscribeRealtime } from '../../js/realtime.js';
 import { showToast } from '../../js/toast.js';
 import { syncPageHeader, syncSidebarTree } from '../sidebar/tree.js';
+
+function ensureFederationStyle() {
+  if (!$('link[href*="blocks/federation/style.css"]')) {
+    document.head?.append(el('link', { rel: 'stylesheet', href: scopeUrl('/static/blocks/federation/style.css') }));
+  }
+}
 
 let xferSeq = 0;
 let xferState = null;
@@ -331,6 +337,7 @@ export default {
     ensureMobileDrawer()?.toggle();
   },
   initRealtimeShell({ bootstrap, get, el, emit, enc, showToast, pageHref }) {
+    if (document.getElementById('share-modal')) ensureFederationStyle();
     const wsId = bootstrap.workspace_id, uid = bootstrap.user_id;
     if (!uid && !wsId) return;
     const treeTopic = wsId ? `tree:${wsId}` : '';
@@ -786,6 +793,205 @@ export default {
     });
   },
 
+  initExternalImport(panel, { post = apiPost, fail, showToast: toast = showToast, bootstrap } = {}) {
+    if (!panel || panel.dataset.extImportBound) return;
+    panel.dataset.extImportBound = '1';
+    ensureFederationStyle();
+
+    const sourceEl = document.getElementById('ext-import-source');
+    const fileInput = document.getElementById('ext-import-file');
+    const fileLabel = document.getElementById('ext-import-filename');
+    const previewBtn = document.getElementById('btn-ext-import-preview');
+    const runBtn = document.getElementById('btn-ext-import-run');
+    const previewEl = document.getElementById('ext-import-preview');
+    const statusEl = document.getElementById('ext-import-status');
+
+    let busy = false;
+    const syncControls = () => {
+      const f = fileInput?.files?.[0];
+      if (fileLabel) {
+        fileLabel.textContent = f ? f.name : 'Choose .zip…';
+        if (fileLabel.parentElement) fileLabel.parentElement.title = f ? f.name : '';
+      }
+      if (fileInput) fileInput.disabled = busy;
+      if (sourceEl) sourceEl.disabled = busy;
+      if (previewBtn) previewBtn.disabled = busy || !f;
+      if (runBtn) runBtn.disabled = busy || !f;
+    };
+
+    const clearPreviewAndStatus = () => {
+      if (previewEl) {
+        clearChildren(previewEl);
+        previewEl.hidden = true;
+      }
+      if (statusEl) {
+        clearChildren(statusEl);
+        statusEl.hidden = true;
+      }
+    };
+
+    const renderWarningsList = (warnings) => {
+      if (!Array.isArray(warnings) || !warnings.length) return null;
+      const ul = el('ul', 'ext-preview-warnings');
+      for (const w of warnings.slice(0, 20)) {
+        ul.append(el('li', null, String(w?.message || w?.code || 'Import warning')));
+      }
+      if (warnings.length > 20) {
+        ul.append(el('li', null, `… and ${warnings.length - 20} more warning(s)`));
+      }
+      return ul;
+    };
+
+    const renderPreview = (res) => {
+      if (!previewEl) return;
+      clearChildren(previewEl);
+      const pages = Array.isArray(res?.pages) ? res.pages : [];
+      const dbs = Array.isArray(res?.databases) ? res.databases : [];
+      const warnings = Array.isArray(res?.warnings) ? res.warnings : [];
+
+      const stats = el('div', 'ext-preview-stats',
+        el('span', 'ext-preview-stat', `${pages.length} page(s)`),
+        el('span', 'ext-preview-stat', `${dbs.length} database(s)`),
+        el('span', 'ext-preview-stat', `${Number(res?.media_count || 0)} media file(s)`),
+        el('span', 'ext-preview-stat', `${Number(res?.resolved_links || 0)} link(s) resolved`),
+        el('span', 'ext-preview-stat ext-preview-stat-muted', `${Number(res?.unresolved_links || 0)} unresolved`)
+      );
+      previewEl.append(stats);
+
+      if (pages.length) {
+        previewEl.append(el('h3', 'ext-preview-heading', 'Sample pages'));
+        const ul = el('ul', 'ext-preview-list');
+        for (const p of pages.slice(0, 12)) {
+          const indent = p.depth > 0 ? `${'› '.repeat(Math.min(4, p.depth))}` : '';
+          const meta = p.virtual ? ' (folder)' : ` (${Number(p.blocks || 0)} blocks)`;
+          ul.append(el('li', null,
+            indent,
+            el('span', 'ext-preview-item-title', String(p.title || 'Untitled')),
+            meta
+          ));
+        }
+        if (pages.length > 12) {
+          ul.append(el('li', null, `… and ${pages.length - 12} more page(s)`));
+        }
+        previewEl.append(ul);
+      }
+
+      if (dbs.length) {
+        previewEl.append(el('h3', 'ext-preview-heading', 'Databases (CSV)'));
+        const dbList = el('ul', 'ext-preview-list');
+        for (const db of dbs.slice(0, 8)) {
+          dbList.append(el('li', null,
+            el('span', 'ext-preview-item-title', String(db.title || 'Database')),
+            ` (${Number(db.rows || 0)} rows · ${Number(db.columns || 0)} cols)`
+          ));
+        }
+        if (dbs.length > 8) {
+          dbList.append(el('li', null, `… and ${dbs.length - 8} more database(s)`));
+        }
+        previewEl.append(dbList);
+      }
+
+      const warnList = renderWarningsList(warnings);
+      if (warnList) previewEl.append(warnList);
+      previewEl.hidden = false;
+    };
+
+    const runAction = async (dryRun) => {
+      const wsId = (panel.dataset.workspaceId || bootstrap?.workspace_id || '').trim();
+      const slug = (panel.dataset.workspaceSlug || bootstrap?.workspace_slug || '').trim();
+      const file = fileInput?.files?.[0];
+      const source = sourceEl?.value === 'markdown' ? 'markdown' : 'notion';
+      if (!wsId || !file || busy) return;
+
+      busy = true;
+      syncControls();
+      if (statusEl) {
+        clearChildren(statusEl);
+        statusEl.textContent = dryRun ? 'Analyzing archive…' : 'Importing into workspace…';
+        statusEl.hidden = false;
+      }
+      if (dryRun && previewEl) {
+        clearChildren(previewEl);
+        previewEl.hidden = true;
+      }
+
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const endpoint = `/api/v1/workspaces/${enc(wsId)}/import/${source}${dryRun ? '?dry_run=1' : ''}`;
+        const res = await post(endpoint, fd);
+        if (dryRun) {
+          renderPreview(res);
+          const pCnt = Array.isArray(res?.pages) ? res.pages.length : 0;
+          const dCnt = Array.isArray(res?.databases) ? res.databases.length : 0;
+          if (statusEl) {
+            statusEl.textContent = `Preview ready: ${pCnt} page(s), ${dCnt} database(s), ${Number(res?.media_count || 0)} media file(s).`;
+          }
+          return;
+        }
+
+        const warnings = Array.isArray(res?.warnings) ? res.warnings : [];
+        const summary = `Imported ${res?.imported_pages || 0} page(s), ${res?.imported_databases || 0} database(s), ${res?.imported_blocks || 0} block(s), ${res?.imported_files || 0} file(s).`;
+        if (statusEl) {
+          clearChildren(statusEl);
+          statusEl.append(el('div', null, summary));
+          const warnList = renderWarningsList(warnings);
+          if (warnList) statusEl.append(warnList);
+          if (res?.first_page_id && slug) {
+            statusEl.append(el('a', {
+              className: 'ext-import-next-link',
+              href: `${remotePrefix}/w/${enc(slug)}/p/${enc(res.first_page_id)}`,
+            }, 'Open imported page'));
+          }
+        }
+        toast(summary);
+        if (fileInput) fileInput.value = '';
+        if (!warnings.length) {
+          setTimeout(() => {
+            if (res?.first_page_id && slug) {
+              location.assign(`${remotePrefix}/w/${enc(slug)}/p/${enc(res.first_page_id)}`);
+            } else {
+              location.reload();
+            }
+          }, 500);
+        }
+      } catch (err) {
+        if (statusEl) {
+          clearChildren(statusEl);
+          statusEl.hidden = true;
+        }
+        fail?.(err, dryRun ? 'Preview failed' : 'Import failed');
+      } finally {
+        busy = false;
+        syncControls();
+      }
+    };
+
+    syncControls();
+    fileInput?.addEventListener('change', () => {
+      clearPreviewAndStatus();
+      syncControls();
+    });
+    sourceEl?.addEventListener('change', () => {
+      clearPreviewAndStatus();
+    });
+    previewBtn?.addEventListener('click', () => runAction(true));
+    runBtn?.addEventListener('click', () => runAction(false));
+  },
+
+  async savePageAsTemplate(pid, defaultTitle, { bootstrap = readBootstrap(), post = apiPost, ask = defaultAsk, fail, showToast: toast = showToast, opener = null } = {}) {
+    const wsId = bootstrap?.workspace_id || '';
+    if (!pid || !wsId) return false;
+    const name = await ask('Template name', defaultTitle || 'Untitled', opener);
+    if (!name || !name.trim()) return false;
+    await post(`/api/v1/workspaces/${enc(wsId)}/templates`, {
+      name: name.trim(),
+      source_page_id: pid,
+    });
+    toast('Saved as template');
+    return true;
+  },
+
   initSettings({ get, post, patch, del, fail, goHome, showToast, copyMsg, bootstrap, isDesk, enc, scopeUrl }) {
     const slugInput = document.getElementById('delete-workspace-confirm');
     const deleteBtn = document.getElementById('delete-workspace-btn');
@@ -819,6 +1025,8 @@ export default {
     });
     const importForm = document.getElementById('form-import-workspace');
     if (importForm) this.initWorkspaceImport(importForm, { post, fail, showToast });
+    const extPanel = document.getElementById('ext-import-panel');
+    if (extPanel) this.initExternalImport(extPanel, { post, fail, showToast, bootstrap });
     const dirPanel = document.getElementById('oidc-directory-panel');
     if (dirPanel) this.initDirectory(dirPanel, { get, post, fail, showToast });
     if (document.getElementById('settings-remotes-panel')) {
@@ -844,6 +1052,7 @@ export default {
     ctxOpener = target?.opener
       || (row?.matches?.('a.nav-item') ? row : row?.querySelector?.('a.nav-item'))
       || (document.activeElement?.isConnected ? document.activeElement : null);
+    const openerEl = ctxOpener;
     const rawTitle = (
       row?.querySelector('.nav-label')?.textContent
       || row?.textContent
@@ -941,6 +1150,32 @@ export default {
         location.assign(`${pageHref(slug, pid)}?export=png`);
       }
     });
+    addItem('Export as Markdown', () => {
+      import('/static/blocks/export/page-png.js')
+        .then((m) => (m.exportPageDocument || m.default?.exportPageDocument)(pid, 'md', false, {
+          bootstrap, isDesk: !isHosted || isDesktopWebview(), post, enc, scopeUrl, showToast, fail,
+        }))
+        .catch(fail);
+    });
+    addItem('Export as HTML', () => {
+      import('/static/blocks/export/page-png.js')
+        .then((m) => (m.exportPageDocument || m.default?.exportPageDocument)(pid, 'html', false, {
+          bootstrap, isDesk: !isHosted || isDesktopWebview(), post, enc, scopeUrl, showToast, fail,
+        }))
+        .catch(fail);
+    });
+    if (canEdit) {
+      addItem('Save as template', () => {
+        this.savePageAsTemplate(pid, rawTitle || 'Untitled', {
+          bootstrap, post, ask: ask || defaultAsk, fail, showToast, opener: openerEl,
+        }).catch(fail);
+      });
+    }
+    if (bootstrap?.is_standalone || isDesktopWebview()) {
+      addItem('Open in new window', () => {
+        post('/_desktop/window/new', { path: pageHref(slug, pid) }, { local: true }).catch(fail);
+      });
+    }
     if (canEdit) {
       const sep = document.createElement('div');
       sep.className = 'ws-menu-sep';

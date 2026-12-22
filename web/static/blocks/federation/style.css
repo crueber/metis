@@ -1,0 +1,154 @@
+/* Card 4 External Import, Publish Slug & Page Context Extensions (served at /static/blocks/federation/style.css) */
+
+.ext-import-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ext-import-source-field {
+  max-width: 280px;
+}
+
+.ext-import-file-field {
+  min-width: 0;
+}
+
+.ext-import-label {
+  font-size: var(--fs-chrome);
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+.ext-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ext-import-status {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-size: var(--fs-chrome);
+  overflow-wrap: anywhere;
+}
+
+.ext-import-status[hidden],
+.ext-import-preview[hidden] {
+  display: none;
+}
+
+.ext-import-preview {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ext-preview-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ext-preview-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font-size: var(--fs-chrome);
+}
+
+.ext-preview-stat-muted {
+  color: var(--ink-secondary);
+}
+
+.ext-preview-heading {
+  font-size: var(--fs-chrome);
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin: 0;
+}
+
+.ext-preview-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: var(--fs-chrome);
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ext-preview-item-title {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+.ext-preview-warnings {
+  margin: 0;
+  padding: 8px 10px 8px 24px;
+  border: 1px solid var(--amber);
+  border-radius: var(--r-sm);
+  background: var(--amber-tint);
+  color: var(--ink-primary);
+  font-size: var(--fs-chrome);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.ext-import-status .ext-preview-warnings {
+  margin-top: 8px;
+}
+
+.ext-import-next-link {
+  display: inline-block;
+  margin-top: 6px;
+  color: var(--accent-ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Share Modal — Custom Publish Slug */
+.pub-slug-field {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pub-slug-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pub-slug-row .input-compact {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-mono);
+}

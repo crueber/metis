@@ -50,9 +50,9 @@ erDiagram
 
 `membership` carries workspace roles (`owner`/`admin`/`member`/`guest`) since Migration `0006_drop_teamspaces` (ADR-033). Direct page grants live in `page_acl` (the most-specific ACL layer); `page.restricted` caps every descendant with the page's explicit ACL. `ACCESS_REQUEST`, `JOB`, and `LEASE` are operational and omitted from the diagram except for the lease relationship.
 
-## 3. Canonical DDL (v1 baseline; see Migrations `0005`–`0016` for current schema)
+## 3. Canonical DDL (v1 baseline; see Migrations `0005`–`0017` for current schema)
 
-The DDL below shows the v1 initial baseline (`0001`); later forward-only migrations add OIDC/OAuth/edit-protection (`0005`), drop `teamspace` and `teamspace_id`/`teamspace_role` (`0006_drop_teamspaces`, ADR-033), scope `share_link.slug` per workspace (`0007`), add Postgres `tsvector` + `page_watch` (`0008`–`0010`), expand collections in `0015_database_parity` to 20 `property.type` values, 6 `view.kind` values (`table`, `board`, `list`, `calendar`, `gallery`, `timeline`), `view_config.{aggregations,view_options}`, `row_relation`, and `collection_template`, and add `0016_collab_parity` (`comment_reaction`, `page_meta_revision`, `remote_outbox`). SQLite runs with `PRAGMA foreign_keys=ON`. IDs are 36-character UUIDv7 text; timestamps are ISO-8601 UTC text with milliseconds; JSON is text validated by `json_valid`; booleans are integer 0/1. §9 gives the Postgres delta. SQLite has no `alter table ... add constraint`, so the page→collection FK is inline and resolves the forward reference; parents are inserted before children.
+The DDL below shows the v1 initial baseline (`0001`); later forward-only migrations add OIDC/OAuth/edit-protection (`0005`), drop `teamspace` and `teamspace_id`/`teamspace_role` (`0006_drop_teamspaces`, ADR-033), scope `share_link.slug` per workspace (`0007`), add Postgres `tsvector` + `page_watch` (`0008`–`0010`), expand collections in `0015_database_parity` to 20 `property.type` values, 6 `view.kind` values (`table`, `board`, `list`, `calendar`, `gallery`, `timeline`), `view_config.{aggregations,view_options}`, `row_relation`, and `collection_template`, add `0016_collab_parity` (`comment_reaction`, `page_meta_revision`, `remote_outbox`), and add `0017_sites_templates` (`page_template` and `share_link.{include_subpages,custom_slug,allow_duplicate}`). SQLite runs with `PRAGMA foreign_keys=ON`. IDs are 36-character UUIDv7 text; timestamps are ISO-8601 UTC text with milliseconds; JSON is text validated by `json_valid`; booleans are integer 0/1. §9 gives the Postgres delta. SQLite has no `alter table ... add constraint`, so the page→collection FK is inline and resolves the forward reference; parents are inserted before children.
 
 ```sql
 create table workspace (
@@ -423,6 +423,7 @@ create table schema_migration (
 | `membership` | workspace roles only (since Migration `0006`) | `workspace_id`, `user_id`, `role` (`owner`/`admin`/`member`/`guest`) |
 | `page` | doc, collection host, or row; private pages carry `owner_member_id` | `workspace_id`, `parent_page_id`, `collection_id`, `general_role`, `owner_member_id`, `restricted`, `row_number`, `version` |
 | `page_acl` | direct page grants (the most-specific ACL layer) | `page_id`, `user_id`, `role` |
+| `page_template` | reusable workspace starter page templates (`0017_sites_templates`) | `workspace_id`, `name`, `blocks_json`, `created_by` |
 | `block` | one document block | `page_id`, `parent_block_id`, `order_key`, `type`, `version` |
 | `block_revision` | append-only before/after log | `block_id`, `block_version`, `page_version` |
 | `page_meta_revision` | page title/icon/cover history snapshot (`0016_collab_parity`) | `page_id`, `page_version`, `before_*`, `after_*` |

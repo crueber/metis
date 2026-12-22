@@ -4,6 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="{{if .AllowIndex}}index, follow{{else}}noindex, nofollow{{end}}">
+  {{if .OGDescription}}<meta name="description" content="{{.OGDescription}}">{{end}}
+  {{if .CanonicalURL}}<link rel="canonical" href="{{.CanonicalURL}}">{{end}}
+  {{if or .OGTitle .Title}}
+  <meta property="og:title" content="{{if .OGTitle}}{{.OGTitle}}{{else}}{{.Title}}{{end}}">
+  {{if .OGDescription}}<meta property="og:description" content="{{.OGDescription}}">{{end}}
+  <meta property="og:type" content="{{if .OGType}}{{.OGType}}{{else}}article{{end}}">
+  {{if or .OGURL .CanonicalURL}}<meta property="og:url" content="{{if .OGURL}}{{.OGURL}}{{else}}{{.CanonicalURL}}{{end}}">{{end}}
+  {{if .OGImage}}<meta property="og:image" content="{{.OGImage}}">{{end}}
+  {{if .SiteName}}<meta property="og:site_name" content="{{.SiteName}}">{{end}}
+  <meta name="twitter:card" content="{{if .OGImage}}summary_large_image{{else}}summary{{end}}">
+  <meta name="twitter:title" content="{{if .OGTitle}}{{.OGTitle}}{{else}}{{.Title}}{{end}}">
+  {{if .OGDescription}}<meta name="twitter:description" content="{{.OGDescription}}">{{end}}
+  {{end}}
   <title>{{block "title" .}}{{if .Title}}{{.Title}} — Metis{{else}}Metis{{end}}{{end}}</title>
   <link rel="icon" sizes="any" href="/favicon.ico">
   <link rel="icon" type="image/svg+xml" href="{{asset "favicon.svg"}}">
@@ -11,20 +24,32 @@
   <link rel="icon" type="image/svg+xml" media="(prefers-color-scheme: light)" href="{{asset "favicon-light.svg"}}">
   <link rel="apple-touch-icon" href="{{asset "apple-touch-icon.png"}}">
   <link rel="stylesheet" href="{{asset "app.css"}}">
+  {{if or .SiteNav .AllowDuplicate}}<link rel="stylesheet" href="{{asset "blocks/public/style.css"}}">{{end}}
   {{if .Cover.HasCover}}<link rel="stylesheet" href="{{asset "cover.css"}}">{{end}}
   <link rel="stylesheet" href="{{asset "blocks/editor/style.css"}}">
   <link rel="stylesheet" href="{{asset "blocks/dbview/style.css"}}">
   <script type="module" defer src="{{asset "blocks/public/theme.js"}}"></script>
 </head>
 <body>
-  <main class="public-shell">
-    <div class="public-topbar">
-      <div class="public-theme-switch" role="group" aria-label="Color theme">
-        <button class="public-theme-btn" id="public-theme-light" type="button" data-public-theme="light" aria-pressed="false">Light</button>
-        <button class="public-theme-btn" id="public-theme-dark" type="button" data-public-theme="dark" aria-pressed="false">Dark</button>
+  {{if .SiteNav}}<div class="public-shell public-shell-site">{{else}}<main class="public-shell">{{end}}
+    {{if .SiteNav}}<header class="public-topbar">{{else}}<div class="public-topbar">{{end}}
+      {{if .SiteNav}}
+      <div class="public-topbar-brand">
+        <button type="button" class="btn-theme-pub public-nav-toggle" id="public-nav-toggle" aria-expanded="false" aria-controls="public-site-nav" aria-label="Menu — site navigation">Menu</button>
+        <a class="public-site-brand" href="{{.SiteRootHref}}">{{.SiteRootTitle}}</a>
       </div>
-    </div>
+      {{end}}
+      <div class="public-topbar-actions">
+        {{if .AllowDuplicate}}
+        <button type="button" class="btn-theme-pub btn-pub-dup" id="public-duplicate-btn" data-dup-ws="{{.DuplicateSourceWS}}" data-dup-slug="{{.DuplicateSourceSlug}}" data-is-authed="{{if .IsAuthed}}1{{else}}0{{end}}">Duplicate as template</button>
+        {{end}}
+        <div class="public-theme-switch" role="group" aria-label="Color theme">
+          <button class="public-theme-btn" id="public-theme-light" type="button" data-public-theme="light" aria-pressed="false">Light</button>
+          <button class="public-theme-btn" id="public-theme-dark" type="button" data-public-theme="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+    {{if .SiteNav}}</header>{{else}}</div>{{end}}
     {{block "content" .}}{{end}}
-  </main>
+  {{if .SiteNav}}</div>{{else}}</main>{{end}}
 </body>
 </html>

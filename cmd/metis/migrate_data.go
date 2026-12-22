@@ -62,6 +62,7 @@ var canonicalMigrationTables = []tableCopySpec{
 	{name: "app_user"},
 	{name: "workspace"},
 	{name: "membership"},
+	{name: "page_template", optional: false},
 	{name: "session"},
 	{name: "oauth_client"},
 	{name: "oauth_auth_code"},

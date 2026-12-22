@@ -119,6 +119,16 @@ function buildGroups(mac) {
         ['Edit shape label', [['Enter'], ['F2']]],
       ],
     },
+    {
+      id: 'tabs',
+      title: 'Desktop Tabs & Windows',
+      items: [
+        ['New tab', [[mod, 'T']]],
+        ['Close tab', [[mod, 'W']]],
+        ['Switch tab', [[mod, '1–9']]],
+        ['New window', [[mod, alt, 'N']]],
+      ],
+    },
   ];
 }
 

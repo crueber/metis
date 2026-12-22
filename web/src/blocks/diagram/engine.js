@@ -1105,3 +1105,142 @@ export function renderLayoutToPNG(layout, palette) {
     }
   });
 }
+
+function escSvg(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function renderLayoutToSVG(layout, palette) {
+  const pad = 20;
+  const minX = Math.round((layout?.minX || 0) - pad);
+  const minY = Math.round((layout?.minY || 0) - pad);
+  const w = Math.max(320, Math.ceil((layout?.width || 480) + pad * 2));
+  const h = Math.max(180, Math.ceil((layout?.height || 260) + pad * 2));
+  const pal = {
+    bg: palette?.bg || '#FFFFFF',
+    card: palette?.card || '#FCFBF9',
+    sidebar: palette?.sidebar || '#F2EFEA',
+    border: palette?.border || '#D5CEC3',
+    ink: palette?.ink || '#1F1E1C',
+    muted: palette?.muted || '#6B665E',
+    accent: palette?.accent || '#C25934',
+    accentTint: palette?.accentTint || '#F6E6DF',
+    noteBg: palette?.noteBg || '#F5ECE0',
+    noteBorder: palette?.noteBorder || '#8C6226',
+  };
+  const font = 'Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+  const out = [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minX} ${minY} ${w} ${h}" width="${w}" height="${h}">`,
+    `<defs>`,
+    `<marker id="dia-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`,
+    `<path d="M 0 1 L 10 5 L 0 9 z" fill="${escSvg(pal.muted)}"/>`,
+    `</marker>`,
+    `<marker id="dia-arrow-open" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">`,
+    `<path d="M 1 1 L 9 5 L 1 9" fill="none" stroke="${escSvg(pal.muted)}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`,
+    `</marker>`,
+    `</defs>`,
+    `<rect x="${minX}" y="${minY}" width="${w}" height="${h}" fill="${escSvg(pal.bg)}"/>`,
+  ];
+
+  if (layout?.kind === 'sequence') {
+    for (const f of layout.frames || []) {
+      const fh = Math.max(24, (f.y2 || f.y1 + 36) - f.y1);
+      out.push(`<rect x="${f.x}" y="${f.y1}" width="${f.w}" height="${fh}" rx="6" fill="${escSvg(pal.sidebar)}" fill-opacity="0.45" stroke="${escSvg(pal.border)}" stroke-width="1.2"/>`);
+      out.push(`<text x="${f.x + 8}" y="${f.y1 + 14}" font-family="${font}" font-size="11" font-weight="600" fill="${escSvg(pal.accent)}" text-anchor="start" dominant-baseline="central">${escSvg(`${f.blockType}${f.label ? ': ' + f.label : ''}`)}</text>`);
+      for (const el of f.elses || []) {
+        out.push(`<line x1="${f.x}" y1="${el.y}" x2="${f.x + f.w}" y2="${el.y}" stroke="${escSvg(pal.border)}" stroke-width="1.2" stroke-dasharray="4 4"/>`);
+        if (el.label) {
+          out.push(`<text x="${f.x + 8}" y="${el.y + 13}" font-family="${font}" font-size="11" font-weight="600" fill="${escSvg(pal.accent)}" text-anchor="start" dominant-baseline="central">${escSvg(`else: ${el.label}`)}</text>`);
+        }
+      }
+    }
+    for (const a of layout.actors || []) {
+      out.push(`<line x1="${a.cx}" y1="${a.y + a.h}" x2="${a.cx}" y2="${layout.footY}" stroke="${escSvg(pal.border)}" stroke-width="1.4" stroke-dasharray="4 4"/>`);
+      const rx = a.actorType === 'actor' ? 18 : 6;
+      for (const by of [a.y, layout.footY]) {
+        out.push(`<rect x="${a.x}" y="${by}" width="${a.w}" height="${a.h}" rx="${rx}" fill="${escSvg(pal.card)}" stroke="${escSvg(pal.border)}" stroke-width="1.5"/>`);
+        (a.lines || []).forEach((ln, idx) => {
+          const ly = by + a.h / 2 + (idx - (a.lines.length - 1) / 2) * 15;
+          out.push(`<text x="${a.cx}" y="${ly}" font-family="${font}" font-size="12.5" font-weight="500" fill="${escSvg(pal.ink)}" text-anchor="middle" dominant-baseline="central">${escSvg(ln)}</text>`);
+        });
+      }
+    }
+    for (const st of layout.steps || []) {
+      if (st.kind === 'note') {
+        out.push(`<rect x="${st.x}" y="${st.y}" width="${st.w}" height="${st.h}" rx="5" fill="${escSvg(pal.noteBg)}" stroke="${escSvg(pal.noteBorder)}" stroke-width="1.2"/>`);
+        (st.lines || []).forEach((ln, idx) => {
+          const ly = st.y + st.h / 2 + (idx - (st.lines.length - 1) / 2) * 15;
+          out.push(`<text x="${st.x + st.w / 2}" y="${ly}" font-family="${font}" font-size="12" fill="${escSvg(pal.ink)}" text-anchor="middle" dominant-baseline="central">${escSvg(ln)}</text>`);
+        });
+      } else if (st.kind === 'msg') {
+        const open = String(st.style || '').startsWith('open');
+        const dashed = st.style === 'dashed' || st.style === 'open_dashed';
+        const dashAttr = dashed ? ' stroke-dasharray="5 4"' : '';
+        const marker = open ? 'url(#dia-arrow-open)' : 'url(#dia-arrow)';
+        const d = st.self
+          ? `M ${st.x1} ${st.y} L ${st.x1 + 38} ${st.y} L ${st.x1 + 38} ${st.y + 24} L ${st.x1 + 3} ${st.y + 24}`
+          : `M ${st.x1} ${st.y} L ${st.x2} ${st.y}`;
+        out.push(`<path d="${d}" fill="none" stroke="${escSvg(pal.muted)}" stroke-width="1.6"${dashAttr} marker-end="${marker}"/>`);
+        if (st.label) {
+          const lx = st.self ? st.x1 + 48 : (st.x1 + st.x2) / 2;
+          const ly = st.self ? st.y + 12 : st.y - 10;
+          const anchor = st.self ? 'start' : 'middle';
+          out.push(`<text x="${lx}" y="${ly}" font-family="${font}" font-size="12" fill="${escSvg(pal.ink)}" text-anchor="${anchor}" dominant-baseline="central">${escSvg(st.label)}</text>`);
+        }
+      }
+    }
+  } else if (layout) {
+    for (const sg of layout.subgraphs || []) {
+      out.push(`<rect x="${sg.x}" y="${sg.y}" width="${sg.w}" height="${sg.h}" rx="8" fill="${escSvg(pal.sidebar)}" stroke="${escSvg(pal.border)}" stroke-width="1.2" stroke-dasharray="5 4"/>`);
+      out.push(`<text x="${sg.x + 12}" y="${sg.y + 16}" font-family="${font}" font-size="11.5" font-weight="600" fill="${escSvg(pal.muted)}" text-anchor="start" dominant-baseline="central">${escSvg(sg.title || sg.id)}</text>`);
+    }
+    for (const e of layout.edges || []) {
+      const sw = e.style === 'thick' ? '2.8' : '1.6';
+      const dashAttr = e.style === 'dashed' ? ' stroke-dasharray="5 4"' : '';
+      const markerAttr = e.style === 'line' ? '' : ' marker-end="url(#dia-arrow)"';
+      out.push(`<path d="${escSvg(e.d)}" fill="none" stroke="${escSvg(pal.muted)}" stroke-width="${sw}"${dashAttr}${markerAttr}/>`);
+      if (e.label) {
+        const lw = Math.max(36, e.label.length * 7.2 + 14);
+        out.push(`<rect x="${e.lx - lw / 2}" y="${e.ly - 10}" width="${lw}" height="20" rx="4" fill="${escSvg(pal.bg)}"/>`);
+        out.push(`<text x="${e.lx}" y="${e.ly}" font-family="${font}" font-size="11.5" fill="${escSvg(pal.muted)}" text-anchor="middle" dominant-baseline="central">${escSvg(e.label)}</text>`);
+      }
+    }
+    for (const n of layout.nodes || []) {
+      const cx = n.x + n.w / 2;
+      const cy = n.y + n.h / 2;
+      const fill = n.shape === 'diamond' ? pal.accentTint : pal.card;
+      const stroke = n.shape === 'diamond' ? pal.accent : pal.border;
+      if (n.shape === 'start' || n.shape === 'end') {
+        if (n.shape === 'end') {
+          out.push(`<circle cx="${cx}" cy="${cy}" r="14" fill="none" stroke="${escSvg(pal.ink)}" stroke-width="1.6"/>`);
+        }
+        out.push(`<circle cx="${cx}" cy="${cy}" r="10" fill="${escSvg(pal.ink)}"/>`);
+        continue;
+      }
+      if (n.shape === 'diamond') {
+        out.push(`<polygon points="${cx},${n.y} ${n.x + n.w},${cy} ${cx},${n.y + n.h} ${n.x},${cy}" fill="${escSvg(fill)}" stroke="${escSvg(stroke)}" stroke-width="1.6"/>`);
+      } else if (n.shape === 'circle') {
+        out.push(`<circle cx="${cx}" cy="${cy}" r="${n.w / 2}" fill="${escSvg(fill)}" stroke="${escSvg(stroke)}" stroke-width="1.6"/>`);
+      } else if (n.shape === 'db') {
+        const ry = 8;
+        out.push(`<path d="M ${n.x} ${n.y + ry} L ${n.x} ${n.y + n.h - ry} A ${n.w / 2} ${ry} 0 0 0 ${n.x + n.w} ${n.y + n.h - ry} L ${n.x + n.w} ${n.y + ry} Z" fill="${escSvg(fill)}" stroke="${escSvg(stroke)}" stroke-width="1.6"/>`);
+        out.push(`<ellipse cx="${cx}" cy="${n.y + ry}" rx="${n.w / 2}" ry="${ry}" fill="${escSvg(fill)}" stroke="${escSvg(stroke)}" stroke-width="1.6"/>`);
+      } else {
+        const rx = n.shape === 'stadium' ? n.h / 2 : (n.shape === 'round' || n.shape === 'state' ? 12 : 6);
+        out.push(`<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${rx}" fill="${escSvg(fill)}" stroke="${escSvg(stroke)}" stroke-width="1.6"/>`);
+      }
+      (n.lines || []).forEach((ln, idx) => {
+        const ly = cy + (idx - (n.lines.length - 1) / 2) * 16;
+        out.push(`<text x="${cx}" y="${ly}" font-family="${font}" font-size="12.5" font-weight="500" fill="${escSvg(pal.ink)}" text-anchor="middle" dominant-baseline="central">${escSvg(ln)}</text>`);
+      });
+    }
+  }
+
+  out.push('</svg>');
+  return out.join('');
+}

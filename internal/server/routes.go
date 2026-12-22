@@ -107,14 +107,14 @@ func (s *Server) enforceAPIBodyLimits(w http.ResponseWriter, r *http.Request, pa
 	if isFormSubmission {
 		return true
 	}
-	if pattern == "POST /api/v1/files" || pattern == "POST /api/v1/workspaces/{workspaceID}/import" || pattern == "POST /api/v1/workspaces/{workspaceID}/pages/import" {
+	if pattern == "POST /api/v1/files" || pattern == "POST /api/v1/workspaces/{workspaceID}/import" || pattern == "POST /api/v1/workspaces/{workspaceID}/import/notion" || pattern == "POST /api/v1/workspaces/{workspaceID}/import/markdown" || pattern == "POST /api/v1/workspaces/{workspaceID}/pages/import" {
 		if ct != "" && !strings.HasPrefix(ct, "multipart/form-data") {
 			writeProblem(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "Unsupported Media Type", "Content-Type must be multipart/form-data.", false, nil)
 			return false
 		}
 		limit := int64(blob.DefaultMaxFileBytes + 256*1024)
 		msg := "Uploaded file exceeds 25 MiB limit."
-		if pattern == "POST /api/v1/workspaces/{workspaceID}/import" {
+		if pattern == "POST /api/v1/workspaces/{workspaceID}/import" || pattern == "POST /api/v1/workspaces/{workspaceID}/import/notion" || pattern == "POST /api/v1/workspaces/{workspaceID}/import/markdown" {
 			limit = maxImportArchiveBytes + 256*1024
 			msg = "Uploaded workspace archive exceeds 50 MiB limit."
 		} else if pattern == "POST /api/v1/workspaces/{workspaceID}/pages/import" {
@@ -404,6 +404,7 @@ func (s *Server) registerRoutes() error {
 		{"POST /api/v1/pages/{pageID}/restore", CapPageEdit, s.handleAPIPageRestore},
 		{"POST /api/v1/pages/{pageID}/duplicate", CapPageView, s.handleAPIPageDuplicate},
 		{"GET /api/v1/pages/{pageID}/bundle", CapPageView, s.handleAPIPageBundle},
+		{"GET /api/v1/pages/{pageID}/export", CapPageView, s.handleAPIPageExport},
 		{"GET /api/v1/pages/{pageID}/snapshot", CapPageView, s.handleAPIPageSnapshot},
 		{"GET /api/v1/pages/{pageID}/history", CapPageEdit, s.handleAPIPageHistoryList},
 		{"GET /api/v1/pages/{pageID}/history/{version}", CapPageEdit, s.handleAPIPageHistoryVersionGet},
@@ -463,11 +464,21 @@ func (s *Server) registerRoutes() error {
 		{"GET /api/v1/ws", CapPublic, s.handleAPIWSConnect},
 		{"POST /api/v1/workspaces/{workspaceID}/export", CapWorkspaceAdmin, s.handleAPIWorkspaceExportCreate},
 		{"POST /api/v1/workspaces/{workspaceID}/import", CapWorkspaceAdmin, s.handleAPIWorkspaceImport},
+		{"POST /api/v1/workspaces/{workspaceID}/import/notion", CapWorkspaceAdmin, s.handleAPIWorkspaceImportNotion},
+		{"POST /api/v1/workspaces/{workspaceID}/import/markdown", CapWorkspaceAdmin, s.handleAPIWorkspaceImportMarkdown},
 		{"POST /api/v1/workspaces/{workspaceID}/pages/import", CapMember, s.handleAPIPageSubtreeImport},
+		{"GET /api/v1/workspaces/{workspaceID}/templates", CapMember, s.handleAPITemplateList},
+		{"POST /api/v1/workspaces/{workspaceID}/templates", CapMember, s.handleAPITemplateCreate},
+		{"PATCH /api/v1/workspaces/{workspaceID}/templates/{templateID}", CapMember, s.handleAPITemplateUpdate},
+		{"DELETE /api/v1/workspaces/{workspaceID}/templates/{templateID}", CapMember, s.handleAPITemplateDelete},
+		{"POST /api/v1/pub/duplicate", CapSession, s.handleAPIPublicPageDuplicate},
 		{"POST /api/v1/transfer", CapSession, s.handleAPIPageTransfer},
 		{"GET /api/v1/exports/{exportID}", CapWorkspaceAdmin, s.handleAPIWorkspaceExportDownload},
 		{"GET /pub/{ws}/{slug}", CapPublic, s.handlePublicPageGet},
+		{"GET /pub/{ws}/{slug}/{subPageID}", CapPublic, s.handlePublicSiteSubpageGet},
 		{"GET /pub/{slug}", CapPublic, s.handlePublicPageGet},
+		{"GET /robots.txt", CapPublic, s.handleRobotsTxt},
+		{"GET /sitemap.xml", CapPublic, s.handleSitemapXML},
 		{"GET /s/{token}", CapShareLink, s.handleShareLinkGet},
 		{"POST /s/{token}", CapShareLink, s.handleShareLinkPost},
 		{"GET /invites/{token}", CapPublic, s.handleInviteAcceptGet},

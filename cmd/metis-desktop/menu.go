@@ -27,12 +27,25 @@ func buildDesktopMenuWithActions(goos string, emitEvent func(string, any)) (*app
 	}
 
 	fileMenu := menu.AddSubmenu("File")
+	newTabHandler := emitShortcut("new-tab")
 	newPageHandler := emitShortcut("new-page")
 	newRootPageHandler := emitShortcut("new-root-page")
+	newWindowHandler := emitShortcut("new-window")
+	closeTabHandler := emitShortcut("close-tab")
+	closeWindowHandler := func(*application.Context) {
+		if app := application.Get(); app != nil {
+			if win := app.Window.Current(); win != nil {
+				win.Close()
+			}
+		}
+	}
+	fileMenu.Add("New Tab").SetAccelerator("CmdOrCtrl+T").OnClick(newTabHandler)
 	fileMenu.Add("New Page").SetAccelerator("CmdOrCtrl+N").OnClick(newPageHandler)
 	fileMenu.Add("New Top-Level Page").SetAccelerator("CmdOrCtrl+Shift+N").OnClick(newRootPageHandler)
+	fileMenu.Add("New Window").SetAccelerator("CmdOrCtrl+Alt+N").OnClick(newWindowHandler)
 	fileMenu.AddSeparator()
-	fileMenu.AddRole(application.CloseWindow)
+	fileMenu.Add("Close Tab").SetAccelerator("CmdOrCtrl+W").OnClick(closeTabHandler)
+	fileMenu.Add("Close Window").SetAccelerator("CmdOrCtrl+Shift+W").OnClick(closeWindowHandler)
 
 	menu.AddRole(application.EditMenu)
 	menu.AddRole(application.ViewMenu)
@@ -43,8 +56,12 @@ func buildDesktopMenuWithActions(goos string, emitEvent func(string, any)) (*app
 	helpMenu.Add("Keyboard Shortcuts").SetAccelerator("CmdOrCtrl+/").OnClick(shortcutsHandler)
 
 	return menu, map[string]func(*application.Context){
+		"new-tab":       newTabHandler,
 		"new-page":      newPageHandler,
 		"new-root-page": newRootPageHandler,
+		"new-window":    newWindowHandler,
+		"close-tab":     closeTabHandler,
+		"close-window":  closeWindowHandler,
 		"shortcuts":     shortcutsHandler,
 	}
 }

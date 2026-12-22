@@ -1085,6 +1085,7 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		Kind         string  `json:"kind"`
 		Title        string  `json:"title"`
 		Template     string  `json:"template"`
+		TemplateID   string  `json:"template_id"`
 		RowIDPrefix  string  `json:"row_id_prefix"`
 		Icon         *string `json:"icon"`
 		AfterPageID  *string `json:"after_page_id"`
@@ -1106,6 +1107,7 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		body.Kind = strings.TrimSpace(r.FormValue("kind"))
 		body.Title = strings.TrimSpace(r.FormValue("title"))
 		body.Template = strings.TrimSpace(r.FormValue("template"))
+		body.TemplateID = strings.TrimSpace(r.FormValue("template_id"))
 		if pp := strings.TrimSpace(r.FormValue("parent_page_id")); pp != "" {
 			body.ParentPageID = &pp
 		}
@@ -1184,14 +1186,48 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var customTpl *store.PageTemplate
+	var pageCover *string
+	if tplID := strings.TrimSpace(body.TemplateID); tplID != "" {
+		tpl, terr := s.deps.Store.GetPageTemplateByID(r.Context(), targetWS.ID, tplID)
+		if errors.Is(terr, store.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Template not found.", false, nil)
+			return
+		}
+		if terr != nil {
+			s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load template.", true)
+			return
+		}
+		customTpl = &tpl
+		if strings.TrimSpace(body.Title) == "" && strings.TrimSpace(tpl.Name) != "" {
+			body.Title = tpl.Name
+		}
+		if body.Icon == nil && tpl.Icon != nil && strings.TrimSpace(*tpl.Icon) != "" {
+			ic := strings.TrimSpace(*tpl.Icon)
+			body.Icon = &ic
+		}
+		if tpl.Cover != nil && strings.TrimSpace(*tpl.Cover) != "" {
+			if pc, ok := store.ParsePageCover(*tpl.Cover); ok && pc.Kind != "image" {
+				cCopy := *tpl.Cover
+				pageCover = &cCopy
+			} else if ok && pc.Kind == "image" {
+				// Template is scoped to targetWS.ID, so image cover in same workspace is valid.
+				cCopy := *tpl.Cover
+				pageCover = &cCopy
+			}
+		}
+	}
+
 	tplKey := strings.ToLower(strings.TrimSpace(body.Template))
 	tplSpec := docTemplateSpec(tplKey)
-	if strings.TrimSpace(body.Title) == "" && tplSpec.title != "" {
-		body.Title = tplSpec.title
-	}
-	if body.Icon == nil && tplSpec.icon != "" {
-		ic := tplSpec.icon
-		body.Icon = &ic
+	if customTpl == nil {
+		if strings.TrimSpace(body.Title) == "" && tplSpec.title != "" {
+			body.Title = tplSpec.title
+		}
+		if body.Icon == nil && tplSpec.icon != "" {
+			ic := tplSpec.icon
+			body.Icon = &ic
+		}
 	}
 
 	createdPage, err := s.deps.Store.CreatePage(r.Context(), store.CreatePageInput{
@@ -1200,6 +1236,7 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		Kind:         body.Kind,
 		Title:        body.Title,
 		Icon:         body.Icon,
+		Cover:        pageCover,
 		AfterPageID:  body.AfterPageID,
 		CreatedBy:    p.UserID,
 	})
@@ -1217,7 +1254,11 @@ func (s *Server) handleAPIPageCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(tplSpec.ops) > 0 && s.pageSvc != nil {
+	if customTpl != nil {
+		if newVer, terr := s.instantiatePageTemplate(r.Context(), targetWS.ID, createdPage.ID, p.UserID, int64(createdPage.Version), *customTpl); terr == nil {
+			createdPage.Version = int(newVer)
+		}
+	} else if len(tplSpec.ops) > 0 && s.pageSvc != nil {
 		if resp, berr := s.pageSvc.ApplyBatch(r.Context(), page.BatchRequest{
 			WorkspaceID: targetWS.ID,
 			PageID:      createdPage.ID,
