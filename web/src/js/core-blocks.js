@@ -2,11 +2,39 @@
 import { scopeUrl } from './api.js';
 import { registerBlock } from './block-registry.js';
 import { $, $$, btn, clearChildren, el, focusElement } from './dom.js';
-import { normalizeTableRows, readSpansFromDOM, renderSpansToElement, setCaretOffset, spansLength, spansPlainText } from './spans.js';
+import { VALID_COLORS, normalizeTableRows, readSpansFromDOM, renderSpansToElement, setCaretOffset, spansLength, spansPlainText } from './spans.js';
 
 export const LIST_TYPES = new Set(['bullet_list', 'numbered_list', 'todo']);
 export const isListType = (t) => LIST_TYPES.has(t);
 export const ownContent = (b) => b?.querySelector(':scope>.block-body>.block-content') || $('.block-content', b) || b;
+
+export function colWidthBucket(w) {
+  const n = Number(w) || 0;
+  if (n <= 0) return '';
+  if (n <= 29) return '25';
+  if (n <= 41) return '33';
+  if (n <= 58) return '50';
+  if (n <= 70) return '66';
+  return '75';
+}
+
+export function syncBlockVisualAttrs(blockEl, props = {}, type = blockEl?.dataset?.blockType) {
+  if (!blockEl) return;
+  const setOrDel = (attr, val) => (val ? blockEl.setAttribute(attr, val) : blockEl.removeAttribute(attr));
+  setOrDel('data-color', props?.color && VALID_COLORS.has(props.color) ? props.color : '');
+  setOrDel('data-bg', props?.bg && VALID_COLORS.has(props.bg) ? props.bg : '');
+  if (type === 'toggle' || (type === 'heading' && props?.toggleable)) {
+    const open = !!props?.open;
+    blockEl.setAttribute('data-open', open ? 'true' : 'false');
+    const tb = blockEl.querySelector(':scope>.block-body>.block-content [data-toggle-btn]');
+    tb?.setAttribute('aria-expanded', open ? 'true' : 'false');
+    tb?.parentElement?.classList.toggle('is-open', open);
+    const ch = blockEl.querySelector(':scope>.block-body>.block-children');
+    if (ch) ch.hidden = !open;
+  } else blockEl.removeAttribute('data-open');
+  if (type === 'column') setOrDel('data-col-w', colWidthBucket(props?.width));
+  else blockEl.removeAttribute('data-col-w');
+}
 
 export function normalizeListItems(type, props) {
   if (Array.isArray(props?.items) && props.items.length) {
@@ -208,6 +236,45 @@ const edAttrs = (canEdit, label, field = 'text') => ({
   dataset: { field },
 });
 
+function toggleCaretSvg() {
+  const ns = 'http://www.w3.org/2000/svg', s = document.createElementNS(ns, 'svg');
+  s.setAttribute('class', 'toggle-caret'); s.setAttribute('width', '10'); s.setAttribute('height', '10');
+  s.setAttribute('viewBox', '0 0 12 12'); s.setAttribute('fill', 'currentColor'); s.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(ns, 'path'); p.setAttribute('d', 'M4 2.5 8.5 6 4 9.5Z'); s.append(p);
+  return s;
+}
+
+const toggleBtnEl = (id, open, label) => el('button', {
+  className: 'toggle-btn',
+  type: 'button',
+  'aria-expanded': open ? 'true' : 'false',
+  'aria-label': label,
+  dataset: { toggleBtn: id },
+}, toggleCaretSvg());
+
+const isSafeHttp = (u) => /^https?:\/\//i.test(String(u || ''));
+
+function buildBookmarkEl(props) {
+  const url = isSafeHttp(props?.url) ? String(props.url) : '';
+  const meta = el('div', 'doc-bookmark-meta',
+    el('div', 'doc-bookmark-title', props?.title || url || 'Bookmark'),
+    props?.description ? el('div', 'doc-bookmark-desc', props.description) : null,
+    el('div', 'doc-bookmark-url', props?.site_name ? `${props.site_name} · ${url}` : url));
+  return el('a', { className: 'doc-bookmark', href: url || null, target: '_blank', rel: 'noopener noreferrer nofollow ugc' }, meta);
+}
+
+function buildEquationEl(props, canEdit) {
+  const expr = String(props?.expression || '');
+  const box = el('div', {
+    className: 'doc-equation',
+    role: 'region',
+    'aria-label': 'Equation',
+    dataset: { math: expr },
+    ...(canEdit ? { tabindex: '0', title: 'Click or press Enter to edit equation' } : {}),
+  }, expr ? el('span', 'm-expr m-display', expr) : el('span', 'doc-eq-empty', 'Empty equation — click to add LaTeX'));
+  return box;
+}
+
 const withSpans = (tag, spans) => { const n = el(tag); renderSpansToElement(n, spans || []); return n; };
 
 const putCaret = (ed, dir) => {
@@ -220,7 +287,11 @@ const putCaret = (ed, dir) => {
 const edIn = (b) => $('.block-editable', ownContent(b));
 const focusSel = (sel) => (b) => { const t = $(sel, ownContent(b)); return t ? (focusElement(t), true) : false; };
 const focusTextBlock = (blockEl, dir) => putCaret(edIn(blockEl), dir);
-const reconcileText = (blockEl, props) => { const ed = edIn(blockEl); if (ed) renderSpansToElement(ed, props?.text || []); };
+const reconcileText = (blockEl, props) => {
+  const ed = edIn(blockEl);
+  if (ed) renderSpansToElement(ed, props?.text || []);
+  syncBlockVisualAttrs(blockEl, props, blockEl.dataset.blockType);
+};
 
 let coreRegistered = false;
 
@@ -243,6 +314,14 @@ export function registerCoreBlocks() {
     serialize: (p) => ({ node: withSpans('p', p.text), plain: spansPlainText(p.text) }),
   });
 
+  const renderHeading = (content, props, { id, canEdit }) => {
+    const lvl = props.level === 1 ? 1 : props.level === 3 ? 3 : 2;
+    const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, ...edAttrs(canEdit, `Heading ${lvl}`), dataset: { field: 'text', headingLevel: lvl } });
+    renderSpansToElement(h, props.text || []);
+    if (props.toggleable) content.append(el('div', `doc-heading-toggle${props.open ? ' is-open' : ''}`, toggleBtnEl(id, !!props.open, 'Toggle heading section'), h));
+    else content.append(h);
+  };
+
   registerBlock({
     type: 'heading',
     schemaVersion: 1,
@@ -251,20 +330,106 @@ export function registerCoreBlocks() {
       'heading-1': () => ({ level: 1, text: [] }),
       'heading-2': () => ({ level: 2, text: [] }),
       'heading-3': () => ({ level: 3, text: [] }),
+      'toggle-h1': () => ({ level: 1, text: [], toggleable: true, open: true }),
+      'toggle-h2': () => ({ level: 2, text: [], toggleable: true, open: true }),
+      'toggle-h3': () => ({ level: 3, text: [], toggleable: true, open: true }),
     },
     defaultProps: () => ({ level: 2, text: [] }),
-    render: (content, props, { canEdit }) => {
-      const lvl = props.level === 1 ? 1 : props.level === 3 ? 3 : 2;
-      const h = el(lvl === 3 ? 'h3' : 'h2', { className: `doc-h${lvl} block-editable`, ...edAttrs(canEdit, `Heading ${lvl}`), dataset: { field: 'text', headingLevel: lvl } });
-      renderSpansToElement(h, props.text || []);
-      content.append(h);
+    render: renderHeading,
+    reconcile: (blockEl, props, meta) => {
+      const c = ownContent(blockEl), wasTog = !!$('.doc-heading-toggle', c);
+      if (wasTog !== !!props?.toggleable) {
+        clearChildren(c);
+        renderHeading(c, props || {}, { id: blockEl.dataset.blockId || '', canEdit: !meta?.readOnly });
+      } else reconcileText(blockEl, props);
+      syncBlockVisualAttrs(blockEl, props, 'heading');
     },
-    reconcile: reconcileText,
     focus: focusTextBlock,
     serialize: (p) => {
       const lvl = p.level === 1 ? 1 : p.level === 3 ? 3 : 2;
       return { node: withSpans(`h${lvl}`, p.text), plain: `${'#'.repeat(lvl)} ${spansPlainText(p.text)}` };
     },
+  });
+
+  registerBlock({
+    type: 'toggle',
+    schemaVersion: 1,
+    isText: true,
+    defaultProps: () => ({ text: [], open: true }),
+    render: (content, props, { id, canEdit }) => {
+      const title = el('div', { className: 'toggle-title block-editable', ...edAttrs(canEdit, 'Toggle') });
+      renderSpansToElement(title, props.text || []);
+      content.append(el('div', `doc-toggle${props.open ? ' is-open' : ''}`, toggleBtnEl(id, !!props.open, 'Toggle section'), title));
+    },
+    reconcile: reconcileText,
+    focus: focusTextBlock,
+    serialize: (p) => ({ node: el('details', p.open ? { open: '' } : null, withSpans('summary', p.text)), plain: spansPlainText(p.text) }),
+  });
+
+  registerBlock({
+    type: 'blockquote',
+    schemaVersion: 1,
+    isText: true,
+    defaultProps: () => ({ text: [] }),
+    render: (content, props, { canEdit }) => {
+      const bq = el('blockquote', { className: 'doc-blockquote block-editable', ...edAttrs(canEdit, 'Quote') });
+      renderSpansToElement(bq, props.text || []);
+      content.append(bq);
+    },
+    reconcile: reconcileText,
+    focus: focusTextBlock,
+    serialize: (p) => ({ node: withSpans('blockquote', p.text), plain: `> ${spansPlainText(p.text)}` }),
+  });
+
+  registerBlock({
+    type: 'column_list',
+    schemaVersion: 1,
+    defaultProps: () => ({}),
+    render: (content) => content.append(el('div', { className: 'doc-column-list-hdr', 'aria-label': 'Columns' })),
+    serialize: () => ({ node: null, plain: '' }),
+  });
+
+  registerBlock({
+    type: 'column',
+    schemaVersion: 1,
+    defaultProps: () => ({ width: 0 }),
+    render: (content) => content.append(el('div', { className: 'doc-column-hdr', 'aria-label': 'Column' })),
+    reconcile: (blockEl, props) => syncBlockVisualAttrs(blockEl, props, 'column'),
+    serialize: () => ({ node: null, plain: '' }),
+  });
+
+  registerBlock({
+    type: 'equation',
+    schemaVersion: 1,
+    trailingParagraph: true,
+    defaultProps: () => ({ expression: '' }),
+    render: (content, props, { canEdit }) => content.append(buildEquationEl(props, canEdit)),
+    reconcile: (blockEl, props, meta) => {
+      const c = ownContent(blockEl);
+      if (c) { clearChildren(c); c.append(buildEquationEl(props, !meta?.readOnly)); }
+    },
+    focus: focusSel('.doc-equation'),
+    serialize: (p) => { const s = `$$${p.expression || ''}$$`; return { node: el('p', null, s), plain: s }; },
+  });
+
+  registerBlock({
+    type: 'toc',
+    schemaVersion: 1,
+    trailingParagraph: true,
+    defaultProps: () => ({}),
+    render: (content) => content.append(el('nav', { className: 'doc-toc', 'aria-label': 'Table of contents' }, el('div', 'doc-toc-title', 'Table of Contents'), el('p', 'doc-toc-empty', 'Add headings to populate the table of contents.'))),
+    serialize: () => ({ node: null, plain: '' }),
+  });
+
+  registerBlock({
+    type: 'bookmark',
+    schemaVersion: 1,
+    trailingParagraph: true,
+    defaultProps: () => ({ url: '' }),
+    render: (content, props) => content.append(buildBookmarkEl(props)),
+    reconcile: (blockEl, props) => { const c = ownContent(blockEl); if (c) { clearChildren(c); c.append(buildBookmarkEl(props)); } },
+    focus: focusSel('.doc-bookmark'),
+    serialize: (p) => ({ node: isSafeHttp(p.url) ? el('a', { href: p.url }, p.title || p.url) : null, plain: p.url || '' }),
   });
 
   const registerListType = (type) => {

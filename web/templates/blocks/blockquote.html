@@ -1,0 +1,1 @@
+{{define "blocks/blockquote.html"}}<blockquote class="doc-blockquote{{if .CanEdit}} block-editable{{end}}" data-field="text"{{if .CanEdit}}{{if not .DeferEditable}} contenteditable="plaintext-only"{{end}} spellcheck="false" role="textbox" aria-multiline="true" aria-label="{{.AriaLabel}}"{{end}}>{{.RichHTML}}</blockquote>{{end}}

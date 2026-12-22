@@ -12,7 +12,7 @@
   <link rel="icon" type="image/svg+xml" media="(prefers-color-scheme: light)" href="{{asset "favicon-light.svg"}}">
   <link rel="apple-touch-icon" href="{{asset "apple-touch-icon.png"}}">
   <link rel="stylesheet" href="{{asset "app.css"}}">
-  {{if .Shell.ShowPageControls}}<link rel="stylesheet" href="{{asset "cover.css"}}">{{end}}
+  {{if .Shell.ShowPageControls}}<link rel="stylesheet" href="{{asset "cover.css"}}"><link rel="stylesheet" href="{{asset "blocks/editor/style.css"}}">{{end}}
   {{if .Shell.User.IsStandalone}}<script type="module" src="/wails/runtime.js"></script>{{end}}
   <script type="module" defer src="{{asset "islands/chrome.js"}}"></script>
   <script type="module" defer src="{{asset "islands/quickfind.js"}}"></script>

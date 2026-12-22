@@ -113,6 +113,7 @@
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="u" aria-pressed="false" title="Underline (⌘U)"><u>U</u></button>
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="s" aria-pressed="false" title="Strikethrough">S</button>
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="code" aria-pressed="false" title="Inline code (⌘E)">&lt;/&gt;</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="color" aria-pressed="false" title="Text & highlight color" aria-label="Text and highlight color">A</button>
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="link" aria-pressed="false" title="Link (⌘K)">Link</button>
       </div>
       <form class="link-popover" id="link-popover" aria-label="Edit link" hidden>
@@ -127,6 +128,9 @@
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="duplicate">Duplicate (⌘D)</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="move-up">Move up (⌥↑)</button>
         <button class="ws-menu-item" role="menuitem" type="button" data-baction="move-down">Move down (⌥↓)</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="convert">Convert…</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="color">Color…</button>
+        <button class="ws-menu-item" role="menuitem" type="button" data-baction="add-child" hidden>Add nested block</button>
         <button class="ws-menu-item danger" role="menuitem" type="button" data-baction="delete">Delete</button>
       </div>
       {{end}}

@@ -37,22 +37,31 @@ Text lives inside `props.text` as a span array (§2.5); there is no parallel `sp
 
 ### 2.2 Type registry
 
-`internal/block/registry.go` maps a type to `{Validate, Render, PlainText, SchemaVersion}`. Registration is explicit at startup. Ten types ship in v1:
+`internal/block/registry.go` maps a type to `{Validate, Render, PlainText, SchemaVersion}`. Registration is explicit at startup. Nineteen core block types ship:
 
 | Type | Props (validated) | Template | Semantics |
 |---|---|---|---|
-| `paragraph` | `{"text":[span…],"props_schema_version":1}` | `blocks/paragraph.html` | `<p>` |
-| `heading` | `{"level":2,"text":[span…]}`; levels 2–3 | `blocks/heading.html` | `<h2>`/`<h3>`; page title owns `<h1>` |
-| `todo` | `{"checked":false,"text":[span…]}` | `blocks/todo.html` | `<ul role="list">`, checkbox labelled by text |
-| `callout` | `{"icon":"info","tone":"neutral","text":[span…]}` | `blocks/callout.html` | `<aside role="note">` |
+| `paragraph` | `{"text":[span…],"color?":"","bg?":"","props_schema_version":1}` | `blocks/paragraph.html` | `<p>` |
+| `heading` | `{"level":1..3,"text":[span…],"toggleable?":false,"open?":false,"color?":"","bg?":""}` | `blocks/heading.html` | `<h2>`–`<h4>` (or semantic headings) + optional `<button data-toggle-btn>`; page title owns `<h1>` |
+| `bullet_list` | `{"items":[{"text":[span…],"depth":0..4}]}` | `blocks/bullet_list.html` | `<ul role="list">` multi-item engine |
+| `numbered_list` | `{"start":1..9999,"items":[{"text":[span…],"depth":0..4}]}` | `blocks/numbered_list.html` | `<ol role="list">` multi-item engine |
+| `todo` | `{"checked":false,"text":[span…],"items?":[…]}` | `blocks/todo.html` | `<ul role="list">`, checkbox labelled by text |
+| `callout` | `{"icon":"info","tone":"neutral","text":[span…],"color?":"","bg?":""}` | `blocks/callout.html` | `<aside role="note">` |
+| `toggle` | `{"text":[span…],"open":false,"color?":"","bg?":""}` | `blocks/toggle.html` | `<button data-toggle-btn>` + collapsible `.block-children` |
+| `blockquote` | `{"text":[span…],"color?":"","bg?":""}` | `blocks/blockquote.html` | `<blockquote role="note">` with optional child blocks |
+| `column_list` | `{"props_schema_version":1}` | `blocks/column_list.html` | Flex row container of `column` blocks (stacks on `< 720px`) |
+| `column` | `{"width":0\|10..90}` | `blocks/column.html` | Proportional flex column container (`2`–`4` columns + drag resize handles) |
+| `equation` | `{"expression":"…"}` (`<= 4096` runes) | `blocks/equation.html` | Pure-Go LaTeX math SSR (`internal/block/math.go`) |
+| `toc` | `{"props_schema_version":1}` | `blocks/toc.html` | `<nav aria-label="Table of contents">` auto-populated from page headings |
+| `bookmark` | `{"url":"https://…","title":"…","description":"…","site_name":"…"}` | `blocks/bookmark.html` | `<a rel="noopener noreferrer nofollow ugc">` card unfurled via SSRF-hardened `POST /api/v1/bookmarks/unfurl` |
 | `code` | `{"language":"go","caption":"path · go","code":"…"}` | `blocks/code.html` | `<pre><code>` with language label |
 | `divider` | `{}` | `blocks/divider.html` | `<hr role="separator">` |
 | `image` | `{"file_id":"uuid","caption":"…","width":800,"height":450}` | `blocks/image.html` | `<figure><img><figcaption>` |
 | `database` | `{"collection_id":"uuid","view_id":"uuid"}` | `blocks/database.html` | `<section aria-label>` with a server-rendered table/board/list |
 | `table` | `{"rows":[[span…]],"row_versions":[…],"header":true}` | `blocks/table.html` | `<table><th scope="col">`; static, not a collection |
-| `file` | `{"file_id":"uuid","name":"q4-plan.pdf","size":48213}` | `blocks/file.html` | `<a download>` with name, size, and type icon; ACL-checked `GET /f/{id}` route (FR-100) |
+| `file` | `{"file_id":"uuid","name":"q4-plan.pdf","size_bytes":48213}` | `blocks/file.html` | `<a download>` with name, size, and type icon; ACL-checked `GET /f/{id}` route (FR-100) |
 
-The slash menu maps to Basic Blocks (`paragraph`, `heading`, `todo`, `callout`, `code`, `divider`), Media (`image`, `file`), and Advanced (`table`, `database`), with ranked live filtering as the user types after `/`; `image` and `file` also insert directly from drag-and-drop uploads onto the editor canvas. Inserting non-text blocks (`image`, `file`, `divider`, `database`) automatically ensures a trailing editable `paragraph` below (coalesced into the same debounced batch) and places focus predictably so the user can continue typing without touching the mouse. `database` rows are fetched with the requester's ACL applied; the embedded view never leaks rows the viewer cannot read. `props_schema_version` lets `Normalize` upgrade old props on read and persist the upgrade on the next edit.
+The slash menu renders a 2-column grid mapped to Basic Blocks (`paragraph`, `heading`, `bullet_list`, `numbered_list`, `todo`, `toggle`, `blockquote`, `callout`, `code`, `divider`), Media & Embeds (`image`, `file`, `bookmark`, `equation`), and Advanced (`table`, `database`, `embed-db`, `subpage`, `toc`, `2col`/`3col`/`4col`), with ranked live filtering as the user types after `/`; `image` and `file` also insert directly from drag-and-drop uploads onto the editor canvas. Inserting non-text blocks (`image`, `file`, `divider`, `database`, `equation`) automatically ensures a trailing editable `paragraph` below (coalesced into the same debounced batch) and places focus predictably so the user can continue typing without touching the mouse. `database` rows are fetched with the requester's ACL applied; the embedded view never leaks rows the viewer cannot read. `props_schema_version` lets `Normalize` upgrade old props on read and persist the upgrade on the next edit. Secondary editor popovers, Find & Replace, Markdown/HTML clipboard conversion, math DOM preview/editing, and editor styles are code-split lazily into `web/src/blocks/{math,editor}/` so eager core bundles stay within gzip budgets (`TestAssetGzipBudgets`).
 
 ### 2.3 Children, nesting, and indentation
 
@@ -85,13 +94,14 @@ Spans are a flat, ordered array. There are no nested spans, offsets, or HTML str
 
 | Span / mark | Data | Rules | Render |
 |---|---|---|---|
-| `text` | `v`; optional `m` | Marks `b`, `i`, `s`, `u`; no duplicates | `<b>/<i>/<s>/<u>` around escaped text |
+| `text` | `v`; optional `m`, `c`, `bg` | Marks `b`, `i`, `s`, `u` (no duplicates); allowlisted color tokens (`muted`, `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`) | `<b>/<i>/<s>/<u>` and `.txt-*`/`.bg-*` spans around escaped text (zero inline `style=`) |
 | `code` | `v` | Atomic; no marks; no links inside | `<code>` |
-| `mention` | `id`, `v` label | Atomic; label ≤80 chars; target must have `view` | `<span data-mention>` |
-| `link` | `href`, `v` label; optional `m` | `https`, `mailto`, or workspace path; ≤2048 chars; no nested links | `<a rel="noopener noreferrer nofollow ugc">` |
-| `text.m` | `b` bold, `i` italic, `s` strike, `u` underline | Apply to text or a link label; never to `code`/`mention` | Allowlisted tags only |
+| `math` | `v` | Inline LaTeX expression `<= 512` chars; atomic; no marks/colors | `<span class="math-inline" data-math="…">` with pure-Go SSR HTML (`RenderMathHTML`) |
+| `mention` | `k` (`""\|"user"\|"page"\|"date"`), `id?`, `href?`, `v` label | Atomic; user/page label ≤80 chars, date ≤40 chars; page mentions populate `page_link` backlinks without user notifications | `<span data-mention>` or `<a data-mention="page">` |
+| `link` | `href`, `v` label; optional `m`, `c`, `bg` | `https`, `mailto`, or workspace path; ≤2048 chars; no nested links | `<a rel="noopener noreferrer nofollow ugc">` |
+| `text.m` | `b` bold, `i` italic, `s` strike, `u` underline | Apply to text or a link label; never to `code`/`math`/`mention` | Allowlisted tags only |
 
-Canonicalization: drop empty spans, merge adjacent text spans with identical marks, sort marks in the order `b,i,s,u`, reject invalid UTF-8 and control characters except `\n`/`\t`, and cap at 10,000 spans and 100 KB serialized. `plain_text` concatenates `v` with a space between entity spans. Typing at a span boundary inherits the preceding text marks but never extends a link or mention implicitly. The v1 toolbar exposes bold, italic, strike, code, and link; `u` is accepted and rendered for forward compatibility but is not offered.
+Canonicalization: drop empty spans, merge adjacent text spans with identical marks and color tokens, sort marks in the order `b,i,s,u`, reject invalid UTF-8 and control characters except `\n`/`\t`, and cap at 10,000 spans and 100 KB serialized. `plain_text` concatenates `v` with a space between entity spans. Typing at a span boundary inherits the preceding text marks but never extends a link, math, or mention implicitly. Both the floating `#format-toolbar` and inline Markdown auto-formatting (`**bold**`, `*italic*`, `~~strike~~`, `` `code` ``, `$math$`, `[label](https://…)` links) emit canonical spans reconciled server-side.
 
 ### 2.6 Mentions
 
@@ -221,14 +231,15 @@ v1 undo covers text, block structure, and inline formatting only. Property chang
 | `Backspace` at offset 0 | Merge with previous block or convert to paragraph (and deletes focused `divider`/`file` block) |
 | `Delete` at end | Merge next block into this one |
 | `Tab` / `Shift+Tab` | Indent/outdent up to depth 4; insert/remove 2 spaces in `code`; next/previous table cell (auto-appending a row on the last cell) |
-| `Mod+B` / `Mod+I` | Bold / italic |
+| `Mod+B` / `Mod+I` / `Mod+U` | Bold / italic / underline |
 | `Mod+E` | Inline code |
+| `Mod+F` | Find & Replace bar across blocks (`Mod+F`, `Esc` to close) |
 | `Mod+K` | Insert or edit link via inline link popover (when text selected); Quick Find otherwise |
 | `Mod+Z` / `Mod+Shift+Z` | Undo / redo |
 | `Mod+D` | Duplicate block below |
 | `Mod+Shift+Backspace` | Delete block |
 | `Alt+Up` / `Alt+Down` | Move block up/down (keyboard alternative to drag) |
-| `Mod+Alt+0/2/3` | Paragraph / heading 2 / heading 3 |
+| `Mod+Alt+0/1/2/3` | Paragraph / heading 1 / heading 2 / heading 3 |
 | `Mod+Shift+M` | Open comments drawer & focus composer |
 | `Mod+A` | Select block; again selects the page |
 | `Mod+C` / `Mod+X` / `Mod+V` | Block clipboard / cut / paste-normalize |

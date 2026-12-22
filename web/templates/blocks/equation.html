@@ -1,0 +1,1 @@
+{{define "blocks/equation.html"}}<div class="doc-equation" data-math="{{.MathExpr}}" role="region" aria-label="{{.AriaLabel}}"{{if .CanEdit}} tabindex="0" title="Click or press Enter to edit equation"{{end}}>{{if .MathHTML}}{{.MathHTML}}{{else}}<span class="doc-eq-empty">Empty equation — click to add LaTeX</span>{{end}}</div>{{end}}

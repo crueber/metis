@@ -2299,6 +2299,16 @@ func replaceBlockTextProps(blockType string, rawProps json.RawMessage, spans []b
 		_ = json.Unmarshal(rawProps, &p)
 		p.Text = spans
 		return json.Marshal(p)
+	case block.TypeToggle:
+		var p block.ToggleProps
+		_ = json.Unmarshal(rawProps, &p)
+		p.Text = spans
+		return json.Marshal(p)
+	case block.TypeBlockquote:
+		var p block.BlockquoteProps
+		_ = json.Unmarshal(rawProps, &p)
+		p.Text = spans
+		return json.Marshal(p)
 	default:
 		return nil, fmt.Errorf("block type %q has no inline text field", blockType)
 	}
@@ -2339,6 +2349,14 @@ func splitBlockProps(blockType string, rawProps json.RawMessage, offset int) (le
 		var p block.CalloutProps
 		_ = json.Unmarshal(rawProps, &p)
 		spans = p.Text
+	case block.TypeToggle:
+		var p block.ToggleProps
+		_ = json.Unmarshal(rawProps, &p)
+		spans = p.Text
+	case block.TypeBlockquote:
+		var p block.BlockquoteProps
+		_ = json.Unmarshal(rawProps, &p)
+		spans = p.Text
 	default:
 		return nil, "", nil, fmt.Errorf("block type %q cannot be split", blockType)
 	}
@@ -2359,8 +2377,13 @@ func splitBlockProps(blockType string, rawProps json.RawMessage, offset int) (le
 	case block.TypeCallout:
 		var p block.CalloutProps
 		_ = json.Unmarshal(rawProps, &p)
-		rRaw, _ := json.Marshal(block.CalloutProps{Icon: p.Icon, Tone: p.Tone, Text: rightSpans, PropsSchemaVersion: block.CurrentPropsSchemaVersion})
+		rRaw, _ := json.Marshal(block.CalloutProps{Icon: p.Icon, Tone: p.Tone, Color: p.Color, BG: p.BG, Text: rightSpans, PropsSchemaVersion: block.CurrentPropsSchemaVersion})
 		return lRaw, block.TypeCallout, rRaw, nil
+	case block.TypeBlockquote:
+		var p block.BlockquoteProps
+		_ = json.Unmarshal(rawProps, &p)
+		rRaw, _ := json.Marshal(block.BlockquoteProps{Color: p.Color, BG: p.BG, Text: rightSpans, PropsSchemaVersion: block.CurrentPropsSchemaVersion})
+		return lRaw, block.TypeBlockquote, rRaw, nil
 	default:
 		rRaw, _ := json.Marshal(block.ParagraphProps{Text: rightSpans, PropsSchemaVersion: block.CurrentPropsSchemaVersion})
 		return lRaw, block.TypeParagraph, rRaw, nil
@@ -2398,7 +2421,7 @@ func mergeBlockProps(intoType string, intoProps json.RawMessage, srcType string,
 
 func extractBlockSpans(blockType string, rawProps json.RawMessage) ([]block.Span, error) {
 	switch blockType {
-	case block.TypeParagraph, block.TypeHeading, block.TypeTodo, block.TypeCallout:
+	case block.TypeParagraph, block.TypeHeading, block.TypeTodo, block.TypeCallout, block.TypeToggle, block.TypeBlockquote:
 		var p struct {
 			Text []block.Span `json:"text"`
 		}
@@ -2436,7 +2459,7 @@ func extractBlockSpans(blockType string, rawProps json.RawMessage) ([]block.Span
 }
 
 func spanUTF16Len(s block.Span) int {
-	if s.T == block.SpanMention {
+	if s.T == block.SpanMention || s.T == block.SpanMath {
 		return 1
 	}
 	n := 0
@@ -2481,6 +2504,9 @@ func splitSpansAtUTF16(spans []block.Span, offset int) ([]block.Span, []block.Sp
 		// Split occurs inside this span.
 		if s.T == block.SpanMention {
 			return nil, nil, errors.New("cannot split inside atomic mention span")
+		}
+		if s.T == block.SpanMath {
+			return nil, nil, errors.New("cannot split inside atomic math span")
 		}
 		lStr, rStr, err := splitStringAtUTF16(s.V, offset-pos)
 		if err != nil {

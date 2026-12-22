@@ -1,5 +1,5 @@
 {{define "block_node"}}
-<div class="block{{if .Lease}} is-leased{{end}}{{if .Children}} has-children{{end}}" data-block-id="{{.ID}}" data-block-type="{{.Type}}" data-block-version="{{.Version}}" data-depth="{{.Depth}}" data-order-key="{{.OrderKey}}" id="b-{{.ID}}"{{if .CanEdit}} draggable="true"{{end}}>
+<div class="block{{if .Lease}} is-leased{{end}}{{if .Children}} has-children{{end}}" data-block-id="{{.ID}}" data-block-type="{{.Type}}" data-block-version="{{.Version}}" data-depth="{{.Depth}}" data-order-key="{{.OrderKey}}"{{if .Color}} data-color="{{.Color}}"{{end}}{{if .BG}} data-bg="{{.BG}}"{{end}}{{if or (eq .Type "toggle") .Toggleable}} data-open="{{if .Open}}true{{else}}false{{end}}"{{end}}{{if .ColWidthClass}} data-col-w="{{.ColWidthClass}}"{{end}} id="b-{{.ID}}"{{if .CanEdit}} draggable="true"{{end}}>
   {{if .CanEdit}}
   <button class="block-handle" type="button" aria-label="Block menu" data-block-menu-trigger="{{.ID}}">
     <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5.5 4h.01M10.5 4h.01M5.5 8h.01M10.5 8h.01M5.5 12h.01M10.5 12h.01"/></svg>
@@ -11,6 +11,20 @@
         {{template "blocks/paragraph.html" .}}
       {{- else if eq .TemplateName "blocks/heading.html" -}}
         {{template "blocks/heading.html" .}}
+      {{- else if eq .TemplateName "blocks/toggle.html" -}}
+        {{template "blocks/toggle.html" .}}
+      {{- else if eq .TemplateName "blocks/blockquote.html" -}}
+        {{template "blocks/blockquote.html" .}}
+      {{- else if eq .TemplateName "blocks/column_list.html" -}}
+        {{template "blocks/column_list.html" .}}
+      {{- else if eq .TemplateName "blocks/column.html" -}}
+        {{template "blocks/column.html" .}}
+      {{- else if eq .TemplateName "blocks/equation.html" -}}
+        {{template "blocks/equation.html" .}}
+      {{- else if eq .TemplateName "blocks/toc.html" -}}
+        {{template "blocks/toc.html" .}}
+      {{- else if eq .TemplateName "blocks/bookmark.html" -}}
+        {{template "blocks/bookmark.html" .}}
       {{- else if eq .TemplateName "blocks/bullet_list.html" -}}
         {{template "blocks/bullet_list.html" .}}
       {{- else if eq .TemplateName "blocks/numbered_list.html" -}}
@@ -41,7 +55,7 @@
       {{- end}}
     </div>
     {{- if .Children}}
-    <div class="block-children">
+    <div class="block-children"{{if and (or (eq .Type "toggle") .Toggleable) (not .Open)}} hidden{{end}}>
       {{- range .Children}}
         {{template "block_node" .}}
       {{- end}}

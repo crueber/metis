@@ -18,6 +18,7 @@ import (
 const (
 	SpanText    = "text"
 	SpanCode    = "code"
+	SpanMath    = "math"
 	SpanMention = "mention"
 	SpanLink    = "link"
 
@@ -25,6 +26,8 @@ const (
 	MaxSerializedBytes = 100 * 1024
 	MaxLinkHrefLen     = 2048
 	MaxMentionLabelLen = 80
+	MaxMentionDateLen  = 40
+	MaxMathInlineLen   = 512
 )
 
 var (
@@ -41,21 +44,41 @@ var markOrder = map[string]int{
 	"u": 3,
 }
 
+var validColorTokens = map[string]bool{
+	"":       true,
+	"muted":  true,
+	"red":    true,
+	"orange": true,
+	"yellow": true,
+	"green":  true,
+	"blue":   true,
+	"purple": true,
+	"pink":   true,
+}
+
+// IsValidColorToken reports whether tok is an allowed semantic text or background color token.
+func IsValidColorToken(tok string) bool {
+	return validColorTokens[tok]
+}
+
 // Span represents a single inline rich-text element.
 // No nested spans, offsets, or raw HTML strings are permitted.
 type Span struct {
-	T    string   `json:"t"`
-	V    string   `json:"v"`
-	M    []string `json:"m,omitempty"`
-	ID   string   `json:"id,omitempty"`
-	Href string   `json:"href,omitempty"`
+	T     string   `json:"t"`
+	V     string   `json:"v"`
+	M     []string `json:"m,omitempty"`
+	ID    string   `json:"id,omitempty"`
+	Href  string   `json:"href,omitempty"`
+	Color string   `json:"c,omitempty"`
+	BG    string   `json:"bg,omitempty"`
+	Kind  string   `json:"k,omitempty"`
 }
 
 // CanonicalizeSpans validates, normalizes, and merges inline spans.
 // It drops empty text/code spans, sorts and deduplicates marks (b,i,s,u),
-// merges adjacent text spans with identical marks, rejects invalid UTF-8 and
-// control characters (except \n and \t), validates link URLs and mention IDs/labels,
-// and enforces the 10,000-span and 100 KB serialized caps.
+// merges adjacent text spans with identical marks and color tokens, rejects invalid
+// UTF-8 and control characters (except \n and \t), validates link URLs, math expressions,
+// and mention kinds/IDs/labels, and enforces the 10,000-span and 100 KB serialized caps.
 func CanonicalizeSpans(spans []Span) ([]Span, error) {
 	if len(spans) > MaxSpans {
 		return nil, fmt.Errorf("%w: too many spans (%d > %d)", ErrInvalidSpans, len(spans), MaxSpans)
@@ -69,8 +92,11 @@ func CanonicalizeSpans(spans []Span) ([]Span, error) {
 
 		switch s.T {
 		case SpanText:
-			if s.ID != "" || s.Href != "" {
-				return nil, fmt.Errorf("%w: span %d text span cannot carry id or href", ErrInvalidSpans, i)
+			if s.ID != "" || s.Href != "" || s.Kind != "" {
+				return nil, fmt.Errorf("%w: span %d text span cannot carry id, href, or kind", ErrInvalidSpans, i)
+			}
+			if !IsValidColorToken(s.Color) || !IsValidColorToken(s.BG) {
+				return nil, fmt.Errorf("%w: span %d invalid color token", ErrInvalidSpans, i)
 			}
 			marks, err := canonicalizeMarks(s.M)
 			if err != nil {
@@ -79,19 +105,21 @@ func CanonicalizeSpans(spans []Span) ([]Span, error) {
 			if s.V == "" {
 				continue
 			}
-			if n := len(out); n > 0 && out[n-1].T == SpanText && slices.Equal(out[n-1].M, marks) {
+			if n := len(out); n > 0 && out[n-1].T == SpanText && slices.Equal(out[n-1].M, marks) && out[n-1].Color == s.Color && out[n-1].BG == s.BG {
 				out[n-1].V += s.V
 				continue
 			}
 			out = append(out, Span{
-				T: SpanText,
-				V: s.V,
-				M: marks,
+				T:     SpanText,
+				V:     s.V,
+				M:     marks,
+				Color: s.Color,
+				BG:    s.BG,
 			})
 
 		case SpanCode:
-			if len(s.M) > 0 || s.ID != "" || s.Href != "" {
-				return nil, fmt.Errorf("%w: span %d code span cannot carry marks, id, or href", ErrInvalidSpans, i)
+			if len(s.M) > 0 || s.ID != "" || s.Href != "" || s.Color != "" || s.BG != "" || s.Kind != "" {
+				return nil, fmt.Errorf("%w: span %d code span cannot carry marks, id, href, colors, or kind", ErrInvalidSpans, i)
 			}
 			if s.V == "" {
 				continue
@@ -101,28 +129,91 @@ func CanonicalizeSpans(spans []Span) ([]Span, error) {
 				V: s.V,
 			})
 
-		case SpanMention:
-			if len(s.M) > 0 || s.Href != "" {
-				return nil, fmt.Errorf("%w: span %d mention span cannot carry marks or href", ErrInvalidSpans, i)
-			}
-			if !ids.IsValid(s.ID) {
-				return nil, fmt.Errorf("%w: span %d mention invalid user id", ErrInvalidSpans, i)
+		case SpanMath:
+			if len(s.M) > 0 || s.ID != "" || s.Href != "" || s.Color != "" || s.BG != "" || s.Kind != "" {
+				return nil, fmt.Errorf("%w: span %d math span cannot carry marks, id, href, colors, or kind", ErrInvalidSpans, i)
 			}
 			if s.V == "" {
-				return nil, fmt.Errorf("%w: span %d mention label cannot be empty", ErrInvalidSpans, i)
+				return nil, fmt.Errorf("%w: span %d math expression cannot be empty", ErrInvalidSpans, i)
 			}
-			if utf8.RuneCountInString(s.V) > MaxMentionLabelLen {
-				return nil, fmt.Errorf("%w: span %d mention label exceeds %d chars", ErrInvalidSpans, i, MaxMentionLabelLen)
+			if utf8.RuneCountInString(s.V) > MaxMathInlineLen {
+				return nil, fmt.Errorf("%w: span %d math expression exceeds %d chars", ErrInvalidSpans, i, MaxMathInlineLen)
 			}
 			out = append(out, Span{
-				T:  SpanMention,
-				V:  s.V,
-				ID: strings.ToLower(s.ID),
+				T: SpanMath,
+				V: s.V,
 			})
 
+		case SpanMention:
+			if len(s.M) > 0 || s.Color != "" || s.BG != "" {
+				return nil, fmt.Errorf("%w: span %d mention span cannot carry marks or colors", ErrInvalidSpans, i)
+			}
+			switch s.Kind {
+			case "", "user":
+				if s.Href != "" {
+					return nil, fmt.Errorf("%w: span %d user mention span cannot carry href", ErrInvalidSpans, i)
+				}
+				if !ids.IsValid(s.ID) {
+					return nil, fmt.Errorf("%w: span %d mention invalid user id", ErrInvalidSpans, i)
+				}
+				if s.V == "" {
+					return nil, fmt.Errorf("%w: span %d mention label cannot be empty", ErrInvalidSpans, i)
+				}
+				if utf8.RuneCountInString(s.V) > MaxMentionLabelLen {
+					return nil, fmt.Errorf("%w: span %d mention label exceeds %d chars", ErrInvalidSpans, i, MaxMentionLabelLen)
+				}
+				out = append(out, Span{
+					T:  SpanMention,
+					V:  s.V,
+					ID: strings.ToLower(s.ID),
+				})
+			case "page":
+				if !ids.IsValid(s.ID) {
+					return nil, fmt.Errorf("%w: span %d page mention invalid page id", ErrInvalidSpans, i)
+				}
+				if s.V == "" {
+					return nil, fmt.Errorf("%w: span %d page mention label cannot be empty", ErrInvalidSpans, i)
+				}
+				if utf8.RuneCountInString(s.V) > MaxMentionLabelLen {
+					return nil, fmt.Errorf("%w: span %d page mention label exceeds %d chars", ErrInvalidSpans, i, MaxMentionLabelLen)
+				}
+				if s.Href != "" {
+					if err := ValidateLinkHref(s.Href); err != nil {
+						return nil, fmt.Errorf("%w: span %d page mention: %v", ErrInvalidSpans, i, err)
+					}
+				}
+				out = append(out, Span{
+					T:    SpanMention,
+					V:    s.V,
+					ID:   strings.ToLower(s.ID),
+					Href: s.Href,
+					Kind: "page",
+				})
+			case "date":
+				if s.ID != "" || s.Href != "" {
+					return nil, fmt.Errorf("%w: span %d date mention span cannot carry id or href", ErrInvalidSpans, i)
+				}
+				if s.V == "" {
+					return nil, fmt.Errorf("%w: span %d date mention value cannot be empty", ErrInvalidSpans, i)
+				}
+				if utf8.RuneCountInString(s.V) > MaxMentionDateLen {
+					return nil, fmt.Errorf("%w: span %d date mention exceeds %d chars", ErrInvalidSpans, i, MaxMentionDateLen)
+				}
+				out = append(out, Span{
+					T:    SpanMention,
+					V:    s.V,
+					Kind: "date",
+				})
+			default:
+				return nil, fmt.Errorf("%w: span %d unknown mention kind %q", ErrInvalidSpans, i, s.Kind)
+			}
+
 		case SpanLink:
-			if s.ID != "" {
-				return nil, fmt.Errorf("%w: span %d link span cannot carry id", ErrInvalidSpans, i)
+			if s.ID != "" || s.Kind != "" {
+				return nil, fmt.Errorf("%w: span %d link span cannot carry id or kind", ErrInvalidSpans, i)
+			}
+			if !IsValidColorToken(s.Color) || !IsValidColorToken(s.BG) {
+				return nil, fmt.Errorf("%w: span %d invalid color token", ErrInvalidSpans, i)
 			}
 			if s.V == "" {
 				return nil, fmt.Errorf("%w: span %d link label cannot be empty", ErrInvalidSpans, i)
@@ -135,10 +226,12 @@ func CanonicalizeSpans(spans []Span) ([]Span, error) {
 				return nil, fmt.Errorf("%w: span %d: %v", ErrInvalidSpans, i, err)
 			}
 			out = append(out, Span{
-				T:    SpanLink,
-				V:    s.V,
-				M:    marks,
-				Href: s.Href,
+				T:     SpanLink,
+				V:     s.V,
+				M:     marks,
+				Href:  s.Href,
+				Color: s.Color,
+				BG:    s.BG,
 			})
 
 		default:
@@ -269,13 +362,17 @@ func PlainText(spans []Span) string {
 		if s.V == "" {
 			continue
 		}
+		val := s.V
+		if s.T == SpanMath {
+			val = "$" + s.V + "$"
+		}
 		if i > 0 && s.T != SpanText && spans[i-1].T != SpanText {
 			prev := sb.String()
-			if prev != "" && !endsWithSpace(prev) && !startsWithSpace(s.V) {
+			if prev != "" && !endsWithSpace(prev) && !startsWithSpace(val) {
 				sb.WriteByte(' ')
 			}
 		}
-		sb.WriteString(s.V)
+		sb.WriteString(val)
 	}
 	return sb.String()
 }
@@ -292,8 +389,7 @@ func startsWithSpace(s string) bool {
 
 // RenderSpansHTML is the SOLE template.HTML producer in the codebase.
 // It validates and contextually escapes every span value and attribute,
-// emitting only <b>, <i>, <s>, <u>, <code>, <a href="..." rel="noopener noreferrer nofollow ugc">,
-// and <span data-mention data-user-id="...">.
+// emitting only allowlisted inline formatting tags, math HTML, links, and mention chips.
 func RenderSpansHTML(spans []Span) template.HTML {
 	if len(spans) == 0 {
 		return template.HTML("")
@@ -312,7 +408,7 @@ func RenderSpansHTML(spans []Span) template.HTML {
 			if err != nil {
 				marks = nil
 			}
-			writeMarkedText(&sb, s.V, marks)
+			writeColoredMarkedText(&sb, s.V, marks, s.Color, s.BG)
 
 		case SpanCode:
 			if s.V == "" {
@@ -322,16 +418,61 @@ func RenderSpansHTML(spans []Span) template.HTML {
 			sb.WriteString(html.EscapeString(s.V))
 			sb.WriteString("</code>")
 
-		case SpanMention:
-			if s.V == "" || !ids.IsValid(s.ID) {
-				sb.WriteString(html.EscapeString(s.V))
+		case SpanMath:
+			if s.V == "" {
 				continue
 			}
-			sb.WriteString(`<span data-mention data-user-id="`)
-			sb.WriteString(html.EscapeString(strings.ToLower(s.ID)))
-			sb.WriteString(`" contenteditable="false">`)
+			sb.WriteString(`<span class="math-inline" data-math="`)
 			sb.WriteString(html.EscapeString(s.V))
+			sb.WriteString(`" contenteditable="false">`)
+			sb.WriteString(RenderMathHTML(s.V, false))
 			sb.WriteString(`</span>`)
+
+		case SpanMention:
+			switch s.Kind {
+			case "", "user":
+				if s.V == "" || !ids.IsValid(s.ID) {
+					sb.WriteString(html.EscapeString(s.V))
+					continue
+				}
+				sb.WriteString(`<span data-mention data-user-id="`)
+				sb.WriteString(html.EscapeString(strings.ToLower(s.ID)))
+				sb.WriteString(`" contenteditable="false">`)
+				sb.WriteString(html.EscapeString(s.V))
+				sb.WriteString(`</span>`)
+			case "page":
+				if s.V == "" || !ids.IsValid(s.ID) {
+					sb.WriteString(html.EscapeString(s.V))
+					continue
+				}
+				if s.Href != "" && ValidateLinkHref(s.Href) == nil {
+					sb.WriteString(`<a class="mention-chip mention-page" data-mention="page" data-page-id="`)
+					sb.WriteString(html.EscapeString(strings.ToLower(s.ID)))
+					sb.WriteString(`" href="`)
+					sb.WriteString(html.EscapeString(s.Href))
+					sb.WriteString(`" contenteditable="false">`)
+					sb.WriteString(html.EscapeString(s.V))
+					sb.WriteString(`</a>`)
+				} else {
+					sb.WriteString(`<span class="mention-chip mention-page" data-mention="page" data-page-id="`)
+					sb.WriteString(html.EscapeString(strings.ToLower(s.ID)))
+					sb.WriteString(`" contenteditable="false">`)
+					sb.WriteString(html.EscapeString(s.V))
+					sb.WriteString(`</span>`)
+				}
+			case "date":
+				if s.V == "" {
+					continue
+				}
+				escaped := html.EscapeString(s.V)
+				sb.WriteString(`<span class="mention-chip mention-date" data-mention="date" data-date="`)
+				sb.WriteString(escaped)
+				sb.WriteString(`" contenteditable="false">`)
+				sb.WriteString(escaped)
+				sb.WriteString(`</span>`)
+			default:
+				sb.WriteString(html.EscapeString(s.V))
+			}
 
 		case SpanLink:
 			if s.V == "" {
@@ -342,18 +483,42 @@ func RenderSpansHTML(spans []Span) template.HTML {
 				marks = nil
 			}
 			if ValidateLinkHref(s.Href) != nil {
-				writeMarkedText(&sb, s.V, marks)
+				writeColoredMarkedText(&sb, s.V, marks, s.Color, s.BG)
 				continue
 			}
 			sb.WriteString(`<a href="`)
 			sb.WriteString(html.EscapeString(s.Href))
 			sb.WriteString(`" rel="noopener noreferrer nofollow ugc">`)
-			writeMarkedText(&sb, s.V, marks)
+			writeColoredMarkedText(&sb, s.V, marks, s.Color, s.BG)
 			sb.WriteString(`</a>`)
 		}
 	}
 	// #nosec G203 -- All text and attributes are strictly allowlisted and html.EscapeString-escaped above.
 	return template.HTML(sb.String())
+}
+
+func colorClasses(color, bg string) string {
+	var parts []string
+	if color != "" && IsValidColorToken(color) {
+		parts = append(parts, "txt-"+color)
+	}
+	if bg != "" && IsValidColorToken(bg) {
+		parts = append(parts, "bg-"+bg)
+	}
+	return strings.Join(parts, " ")
+}
+
+func writeColoredMarkedText(sb *strings.Builder, text string, marks []string, color, bg string) {
+	cls := colorClasses(color, bg)
+	if cls != "" {
+		sb.WriteString(`<span class="`)
+		sb.WriteString(cls)
+		sb.WriteString(`">`)
+	}
+	writeMarkedText(sb, text, marks)
+	if cls != "" {
+		sb.WriteString(`</span>`)
+	}
 }
 
 func writeMarkedText(sb *strings.Builder, text string, marks []string) {
@@ -370,11 +535,29 @@ func writeMarkedText(sb *strings.Builder, text string, marks []string) {
 	}
 }
 
-// ExtractPageLinks extracts deduplicated target page IDs from workspace-relative /w/{ws}/p/{pageID} links.
+// ExtractPageLinks extracts deduplicated target page IDs from workspace-relative /w/{ws}/p/{pageID}
+// links and page mention spans.
 func ExtractPageLinks(spans []Span) []string {
 	var seen map[string]struct{}
 	var out []string
+	add := func(pageID string) {
+		if !ids.IsValid(pageID) {
+			return
+		}
+		pageID = strings.ToLower(pageID)
+		if seen == nil {
+			seen = make(map[string]struct{})
+		}
+		if _, exists := seen[pageID]; !exists {
+			seen[pageID] = struct{}{}
+			out = append(out, pageID)
+		}
+	}
 	for _, s := range spans {
+		if s.T == SpanMention && s.Kind == "page" {
+			add(s.ID)
+			continue
+		}
 		if s.T != SpanLink || !strings.HasPrefix(s.Href, "/w/") {
 			continue
 		}
@@ -387,28 +570,17 @@ func ExtractPageLinks(spans []Span) []string {
 		if len(parts) < 4 || parts[0] != "w" || parts[2] != "p" {
 			continue
 		}
-		pageID := parts[3]
-		if !ids.IsValid(pageID) {
-			continue
-		}
-		pageID = strings.ToLower(pageID)
-		if seen == nil {
-			seen = make(map[string]struct{})
-		}
-		if _, exists := seen[pageID]; !exists {
-			seen[pageID] = struct{}{}
-			out = append(out, pageID)
-		}
+		add(parts[3])
 	}
 	return out
 }
 
-// ExtractMentions extracts deduplicated valid user IDs from mention spans.
+// ExtractMentions extracts deduplicated valid user IDs from user mention spans.
 func ExtractMentions(spans []Span) []string {
 	var seen map[string]struct{}
 	var out []string
 	for _, s := range spans {
-		if s.T != SpanMention || !ids.IsValid(s.ID) {
+		if s.T != SpanMention || (s.Kind != "" && s.Kind != "user") || !ids.IsValid(s.ID) {
 			continue
 		}
 		uid := strings.ToLower(s.ID)

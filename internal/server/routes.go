@@ -426,6 +426,7 @@ func (s *Server) registerRoutes() error {
 		{"PATCH /api/v1/threads/{threadID}", CapPageComment, s.handleAPIThreadPatch},
 		{"PATCH /api/v1/comments/{commentID}", CapPageComment, s.handleAPICommentPatch},
 		{"GET /api/v1/search", CapMember, s.handleAPISearch},
+		{"POST /api/v1/bookmarks/unfurl", CapMember, s.handleAPIBookmarkUnfurl},
 		{"GET /api/v1/notifications", CapMember, s.handleAPINotificationsList},
 		{"PATCH /api/v1/notifications/{notificationID}", CapMember, s.handleAPINotificationPatch},
 		{"POST /api/v1/notifications/read-all", CapMember, s.handleAPINotificationsReadAll},

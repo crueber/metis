@@ -44,6 +44,20 @@ func goldenBlockProps(t *testing.T, blockType, state string) json.RawMessage {
 			return json.RawMessage(`{"collection_id":"not-a-uuid"}`)
 		case block.TypeTable:
 			return json.RawMessage(`{"rows":[[[{"t":"link","href":"http://insecure.example","v":"x"}]]]}`)
+		case block.TypeToggle:
+			return json.RawMessage(`{"text":[{"t":"link","href":"javascript:alert(1)","v":"bad"}]}`)
+		case block.TypeBlockquote:
+			return json.RawMessage(`{"color":"neon-invalid","text":[]}`)
+		case block.TypeColumnList:
+			return json.RawMessage(`{"extra_unknown":true}`)
+		case block.TypeColumn:
+			return json.RawMessage(`{"width":5}`)
+		case block.TypeEquation:
+			return json.RawMessage(`{"expression":"a\u0000b"}`)
+		case block.TypeTOC:
+			return json.RawMessage(`{"extra_unknown":true}`)
+		case block.TypeBookmark:
+			return json.RawMessage(`{"url":"javascript:alert(1)"}`)
 		}
 	}
 
@@ -227,6 +241,82 @@ func goldenBlockProps(t *testing.T, blockType, state string) json.RawMessage {
 				"row_versions": vers,
 			})
 		}
+
+	case block.TypeToggle:
+		switch state {
+		case "empty":
+			return json.RawMessage(`{"text":[]}`)
+		case "typical":
+			return json.RawMessage(`{"open":true,"text":[{"t":"text","v":"Toggle details"}]}`)
+		case "max":
+			return mustJSON(t, map[string]any{
+				"open":  false,
+				"color": "blue",
+				"bg":    "blue",
+				"text": []block.Span{
+					{T: block.SpanText, V: "Styled toggle ", M: []string{"b"}},
+					{T: block.SpanMath, V: "E=mc^2"},
+				},
+			})
+		}
+
+	case block.TypeBlockquote:
+		switch state {
+		case "empty":
+			return json.RawMessage(`{"text":[]}`)
+		case "typical":
+			return json.RawMessage(`{"text":[{"t":"text","v":"Simplicity is prerequisite for reliability."}]}`)
+		case "max":
+			return mustJSON(t, map[string]any{
+				"color": "muted",
+				"text": []block.Span{
+					{T: block.SpanText, V: strings.Repeat("Quote ", 20), Color: "blue"},
+				},
+			})
+		}
+
+	case block.TypeColumnList:
+		return json.RawMessage(`{}`)
+
+	case block.TypeColumn:
+		switch state {
+		case "empty":
+			return json.RawMessage(`{}`)
+		case "typical":
+			return json.RawMessage(`{"width":50}`)
+		case "max":
+			return json.RawMessage(`{"width":75}`)
+		}
+
+	case block.TypeEquation:
+		switch state {
+		case "empty":
+			return json.RawMessage(`{"expression":""}`)
+		case "typical":
+			return json.RawMessage(`{"expression":"\\frac{a+b}{\\sqrt{c^2+1}}"}`)
+		case "max":
+			return mustJSON(t, map[string]any{
+				"expression": `\sum_{i=1}^{n} \alpha_i \cdot \int_{0}^{\infty} x^{2} + \text{ok}`,
+			})
+		}
+
+	case block.TypeTOC:
+		return json.RawMessage(`{}`)
+
+	case block.TypeBookmark:
+		switch state {
+		case "empty":
+			return json.RawMessage(`{"url":"https://metis.example"}`)
+		case "typical":
+			return json.RawMessage(`{"url":"https://metis.example/spec","title":"Metis Architecture","description":"Local-first notes & docs","site_name":"Metis"}`)
+		case "max":
+			return mustJSON(t, map[string]any{
+				"url":         "https://metis.example/long/" + strings.Repeat("path/", 10),
+				"title":       strings.Repeat("Bookmark Title ", 12),
+				"description": strings.Repeat("Description text ", 20),
+				"site_name":   "Metis Example Site",
+			})
+		}
 	}
 
 	t.Fatalf("unexpected blockType=%s state=%s", blockType, state)
@@ -249,8 +339,8 @@ func TestBlockRenderGolden120(t *testing.T) {
 	}
 
 	types := block.KnownTypes()
-	if len(types) != 12 {
-		t.Fatalf("expected 12 block types, got %d", len(types))
+	if len(types) != 19 {
+		t.Fatalf("expected 19 block types, got %d", len(types))
 	}
 	states := []string{"empty", "typical", "max", "malformed"}
 	perms := []struct {
@@ -315,7 +405,7 @@ func TestBlockRenderGolden120(t *testing.T) {
 			}
 		}
 	}
-	if count != 144 {
-		t.Fatalf("expected 144 golden cases, ran %d", count)
+	if count != 228 {
+		t.Fatalf("expected 228 golden cases, ran %d", count)
 	}
 }

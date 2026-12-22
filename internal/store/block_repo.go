@@ -133,7 +133,7 @@ func (s *Store) ListLiveBlocksWindow(ctx context.Context, pageID string, limit, 
 	}
 	query := `SELECT ` + blockSelectCols + ` FROM block
 		WHERE page_id = ? AND deleted_at IS NULL
-		ORDER BY parent_block_id ASC NULLS FIRST, order_key ASC, id ASC
+		ORDER BY depth ASC, parent_block_id ASC NULLS FIRST, order_key ASC, id ASC
 		LIMIT ? OFFSET ?;`
 	return queryBlocks(ctx, s.reader, query, pageID, limit, offset)
 }

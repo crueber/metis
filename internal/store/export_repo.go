@@ -1581,6 +1581,16 @@ func RewritePropsLinksAndIDs(raw string, maps PropsRewriteMaps) (string, bool) {
 func rewriteJSONValue(key string, val any, maps PropsRewriteMaps, changed *bool) any {
 	switch v := val.(type) {
 	case map[string]any:
+		if typ, _ := v["t"].(string); typ == "mention" {
+			if kind, _ := v["k"].(string); kind == "page" {
+				if rawID, ok := v["id"].(string); ok && len(maps.PageIDMap) > 0 {
+					if mapped, exists := lookupMapCI(maps.PageIDMap, rawID); exists && mapped != rawID {
+						v["id"] = mapped
+						*changed = true
+					}
+				}
+			}
+		}
 		for k, item := range v {
 			v[k] = rewriteJSONValue(k, item, maps, changed)
 		}

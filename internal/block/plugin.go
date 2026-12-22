@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io/fs"
 	"os"
 	"path"
@@ -316,6 +317,54 @@ func ExportMarkdown(blockType string, rawProps json.RawMessage, plainText string
 			}
 		}
 		return "> " + txt + "\n\n"
+	case TypeToggle:
+		var p ToggleProps
+		_ = json.Unmarshal(rawProps, &p)
+		txt := plainText
+		if txt == "" && len(p.Text) > 0 {
+			txt = PlainText(p.Text)
+		}
+		openAttr := ""
+		if p.Open {
+			openAttr = " open"
+		}
+		return indent + "<details" + openAttr + "><summary>" + html.EscapeString(txt) + "</summary></details>\n\n"
+	case TypeBlockquote:
+		txt := plainText
+		if txt == "" {
+			var p BlockquoteProps
+			if json.Unmarshal(rawProps, &p) == nil {
+				txt = PlainText(p.Text)
+			}
+		}
+		lines := strings.Split(txt, "\n")
+		for i, line := range lines {
+			lines[i] = "> " + line
+		}
+		return strings.Join(lines, "\n") + "\n\n"
+	case TypeEquation:
+		var p EquationProps
+		_ = json.Unmarshal(rawProps, &p)
+		expr := p.Expression
+		if expr == "" {
+			expr = plainText
+		}
+		return "$$\n" + expr + "\n$$\n\n"
+	case TypeTOC:
+		return "<!-- toc -->\n\n"
+	case TypeBookmark:
+		var p BookmarkProps
+		_ = json.Unmarshal(rawProps, &p)
+		if p.URL == "" {
+			return ""
+		}
+		label := p.Title
+		if label == "" {
+			label = p.URL
+		}
+		return "[" + label + "](" + p.URL + ")\n\n"
+	case TypeColumnList, TypeColumn:
+		return ""
 	case TypeTable:
 		var p TableProps
 		if json.Unmarshal(rawProps, &p) != nil || len(p.Rows) == 0 {

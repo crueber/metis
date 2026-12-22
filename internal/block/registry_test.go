@@ -10,8 +10,8 @@ import (
 
 func TestRegistryAllTenTypesAndParseProps(t *testing.T) {
 	types := KnownTypes()
-	if len(types) != 12 {
-		t.Fatalf("expected 12 v1 block types, got %d: %v", len(types), types)
+	if len(types) != 19 {
+		t.Fatalf("expected 19 core block types, got %d: %v", len(types), types)
 	}
 	for _, bt := range types {
 		if !IsKnown(bt) {
@@ -38,11 +38,18 @@ func TestRegistryAllTenTypesAndParseProps(t *testing.T) {
 		raw    string
 		wantPT string
 	}{
-		{TypeParagraph, `{"text":[{"t":"text","v":"Hello "},{"t":"mention","id":"` + uid + `","v":"@Maya"}]}`, "Hello @Maya"},
-		{TypeHeading, `{"level":1,"text":[{"t":"text","v":"Major Heading"}]}`, "Major Heading"},
+		{TypeParagraph, `{"text":[{"t":"text","v":"Hello "},{"t":"mention","id":"` + uid + `","v":"@Maya"}],"color":"blue","bg":"yellow"}`, "Hello @Maya"},
+		{TypeHeading, `{"level":1,"toggleable":true,"open":true,"color":"purple","text":[{"t":"text","v":"Major Heading"}]}`, "Major Heading"},
 		{TypeHeading, `{"level":3,"text":[{"t":"text","v":"Section"}]}`, "Section"},
 		{TypeTodo, `{"checked":true,"text":[{"t":"text","v":"Ship D2"}]}`, "Ship D2"},
-		{TypeCallout, `{"icon":"warn","tone":"warning","text":[{"t":"text","v":"Watch out"}]}`, "Watch out"},
+		{TypeCallout, `{"icon":"warn","tone":"warning","color":"orange","bg":"muted","text":[{"t":"text","v":"Watch out"}]}`, "Watch out"},
+		{TypeToggle, `{"open":true,"color":"green","text":[{"t":"text","v":"Details"}]}`, "Details"},
+		{TypeBlockquote, `{"color":"muted","bg":"blue","text":[{"t":"text","v":"Quoted text"}]}`, "Quoted text"},
+		{TypeColumnList, `{}`, ""},
+		{TypeColumn, `{"width":50}`, ""},
+		{TypeEquation, `{"expression":"E = mc^2"}`, "E = mc^2"},
+		{TypeTOC, `{}`, ""},
+		{TypeBookmark, `{"url":"https://example.com/docs","title":"Docs","description":"Guide","site_name":"Example"}`, "Docs Guide Example https://example.com/docs"},
 		{TypeCode, `{"language":"go","caption":"main.go","code":"fmt.Println()"}`, "main.go fmt.Println()"},
 		{TypeDivider, `{}`, ""},
 		{TypeImage, `{"file_id":"` + uid + `","caption":"Diagram","alt":"Arch","width":800,"height":450}`, "Diagram"},
@@ -75,8 +82,14 @@ func TestRegistryAllTenTypesAndParseProps(t *testing.T) {
 		})
 	}
 
-	// Empty defaults and shorthand table cell upgrade
+	// Empty defaults and shorthand table cell upgrade (bookmark requires a non-empty http/https URL).
 	for _, bt := range types {
+		if bt == TypeBookmark {
+			if _, _, err := Validate(bt, nil); err == nil {
+				t.Errorf("Validate(%s, nil) expected error for empty URL", bt)
+			}
+			continue
+		}
 		if _, _, err := Validate(bt, nil); err != nil {
 			t.Errorf("Validate(%s, nil) failed: %v", bt, err)
 		}
@@ -111,6 +124,34 @@ func TestValidateRejectionsAndLimits(t *testing.T) {
 		{"bad_callout_icon_len", TypeCallout, `{"icon":"` + strings.Repeat("a", 40) + `"}`},
 		{"bad_callout_tone", TypeCallout, `{"tone":"neon","text":[]}`},
 		{"bad_callout_tone_type", TypeCallout, `{"tone":123}`},
+		{"bad_paragraph_color", TypeParagraph, `{"text":[],"color":"neon"}`},
+		{"bad_paragraph_bg", TypeParagraph, `{"text":[],"bg":123}`},
+		{"bad_heading_toggleable", TypeHeading, `{"level":2,"toggleable":"yes"}`},
+		{"bad_heading_open", TypeHeading, `{"level":2,"open":"yes"}`},
+		{"bad_heading_color", TypeHeading, `{"level":2,"color":"red;bg:blue"}`},
+		{"bad_callout_color", TypeCallout, `{"color":"chartreuse"}`},
+		{"bad_toggle_open", TypeToggle, `{"open":"yes"}`},
+		{"bad_toggle_color", TypeToggle, `{"color":"invalid"}`},
+		{"bad_blockquote_bg", TypeBlockquote, `{"bg":"invalid"}`},
+		{"bad_column_list_prop", TypeColumnList, `{"x":1}`},
+		{"bad_column_width_type", TypeColumn, `{"width":"50"}`},
+		{"bad_column_width_low", TypeColumn, `{"width":9}`},
+		{"bad_column_width_high", TypeColumn, `{"width":91}`},
+		{"bad_column_width_neg", TypeColumn, `{"width":-10}`},
+		{"bad_equation_type", TypeEquation, `{"expression":123}`},
+		{"bad_equation_ctrl", TypeEquation, `{"expression":"a\x00b"}`},
+		{"bad_equation_too_long", TypeEquation, `{"expression":"` + strings.Repeat("x", maxEquationRunes+1) + `"}`},
+		{"bad_toc_prop", TypeTOC, `{"x":1}`},
+		{"bad_bookmark_empty_url", TypeBookmark, `{"url":""}`},
+		{"bad_bookmark_url_type", TypeBookmark, `{"url":123}`},
+		{"bad_bookmark_url_scheme", TypeBookmark, `{"url":"javascript:alert(1)"}`},
+		{"bad_bookmark_url_creds", TypeBookmark, `{"url":"https://user:pass@example.com"}`},
+		{"bad_bookmark_url_space", TypeBookmark, `{"url":"https://example.com/a b"}`},
+		{"bad_bookmark_url_backslash", TypeBookmark, `{"url":"https://example.com\\bad"}`},
+		{"bad_bookmark_url_too_long", TypeBookmark, `{"url":"https://example.com/` + strings.Repeat("a", maxBookmarkURLLen) + `"}`},
+		{"bad_bookmark_title_len", TypeBookmark, `{"url":"https://example.com","title":"` + strings.Repeat("t", maxBookmarkTitle+1) + `"}`},
+		{"bad_bookmark_desc_len", TypeBookmark, `{"url":"https://example.com","description":"` + strings.Repeat("d", maxBookmarkDesc+1) + `"}`},
+		{"bad_bookmark_site_len", TypeBookmark, `{"url":"https://example.com","site_name":"` + strings.Repeat("s", maxBookmarkSiteName+1) + `"}`},
 		{"bad_code_lang_type", TypeCode, `{"language":1}`},
 		{"bad_code_lang_newline", TypeCode, `{"language":"go\n"}`},
 		{"bad_code_caption_type", TypeCode, `{"caption":1}`},
@@ -254,5 +295,110 @@ func TestConversionsAndExtractors(t *testing.T) {
 	}
 	if l, m, err := ExtractLinksAndMentions("future_type", json.RawMessage(`{}`)); err != nil || len(l) != 0 || len(m) != 0 {
 		t.Errorf("ExtractLinksAndMentions(unknown) unexpected: %v %v %v", l, m, err)
+	}
+
+	// New text-convertible types (toggle, blockquote) and non-convertible types (column_list, column, equation, toc, bookmark).
+	if !CanConvert(TypeParagraph, TypeToggle) || !CanConvert(TypeToggle, TypeBlockquote) || !CanConvert(TypeBlockquote, TypeParagraph) {
+		t.Error("expected toggle and blockquote to be text-convertible")
+	}
+	for _, nc := range []string{TypeColumnList, TypeColumn, TypeEquation, TypeTOC, TypeBookmark} {
+		if CanConvert(TypeParagraph, nc) || CanConvert(nc, TypeParagraph) {
+			t.Errorf("expected %s not to be text-convertible", nc)
+		}
+	}
+	togRaw, err := ConvertProps(TypeParagraph, TypeToggle, src)
+	if err != nil {
+		t.Fatalf("ConvertProps paragraph->toggle failed: %v", err)
+	}
+	bqRaw, err := ConvertProps(TypeToggle, TypeBlockquote, togRaw)
+	if err != nil {
+		t.Fatalf("ConvertProps toggle->blockquote failed: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		typ  string
+		raw  json.RawMessage
+	}{
+		{"toggle", TypeToggle, togRaw},
+		{"blockquote", TypeBlockquote, bqRaw},
+	} {
+		l, m, err := ExtractLinksAndMentions(tc.typ, tc.raw)
+		if err != nil || len(l) != 1 || l[0] != pageID || len(m) != 1 || m[0] != uid {
+			t.Errorf("ExtractLinksAndMentions(%s) = (%v, %v, %v)", tc.name, l, m, err)
+		}
+	}
+
+	// Bookmark allows http:// without credentials.
+	if _, _, err := Validate(TypeBookmark, json.RawMessage(`{"url":"http://example.com/a"}`)); err != nil {
+		t.Errorf("expected http bookmark URL to be allowed: %v", err)
+	}
+	// Column width 0 (auto) and boundary values 10..90.
+	for _, raw := range []string{`{"width":0}`, `{"width":10}`, `{"width":90}`} {
+		if _, _, err := Validate(TypeColumn, json.RawMessage(raw)); err != nil {
+			t.Errorf("expected valid column %s: %v", raw, err)
+		}
+	}
+
+	// ExportMarkdown coverage for the 7 new block types.
+	mdCases := []struct {
+		name string
+		typ  string
+		raw  string
+		pt   string
+		want string
+	}{
+		{"toggle_closed", TypeToggle, `{"text":[{"t":"text","v":"More <info>"}]}`, "", "<details><summary>More &lt;info&gt;</summary></details>\n\n"},
+		{"toggle_open", TypeToggle, `{"open":true,"text":[{"t":"text","v":"Open"}]}`, "", "<details open><summary>Open</summary></details>\n\n"},
+		{"blockquote", TypeBlockquote, `{"text":[{"t":"text","v":"Line 1\nLine 2"}]}`, "", "> Line 1\n> Line 2\n\n"},
+		{"equation", TypeEquation, `{"expression":"x^2 + 1"}`, "", "$$\nx^2 + 1\n$$\n\n"},
+		{"toc", TypeTOC, `{}`, "", "<!-- toc -->\n\n"},
+		{"bookmark_titled", TypeBookmark, `{"url":"https://example.com","title":"Example"}`, "", "[Example](https://example.com)\n\n"},
+		{"bookmark_fallback", TypeBookmark, `{"url":"https://example.com"}`, "", "[https://example.com](https://example.com)\n\n"},
+		{"column_list", TypeColumnList, `{}`, "", ""},
+		{"column", TypeColumn, `{"width":50}`, "", ""},
+	}
+	for _, tc := range mdCases {
+		if got := ExportMarkdown(tc.typ, json.RawMessage(tc.raw), tc.pt, 0); got != tc.want {
+			t.Errorf("ExportMarkdown(%s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// ParseProps + validation error coverage for Card 2 types.
+	parseCases := []struct {
+		typ string
+		raw string
+	}{
+		{TypeToggle, `{"open":true,"color":"blue","bg":"yellow","text":[{"t":"text","v":"T"}]}`},
+		{TypeBlockquote, `{"color":"red","text":[{"t":"text","v":"Q"}]}`},
+		{TypeColumnList, `{}`},
+		{TypeColumn, `{"width":40}`},
+		{TypeEquation, `{"expression":"x^2"}`},
+		{TypeTOC, `{}`},
+		{TypeBookmark, `{"url":"https://example.com/p","title":"Title","description":"Desc","site_name":"Site"}`},
+	}
+	for _, tc := range parseCases {
+		if _, err := ParseProps(tc.typ, json.RawMessage(tc.raw)); err != nil {
+			t.Errorf("ParseProps(%s) failed: %v", tc.typ, err)
+		}
+	}
+	badCases := []struct {
+		typ string
+		raw string
+	}{
+		{TypeParagraph, `{"color":"neon"}`},
+		{TypeParagraph, `{"bg":"neon"}`},
+		{TypeToggle, `{"open":"bad"}`},
+		{TypeColumn, `{"width":5}`},
+		{TypeColumn, `{"width":95}`},
+		{TypeEquation, `{"expression":123}`},
+		{TypeBookmark, `{"url":"javascript:alert(1)"}`},
+		{TypeBookmark, `{"url":"https://user:pass@example.com"}`},
+		{TypeBookmark, `{"url":"https://"}`},
+		{TypeBookmark, `{"url":"https://example.com","title":"bad\u0000control"}`},
+	}
+	for _, tc := range badCases {
+		if _, _, err := Validate(tc.typ, json.RawMessage(tc.raw)); err == nil {
+			t.Errorf("expected Validate(%s, %s) to fail", tc.typ, tc.raw)
+		}
 	}
 }

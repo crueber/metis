@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"git.packden.us/crueber/metis/internal/ids"
@@ -20,6 +22,13 @@ const (
 	TypeNumberedList = "numbered_list"
 	TypeTodo         = "todo"
 	TypeCallout      = "callout"
+	TypeToggle       = "toggle"
+	TypeBlockquote   = "blockquote"
+	TypeColumnList   = "column_list"
+	TypeColumn       = "column"
+	TypeEquation     = "equation"
+	TypeTOC          = "toc"
+	TypeBookmark     = "bookmark"
 	TypeCode         = "code"
 	TypeDivider      = "divider"
 	TypeImage        = "image"
@@ -32,16 +41,21 @@ const (
 	MaxPropsDepth             = 8
 	CurrentPropsSchemaVersion = 1
 
-	maxCodeStringBytes = 60 * 1024
-	maxCaptionRunes    = 512
-	maxIconRunes       = 32
-	maxLanguageRunes   = 32
-	maxFileNameRunes   = 255
-	maxMimeRunes       = 128
-	maxTableRows       = 500
-	maxTableCols       = 50
-	maxListItems       = 500
-	maxListItemDepth   = 4
+	maxCodeStringBytes  = 60 * 1024
+	maxCaptionRunes     = 512
+	maxIconRunes        = 32
+	maxLanguageRunes    = 32
+	maxFileNameRunes    = 255
+	maxMimeRunes        = 128
+	maxTableRows        = 500
+	maxTableCols        = 50
+	maxListItems        = 500
+	maxListItemDepth    = 4
+	maxEquationRunes    = 4096
+	maxBookmarkURLLen   = 2048
+	maxBookmarkTitle    = 200
+	maxBookmarkDesc     = 400
+	maxBookmarkSiteName = 80
 )
 
 var (
@@ -50,16 +64,22 @@ var (
 	ErrUnsupportedConversion = errors.New("unsupported block type conversion")
 )
 
-// Typed prop models for the 10 v1 block types.
+// Typed prop models for the 19 registered core block types.
 
 type ParagraphProps struct {
 	Text               []Span `json:"text"`
+	Color              string `json:"color,omitempty"`
+	BG                 string `json:"bg,omitempty"`
 	PropsSchemaVersion int    `json:"props_schema_version"`
 }
 
 type HeadingProps struct {
 	Level              int    `json:"level"`
 	Text               []Span `json:"text"`
+	Toggleable         bool   `json:"toggleable,omitempty"`
+	Open               bool   `json:"open,omitempty"`
+	Color              string `json:"color,omitempty"`
+	BG                 string `json:"bg,omitempty"`
 	PropsSchemaVersion int    `json:"props_schema_version"`
 }
 
@@ -100,6 +120,49 @@ type CalloutProps struct {
 	Icon               string `json:"icon"`
 	Tone               string `json:"tone"`
 	Text               []Span `json:"text"`
+	Color              string `json:"color,omitempty"`
+	BG                 string `json:"bg,omitempty"`
+	PropsSchemaVersion int    `json:"props_schema_version"`
+}
+
+type ToggleProps struct {
+	Text               []Span `json:"text"`
+	Open               bool   `json:"open,omitempty"`
+	Color              string `json:"color,omitempty"`
+	BG                 string `json:"bg,omitempty"`
+	PropsSchemaVersion int    `json:"props_schema_version"`
+}
+
+type BlockquoteProps struct {
+	Text               []Span `json:"text"`
+	Color              string `json:"color,omitempty"`
+	BG                 string `json:"bg,omitempty"`
+	PropsSchemaVersion int    `json:"props_schema_version"`
+}
+
+type ColumnListProps struct {
+	PropsSchemaVersion int `json:"props_schema_version"`
+}
+
+type ColumnProps struct {
+	Width              int `json:"width,omitempty"`
+	PropsSchemaVersion int `json:"props_schema_version"`
+}
+
+type EquationProps struct {
+	Expression         string `json:"expression"`
+	PropsSchemaVersion int    `json:"props_schema_version"`
+}
+
+type TOCProps struct {
+	PropsSchemaVersion int `json:"props_schema_version"`
+}
+
+type BookmarkProps struct {
+	URL                string `json:"url"`
+	Title              string `json:"title,omitempty"`
+	Description        string `json:"description,omitempty"`
+	SiteName           string `json:"site_name,omitempty"`
 	PropsSchemaVersion int    `json:"props_schema_version"`
 }
 
@@ -169,6 +232,13 @@ var (
 		TypeNumberedList,
 		TypeTodo,
 		TypeCallout,
+		TypeToggle,
+		TypeBlockquote,
+		TypeColumnList,
+		TypeColumn,
+		TypeEquation,
+		TypeTOC,
+		TypeBookmark,
 		TypeCode,
 		TypeDivider,
 		TypeImage,
@@ -236,6 +306,55 @@ func init() {
 		PlainText:     plainTextFromPropText,
 	})
 	register(TypeSpec{
+		Type:          TypeToggle,
+		Template:      "blocks/toggle.html",
+		SchemaVersion: CurrentPropsSchemaVersion,
+		Validate:      validateToggle,
+		PlainText:     plainTextFromPropText,
+	})
+	register(TypeSpec{
+		Type:          TypeBlockquote,
+		Template:      "blocks/blockquote.html",
+		SchemaVersion: CurrentPropsSchemaVersion,
+		Validate:      validateBlockquote,
+		PlainText:     plainTextFromPropText,
+	})
+	register(TypeSpec{
+		Type:          TypeColumnList,
+		Template:      "blocks/column_list.html",
+		SchemaVersion: CurrentPropsSchemaVersion,
+		Validate:      validateColumnList,
+		PlainText:     func(json.RawMessage) (string, error) { return "", nil },
+	})
+	register(TypeSpec{
+		Type:          TypeColumn,
+		Template:      "blocks/column.html",
+		SchemaVersion: CurrentPropsSchemaVersion,
+		Validate:      validateColumn,
+		PlainText:     func(json.RawMessage) (string, error) { return "", nil },
+	})
+	register(TypeSpec{
+		Type:          TypeEquation,
+		Template:      "blocks/equation.html",
+		SchemaVersion: CurrentPropsSchemaVersion,
+		Validate:      validateEquation,
+		PlainText:     plainTextFromEquation,
+	})
+	register(TypeSpec{
+		Type:          TypeTOC,
+		Template:      "blocks/toc.html",
+		SchemaVersion: CurrentPropsSchemaVersion,
+		Validate:      validateTOC,
+		PlainText:     func(json.RawMessage) (string, error) { return "", nil },
+	})
+	register(TypeSpec{
+		Type:          TypeBookmark,
+		Template:      "blocks/bookmark.html",
+		SchemaVersion: CurrentPropsSchemaVersion,
+		Validate:      validateBookmark,
+		PlainText:     plainTextFromBookmark,
+	})
+	register(TypeSpec{
 		Type:          TypeCode,
 		Template:      "blocks/code.html",
 		SchemaVersion: CurrentPropsSchemaVersion,
@@ -279,7 +398,7 @@ func init() {
 	})
 }
 
-// IsKnown reports whether blockType is one of the 10 registered v1 block types.
+// IsKnown reports whether blockType is one of the 19 registered core block types.
 func IsKnown(blockType string) bool {
 	_, ok := registry[blockType]
 	return ok
@@ -399,6 +518,48 @@ func ParseProps(blockType string, rawProps json.RawMessage) (any, error) {
 		return p, nil
 	case TypeCallout:
 		var p CalloutProps
+		if err := json.Unmarshal(norm, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case TypeToggle:
+		var p ToggleProps
+		if err := json.Unmarshal(norm, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case TypeBlockquote:
+		var p BlockquoteProps
+		if err := json.Unmarshal(norm, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case TypeColumnList:
+		var p ColumnListProps
+		if err := json.Unmarshal(norm, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case TypeColumn:
+		var p ColumnProps
+		if err := json.Unmarshal(norm, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case TypeEquation:
+		var p EquationProps
+		if err := json.Unmarshal(norm, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case TypeTOC:
+		var p TOCProps
+		if err := json.Unmarshal(norm, &p); err != nil {
+			return nil, err
+		}
+		return p, nil
+	case TypeBookmark:
+		var p BookmarkProps
 		if err := json.Unmarshal(norm, &p); err != nil {
 			return nil, err
 		}
@@ -543,8 +704,29 @@ func marshalNormalized(v any) (json.RawMessage, error) {
 	return json.RawMessage(b), nil
 }
 
+func decodeColorFields(obj map[string]json.RawMessage) (string, string, error) {
+	var color, bg string
+	if rawColor, ok := obj["color"]; ok && !isJSONNull(rawColor) {
+		if err := json.Unmarshal(rawColor, &color); err != nil {
+			return "", "", fmt.Errorf("%w: invalid color", ErrInvalidProps)
+		}
+		if !IsValidColorToken(color) {
+			return "", "", fmt.Errorf("%w: unsupported color token %q", ErrInvalidProps, color)
+		}
+	}
+	if rawBG, ok := obj["bg"]; ok && !isJSONNull(rawBG) {
+		if err := json.Unmarshal(rawBG, &bg); err != nil {
+			return "", "", fmt.Errorf("%w: invalid bg", ErrInvalidProps)
+		}
+		if !IsValidColorToken(bg) {
+			return "", "", fmt.Errorf("%w: unsupported bg token %q", ErrInvalidProps, bg)
+		}
+	}
+	return color, bg, nil
+}
+
 func validateParagraph(raw json.RawMessage) (json.RawMessage, string, error) {
-	obj, _, err := decodeStrictObject(raw, "text")
+	obj, _, err := decodeStrictObject(raw, "text", "color", "bg")
 	if err != nil {
 		return nil, "", err
 	}
@@ -552,8 +734,14 @@ func validateParagraph(raw json.RawMessage) (json.RawMessage, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	color, bg, err := decodeColorFields(obj)
+	if err != nil {
+		return nil, "", err
+	}
 	out := ParagraphProps{
 		Text:               spans,
+		Color:              color,
+		BG:                 bg,
 		PropsSchemaVersion: CurrentPropsSchemaVersion,
 	}
 	norm, err := marshalNormalized(out)
@@ -561,7 +749,7 @@ func validateParagraph(raw json.RawMessage) (json.RawMessage, string, error) {
 }
 
 func validateHeading(raw json.RawMessage) (json.RawMessage, string, error) {
-	obj, _, err := decodeStrictObject(raw, "level", "text")
+	obj, _, err := decodeStrictObject(raw, "level", "text", "toggleable", "open", "color", "bg")
 	if err != nil {
 		return nil, "", err
 	}
@@ -574,13 +762,32 @@ func validateHeading(raw json.RawMessage) (json.RawMessage, string, error) {
 			return nil, "", fmt.Errorf("%w: heading level must be 1, 2, or 3 (got %d)", ErrInvalidProps, level)
 		}
 	}
+	var toggleable, open bool
+	if rawTog, ok := obj["toggleable"]; ok {
+		if err := json.Unmarshal(rawTog, &toggleable); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid toggleable flag", ErrInvalidProps)
+		}
+	}
+	if rawOpen, ok := obj["open"]; ok {
+		if err := json.Unmarshal(rawOpen, &open); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid open flag", ErrInvalidProps)
+		}
+	}
 	spans, err := decodeSpansField(obj, "text")
+	if err != nil {
+		return nil, "", err
+	}
+	color, bg, err := decodeColorFields(obj)
 	if err != nil {
 		return nil, "", err
 	}
 	out := HeadingProps{
 		Level:              level,
 		Text:               spans,
+		Toggleable:         toggleable,
+		Open:               open,
+		Color:              color,
+		BG:                 bg,
 		PropsSchemaVersion: CurrentPropsSchemaVersion,
 	}
 	norm, err := marshalNormalized(out)
@@ -720,7 +927,7 @@ func validateTodo(raw json.RawMessage) (json.RawMessage, string, error) {
 }
 
 func validateCallout(raw json.RawMessage) (json.RawMessage, string, error) {
-	obj, _, err := decodeStrictObject(raw, "icon", "tone", "text")
+	obj, _, err := decodeStrictObject(raw, "icon", "tone", "text", "color", "bg")
 	if err != nil {
 		return nil, "", err
 	}
@@ -752,14 +959,229 @@ func validateCallout(raw json.RawMessage) (json.RawMessage, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	color, bg, err := decodeColorFields(obj)
+	if err != nil {
+		return nil, "", err
+	}
 	out := CalloutProps{
 		Icon:               icon,
 		Tone:               tone,
 		Text:               spans,
+		Color:              color,
+		BG:                 bg,
 		PropsSchemaVersion: CurrentPropsSchemaVersion,
 	}
 	norm, err := marshalNormalized(out)
 	return norm, PlainText(spans), err
+}
+
+func validateToggle(raw json.RawMessage) (json.RawMessage, string, error) {
+	obj, _, err := decodeStrictObject(raw, "text", "open", "color", "bg")
+	if err != nil {
+		return nil, "", err
+	}
+	spans, err := decodeSpansField(obj, "text")
+	if err != nil {
+		return nil, "", err
+	}
+	var open bool
+	if rawOpen, ok := obj["open"]; ok {
+		if err := json.Unmarshal(rawOpen, &open); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid open flag", ErrInvalidProps)
+		}
+	}
+	color, bg, err := decodeColorFields(obj)
+	if err != nil {
+		return nil, "", err
+	}
+	out := ToggleProps{
+		Text:               spans,
+		Open:               open,
+		Color:              color,
+		BG:                 bg,
+		PropsSchemaVersion: CurrentPropsSchemaVersion,
+	}
+	norm, err := marshalNormalized(out)
+	return norm, PlainText(spans), err
+}
+
+func validateBlockquote(raw json.RawMessage) (json.RawMessage, string, error) {
+	obj, _, err := decodeStrictObject(raw, "text", "color", "bg")
+	if err != nil {
+		return nil, "", err
+	}
+	spans, err := decodeSpansField(obj, "text")
+	if err != nil {
+		return nil, "", err
+	}
+	color, bg, err := decodeColorFields(obj)
+	if err != nil {
+		return nil, "", err
+	}
+	out := BlockquoteProps{
+		Text:               spans,
+		Color:              color,
+		BG:                 bg,
+		PropsSchemaVersion: CurrentPropsSchemaVersion,
+	}
+	norm, err := marshalNormalized(out)
+	return norm, PlainText(spans), err
+}
+
+func validateColumnList(raw json.RawMessage) (json.RawMessage, string, error) {
+	if _, _, err := decodeStrictObject(raw); err != nil {
+		return nil, "", err
+	}
+	norm, err := marshalNormalized(ColumnListProps{PropsSchemaVersion: CurrentPropsSchemaVersion})
+	return norm, "", err
+}
+
+func validateColumn(raw json.RawMessage) (json.RawMessage, string, error) {
+	obj, _, err := decodeStrictObject(raw, "width")
+	if err != nil {
+		return nil, "", err
+	}
+	var width int
+	if rawW, ok := obj["width"]; ok {
+		if err := json.Unmarshal(rawW, &width); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid column width", ErrInvalidProps)
+		}
+		if width != 0 && (width < 10 || width > 90) {
+			return nil, "", fmt.Errorf("%w: column width must be 0 or 10..90 (got %d)", ErrInvalidProps, width)
+		}
+	}
+	norm, err := marshalNormalized(ColumnProps{Width: width, PropsSchemaVersion: CurrentPropsSchemaVersion})
+	return norm, "", err
+}
+
+func validateEquation(raw json.RawMessage) (json.RawMessage, string, error) {
+	obj, _, err := decodeStrictObject(raw, "expression")
+	if err != nil {
+		return nil, "", err
+	}
+	var expr string
+	if rawExpr, ok := obj["expression"]; ok {
+		if err := json.Unmarshal(rawExpr, &expr); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid equation expression", ErrInvalidProps)
+		}
+		if err := validateTextValue(expr); err != nil {
+			return nil, "", fmt.Errorf("%w: equation expression %v", ErrInvalidProps, err)
+		}
+		if utf8.RuneCountInString(expr) > maxEquationRunes {
+			return nil, "", fmt.Errorf("%w: equation expression exceeds %d chars", ErrInvalidProps, maxEquationRunes)
+		}
+	}
+	norm, err := marshalNormalized(EquationProps{
+		Expression:         expr,
+		PropsSchemaVersion: CurrentPropsSchemaVersion,
+	})
+	return norm, expr, err
+}
+
+func validateTOC(raw json.RawMessage) (json.RawMessage, string, error) {
+	if _, _, err := decodeStrictObject(raw); err != nil {
+		return nil, "", err
+	}
+	norm, err := marshalNormalized(TOCProps{PropsSchemaVersion: CurrentPropsSchemaVersion})
+	return norm, "", err
+}
+
+func validateBookmark(raw json.RawMessage) (json.RawMessage, string, error) {
+	obj, _, err := decodeStrictObject(raw, "url", "title", "description", "site_name")
+	if err != nil {
+		return nil, "", err
+	}
+	var rawURL, title, desc, siteName string
+	if u, ok := obj["url"]; ok {
+		if err := json.Unmarshal(u, &rawURL); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid bookmark url", ErrInvalidProps)
+		}
+	}
+	if err := validateBookmarkURL(rawURL); err != nil {
+		return nil, "", fmt.Errorf("%w: %v", ErrInvalidProps, err)
+	}
+	if v, ok := obj["title"]; ok {
+		if err := json.Unmarshal(v, &title); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid bookmark title", ErrInvalidProps)
+		}
+		if err := validateTextValue(title); err != nil || utf8.RuneCountInString(title) > maxBookmarkTitle {
+			return nil, "", fmt.Errorf("%w: invalid bookmark title", ErrInvalidProps)
+		}
+	}
+	if v, ok := obj["description"]; ok {
+		if err := json.Unmarshal(v, &desc); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid bookmark description", ErrInvalidProps)
+		}
+		if err := validateTextValue(desc); err != nil || utf8.RuneCountInString(desc) > maxBookmarkDesc {
+			return nil, "", fmt.Errorf("%w: invalid bookmark description", ErrInvalidProps)
+		}
+	}
+	if v, ok := obj["site_name"]; ok {
+		if err := json.Unmarshal(v, &siteName); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid bookmark site_name", ErrInvalidProps)
+		}
+		if err := validateTextValue(siteName); err != nil || utf8.RuneCountInString(siteName) > maxBookmarkSiteName {
+			return nil, "", fmt.Errorf("%w: invalid bookmark site_name", ErrInvalidProps)
+		}
+	}
+	out := BookmarkProps{
+		URL:                rawURL,
+		Title:              title,
+		Description:        desc,
+		SiteName:           siteName,
+		PropsSchemaVersion: CurrentPropsSchemaVersion,
+	}
+	norm, err := marshalNormalized(out)
+	return norm, bookmarkPlainText(title, desc, siteName, rawURL), err
+}
+
+func validateBookmarkURL(raw string) error {
+	if raw == "" {
+		return errors.New("bookmark url cannot be empty")
+	}
+	if len(raw) > maxBookmarkURLLen {
+		return fmt.Errorf("bookmark url exceeds %d bytes", maxBookmarkURLLen)
+	}
+	if !utf8.ValidString(raw) {
+		return errors.New("bookmark url invalid UTF-8")
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return errors.New("bookmark url cannot contain whitespace or control characters")
+		}
+	}
+	if strings.ContainsRune(raw, '\\') {
+		return errors.New("bookmark url cannot contain backslash")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid bookmark url: %v", err)
+	}
+	if u.User != nil {
+		return errors.New("bookmark url cannot contain embedded credentials")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if u.Host == "" {
+			return errors.New("bookmark url missing host")
+		}
+		if strings.Contains(u.Host, "@") {
+			return errors.New("bookmark url cannot contain embedded credentials")
+		}
+		return nil
+	default:
+		return fmt.Errorf("bookmark url scheme %q must be http or https", u.Scheme)
+	}
+}
+
+func bookmarkPlainText(title, desc, siteName, rawURL string) string {
+	var parts []string
+	for _, s := range []string{title, desc, siteName, rawURL} {
+		if s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func validateCode(raw json.RawMessage) (json.RawMessage, string, error) {
@@ -1129,6 +1551,22 @@ func plainTextFromTable(raw json.RawMessage) (string, error) {
 	return tablePlainText(p.Rows), nil
 }
 
+func plainTextFromEquation(raw json.RawMessage) (string, error) {
+	var p EquationProps
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return "", err
+	}
+	return p.Expression, nil
+}
+
+func plainTextFromBookmark(raw json.RawMessage) (string, error) {
+	var p BookmarkProps
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return "", err
+	}
+	return bookmarkPlainText(p.Title, p.Description, p.SiteName, p.URL), nil
+}
+
 func plainTextFromListItems(raw json.RawMessage) (string, error) {
 	var p struct {
 		Items []ListItem `json:"items"`
@@ -1157,6 +1595,8 @@ var textConvertibleTypes = map[string]bool{
 	TypeNumberedList: true,
 	TypeTodo:         true,
 	TypeCallout:      true,
+	TypeToggle:       true,
+	TypeBlockquote:   true,
 	TypeCode:         true,
 }
 
@@ -1309,6 +1749,10 @@ func ConvertProps(fromType, toType string, rawProps json.RawMessage) (json.RawMe
 		target = TodoProps{Checked: false, Text: spans, Items: []ListItem{{Checked: false, Text: spans}}, PropsSchemaVersion: CurrentPropsSchemaVersion}
 	case TypeCallout:
 		target = CalloutProps{Icon: "info", Tone: "neutral", Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
+	case TypeToggle:
+		target = ToggleProps{Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
+	case TypeBlockquote:
+		target = BlockquoteProps{Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
 	case TypeCode:
 		target = CodeProps{Code: PlainText(spans), PropsSchemaVersion: CurrentPropsSchemaVersion}
 	default:
@@ -1331,7 +1775,7 @@ func ExtractLinksAndMentions(blockType string, rawProps json.RawMessage) (pageLi
 	}
 	var allSpans []Span
 	switch blockType {
-	case TypeParagraph, TypeHeading, TypeCallout:
+	case TypeParagraph, TypeHeading, TypeCallout, TypeToggle, TypeBlockquote:
 		var p struct {
 			Text []Span `json:"text"`
 		}

@@ -770,10 +770,9 @@ function initSoftNav({ sb, bootstrap, get, el, fail, pageHref }) {
       document.getElementById('sidebar-scrim')?.classList.remove('open');
     }
 
-    const coverLink = doc.querySelector('link[rel="stylesheet"][href*="cover.css"]');
-    if (coverLink) {
-      const href = coverLink.getAttribute('href') || '';
-      if (href.startsWith('/static/') && !document.head.querySelector(`link[rel="stylesheet"][href="${CSS.escape(href)}"]`)) {
+    for (const styleLink of doc.querySelectorAll('link[rel="stylesheet"][href^="/static/"]')) {
+      const href = styleLink.getAttribute('href') || '';
+      if (href && !document.head.querySelector(`link[rel="stylesheet"][href="${CSS.escape(href)}"]`)) {
         const linkEl = document.createElement('link');
         linkEl.rel = 'stylesheet';
         linkEl.href = href;

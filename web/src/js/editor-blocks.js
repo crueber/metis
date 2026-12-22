@@ -1,13 +1,22 @@
-// Pure DOM builders & block helpers for Metis D2/D3/D-UX editor (zero innerHTML for user content).
+// Hot-path DOM builders, list/table editors, markdown rules, sync, and block helpers (zero innerHTML for user content).
 
-import { get, getCSRFToken, post, scopeUrl, uuidv7 } from './api.js';
+import { getCSRFToken, post, scopeUrl, uuidv7 } from './api.js';
 import { focusBlockEdge, getBlock, getManifest, matchPasteTarget, mountBlockInstance, resolvePluginPaste, unmountBlockInstance, updateBlockInstance } from './block-registry.js';
-import { buildStaticTableWrap, CALLOUT_ICONS, calloutIconSvg, isListType, makeListProps, normalizeListItems, ownContent, readListPropsFromDOM, rebuildListBlockDOM } from './core-blocks.js';
+import { buildStaticTableWrap, isListType, makeListProps, normalizeListItems, ownContent, readListPropsFromDOM, rebuildListBlockDOM, syncBlockVisualAttrs } from './core-blocks.js';
 import { $, $$, aria, btn, clearChildren, copyText, el, emit, enc, focusElement, hit, setCE } from './dom.js';
-import { focusElementAtEnd, getCaretOffset, isCaretAtEdge, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, snapGraphemeOffset, spansLength, spansPlainText, splitSpansAt } from './spans.js';
+import { ALLOWED_SCHEMES, focusElementAtEnd, getCaretOffset, isCaretAtEdge, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, snapGraphemeOffset, spansLength, spansPlainText, splitSpansAt } from './spans.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const isIME = (e) => !!(e.isComposing || e.keyCode === 229);
+
+export const CONTAINER_TYPES = new Set(['toggle', 'callout', 'blockquote', 'bullet_list', 'numbered_list', 'todo', 'column']);
+export const isContainerBlock = (bEl, mod = null) => {
+  const bt = bEl?.dataset?.blockType || mod?.type || '';
+  return CONTAINER_TYPES.has(bt) || (bt === 'heading' && (!!mod?.props?.toggleable || !!bEl?.hasAttribute('data-open')));
+};
+
+export const prevBlockSibling = (n) => { for (let c = n?.previousElementSibling; c; c = c.previousElementSibling) if (c.dataset?.blockId) return c; return null; };
+export const nextBlockSibling = (n) => { for (let c = n?.nextElementSibling; c; c = c.nextElementSibling) if (c.dataset?.blockId) return c; return null; };
 
 export function unmountSubtree(bEl, blockMap) {
   if (!bEl) return;
@@ -16,32 +25,6 @@ export function unmountSubtree(bEl, blockMap) {
     blockMap?.delete(ch.dataset.blockId);
   }
   unmountBlockInstance(bEl);
-}
-
-export function showPickerPopover(popover, anchor, items, render, onPick, up = false) {
-  if (!popover) return;
-  clearChildren(popover);
-  for (const it of items) popover.append(el('button', { className: 'slash-item', role: 'option', type: 'button', onClick: () => { popover.hidden = true; onPick(it); } }, ...render(it)));
-  popover.hidden = false;
-  positionPopover(popover, anchor, up);
-}
-
-export function pickCalloutIconDOM(popover, bEl, anchor, onPatch) {
-  const id = bEl?.dataset?.blockId, aside = bEl && $('.doc-callout', bEl), wrap = aside && $('.callout-icon', aside);
-  if (id && aside && wrap) showPickerPopover(popover, anchor || wrap, CALLOUT_ICONS, (ic) => [el('span', 'slash-item-left', calloutIconSvg(ic), ic)], (ic) => { aside.dataset.calloutIcon = ic; clearChildren(wrap); wrap.append(calloutIconSvg(ic)); onPatch(id, { icon: ic }); });
-}
-
-export function cycleCalloutToneDOM(bEl, mod, onPatch) {
-  const tones = 'neutral,info,warning,success,danger,accent'.split(','), nextTone = tones[(tones.indexOf(mod?.props?.tone || 'neutral') + 1) % tones.length], aside = $('.doc-callout', bEl);
-  if (aside && mod) { aside.className = `doc-callout tone-${nextTone}`; onPatch(bEl.dataset.blockId, { tone: nextTone }); }
-}
-
-export function cycleCodeLangDOM(langEl, bEl, mod, onPatch) {
-  const langs = 'go,js,ts,sql,python,bash,json,html,css,text'.split(',');
-  if (!bEl || !mod) return;
-  const next = langs[(langs.indexOf((mod.props?.language || 'text').toLowerCase()) + 1) % langs.length];
-  langEl.textContent = next;
-  onPatch(bEl.dataset.blockId, { language: next });
 }
 
 export function startImageResize(e, bEl, onPatch) {
@@ -173,16 +156,15 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     className: 'block',
     id: `b-${id}`,
     draggable: canEdit ? 'true' : null,
-    dataset: { blockId: id, blockType: type, blockVersion: 1, depth: depth, editorState: 'warm' },
+    dataset: { blockId: id, blockType: type, blockVersion: 1, depth, editorState: 'warm' },
   });
   if (canEdit) {
     node.append(el('button', { className: 'block-handle', type: 'button', 'aria-label': 'Block menu', dataset: { blockMenuTrigger: id }, textContent: '⋮⋮' }));
   }
   const content = el('div', 'block-content');
   const def = getBlock(type);
-  if (def?.render) {
-    def.render(content, props, { id, canEdit, depth });
-  } else {
+  if (def?.render) def.render(content, props, { id, canEdit, depth });
+  else {
     const mount = el('div', { className: 'doc-plugin', dataset: { pluginType: type, blockId: id, canEdit: canEdit ? 'true' : 'false' } });
     const fb = props._markdown || props._search_text || '';
     if (props._preview_file_id) mount.append(el('img', { className: 'doc-plugin-preview', src: scopeUrl(`/f/${props._preview_file_id}`), alt: fb || type, loading: 'lazy' }));
@@ -191,6 +173,7 @@ export function createBlockDOM(id, type, props = {}, depth = 0, canEdit = true) 
     content.append(mount);
   }
   node.append(el('div', 'block-body', content));
+  syncBlockVisualAttrs(node, props, type);
   return node;
 }
 
@@ -207,20 +190,14 @@ export function mutateTableStructure(blockEl, mod, kind, canEdit) {
     nextProps.rows.push(Array.from({ length: cols }, () => []));
     nextProps.row_versions.push(1);
   } else if (kind === 'col') {
-    nextProps.rows.forEach((r, idx) => {
-      r.push(idx === 0 && nextProps.header ? [{ t: 'text', v: `Column ${cols + 1}` }] : []);
-    });
+    nextProps.rows.forEach((r, idx) => { r.push(idx === 0 && nextProps.header ? [{ t: 'text', v: `Column ${cols + 1}` }] : []); });
   } else if (kind === 'del-row') {
-    const minRows = nextProps.header ? 2 : 1;
-    if (nextProps.rows.length > minRows) { nextProps.rows.pop(); nextProps.row_versions.pop(); }
-  } else if (kind === 'del-col') {
-    if (cols > 1) nextProps.rows.forEach((r) => { if (r.length > 1) r.pop(); });
+    if (nextProps.rows.length > (nextProps.header ? 2 : 1)) { nextProps.rows.pop(); nextProps.row_versions.pop(); }
+  } else if (kind === 'del-col' && cols > 1) {
+    nextProps.rows.forEach((r) => { if (r.length > 1) r.pop(); });
   }
   const content = ownContent(blockEl);
-  if (content) {
-    clearChildren(content);
-    for (const part of buildStaticTableWrap(nextProps, canEdit)) content.append(part);
-  }
+  if (content) { clearChildren(content); for (const part of buildStaticTableWrap(nextProps, canEdit)) content.append(part); }
   return nextProps;
 }
 
@@ -252,39 +229,6 @@ export function handleTableCellKeydown(e, blockEl, blocksContainer, opts = {}) {
   return false;
 }
 
-export function positionPopover(pop, anchor, preferUp = false) {
-  if (!pop || !anchor) return;
-  const pR = (pop.offsetParent || document.body).getBoundingClientRect(), aR = anchor.getBoundingClientRect();
-  const h = Math.min(pop.offsetHeight || 220, Math.max(160, window.innerHeight - 64)), below = window.innerHeight - aR.bottom;
-  const flip = (preferUp && aR.top > h + 12) || (below < h + 12 && aR.top > below);
-  const top = flip ? aR.top - pR.top - h - 4 : aR.bottom - pR.top + 4;
-  pop.style.top = `${Math.max(48 - pR.top, Math.min(window.innerHeight - h - 8 - pR.top, top))}px`;
-  pop.style.left = `${Math.max(0, Math.min(Math.max(0, pR.width - (pop.offsetWidth || 220)), aR.left - pR.left))}px`;
-}
-
-export function filterSlashItems(pop, query, targetBlockEl) {
-  if (!pop) return 0;
-  const q = (query || '').trim().toLowerCase(), groups = new Set(), visible = [];
-  let bestIdx = 0, bestRank = 99;
-  for (const it of $$('.slash-item', pop)) {
-    const label = (it.dataset.label || '').toLowerCase(), group = (it.dataset.group || '').toLowerCase(), aliases = (it.dataset.aliases || '').toLowerCase();
-    const show = !q || `${label} ${group} ${aliases} ${(it.textContent || '').toLowerCase()}`.includes(q);
-    it.hidden = !show; it.classList.remove('active'); aria(it, 'selected', false);
-    if (!show) continue;
-    const rank = !q ? 0 : label.startsWith(q) ? 0 : label.includes(q) ? 1 : aliases.split(/\s+/).some((t) => t.startsWith(q)) ? 2 : group.startsWith(q) ? 3 : 4;
-    if (rank < bestRank) { bestRank = rank; bestIdx = visible.length; }
-    visible.push(it);
-    if (it.dataset.group) groups.add(it.dataset.group);
-  }
-  for (const h of $$('.slash-header[data-slash-group]', pop)) h.hidden = !groups.has(h.dataset.slashGroup);
-  $('#slash-empty', pop)?.classList.toggle('hidden', visible.length > 0);
-  const best = visible[bestIdx];
-  if (best) { best.classList.add('active'); aria(best, 'selected', true); }
-  const ed = targetBlockEl ? $('.block-editable', targetBlockEl) : null;
-  if (ed) best ? aria(ed, 'activedescendant', best.id) : ed.removeAttribute('aria-activedescendant');
-  return bestIdx;
-}
-
 export async function mountInlineDatabase(contentEl, collId, viewId, pageId) {
   const resp = await fetch(scopeUrl(`/api/v1/collections/${enc(collId)}/fragment?view_id=${enc(viewId || '')}&page_id=${enc(pageId || '')}`), { headers: { Accept: 'text/html' }, credentials: 'same-origin' });
   if (!resp.ok) throw new Error('Unable to load embedded database');
@@ -298,7 +242,7 @@ export async function mountInlineDatabase(contentEl, collId, viewId, pageId) {
 }
 
 export function commitMarkdownRule(blockEl, onSync, onConvert, onDivider) {
-  const ed = blockEl.dataset.blockType === 'paragraph' && $('.block-editable', blockEl);
+  const ed = blockEl.dataset.blockType === 'paragraph' && $('.block-editable', ownContent(blockEl));
   const m = ed && matchMarkdownPrefix(ed.textContent || '');
   if (!m) return false;
   if (m.target === 'divider') { onDivider(blockEl); return true; }
@@ -317,8 +261,49 @@ export function matchMarkdownPrefix(raw) {
     ['- [x] ', 'todo', { checked: true }], ['- [X] ', 'todo', { checked: true }], ['- [ ] ', 'todo', { checked: false }],
     ['[x] ', 'todo', { checked: true }], ['[X] ', 'todo', { checked: true }], ['[ ] ', 'todo', { checked: false }], ['[] ', 'todo', { checked: false }],
     ['- ', 'bullet_list', {}], ['* ', 'bullet_list', {}],
-    ['> ', 'callout', { icon: 'info', tone: 'neutral' }], ['---', 'divider', {}], ['```', 'code', { language: 'text' }],
+    ['> ', 'blockquote', {}], ['---', 'divider', {}], ['```', 'code', { language: 'text' }],
   ]) if (txt === p || (p.endsWith(' ') && txt.startsWith(p))) return { target, extra, rest: txt.slice(p.length) };
+  return null;
+}
+
+const INLINE_RULES = [
+  [/\[([^\]\n]+)\]\(([^)\s]+)\)$/, (m) => (ALLOWED_SCHEMES.test(m[2]) ? { t: 'link', href: m[2], v: m[1] } : null)],
+  [/\*\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*\*$/, (m) => ({ t: 'text', v: m[1], m: ['b'] })],
+  [/~~([^~\s][^~\n]*?[^~\s]|[^~\s])~~$/, (m) => ({ t: 'text', v: m[1], m: ['s'] })],
+  [/(?:^|[^*])\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*$/, (m) => ({ t: 'text', v: m[1], m: ['i'] }), true],
+  [/`([^`\n]+)`$/, (m) => ({ t: 'code', v: m[1] })],
+  [/\$([^\s$][^$\n]{0,510}?[^\s$]|\S)\$$/, (m) => ({ t: 'math', v: m[1] })],
+];
+
+export function applyInlineMarkdownOnType(ed, inputType = '') {
+  if (!ed || inputType.startsWith('delete') || inputType.startsWith('history')) return null;
+  const { anchor, collapsed } = getCaretOffset(ed);
+  if (!collapsed || anchor < 3) return null;
+  const spans = readSpansFromDOM(ed), [before, after] = splitSpansAt(spans, anchor);
+  const last = before[before.length - 1];
+  if (!last || last.t !== 'text' || last.m?.length || last.c || last.bg) return null;
+  const trailSpace = last.v.endsWith(' ') ? ' ' : '';
+  if (!trailSpace) return null;
+  const body = last.v.slice(0, -1);
+  if (!body) return null;
+  for (const [re, build, trimLead] of INLINE_RULES) {
+    const m = re.exec(body);
+    if (!m) continue;
+    const rawMatch = trimLead && m[0][0] !== '*' ? m[0].slice(1) : m[0];
+    const sp = build(m);
+    if (!sp) continue;
+    const prefix = body.slice(0, body.length - rawMatch.length);
+    const ins = [
+      ...(prefix ? [{ t: 'text', v: prefix }] : []),
+      sp,
+      ...(trailSpace ? [{ t: 'text', v: trailSpace }] : []),
+    ];
+    const nextSpans = [...before.slice(0, -1), ...ins, ...after];
+    const nextCaret = anchor - rawMatch.length + (sp.t === 'math' ? 1 : sp.v.length);
+    renderSpansToElement(ed, nextSpans);
+    setCaretOffset(ed, nextCaret);
+    return { isMath: sp.t === 'math', expr: sp.t === 'math' ? sp.v : '' };
+  }
   return null;
 }
 
@@ -370,12 +355,8 @@ export function handleListKeydown(e, blockEl, ed, ctx) {
     e.preventDefault();
     const props = readProps(), curD = props.items[idx]?.depth || 0, pos = getCaretOffset(ed).anchor;
     if (!props.items[idx]) return false;
-    if (e.shiftKey) {
-      if (curD > 0) { props.items[idx].depth = curD - 1; apply(props, idx, pos); }
-    } else {
-      const maxD = idx > 0 ? Math.min(4, (props.items[idx - 1].depth || 0) + 1) : 0;
-      if (curD < maxD) { props.items[idx].depth = curD + 1; apply(props, idx, pos); }
-    }
+    if (e.shiftKey) { if (curD > 0) { props.items[idx].depth = curD - 1; apply(props, idx, pos); } }
+    else { const maxD = idx > 0 ? Math.min(4, (props.items[idx - 1].depth || 0) + 1) : 0; if (curD < maxD) { props.items[idx].depth = curD + 1; apply(props, idx, pos); } }
     return true;
   }
   if (!e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
@@ -390,25 +371,21 @@ export function handleListKeydown(e, blockEl, ed, ctx) {
     e.preventDefault();
     const props = readProps(), item = props.items[idx];
     if (!item) return false;
-    const len = spansLength(item.text);
-    if (len === 0) {
+    if (spansLength(item.text) === 0) {
       if ((item.depth || 0) > 0) { item.depth -= 1; apply(props, idx, 0); return true; }
       if (props.items.length === 1) { ctx.convertToParagraph(blockEl); return true; }
       const before = props.items.slice(0, idx), after = props.items.slice(idx + 1);
       if (before.length) {
         apply(makeListProps(type, before, props.start), null);
         const pDom = ctx.ensureBelow(blockEl, true, true);
-        if (after.length && pDom) {
-          ctx.insertAfter(type, pDom.dataset.blockId, makeListProps(type, after, 1));
-          focusElement($('.block-editable', ownContent(pDom)));
-        }
+        if (after.length && pDom) { ctx.insertAfter(type, pDom.dataset.blockId, makeListProps(type, after, 1)); focusElement($('.block-editable', ownContent(pDom))); }
       } else {
         apply(makeListProps(type, after, props.start), null);
         ctx.insertBeforeParagraph(blockEl, []);
       }
       return true;
     }
-    const { anchor } = getCaretOffset(ed), snapped = snapGraphemeOffset(ed.textContent || '', anchor, -1);
+    const { anchor } = getCaretOffset(ed), snapped = $('[data-mention], .math-inline', ed) ? anchor : snapGraphemeOffset(ed.textContent || '', anchor, -1);
     const [left, right] = splitSpansAt(item.text, snapped);
     props.items[idx].text = left;
     props.items.splice(idx + 1, 0, { text: right, depth: item.depth || 0, ...(type === 'todo' ? { checked: false } : {}) });
@@ -462,12 +439,12 @@ export function updateFloatingToolbar(toolbar, root, canEdit) {
   const [, mid] = sliceSpans(readSpansFromDOM(ed), s, e);
   for (const b of $$('[data-fmt]', toolbar)) {
     const f = b.dataset.fmt;
-    const on = mid.length > 0 && (f === 'code' || f === 'link' ? mid.every((x) => x.t === f) : mid.every((x) => (x.m || []).includes(f)));
+    const on = mid.length > 0 && (f === 'color' ? mid.some((x) => x.c || x.bg) : (f === 'code' || f === 'link' ? mid.every((x) => x.t === f) : mid.every((x) => (x.m || []).includes(f))));
     aria(b, 'pressed', on);
   }
   toolbar.hidden = false;
   toolbar.style.top = `${Math.max(8, rect.top - 34)}px`;
-  toolbar.style.left = `${Math.max(8, Math.min(window.innerWidth - 220, rect.left))}px`;
+  toolbar.style.left = `${Math.max(8, Math.min(window.innerWidth - 240, rect.left))}px`;
 }
 
 export function showDraftBanner(banner, msg, ops, actionLabel, onAction) {
@@ -520,13 +497,14 @@ export function syncBlockDOM(blockEl, ctx, recordUndo = true, nextProps = null, 
   if (recordUndo) ctx.pushUndo({ kind: 'text', blockId: id, before: prevSpans, after: nextSpans, coalesce: true });
   mod.props = { ...mod.props, text: nextSpans };
   ctx.queueOp({ op: 'update_text', block_id: id, text: nextSpans });
+  if (mod.type === 'heading') refreshTOCs(ctx.container);
 }
 
 export function shiftDepthDOM(blockEl, ed, delta, recordUndo, ctx) {
   const depth = Number(blockEl.dataset.depth || 0), next = depth + delta;
   if (delta > 0) {
     if (depth >= 4) { ctx.toast('Maximum nesting depth is 5 levels'); return false; }
-    const pid = blockEl.previousElementSibling?.dataset?.blockId;
+    const pid = prevBlockSibling(blockEl)?.dataset?.blockId;
     if (!pid) return false;
     mountBlockDOM(ctx.container, blockEl, pid, null);
   } else {
@@ -558,127 +536,6 @@ export function createRemoteLeaseManager(blockElById, isEditableNow) {
   return { render, clear, destroy: () => { timers.forEach(clearTimeout); timers.clear(); } };
 }
 
-const mentionCache = new Map();
-
-export function stepPopoverKeydown(e, popover, activeIdx, onIdx, onSelect, onClose, ed) {
-  if (!popover || popover.hidden || isIME(e)) return false;
-  const items = $$('.slash-item', popover).filter((i) => !i.hidden);
-  const inPop = popover.contains(document.activeElement), cur = inPop ? Math.max(0, items.indexOf(document.activeElement)) : activeIdx;
-  const k = e.key, isUD = k === 'ArrowDown' || k === 'ArrowUp', isHE = (!ed || inPop) && (k === 'Home' || k === 'End');
-  if (isUD || isHE) {
-    e.preventDefault();
-    if (items.length) {
-      const next = isHE ? (k === 'Home' ? 0 : items.length - 1) : (cur + (k === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-      onIdx(next);
-      items.forEach((it, i) => { it.classList.toggle('active', i === next); aria(it, 'selected', i === next); });
-      items[next].scrollIntoView({ block: 'nearest' });
-      if (!ed || inPop) focusElement(items[next]);
-      else if (items[next].id) aria(ed, 'activedescendant', items[next].id);
-    }
-    return true;
-  }
-  if (k === 'Enter' && items[cur]) { e.preventDefault(); onSelect(items[cur]); return true; }
-  if (k === 'Escape') { e.preventDefault(); onClose(true); return true; }
-  return false;
-}
-
-export function stripSlashQueryDOM(tEl, startOff, blockMap, syncEmpty, queueOp, activeEd = null, endOff = null) {
-  const actEd = document.activeElement?.closest?.('.block-editable');
-  const ed = tEl && (activeEd?.closest?.('[data-block-id]') === tEl ? activeEd : (actEd?.closest('[data-block-id]') === tEl ? actEd : $('.block-editable', ownContent(tEl))));
-  if (!ed) return false;
-  const cur = document.activeElement === ed ? getCaretOffset(ed).anchor : (endOff ?? spansLength(readSpansFromDOM(ed)));
-  const [left, , right] = sliceSpans(readSpansFromDOM(ed), startOff, Math.max(startOff, cur));
-  const cleaned = [...left, ...right];
-  renderSpansToElement(ed, cleaned);
-  setCaretOffset(ed, startOff);
-  const id = tEl.dataset.blockId, mod = blockMap.get(id);
-  if (mod) {
-    if (isListType(mod.type)) {
-      mod.props = readListPropsFromDOM(tEl, mod.type, mod.props);
-      queueOp({ op: 'update_props', block_id: id, patch: mod.props });
-    } else {
-      mod.props = { ...mod.props, text: cleaned };
-      if (spansLength(cleaned) > 0 || syncEmpty) queueOp({ op: 'update_text', block_id: id, text: cleaned });
-    }
-  }
-  return spansLength(cleaned) === 0;
-}
-
-export function commitMentionDOM(itemBtn, bEl, startOff, onSync) {
-  const ed = bEl && ((document.activeElement?.closest?.('.block-editable') && bEl.contains(document.activeElement) ? document.activeElement.closest('.block-editable') : $('.block-editable', bEl)));
-  if (!itemBtn || !bEl || !ed) return;
-  const { anchor } = getCaretOffset(ed);
-  const [left, , right] = sliceSpans(readSpansFromDOM(ed), startOff, Math.max(anchor, startOff));
-  renderSpansToElement(ed, [...left, { t: 'mention', id: itemBtn.dataset.mentionId, v: itemBtn.dataset.mentionName }, { t: 'text', v: ' ' }, ...right]);
-  focusElement(ed);
-  setCaretOffset(ed, startOff + 2);
-  onSync(bEl, true);
-}
-
-export async function filterMentionPopover(mentionPopover, blockEl, workspaceId, query = '') {
-  if (!mentionPopover || !blockEl) return 0;
-  const k = workspaceId || '_';
-  if (!mentionCache.has(k)) {
-    mentionCache.set(k, get(`/api/v1/search?type=person&limit=20&workspace_id=${enc(workspaceId || '')}`)
-      .then((r) => (mentionCache.set(k, r?.results || []), mentionCache.get(k)))
-      .catch((e) => { mentionCache.delete(k); throw e; }));
-  }
-  let items;
-  try { items = await mentionCache.get(k); } catch { mentionPopover.hidden = true; return 0; }
-  const q = query.trim().toLowerCase();
-  const matched = items.filter((i) => !q || (i.name || i.title || '').toLowerCase().includes(q)).slice(0, 8);
-  clearChildren(mentionPopover);
-  mentionPopover.hidden = false;
-  positionPopover(mentionPopover, blockEl, false);
-  if (!matched.length) { mentionPopover.append(el('div', 'nav-empty', 'No matching members')); return 0; }
-  matched.forEach((item, idx) => {
-    const name = item.name || item.title || 'Member';
-    mentionPopover.append(el('button', { className: `slash-item${idx === 0 ? ' active' : ''}`, id: `mention-opt-${idx}`, role: 'option', 'aria-selected': idx === 0 ? 'true' : 'false', type: 'button', textContent: `@${name}`, dataset: { mentionId: item.user_id || item.id || '', mentionName: `@${name}` } }));
-  });
-  return 0;
-}
-
-export function openLinkPopover(pop, info) {
-  if (!pop || !info) return;
-  const inp = $('#link-url-input', pop), r = info.rect;
-  pop.hidden = false;
-  if (r && (r.width || r.height)) { pop.style.top = `${Math.max(8, r.top - 40)}px`; pop.style.left = `${Math.max(8, Math.min(window.innerWidth - 310, r.left))}px`; }
-  $('#link-remove-btn', pop)?.classList.toggle('hidden', !info.currentHref);
-  if (inp) { inp.value = info.currentHref || 'https://'; focusElement(inp); inp.select(); }
-}
-
-export function openBlockMenu(menu, trigger) {
-  if (!menu || !trigger) return;
-  const isCallout = trigger.closest('[data-block-id]')?.dataset?.blockType === 'callout';
-  for (const act of ['cycle-tone', 'cycle-icon']) {
-    const btn = $(`[data-baction="${act}"]`, menu);
-    if (btn) btn.hidden = !isCallout;
-  }
-  menu._trig = trigger;
-  menu.hidden = false;
-  positionPopover(menu, trigger);
-  focusElement($('[role="menuitem"]:not([hidden])', menu));
-}
-
-export function closeBlockMenu(menu, restore = true) {
-  if (!menu || menu.hidden) return;
-  menu.hidden = true;
-  if (restore === true || (restore?.target && menu.contains(document.activeElement) && !hit(restore, 'a,button,input,select,textarea,[tabindex],[contenteditable]'))) focusElement(menu._trig);
-}
-
-export function handleBlockMenuKeydown(e, menu) {
-  if (!menu || menu.hidden || !menu.contains(e.target) || isIME(e)) return false;
-  const items = $$('[role="menuitem"]:not([hidden])', menu), idx = items.indexOf(e.target);
-  if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-    e.preventDefault();
-    const step = (e.key === 'ArrowDown' || e.key === 'ArrowRight') ? 1 : -1;
-    if (items.length) focusElement(items[(idx + step + items.length) % items.length]);
-    return true;
-  }
-  if (e.key === 'Escape') { e.preventDefault(); closeBlockMenu(menu, true); return true; }
-  return false;
-}
-
 export function handleCodeTab(e, ed) {
   const { anchor, focus } = getCaretOffset(ed);
   const s = Math.min(anchor, focus), end = Math.max(anchor, focus), txt = ed.textContent || '';
@@ -695,11 +552,40 @@ export function handleCodeTab(e, ed) {
   return true;
 }
 
+export function refreshTOCs(blocksContainer) {
+  if (!blocksContainer) return;
+  const tocs = $$('.doc-toc', blocksContainer);
+  if (!tocs.length) return;
+  const headings = $$('.block[data-block-type="heading"]', blocksContainer).map((h) => {
+    const c = ownContent(h), ed = $('.block-editable', c);
+    const lvl = ed?.classList.contains('doc-h1') ? 1 : (ed?.classList.contains('doc-h3') ? 3 : 2);
+    return { id: h.dataset.blockId, lvl, text: (ed?.textContent || '').trim() || 'Untitled' };
+  });
+  for (const toc of tocs) {
+    clearChildren(toc);
+    toc.append(el('div', 'doc-toc-title', 'Table of Contents'));
+    if (!headings.length) { toc.append(el('p', 'doc-toc-empty', 'Add headings to populate the table of contents.')); continue; }
+    toc.append(el('ul', 'doc-toc-list', headings.map((h) => el('li', `doc-toc-item doc-toc-l${h.lvl}`, el('a', { className: 'doc-toc-link', href: `#b-${h.id}`, textContent: h.text })))));
+  }
+}
+
+export function decorateColumnResizers(blocksContainer, canEdit) {
+  if (!blocksContainer) return;
+  for (const list of $$('.block[data-block-type="column_list"] > .block-body > .block-children', blocksContainer)) {
+    $$(':scope > .col-resize-handle', list).forEach((h) => h.remove());
+    if (!canEdit) continue;
+    const cols = $$(':scope > .block[data-block-type="column"]', list);
+    for (let i = 0; i < cols.length - 1; i++) {
+      list.insertBefore(el('button', { className: 'col-resize-handle', type: 'button', 'aria-label': 'Resize columns', title: 'Click to cycle column widths', dataset: { colResize: '' } }), cols[i + 1]);
+    }
+  }
+}
+
 const appendSnapBlock = (b, blockMap, blocksContainer, canEdit, onMountPlugin) => {
   const props = b.props || {};
   blockMap.set(b.id, { ...b, props });
   const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
-  blocksContainer.append(dom);
+  mountBlockDOM(blocksContainer, dom, b.parent_id || null, null);
   if ($('.doc-plugin', ownContent(dom))) onMountPlugin?.(dom, b.type, props);
 };
 
@@ -718,18 +604,23 @@ export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit
       ex.dataset.blockVersion = b.version || 1;
       ex.dataset.depth = b.depth || 0;
       if (ex.dataset.blockType !== b.type) {
+        const ch = ex.querySelector(':scope>.block-body>.block-children');
         unmountSubtree(ex, blockMap);
         const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
+        if (ch) dom.querySelector(':scope>.block-body')?.append(ch);
         ex.replaceWith(dom);
         if ($('.doc-plugin', ownContent(dom))) onMountPlugin?.(dom, b.type, props);
       } else {
         updateBlockInstance(ex, props, { readOnly: !canEdit });
+        syncBlockVisualAttrs(ex, props, b.type);
       }
     } else {
       $('#page-empty-hint', blocksContainer)?.remove();
       appendSnapBlock(b, blockMap, blocksContainer, canEdit, onMountPlugin);
     }
   }
+  decorateColumnResizers(blocksContainer, canEdit);
+  refreshTOCs(blocksContainer);
   const leaseMap = new Map((snap.leases || []).filter((l) => l.block_id && l.holder_id !== userId).map((l) => [l.block_id, l]));
   for (const bEl of $$('.block[data-block-id]', blocksContainer)) {
     const l = leaseMap.get(bEl.dataset.blockId);
@@ -737,34 +628,13 @@ export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit
   }
 }
 
-export function bindLinkPageSearch(linkPopover, bootstrap) {
-  let timer = null;
-  $('#link-url-input', linkPopover)?.addEventListener('input', (e) => {
-    const q = (e.target.value || '').trim(), box = $('#link-page-results', linkPopover);
-    if (!box) return;
-    clearTimeout(timer);
-    if (!q || /^(https?:|mailto:|\/)/i.test(q)) { box.classList.add('hidden'); return; }
-    timer = setTimeout(async () => {
-      try {
-        const res = await get(`/api/v1/search?q=${enc(q)}&limit=5&workspace_id=${enc(bootstrap.workspace_id || '')}`);
-        clearChildren(box);
-        for (const h of res?.results || []) box.append(el('button', { className: 'fp-opt', type: 'button', role: 'option', dataset: { linkPageHref: scopeUrl(h.href || `/w/${bootstrap.workspace_slug}/p/${h.page_id}`) } },
-          el('span', 'fp-opt-title', h.title || 'Untitled'),
-          h.container_name ? el('span', 'fp-opt-meta', h.container_name) : null
-        ));
-        box.classList.toggle('hidden', !box.children.length);
-      } catch {}
-    }, 180);
-  });
-}
-
 export async function loadMorePageBlocks(btn, pageId, blockMap, blocksContainer, canEdit, onMountPlugin) {
   btn.disabled = true;
   try {
     const snap = await get(`/api/v1/pages/${enc(pageId)}/snapshot?limit=200&offset=${blockMap.size}`);
-    for (const b of snap?.blocks || []) {
-      if (b?.id && !blockMap.has(b.id)) appendSnapBlock(b, blockMap, blocksContainer, canEdit, onMountPlugin);
-    }
+    for (const b of snap?.blocks || []) if (b?.id && !blockMap.has(b.id)) appendSnapBlock(b, blockMap, blocksContainer, canEdit, onMountPlugin);
+    decorateColumnResizers(blocksContainer, canEdit);
+    refreshTOCs(blocksContainer);
     if (!snap?.has_more) btn.parentElement?.remove();
     return true;
   } catch { return false; }
@@ -791,16 +661,16 @@ export function placeBlockAtDOM(blocksContainer, bEl, loc, blockMap, queueOp) {
   const mod = blockMap.get(id);
   if (mod) mod.depth = depth;
   queueOp({ op: 'move', block_id: id, parent_id: loc.parentId, after_id: loc.afterId });
-  focusElement($('.block-editable', bEl));
+  focusElement($('.block-editable', ownContent(bEl)));
 }
 
 export function moveBlockSiblingDOM(blockEl, dir, getLoc, emitMove) {
-  const parent = blockEl.parentElement, target = dir < 0 ? blockEl.previousElementSibling : blockEl.nextElementSibling;
+  const parent = blockEl.parentElement, target = dir < 0 ? prevBlockSibling(blockEl) : nextBlockSibling(blockEl);
   if (!parent || !target?.dataset?.blockId) return;
   const before = getLoc(blockEl);
   parent.insertBefore(dir < 0 ? blockEl : target, dir < 0 ? target : blockEl);
   emitMove(blockEl, before);
-  focusElement($('.block-editable', blockEl));
+  focusElement($('.block-editable', ownContent(blockEl)));
 }
 
 export function mountBlockDOM(blocksContainer, dom, parentId, afterId) {
@@ -809,8 +679,9 @@ export function mountBlockDOM(blocksContainer, dom, parentId, afterId) {
   if (parentId) {
     const pEl = byId(parentId);
     if (pEl) {
-      container = $('.block-children', pEl) || el('div', 'block-children');
-      if (!container.parentElement) $('.block-body', pEl)?.append(container);
+      const body = pEl.querySelector(':scope>.block-body') || pEl;
+      container = body.querySelector(':scope>.block-children') || el('div', 'block-children');
+      if (!container.parentElement) body.append(container);
     }
   }
   const afterEl = afterId && afterId !== '__start__' ? byId(afterId) : null;
@@ -843,6 +714,8 @@ export function insertBlocksBatchDOM(blocks, baseLoc, ctx) {
     pStack[rel] = newId; aStack[rel] = newId; aStack[rel + 1] = null; prevRel = rel; lastDom = dom;
     items.push({ blockId: newId, parentId: pId, afterId: exactAfter, prepend: isPrepend, type: mb.type, depth: absD, props });
   }
+  decorateColumnResizers(ctx.container, ctx.canEdit);
+  refreshTOCs(ctx.container);
   if (lastDom) {
     const ed = $('.block-editable', ownContent(lastDom)) || $('.table-cell-editable', ownContent(lastDom));
     if (ed) { focusElement(ed); if (ed.classList.contains('block-editable')) setCaretOffset(ed, spansLength(readSpansFromDOM(ed))); }
@@ -865,6 +738,8 @@ export function restoreBlockItemsDOM(list, ctx) {
     hydrateBlock(dom, tp, pr, ctx);
     lastDom = dom;
   }
+  decorateColumnResizers(ctx.container, ctx.canEdit);
+  refreshTOCs(ctx.container);
   return lastDom;
 }
 
@@ -931,4 +806,59 @@ export function stepBlockFocus(blocksContainer, blockEl, dir, onReachEnd) {
     if (idx >= list.length) return dir > 0 && onReachEnd ? (onReachEnd(blockEl), true) : false;
     if (focusBlockEdge(list[idx], dir)) return true;
   }
+}
+
+export function runEditorUndo(isRedo, ctx) {
+  const item = (isRedo ? ctx.redoStack : ctx.undoStack).pop();
+  if (!item) return;
+  (isRedo ? ctx.undoStack : ctx.redoStack).push(item);
+  const target = isRedo ? item.after : item.before, bEl = ctx.blockElById(item.blockId);
+  const ed = bEl && $('.block-editable', ownContent(bEl)), mod = ctx.blockMap.get(item.blockId);
+  if (item.kind === 'text' && bEl && ed && mod) ctx.setText(item.blockId, ed, target || []);
+  else if (item.kind === 'props' && bEl && mod && target) {
+    if ('code' in target && ed) ed.textContent = target.code || '';
+    else if ('width' in target) { const im = $('img.doc-image', ownContent(bEl)); if (im) target.width ? im.setAttribute('width', target.width) : im.removeAttribute('width'); }
+    mod.props = { ...mod.props, ...target };
+    if ('expression' in target) getBlock('equation')?.reconcile(bEl, mod.props, { readOnly: !ctx.isEditableNow() });
+    syncBlockVisualAttrs(bEl, mod.props, bEl.dataset.blockType);
+    ctx.queueOp({ op: 'update_props', block_id: item.blockId, patch: target });
+  } else if ((item.kind === 'plugin-props' || item.kind === 'list-items') && bEl && mod && target) {
+    mod.props = JSON.parse(JSON.stringify(target || {}));
+    updateBlockInstance(bEl, mod.props, { readOnly: !ctx.isEditableNow() });
+    ctx.queueOp({ op: 'update_props', block_id: item.blockId, patch: mod.props });
+  } else if (item.kind === 'convert' && bEl && target) ctx.convertBlock(bEl, target.type, target.props, false);
+  else if (item.kind === 'indent' && bEl) shiftDepthDOM(bEl, ed, isRedo ? item.delta : -item.delta, false, ctx.editCtx);
+  else if (item.kind === 'move' && bEl && target) placeBlockAtDOM(ctx.container, bEl, target, ctx.blockMap, ctx.queueOp);
+  else if (item.kind === 'split' && bEl && ed && mod) {
+    if (!isRedo) {
+      const into = ctx.blockElById(item.intoId);
+      if (into) { unmountSubtree(into, ctx.blockMap); into.remove(); }
+      ctx.blockMap.delete(item.intoId);
+      renderSpansToElement(ed, item.before);
+      mod.props = { ...mod.props, text: item.before };
+      ctx.queueOp({ op: 'merge', block_id: item.intoId, into_id: item.blockId });
+      focusElement(ed); setCaretOffset(ed, item.offset);
+    } else {
+      renderSpansToElement(ed, item.left);
+      mod.props = { ...mod.props, text: item.left };
+      ctx.insertSplit(bEl, item.intoId, item.nextType, item.nextProps, item.depth);
+      ctx.queueOp({ op: 'split', block_id: item.blockId, offset: item.offset, into_id: item.intoId });
+    }
+  } else if (item.kind === 'batch-replace') {
+    ctx.removeAll(isRedo ? item.deleted : item.inserted, true);
+    if (item.trimmed) {
+      const tb = ctx.blockElById(item.trimmed.blockId), ted = tb && $('.block-editable', ownContent(tb));
+      if (ted) ctx.setText(item.trimmed.blockId, ted, isRedo ? item.trimmed.after : item.trimmed.before);
+    }
+    const lastDom = restoreBlockItemsDOM(isRedo ? item.inserted : item.deleted, ctx.editCtx);
+    if (lastDom) focusElement($('.block-editable', ownContent(lastDom)));
+  } else if (['batch-delete', 'batch-insert', 'insert', 'delete'].includes(item.kind)) {
+    const list = item.items || [item], isIns = item.kind === 'insert' || item.kind === 'batch-insert';
+    if (isIns ? !isRedo : isRedo) ctx.removeAll(list, true);
+    else {
+      const lastDom = restoreBlockItemsDOM(list, ctx.editCtx);
+      if (item.kind !== 'batch-delete' && lastDom) focusElement($('.block-editable', ownContent(lastDom)));
+    }
+  }
+  refreshTOCs(ctx.container);
 }

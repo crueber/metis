@@ -179,6 +179,13 @@ func NewRenderer(buildID string) (*Renderer, error) {
 	blockPaths := []string{
 		"templates/blocks/paragraph.html",
 		"templates/blocks/heading.html",
+		"templates/blocks/toggle.html",
+		"templates/blocks/blockquote.html",
+		"templates/blocks/column_list.html",
+		"templates/blocks/column.html",
+		"templates/blocks/equation.html",
+		"templates/blocks/toc.html",
+		"templates/blocks/bookmark.html",
 		"templates/blocks/bullet_list.html",
 		"templates/blocks/numbered_list.html",
 		"templates/blocks/todo.html",

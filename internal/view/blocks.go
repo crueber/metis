@@ -42,6 +42,13 @@ type BootstrapBlock struct {
 	Props    json.RawMessage `json:"props"`
 }
 
+// TOCItem describes an auto-generated Table of Contents heading link.
+type TOCItem struct {
+	ID    string
+	Level int
+	Text  string
+}
+
 // ListItemView holds server-rendered data for a single item inside bullet_list, numbered_list, or todo.
 type ListItemView struct {
 	Index    int
@@ -71,6 +78,18 @@ type BlockView struct {
 	ListStart     int
 	ListItems     []ListItemView
 	MultiItemTodo bool
+	Toggleable    bool
+	Open          bool
+	Color         string
+	BG            string
+	ColWidthClass string
+	MathExpr      string
+	MathHTML      template.HTML
+	TOCItems      []TOCItem
+	BookmarkURL   string
+	BookmarkTitle string
+	BookmarkDesc  string
+	BookmarkSite  string
 	CalloutIcon   string
 	CalloutTone   string
 	CodeLanguage  string
@@ -151,11 +170,50 @@ func BuildBlockView(in BlockInput, canEdit bool, lease *ActiveLease) (BlockView,
 	switch p := parsed.(type) {
 	case block.ParagraphProps:
 		bv.AriaLabel = "Paragraph"
+		bv.Color = p.Color
+		bv.BG = p.BG
 		bv.RichHTML = block.RenderSpansHTML(p.Text)
 	case block.HeadingProps:
 		bv.HeadingLevel = p.Level
+		bv.Toggleable = p.Toggleable
+		bv.Open = p.Open
+		bv.Color = p.Color
+		bv.BG = p.BG
 		bv.AriaLabel = fmt.Sprintf("Heading %d", p.Level)
 		bv.RichHTML = block.RenderSpansHTML(p.Text)
+	case block.ToggleProps:
+		bv.Open = p.Open
+		bv.Color = p.Color
+		bv.BG = p.BG
+		bv.AriaLabel = "Toggle"
+		bv.RichHTML = block.RenderSpansHTML(p.Text)
+	case block.BlockquoteProps:
+		bv.Color = p.Color
+		bv.BG = p.BG
+		bv.AriaLabel = "Quote"
+		bv.RichHTML = block.RenderSpansHTML(p.Text)
+	case block.ColumnListProps:
+		bv.AriaLabel = "Columns"
+	case block.ColumnProps:
+		bv.AriaLabel = "Column"
+		bv.ColWidthClass = colWidthBucket(p.Width)
+	case block.EquationProps:
+		bv.AriaLabel = "Equation"
+		bv.MathExpr = p.Expression
+		if p.Expression != "" {
+			bv.MathHTML = template.HTML(block.RenderMathHTML(p.Expression, true))
+		}
+	case block.TOCProps:
+		bv.AriaLabel = "Table of contents"
+	case block.BookmarkProps:
+		bv.AriaLabel = "Bookmark"
+		bv.BookmarkURL = p.URL
+		bv.BookmarkTitle = p.Title
+		bv.BookmarkDesc = p.Description
+		bv.BookmarkSite = p.SiteName
+		if bv.BookmarkTitle == "" {
+			bv.BookmarkTitle = p.URL
+		}
 	case block.BulletListProps:
 		bv.AriaLabel = "Bulleted list item"
 		bv.ListItems = buildListItemViews(p.Items, false, 1)
@@ -178,6 +236,8 @@ func BuildBlockView(in BlockInput, canEdit bool, lease *ActiveLease) (BlockView,
 	case block.CalloutProps:
 		bv.CalloutIcon = p.Icon
 		bv.CalloutTone = p.Tone
+		bv.Color = p.Color
+		bv.BG = p.BG
 		bv.AriaLabel = "Callout"
 		bv.RichHTML = block.RenderSpansHTML(p.Text)
 	case block.CodeProps:
@@ -311,7 +371,68 @@ func BuildBlockTree(inputs []BlockInput, canEdit bool, leases map[string]ActiveL
 	for _, ri := range rootIndices {
 		roots = append(roots, attach(ri))
 	}
+
+	headings := collectTOCHeadings(roots, boot, indexByID)
+	if len(headings) > 0 {
+		populateTOCNodes(roots, headings)
+	}
 	return roots, boot, versions, nil
+}
+
+func colWidthBucket(w int) string {
+	switch {
+	case w <= 0:
+		return ""
+	case w <= 29:
+		return "25"
+	case w <= 41:
+		return "33"
+	case w <= 58:
+		return "50"
+	case w <= 70:
+		return "66"
+	default:
+		return "75"
+	}
+}
+
+func collectTOCHeadings(nodes []BlockView, boot []BootstrapBlock, indexByID map[string]int) []TOCItem {
+	var out []TOCItem
+	var walk func([]BlockView)
+	walk = func(list []BlockView) {
+		for _, n := range list {
+			if n.Type == block.TypeHeading {
+				txt := ""
+				if idx, ok := indexByID[n.ID]; ok {
+					if parsed, err := block.ParseProps(block.TypeHeading, boot[idx].Props); err == nil {
+						if hp, ok := parsed.(block.HeadingProps); ok {
+							txt = strings.TrimSpace(block.PlainText(hp.Text))
+						}
+					}
+				}
+				if txt == "" {
+					txt = "Untitled"
+				}
+				out = append(out, TOCItem{ID: n.ID, Level: n.HeadingLevel, Text: txt})
+			}
+			if len(n.Children) > 0 {
+				walk(n.Children)
+			}
+		}
+	}
+	walk(nodes)
+	return out
+}
+
+func populateTOCNodes(nodes []BlockView, headings []TOCItem) {
+	for i := range nodes {
+		if nodes[i].Type == block.TypeTOC {
+			nodes[i].TOCItems = headings
+		}
+		if len(nodes[i].Children) > 0 {
+			populateTOCNodes(nodes[i].Children, headings)
+		}
+	}
 }
 
 func formatOrderedMarker(depth, n int) string {
