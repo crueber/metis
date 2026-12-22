@@ -984,23 +984,75 @@ export function initSidebarTree({ sb, bootstrap, get, patch, el, fail, pageHref,
     if (e.target?.matches?.('input[data-fuzzy-select]:not([data-fp-init])')) initFuzzyPickers();
   });
   if (patch && pg) {
-    let dragPid = '';
+    let dragPid = '', dropMode = '';
     const dropSel = '[data-drop-parent],[data-drop-root]';
+    const clearDrop = () => {
+      sb.querySelectorAll('.nav-drop-over,.nav-drop-before,.nav-drop-after').forEach((x) => x.classList.remove('nav-drop-over', 'nav-drop-before', 'nav-drop-after'));
+      dropMode = '';
+    };
     const dropTarget = (e) => {
       const t = dragPid && e.target?.closest?.(dropSel);
-      return t && t.dataset.dropParent !== dragPid ? t : null;
+      if (!t || t.dataset.dropParent === dragPid) return null;
+      const ownBranch = document.getElementById(`nav-branch-${dragPid}`);
+      if (ownBranch && ownBranch.contains(t)) return null;
+      return t;
+    };
+    const zoneFor = (t, e) => {
+      if (!('dropParent' in t.dataset)) return 'root';
+      const rect = t.getBoundingClientRect();
+      if (!rect.height || (!e.clientY && !e.clientX)) return 'inside';
+      const ratio = (e.clientY - rect.top) / rect.height;
+      if (ratio < 0.25) return 'before';
+      if (ratio > 0.75) return 'after';
+      return 'inside';
     };
     sb.addEventListener('dragstart', (e) => { const a = e.target?.closest?.('a[data-page-id]'); if (a) { dragPid = a.dataset.pageId; e.dataTransfer?.setData('text/plain', dragPid); } });
-    sb.addEventListener('dragend', () => { dragPid = ''; sb.querySelectorAll('.nav-drop-over').forEach((x) => x.classList.remove('nav-drop-over')); });
-    sb.addEventListener('dragover', (e) => { const t = dropTarget(e); if (t) { e.preventDefault(); t.classList.add('nav-drop-over'); } });
-    sb.addEventListener('dragleave', (e) => { e.target?.closest?.(dropSel)?.classList.remove('nav-drop-over'); });
+    sb.addEventListener('dragend', () => { dragPid = ''; clearDrop(); });
+    sb.addEventListener('dragover', (e) => {
+      const t = dropTarget(e);
+      if (!t) { clearDrop(); return; }
+      e.preventDefault();
+      const z = zoneFor(t, e);
+      if (dropMode !== z || !t.classList.contains(z === 'before' ? 'nav-drop-before' : z === 'after' ? 'nav-drop-after' : 'nav-drop-over')) {
+        clearDrop();
+        dropMode = z;
+        t.classList.add(z === 'before' ? 'nav-drop-before' : z === 'after' ? 'nav-drop-after' : 'nav-drop-over');
+      }
+    });
+    sb.addEventListener('dragleave', (e) => {
+      const t = e.target?.closest?.(dropSel);
+      if (t && !t.contains(e.relatedTarget)) t.classList.remove('nav-drop-over', 'nav-drop-before', 'nav-drop-after');
+    });
     sb.addEventListener('drop', (e) => {
       const t = dropTarget(e);
       if (!t) return;
       e.preventDefault();
-      t.classList.remove('nav-drop-over');
+      const z = zoneFor(t, e);
+      clearDrop();
       const pid = dragPid; dragPid = '';
-      patch(pg(pid), 'dropParent' in t.dataset ? { parent_page_id: t.dataset.dropParent } : { parent_page_id: null })
+      let body;
+      if (z === 'root') {
+        body = { parent_page_id: null };
+      } else if (z === 'inside') {
+        body = { parent_page_id: t.dataset.dropParent };
+      } else {
+        const wrap = t.closest('.nav-row-wrap[data-row-page-id]');
+        const parentPid = wrap?.parentElement?.dataset?.lazyChildren || null;
+        let afterId = t.dataset.dropParent;
+        if (z === 'before') {
+          afterId = '';
+          let cur = wrap?.previousElementSibling;
+          while (cur) {
+            if (cur.matches?.('.nav-row-wrap[data-row-page-id]') && cur.dataset.rowPageId !== pid) {
+              afterId = cur.dataset.rowPageId;
+              break;
+            }
+            cur = cur.previousElementSibling;
+          }
+        }
+        body = { parent_page_id: parentPid, after_page_id: afterId };
+      }
+      patch(pg(pid), body)
         .then((r) => (r?.workspace_id && r.workspace_id !== bootstrap.workspace_id && r.workspace_slug ? location.assign(pageHref(r.workspace_slug, pid)) : location.reload())).catch(fail);
     });
   }

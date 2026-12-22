@@ -530,13 +530,17 @@ func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchRe
 		return s.searchWorkspacePostgres(ctx, q, sinceStr, maxCand, start)
 	}
 
-	titleExpr := buildFTSQuery(q.Query, "title")
+	pageCol := "title body"
+	if q.TitleOnly {
+		pageCol = "title"
+	}
+	titleExpr := buildFTSQuery(q.Query, pageCol)
 	blockExpr := buildFTSQuery(q.Query, "")
 	if blockExpr == "" {
 		return SearchResult{TookMS: time.Since(start).Milliseconds()}, nil
 	}
 
-	// Query 1: page_fts (titles)
+	// Query 1: page_fts (titles + row_values body for kind='row')
 	titleHits, err := s.queryPageFTS(ctx, q, titleExpr, sinceStr, maxCand)
 	if err != nil {
 		return SearchResult{}, err
@@ -652,7 +656,11 @@ func (s *Store) searchWorkspacePostgres(ctx context.Context, q SearchQuery, sinc
 }
 
 func (s *Store) queryPageFTSPostgres(ctx context.Context, q SearchQuery, rawQuery, sinceStr string, limit int) ([]SearchHit, error) {
-	const query = `
+	matchExpr := "p.search @@ q.tsq"
+	if q.TitleOnly {
+		matchExpr = "to_tsvector('english', coalesce(p.title, '')) @@ q.tsq"
+	}
+	query := `
 		WITH q AS (
 			SELECT websearch_to_tsquery('english', ?) AS tsq
 		)
@@ -664,7 +672,7 @@ func (s *Store) queryPageFTSPostgres(ctx context.Context, q SearchQuery, rawQuer
 		FROM page p, q
 		WHERE p.workspace_id = ?
 			AND p.deleted_at IS NULL AND p.archived_at IS NULL
-			AND p.search @@ q.tsq
+			AND ` + matchExpr + `
 			AND (? = '' OR p.created_by::text = ?)
 			AND (? = '' OR p.kind = ?)
 			AND (? = '' OR p.updated_at >= NULLIF(?, '')::timestamptz)
@@ -767,7 +775,8 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 	query := `
 		WITH fts AS MATERIALIZED (
 			SELECT page_id, workspace_id,
-				snippet(page_fts, 2, '<mark>', '</mark>', '…', 18) AS snip,
+				snippet(page_fts, 2, '<mark>', '</mark>', '…', 18) AS title_snip,
+				snippet(page_fts, 3, '<mark>', '</mark>', '…', 18) AS body_snip,
 				bm25(page_fts) AS rnk
 			FROM page_fts
 			WHERE page_fts MATCH ? AND page_fts.workspace_id = ?
@@ -775,7 +784,7 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 			LIMIT ?
 		)
 		SELECT p.id, p.parent_page_id, p.title, p.slug, p.kind,
-			p.created_by, fts.snip, fts.rnk, p.updated_at
+			p.created_by, fts.title_snip, fts.body_snip, fts.rnk, p.updated_at
 		FROM fts
 		CROSS JOIN page p ON p.id = fts.page_id AND p.workspace_id = fts.workspace_id
 		WHERE p.deleted_at IS NULL AND p.archived_at IS NULL
@@ -800,15 +809,21 @@ func (s *Store) queryPageFTS(ctx context.Context, q SearchQuery, ftsExpr, sinceS
 	for rows.Next() {
 		var h SearchHit
 		var parentID sql.NullString
-		var updatedStr string
-		if err := rows.Scan(&h.PageID, &parentID, &h.Title, &h.Slug, &h.Kind, &h.CreatedBy, &h.Snippet, &h.Rank, &updatedStr); err != nil {
+		var titleSnip, bodySnip, updatedStr string
+		if err := rows.Scan(&h.PageID, &parentID, &h.Title, &h.Slug, &h.Kind, &h.CreatedBy, &titleSnip, &bodySnip, &h.Rank, &updatedStr); err != nil {
 			return nil, err
 		}
 		if parentID.Valid {
 			v := parentID.String
 			h.ParentPageID = &v
 		}
-		h.MatchKind = "title"
+		if !q.TitleOnly && !strings.Contains(titleSnip, "<mark>") && strings.Contains(bodySnip, "<mark>") {
+			h.Snippet = bodySnip
+			h.MatchKind = "block"
+		} else {
+			h.Snippet = titleSnip
+			h.MatchKind = "title"
+		}
 		if t, err := parseTime(updatedStr); err == nil {
 			h.UpdatedAt = t
 		}
@@ -904,6 +919,37 @@ func (s *Store) queryBlockFTS(ctx context.Context, q SearchQuery, ftsExpr, since
 // ReindexWorkspaceSearch rebuilds page_fts and block_fts (or PostgreSQL tsvector columns)
 // for all live non-archived pages/blocks in workspaceID.
 func (s *Store) ReindexWorkspaceSearch(ctx context.Context, workspaceID string) error {
+	reindexRows := func(tx *sql.Tx) error {
+		rRows, err := tx.QueryContext(ctx, `
+			SELECT id, title FROM page
+			WHERE workspace_id = ? AND kind = 'row' AND deleted_at IS NULL AND archived_at IS NULL;`, workspaceID)
+		if err != nil {
+			return err
+		}
+		type rowItem struct{ id, title string }
+		var items []rowItem
+		for rRows.Next() {
+			var it rowItem
+			if serr := rRows.Scan(&it.id, &it.title); serr != nil {
+				_ = rRows.Close()
+				return serr
+			}
+			items = append(items, it)
+		}
+		if cerr := rRows.Close(); cerr != nil {
+			return cerr
+		}
+		if err := rRows.Err(); err != nil {
+			return err
+		}
+		for _, it := range items {
+			if err := s.upsertRowPageFTSTx(ctx, tx, workspaceID, it.id, it.title); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	if s.isPostgres() {
 		return s.WithTx(ctx, func(tx *sql.Tx) error {
 			if _, err := tx.ExecContext(ctx, `
@@ -912,11 +958,13 @@ func (s *Store) ReindexWorkspaceSearch(ctx context.Context, workspaceID string) 
 				WHERE workspace_id = ? AND deleted_at IS NULL;`, workspaceID); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(ctx, `
+			if _, err := tx.ExecContext(ctx, `
 				UPDATE page p
 				SET search = setweight(to_tsvector('english', coalesce(p.title, '')), 'A')
-				WHERE p.workspace_id = ? AND p.deleted_at IS NULL AND p.archived_at IS NULL;`, workspaceID)
-			return err
+				WHERE p.workspace_id = ? AND p.deleted_at IS NULL AND p.archived_at IS NULL;`, workspaceID); err != nil {
+				return err
+			}
+			return reindexRows(tx)
 		})
 	}
 
@@ -935,17 +983,20 @@ func (s *Store) ReindexWorkspaceSearch(ctx context.Context, workspaceID string) 
 			return err
 		}
 
-		_, err := tx.ExecContext(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO page_fts (page_id, workspace_id, title, body)
 			SELECT p.id, p.workspace_id, p.title, ''
 			FROM page p
-			WHERE p.workspace_id = ? AND p.deleted_at IS NULL AND p.archived_at IS NULL;`, workspaceID)
-		return err
+			WHERE p.workspace_id = ? AND p.deleted_at IS NULL AND p.archived_at IS NULL AND p.kind != 'row';`, workspaceID); err != nil {
+			return err
+		}
+		return reindexRows(tx)
 	})
 }
 
 // buildFTSQuery tokenizes raw user input into safe FTS5 prefix terms so arbitrary
-// punctuation never triggers FTS5 syntax errors. If col is non-empty, scopes terms to that column.
+// punctuation never triggers FTS5 syntax errors. If col is non-empty, scopes terms to that column
+// (or space-separated list of columns such as "title body").
 func buildFTSQuery(raw, col string) string {
 	tokens := strings.FieldsFunc(raw, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
@@ -953,6 +1004,7 @@ func buildFTSQuery(raw, col string) string {
 	if len(tokens) == 0 {
 		return ""
 	}
+	cols := strings.Fields(col)
 	terms := make([]string, 0, len(tokens))
 	for _, tok := range tokens {
 		if tok == "" {
@@ -963,8 +1015,14 @@ func buildFTSQuery(raw, col string) string {
 		if len([]rune(safe)) >= 2 {
 			term += `*`
 		}
-		if col != "" {
-			term = col + `:` + term
+		if len(cols) == 1 {
+			term = cols[0] + `:` + term
+		} else if len(cols) > 1 {
+			orParts := make([]string, 0, len(cols))
+			for _, c := range cols {
+				orParts = append(orParts, c+`:`+term)
+			}
+			term = `(` + strings.Join(orParts, ` OR `) + `)`
 		}
 		terms = append(terms, term)
 		if len(terms) >= 12 {

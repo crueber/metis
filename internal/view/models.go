@@ -135,11 +135,14 @@ type ShellData struct {
 	SidebarCollapsed         SidebarCollapseState
 	ShowPageControls         bool
 	IsPageFavorited          bool
+	IsPageWatching           bool
+	IsPageArchived           bool
 	IsPagePinned             bool
 	PageID                   string
 	PageCommentCount         int
 	CanShare                 bool
 	CanEdit                  bool
+	CanArchive               bool
 	CanToggleProtection      bool
 	CanToggleProtectManagers bool
 	PageEditProtected        bool
@@ -236,7 +239,9 @@ type PageDetail struct {
 	UpdatedLabel    string
 	IsArchived      bool
 	IsFavorited     bool
+	IsWatching      bool
 	CanEdit         bool
+	CanArchive      bool
 	CanComment      bool
 	CanShare        bool
 	EditProtected   bool
@@ -361,28 +366,45 @@ type BoardColumn struct {
 	Rows        []DatabaseRow
 }
 
+// DatabaseFilterRule represents a persisted view filter predicate.
+type DatabaseFilterRule struct {
+	PropertyID string `json:"property_id"`
+	Op         string `json:"op"` // "eq" | "neq" | "contains"
+	Value      string `json:"value"`
+}
+
+// DatabaseSortRule represents a persisted view sort rule.
+type DatabaseSortRule struct {
+	PropertyID string `json:"property_id"`
+	Dir        string `json:"dir"` // "asc" | "desc"
+}
+
 // DatabaseViewData holds the complete SSR/JS projection for an embedded or full-page database.
 type DatabaseViewData struct {
-	CollectionID       string             `json:"collection_id"`
-	PageID             string             `json:"page_id"`
-	WorkspaceSlug      string             `json:"workspace_slug,omitempty"`
-	Title              string             `json:"title"`
-	ActiveViewID       string             `json:"active_view_id"`
-	ActiveKind         string             `json:"active_kind"` // "table" | "board" | "list"
-	ActiveFilter       string             `json:"active_filter"`
-	ActiveSort         string             `json:"active_sort"`
-	ActiveSortDir      string             `json:"active_sort_dir,omitempty"`
-	CanEdit            bool               `json:"can_edit"`
-	TotalCount         int                `json:"total_count"`
-	BoardCounts        map[string]int     `json:"board_counts,omitempty"`
-	HasMore            bool               `json:"has_more"`
-	NextCursor         string             `json:"next_cursor,omitempty"`
-	Tabs               []DatabaseViewTab  `json:"tabs"`
-	Properties         []DatabaseProperty `json:"properties"`
-	VisiblePropertyIDs []string           `json:"visible_property_ids,omitempty"`
-	Rows               []DatabaseRow      `json:"rows"`
-	Members            []DatabaseMember   `json:"members,omitempty"`
-	BoardColumns       []BoardColumn      `json:"-"`
+	CollectionID       string               `json:"collection_id"`
+	PageID             string               `json:"page_id"`
+	WorkspaceSlug      string               `json:"workspace_slug,omitempty"`
+	Title              string               `json:"title"`
+	ActiveViewID       string               `json:"active_view_id"`
+	ActiveKind         string               `json:"active_kind"` // "table" | "board" | "list"
+	ActiveFilter       string               `json:"active_filter"`
+	ActiveSort         string               `json:"active_sort"`
+	ActiveSortDir      string               `json:"active_sort_dir,omitempty"`
+	GroupByPropertyID  string               `json:"group_by_property_id,omitempty"`
+	SavedFilters       []DatabaseFilterRule `json:"saved_filters,omitempty"`
+	SavedSorts         []DatabaseSortRule   `json:"saved_sorts,omitempty"`
+	PublicMode         bool                 `json:"public_mode,omitempty"`
+	CanEdit            bool                 `json:"can_edit"`
+	TotalCount         int                  `json:"total_count"`
+	BoardCounts        map[string]int       `json:"board_counts,omitempty"`
+	HasMore            bool                 `json:"has_more"`
+	NextCursor         string               `json:"next_cursor,omitempty"`
+	Tabs               []DatabaseViewTab    `json:"tabs"`
+	Properties         []DatabaseProperty   `json:"properties"`
+	VisiblePropertyIDs []string             `json:"visible_property_ids,omitempty"`
+	Rows               []DatabaseRow        `json:"rows"`
+	Members            []DatabaseMember     `json:"members,omitempty"`
+	BoardColumns       []BoardColumn        `json:"-"`
 }
 
 // RowPropertyField holds a property editor field in S10 Row detail.
@@ -508,12 +530,24 @@ type TrashedPageItem struct {
 	DeletedLabel  string
 }
 
+// ArchivedPageItem represents one archived live page in screens/trash.html.
+type ArchivedPageItem struct {
+	ID            string
+	Title         string
+	Kind          string
+	ContainerName string
+	ArchivedLabel string
+	Href          string
+	CanUnarchive  bool
+}
+
 // TrashData is the ViewModel for screens/trash.html.
 type TrashData struct {
-	Shell  ShellData
-	Pages  []TrashedPageItem
-	Notice string
-	Error  string
+	Shell    ShellData
+	Pages    []TrashedPageItem
+	Archived []ArchivedPageItem
+	Notice   string
+	Error    string
 }
 
 // PageData is the ViewModel for screens/page.html.
@@ -591,6 +625,7 @@ type PublicPageData struct {
 	Error            string
 	Notice           string
 	BlockTree        []BlockView
+	Database         *DatabaseViewData
 	Comments         []CommentItem
 }
 

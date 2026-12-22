@@ -246,16 +246,22 @@ func (s *Server) buildShellData(
 	pageVersion := 0
 	showPageControls := false
 	isPageFavorited := false
+	isPageWatching := false
+	isPageArchived := false
 	canShare := false
 	canEdit := false
+	canArchive := false
 	pageEditProtected := false
 	pageProtectManagers := false
 	if pageDetail != nil && !pageDetail.AccessDenied {
 		showPageControls = true
 		pageVersion = pageDetail.Version
 		isPageFavorited = pageDetail.IsFavorited
+		isPageWatching = pageDetail.IsWatching
+		isPageArchived = pageDetail.IsArchived
 		canShare = pageDetail.CanShare
 		canEdit = pageDetail.CanEdit
+		canArchive = pageDetail.CanArchive
 		pageEditProtected = pageDetail.EditProtected
 		pageProtectManagers = pageDetail.ProtectManagers
 	}
@@ -330,10 +336,13 @@ func (s *Server) buildShellData(
 		SidebarCollapsed:         collapsed,
 		ShowPageControls:         showPageControls,
 		IsPageFavorited:          isPageFavorited,
+		IsPageWatching:           isPageWatching,
+		IsPageArchived:           isPageArchived,
 		IsPagePinned:             isPagePinned,
 		PageID:                   activePageID,
 		CanShare:                 canShare,
 		CanEdit:                  canEdit,
+		CanArchive:               canArchive,
 		CanToggleProtection:      canToggleProtection,
 		CanToggleProtectManagers: canToggleProtectManagers,
 		PageEditProtected:        pageEditProtected,

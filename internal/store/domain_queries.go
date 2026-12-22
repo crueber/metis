@@ -264,20 +264,16 @@ func (s *Store) UpsertRowCellValueTx(ctx context.Context, tx *sql.Tx, workspaceI
 		}
 	}
 
-	if strings.TrimSpace(syncTitle) != "" {
-		t := strings.TrimSpace(syncTitle)
-		if _, err := tx.ExecContext(ctx, `UPDATE page SET title = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, t, actorID, nowStr, workspaceID, rowPageID); err != nil {
+	rowTitle := strings.TrimSpace(syncTitle)
+	if rowTitle != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE page SET title = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, rowTitle, actorID, nowStr, workspaceID, rowPageID); err != nil {
 			return 0, err
 		}
-		if !s.isPostgres() {
-			if _, err := tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, t, rowPageID, workspaceID); err != nil {
-				return 0, err
-			}
-		} else {
-			if _, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A') WHERE workspace_id = ? AND id = ?;`, workspaceID, rowPageID); err != nil {
-				return 0, err
-			}
-		}
+	} else {
+		_ = tx.QueryRowContext(ctx, `SELECT title FROM page WHERE workspace_id = ? AND id = ?;`, workspaceID, rowPageID).Scan(&rowTitle)
+	}
+	if err := s.upsertRowPageFTSTx(ctx, tx, workspaceID, rowPageID, rowTitle); err != nil {
+		return 0, err
 	}
 	return nextVer, nil
 }

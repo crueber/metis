@@ -600,9 +600,10 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 
 	recentItems := s.buildRecentPagesFromBundle(ctx, wctx, pageByID, renderBundle.RecentStates)
 	collectionStates := s.collectPageCollectionETagStates(ctx, wctx.ws.ID, page, rawBlocks)
+	isWatching, _ := s.deps.Store.IsWatchingPage(ctx, wctx.ws.ID, page.ID, wctx.principal.UserID)
 
 	isPartial := isPartialRequest(r)
-	etag := s.computePageRenderETag(wctx, page, renderBundle, recentItems, collectionStates, csrfTok, r.URL.RawQuery, isPartial)
+	etag := s.computePageRenderETag(wctx, page, renderBundle, recentItems, collectionStates, csrfTok, r.URL.RawQuery, isPartial, isWatching)
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Add("Vary", "Cookie")
@@ -670,7 +671,9 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		UpdatedLabel:    "Updated " + formatRelativeTime(now, page.UpdatedAt),
 		IsArchived:      page.ArchivedAt != nil,
 		IsFavorited:     isFav,
+		IsWatching:      isWatching,
 		CanEdit:         pageDec.Caps.Has(acl.CapEditContent) && page.ArchivedAt == nil,
+		CanArchive:      pageDec.Caps.Has(acl.CapEditContent),
 		CanComment:      pageDec.Caps.Has(acl.CapComment) && page.ArchivedAt == nil,
 		CanShare:        canSharePage,
 		EditProtected:   page.EditProtected,
@@ -1332,6 +1335,7 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		HasParent             bool
 		WorkspaceID           *string `json:"workspace_id"`
 		AfterPageID           *string `json:"after_page_id"`
+		Archived              *bool   `json:"archived"`
 		ConfirmRestrictedMove bool    `json:"confirm_restricted_move"`
 	}
 	if len(raw) > 0 {
@@ -1366,12 +1370,32 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
-	if !s.canEditPageACL(r.Context(), w, r, ws, mem, page) {
+	if page.ArchivedAt != nil {
+		if body.Archived != nil && !*body.Archived {
+			checkPg := page
+			checkPg.ArchivedAt = nil
+			if !s.canEditPageACL(r.Context(), w, r, ws, mem, checkPg) {
+				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this page.", false, nil)
+				return
+			}
+		} else {
+			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "This page is archived and read-only.", false, nil)
+			return
+		}
+	} else if !s.canEditPageACL(r.Context(), w, r, ws, mem, page) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this page.", false, nil)
 		return
 	}
 
 	now := s.nowFn().UTC()
+	if body.Archived != nil && !*body.Archived && page.ArchivedAt != nil {
+		page, err = s.deps.Store.SetPageArchived(r.Context(), ws.ID, page.ID, false, p.UserID, now)
+		if err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to unarchive page.", true, nil)
+			return
+		}
+		s.recordAudit(r.Context(), r, p.UserID, "user", "page_unarchive", "page", page.ID, "allow", ws.ID, nil)
+	}
 	if body.Title != nil {
 		if len([]rune(strings.TrimSpace(*body.Title))) > 255 {
 			writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Title must be 255 characters or fewer.", false, []FieldError{{Field: "title", Code: "max_length"}})
@@ -1590,6 +1614,16 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if body.Archived != nil && *body.Archived && page.ArchivedAt == nil {
+		page, err = s.deps.Store.SetPageArchived(r.Context(), ws.ID, page.ID, true, p.UserID, now)
+		if err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to archive page.", true, nil)
+			return
+		}
+		s.recordAudit(r.Context(), r, p.UserID, "user", "page_archive", "page", page.ID, "allow", ws.ID, nil)
+	}
+
+	s.invalidatePageRender(page.ID)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "page_update", "page", page.ID, "allow", ws.ID, nil)
 	if s.hub != nil {
 		s.hub.PublishInv(ws.ID, "page:"+page.ID, int64(page.Version), []string{"meta"}, "")
@@ -1600,11 +1634,12 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		"workspace_id":   ws.ID,
 		"workspace_slug": ws.Slug,
 		"page": map[string]any{
-			"id":      page.ID,
-			"version": page.Version,
-			"title":   page.Title,
-			"slug":    page.Slug,
-			"cover":   page.Cover,
+			"id":       page.ID,
+			"version":  page.Version,
+			"title":    page.Title,
+			"slug":     page.Slug,
+			"cover":    page.Cover,
+			"archived": page.ArchivedAt != nil,
 		},
 	})
 }
@@ -2136,6 +2171,7 @@ func (s *Server) computePageRenderETag(
 	csrfTok string,
 	rawQuery string,
 	isPartial bool,
+	isWatching bool,
 ) string {
 	h := sha256.New()
 	writePart := func(v string) {
@@ -2155,6 +2191,7 @@ func (s *Server) computePageRenderETag(
 	writePart(s.build)
 	writePart(rawQuery)
 	writeBool(isPartial)
+	writeBool(isWatching)
 
 	writePart(page.ID)
 	writePart(page.Kind)

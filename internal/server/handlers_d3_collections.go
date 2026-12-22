@@ -368,6 +368,14 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 	if strings.TrimSpace(proj.View.VisiblePropertyIDs) != "" && proj.View.VisiblePropertyIDs != "[]" {
 		_ = json.Unmarshal([]byte(proj.View.VisiblePropertyIDs), &visiblePropIDs)
 	}
+	var savedFilters []view.DatabaseFilterRule
+	if strings.TrimSpace(proj.View.Filters) != "" && proj.View.Filters != "[]" {
+		_ = json.Unmarshal([]byte(proj.View.Filters), &savedFilters)
+	}
+	var savedSorts []view.DatabaseSortRule
+	if strings.TrimSpace(proj.View.Sorts) != "" && proj.View.Sorts != "[]" {
+		_ = json.Unmarshal([]byte(proj.View.Sorts), &savedSorts)
+	}
 
 	return view.DatabaseViewData{
 		CollectionID:       proj.Collection.ID,
@@ -379,6 +387,9 @@ func (s *Server) buildDatabaseViewData(ctx context.Context, ws store.Workspace, 
 		ActiveFilter:       proj.QuickFilter,
 		ActiveSort:         proj.SortBy,
 		ActiveSortDir:      proj.SortDir,
+		GroupByPropertyID:  ptrString(proj.View.GroupByPropertyID),
+		SavedFilters:       savedFilters,
+		SavedSorts:         savedSorts,
 		CanEdit:            canEdit,
 		TotalCount:         proj.TotalCount,
 		BoardCounts:        boardCounts,
@@ -1449,4 +1460,29 @@ func (s *Server) handleAPIPropertyPatch(w http.ResponseWriter, r *http.Request) 
 		},
 		"impact": res.Impact,
 	})
+}
+
+// DELETE /api/v1/properties/{propertyID}
+func (s *Server) handleAPIPropertyDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireCSRF(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFromContext(r.Context())
+	propertyID := strings.TrimSpace(r.PathValue("propertyID"))
+	ws, mem, prop, hostPage, err := s.resolveAccessibleProperty(r.Context(), p.UserID, propertyID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load property.")
+		return
+	}
+	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to delete this property.", false, nil)
+		return
+	}
+	if err := s.dbViewSvc.DeleteProperty(r.Context(), ws.ID, prop.ID); err != nil {
+		s.writeDBViewError(w, r, err, "Unable to delete property.")
+		return
+	}
+	s.invalidatePageRender(hostPage.ID)
+	s.recordAudit(r.Context(), r, p.UserID, "user", "collection_property_delete", "collection", prop.CollectionID, "allow", ws.ID, map[string]any{"property_id": prop.ID})
+	w.WriteHeader(http.StatusNoContent)
 }

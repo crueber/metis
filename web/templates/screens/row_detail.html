@@ -8,6 +8,18 @@
       </noscript>
       {{if .Notice}}<div class="form-notice" role="status">{{.Notice}}</div>{{end}}
       {{if .Error}}<div class="form-error" role="alert">{{.Error}}</div>{{end}}
+      {{if .Page.IsArchived}}
+      <div class="form-notice" role="status">
+        <span>This page is archived and read-only.</span>
+        {{if .Page.CanArchive}}
+        <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/trash/{{.Page.ID}}/unarchive" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
+          <input type="hidden" name="next" value="/w/{{.Shell.Workspace.Slug}}/p/{{.Page.ID}}">
+          <button class="btn btn-xs" type="submit">Unarchive</button>
+        </form>
+        {{end}}
+      </div>
+      {{end}}
 
       <div class="page-header">
         <div class="page-title-row">
@@ -98,6 +110,7 @@
       <div class="format-toolbar" id="format-toolbar" role="toolbar" aria-label="Text formatting" hidden>
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="b" aria-pressed="false" title="Bold (⌘B)">B</button>
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="i" aria-pressed="false" title="Italic (⌘I)">I</button>
+        <button class="btn btn-ghost btn-xs" type="button" data-fmt="u" aria-pressed="false" title="Underline (⌘U)"><u>U</u></button>
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="s" aria-pressed="false" title="Strikethrough">S</button>
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="code" aria-pressed="false" title="Inline code (⌘E)">&lt;/&gt;</button>
         <button class="btn btn-ghost btn-xs" type="button" data-fmt="link" aria-pressed="false" title="Link (⌘K)">Link</button>

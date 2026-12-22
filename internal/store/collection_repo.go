@@ -567,8 +567,13 @@ func (s *Store) DeletePropertySoft(ctx context.Context, workspaceID, propertyID 
 		if _, err := tx.ExecContext(ctx, `UPDATE property SET deleted_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, nowStr, workspaceID, propertyID); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, cur.CollectionID)
-		return err
+		if _, err := tx.ExecContext(ctx, `UPDATE view_config SET group_by_property_id = NULL, version = version + 1, updated_at = ? WHERE workspace_id = ? AND group_by_property_id = ?;`, nowStr, workspaceID, propertyID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, cur.CollectionID); err != nil {
+			return err
+		}
+		return s.reindexCollectionRowsFTSTx(ctx, tx, workspaceID, cur.CollectionID)
 	})
 }
 
@@ -894,6 +899,10 @@ func (s *Store) CreateCollectionRow(ctx context.Context, workspaceID, collection
 			}
 		}
 
+		if err := s.upsertRowPageFTSTx(ctx, tx, workspaceID, rowPage.ID, rowPage.Title); err != nil {
+			return err
+		}
+
 		out = CollectionRow{
 			Page:    rowPage,
 			RowCode: fmt.Sprintf("%s-%03d", prefix, rowSeq),
@@ -1123,24 +1132,168 @@ func (s *Store) SetRowValues(ctx context.Context, workspaceID, rowPageID, actorI
 				newTitle, newPageVersion, actorID, nowStr, workspaceID, rowPageID); err != nil {
 				return err
 			}
-			if !s.isPostgres() {
-				if _, err := tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, newTitle, rowPageID, workspaceID); err != nil {
-					return err
-				}
-			} else {
-				if _, err := tx.ExecContext(ctx, `UPDATE page SET search = setweight(to_tsvector('english', coalesce(title, '')), 'A') WHERE workspace_id = ? AND id = ?;`, workspaceID, rowPageID); err != nil {
-					return err
-				}
-			}
 		} else {
 			if _, err := tx.ExecContext(ctx, `UPDATE page SET version = ?, updated_by = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
 				newPageVersion, actorID, nowStr, workspaceID, rowPageID); err != nil {
 				return err
 			}
 		}
+		if rowPage.ArchivedAt == nil {
+			if err := s.upsertRowPageFTSTx(ctx, tx, workspaceID, rowPageID, newTitle); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	return newPageVersion, updatedCells, err
+}
+
+const maxRowFTSSearchBytes = 16 * 1024
+
+func (s *Store) collectRowValuesSearchTextTx(ctx context.Context, tx *sql.Tx, workspaceID, rowPageID string) (string, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT p.type, p.name, p.config, rv.value
+		FROM row_values rv
+		JOIN property p ON p.id = rv.property_id AND p.workspace_id = rv.workspace_id
+		WHERE rv.workspace_id = ? AND rv.row_page_id = ? AND p.deleted_at IS NULL
+		ORDER BY p.position ASC, p.id ASC;`, workspaceID, rowPageID)
+	if err != nil {
+		return "", err
+	}
+	type rawCell struct {
+		ptype, pname, pcfg, rawVal string
+	}
+	var cells []rawCell
+	for rows.Next() {
+		var c rawCell
+		if serr := rows.Scan(&c.ptype, &c.pname, &c.pcfg, &c.rawVal); serr != nil {
+			_ = rows.Close()
+			return "", serr
+		}
+		cells = append(cells, c)
+	}
+	if cerr := rows.Close(); cerr != nil {
+		return "", cerr
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+
+	var parts []string
+	for _, c := range cells {
+		if c.ptype == "title" {
+			continue
+		}
+		raw := strings.TrimSpace(c.rawVal)
+		if raw == "" || raw == "null" {
+			continue
+		}
+		var strVal string
+		if strings.HasPrefix(raw, `"`) {
+			if err := json.Unmarshal([]byte(raw), &strVal); err != nil {
+				strVal = strings.Trim(raw, `"`)
+			}
+		} else {
+			strVal = raw
+		}
+		strVal = strings.TrimSpace(strVal)
+		if strVal == "" {
+			continue
+		}
+		switch c.ptype {
+		case "checkbox":
+			if strVal == "true" && strings.TrimSpace(c.pname) != "" {
+				parts = append(parts, strings.TrimSpace(c.pname))
+			}
+		case "select", "status":
+			resolved := strVal
+			var cfg struct {
+				Options []struct {
+					ID    string `json:"id"`
+					Label string `json:"label"`
+				} `json:"options"`
+			}
+			if json.Unmarshal([]byte(c.pcfg), &cfg) == nil {
+				for _, opt := range cfg.Options {
+					if strings.EqualFold(opt.ID, strVal) || strings.EqualFold(opt.Label, strVal) {
+						if strings.TrimSpace(opt.Label) != "" {
+							resolved = strings.TrimSpace(opt.Label)
+						}
+						break
+					}
+				}
+			}
+			parts = append(parts, resolved)
+		case "person":
+			var disp string
+			if err := tx.QueryRowContext(ctx, `SELECT display_name FROM app_user WHERE id = ?;`, strVal).Scan(&disp); err == nil && strings.TrimSpace(disp) != "" {
+				parts = append(parts, strings.TrimSpace(disp))
+			}
+		default:
+			parts = append(parts, strVal)
+		}
+	}
+
+	joined := strings.Join(parts, " ")
+	if len(joined) > maxRowFTSSearchBytes {
+		joined = joined[:maxRowFTSSearchBytes]
+	}
+	return joined, nil
+}
+
+func (s *Store) upsertRowPageFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, rowPageID, title string) error {
+	rowBody, err := s.collectRowValuesSearchTextTx(ctx, tx, workspaceID, rowPageID)
+	if err != nil {
+		return err
+	}
+	if s.isPostgres() {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE page
+			SET search = setweight(to_tsvector('english', coalesce(?, '')), 'A') || setweight(to_tsvector('english', coalesce(?, '')), 'B')
+			WHERE workspace_id = ? AND id = ?;`,
+			title, rowBody, workspaceID, rowPageID)
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id = ?;`, rowPageID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO page_fts (page_id, workspace_id, title, body) VALUES (?, ?, ?, ?);`,
+		rowPageID, workspaceID, title, rowBody)
+	return err
+}
+
+func (s *Store) reindexCollectionRowsFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, collectionID string) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, title FROM page
+		WHERE workspace_id = ? AND collection_id = ? AND kind = 'row' AND deleted_at IS NULL AND archived_at IS NULL;`,
+		workspaceID, collectionID)
+	if err != nil {
+		return err
+	}
+	type rowTarget struct {
+		id, title string
+	}
+	var targets []rowTarget
+	for rows.Next() {
+		var rt rowTarget
+		if serr := rows.Scan(&rt.id, &rt.title); serr != nil {
+			_ = rows.Close()
+			return serr
+		}
+		targets = append(targets, rt)
+	}
+	if cerr := rows.Close(); cerr != nil {
+		return cerr
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, rt := range targets {
+		if err := s.upsertRowPageFTSTx(ctx, tx, workspaceID, rt.id, rt.title); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) DeleteViewSoft(ctx context.Context, workspaceID, viewID string, now time.Time) error {

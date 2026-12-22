@@ -3,8 +3,18 @@
 <div class="screen-scroll home-wrap">
   <div class="home-inner">
     <div class="settings-header">
-      <h1 class="settings-title">Trash</h1>
-      <p class="settings-subtitle">Deleted pages in {{.Shell.Workspace.Name}} are kept for 30 days before permanent purge.</p>
+      <div class="section-row">
+        <div>
+          <h1 class="settings-title">Trash</h1>
+          <p class="settings-subtitle">Deleted pages in {{.Shell.Workspace.Name}} are kept for 30 days before permanent purge.</p>
+        </div>
+        {{if .Pages}}
+        <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/trash/empty" class="inline-form" data-confirm="Permanently delete all trashed pages you can delete? This cannot be undone.">
+          <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+          <button class="btn btn-danger btn-xs" id="btn-empty-trash" type="submit">Empty trash</button>
+        </form>
+        {{end}}
+      </div>
     </div>
 
     {{if .Notice}}
@@ -36,6 +46,10 @@
                 <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
                 <button class="btn btn-xs" type="submit">Restore</button>
               </form>
+              <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/trash/{{.ID}}/purge" class="inline-form" data-confirm="Permanently delete {{.Title}}? This cannot be undone.">
+                <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                <button class="btn btn-danger btn-xs" type="submit">Delete permanently</button>
+              </form>
             </td>
           </tr>
           {{end}}
@@ -44,6 +58,44 @@
     </div>
     {{else}}
     <div class="empty-card">Trash is empty. Deleted pages will appear here so you can restore them.</div>
+    {{end}}
+
+    {{if .Archived}}
+    <section class="home-section" aria-label="Archived pages">
+      <div class="section-row">
+        <h2 class="section-title">Archived pages</h2>
+      </div>
+      <div class="db-table-wrap" tabindex="0" role="region" aria-label="Archived pages">
+        <table class="db-table">
+          <thead>
+            <tr>
+              <th>Page</th>
+              <th>Location</th>
+              <th>Archived</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{range .Archived}}
+            <tr>
+              <td class="task-title-cell"><a class="text-link" href="{{.Href}}">{{.Title}}</a></td>
+              <td>{{.ContainerName}}</td>
+              <td class="task-due-cell">{{.ArchivedLabel}}</td>
+              <td>
+                {{if .CanUnarchive}}
+                <form method="POST" action="/w/{{$.Shell.Workspace.Slug}}/trash/{{.ID}}/unarchive" class="inline-form">
+                  <input type="hidden" name="csrf_token" value="{{$.Shell.CSRFToken}}">
+                  <input type="hidden" name="next" value="/w/{{$.Shell.Workspace.Slug}}/trash?notice=unarchived">
+                  <button class="btn btn-xs" type="submit">Unarchive</button>
+                </form>
+                {{end}}
+              </td>
+            </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </section>
     {{end}}
   </div>
 </div>

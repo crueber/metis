@@ -32,7 +32,7 @@ export function pickCalloutIconDOM(popover, bEl, anchor, onPatch) {
 }
 
 export function cycleCalloutToneDOM(bEl, mod, onPatch) {
-  const tones = 'neutral,info,warning,success,danger'.split(','), nextTone = tones[(tones.indexOf(mod?.props?.tone || 'neutral') + 1) % 5], aside = $('.doc-callout', bEl);
+  const tones = 'neutral,info,warning,success,danger,accent'.split(','), nextTone = tones[(tones.indexOf(mod?.props?.tone || 'neutral') + 1) % tones.length], aside = $('.doc-callout', bEl);
   if (aside && mod) { aside.className = `doc-callout tone-${nextTone}`; onPatch(bEl.dataset.blockId, { tone: nextTone }); }
 }
 

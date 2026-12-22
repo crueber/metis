@@ -74,6 +74,7 @@ func (s *Server) handleAPIPageWatchPut(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to watch page.", true, nil)
 		return
 	}
+	s.invalidatePageRender(pg.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"watching":     true,
 		"page_id":      pg.ID,
@@ -93,6 +94,7 @@ func (s *Server) handleAPIPageWatchDelete(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to unwatch page.", true, nil)
 		return
 	}
+	s.invalidatePageRender(pg.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"watching":     false,
 		"page_id":      pg.ID,

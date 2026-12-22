@@ -529,8 +529,8 @@ function renderDocument(ctx, theme, title, icon, items, dryRun) {
       const lines = layoutRuns(ctx, it.runs.length ? it.runs : [{ text: ' ' }], innerW, 13.5, theme.sans, theme);
       const boxH = Math.max(42, lines.length * 20.5 + 22);
       if (!dryRun) {
-        const bgMap = { warning: theme.amberTint, success: theme.sageTint, danger: theme.accentTint, info: theme.calloutBg, neutral: theme.sidebar };
-        const bdMap = { warning: theme.amber, success: theme.sage, danger: theme.accent, info: theme.accentBorder, neutral: theme.borderStrong };
+        const bgMap = { warning: theme.amberTint, success: theme.sageTint, danger: theme.accentTint, info: theme.calloutBg, neutral: theme.sidebar, accent: theme.accentTint };
+        const bdMap = { warning: theme.amber, success: theme.sage, danger: theme.accent, info: theme.accentBorder, neutral: theme.borderStrong, accent: theme.accent };
         drawRoundRect(ctx, x, y, w, boxH, 6);
         ctx.fillStyle = bgMap[it.tone] || theme.calloutBg;
         ctx.fill();

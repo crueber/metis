@@ -649,12 +649,15 @@ func (s *Store) UpsertPageFTSTx(ctx context.Context, tx *sql.Tx, workspaceID, pa
 }
 
 func (s *Store) RebuildPageFTSBodyTx(ctx context.Context, tx *sql.Tx, workspaceID, pageID string) error {
-	var title string
-	if err := tx.QueryRowContext(ctx, `SELECT title FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, pageID).Scan(&title); err != nil {
+	var title, kind string
+	if err := tx.QueryRowContext(ctx, `SELECT title, kind FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, pageID).Scan(&title, &kind); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		return err
+	}
+	if kind == "row" {
+		return s.upsertRowPageFTSTx(ctx, tx, workspaceID, pageID, title)
 	}
 	return s.UpsertPageFTSTx(ctx, tx, workspaceID, pageID, title, "")
 }

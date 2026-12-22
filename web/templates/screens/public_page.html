@@ -35,10 +35,14 @@
   <div class="block-stack">
     {{range .BlockTree}}
       {{template "block_node" .}}
-    {{else}}
+    {{else}}{{if not .Database}}
       <p class="doc-empty-hint">This page has no content yet.</p>
-    {{end}}
+    {{end}}{{end}}
   </div>
+
+  {{if .Database}}
+    {{template "blocks/database.html" (dict "AriaLabel" .Database.Title "CollectionID" .Database.CollectionID "ViewID" .Database.ActiveViewID "Database" .Database)}}
+  {{end}}
 
   {{if .AllowComment}}
   <section class="public-comments" aria-label="Comments">

@@ -19,6 +19,7 @@ import (
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/comment"
+	"git.packden.us/crueber/metis/internal/dbview"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/jobs"
 	"git.packden.us/crueber/metis/internal/notify"
@@ -1174,7 +1175,177 @@ func (s *Server) attachShareMediaQueries(nodes []view.BlockView, wsID, pageID, s
 	}
 }
 
-func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, wsID, pageID, shareLinkID string) ([]view.BlockView, error) {
+func scrubPublicDatabaseRow(r *view.DatabaseRow) {
+	r.Href = ""
+	r.OwnerID = ""
+	for i := range r.Cells {
+		if r.Cells[i].PropertyType == "person" {
+			r.Cells[i].RawValue = ""
+		}
+	}
+}
+
+func (s *Server) buildPublicDatabaseViewData(ctx context.Context, sl store.ShareLink, collectionID, viewParam, basePublicURL string) (view.DatabaseViewData, error) {
+	ws, err := s.deps.Store.GetWorkspaceByID(ctx, sl.WorkspaceID)
+	if err != nil || ws.DeletedAt != nil {
+		return view.DatabaseViewData{}, store.ErrNotFound
+	}
+	creatorUser, uerr := s.deps.Store.GetUserByID(ctx, sl.CreatedBy)
+	creatorMem, merr := s.deps.Store.GetWorkspaceMembership(ctx, sl.WorkspaceID, sl.CreatedBy)
+	if uerr != nil || creatorUser.DeactivatedAt != nil || merr != nil {
+		return view.DatabaseViewData{}, store.ErrNotFound
+	}
+
+	coll, err := s.dbViewSvc.GetCollection(ctx, ws.ID, collectionID)
+	if err != nil {
+		return view.DatabaseViewData{}, err
+	}
+	hostPg, err := s.deps.Store.GetPageByID(ctx, ws.ID, coll.PageID)
+	if err != nil || hostPg.DeletedAt != nil {
+		return view.DatabaseViewData{}, store.ErrNotFound
+	}
+	// If embedded on another page, reject restricted host collections; always attenuate by creator CapView.
+	isDirectTarget := sl.PageID != nil && *sl.PageID == hostPg.ID
+	if !isDirectTarget && hostPg.Restricted {
+		return view.DatabaseViewData{}, store.ErrNotFound
+	}
+	if !s.canViewPageACL(ctx, nil, nil, ws, creatorMem, hostPg) {
+		return view.DatabaseViewData{}, store.ErrNotFound
+	}
+
+	in := dbview.ProjectViewInput{
+		WorkspaceID:  ws.ID,
+		CollectionID: collectionID,
+		CanViewRow: func(rp store.Page) bool {
+			if rp.Restricted {
+				return false
+			}
+			return s.canViewPageACL(ctx, nil, nil, ws, creatorMem, rp)
+		},
+	}
+	if viewParam != "" {
+		if ids.IsValid(viewParam) {
+			in.ViewID = viewParam
+		} else {
+			in.ViewSlug = viewParam
+		}
+	}
+
+	proj, err := s.dbViewSvc.ProjectView(ctx, in)
+	if err != nil {
+		return view.DatabaseViewData{}, err
+	}
+
+	members, err := s.deps.Store.ListWorkspaceMembers(ctx, ws.ID)
+	if err != nil {
+		members = nil
+	}
+	memberByID := buildMemberMap(members)
+
+	tabs := make([]view.DatabaseViewTab, 0, len(proj.Views))
+	for _, v := range proj.Views {
+		q := url.Values{}
+		q.Set("view", v.Slug)
+		tabs = append(tabs, view.DatabaseViewTab{
+			ID:       v.ID,
+			Name:     v.Name,
+			Slug:     v.Slug,
+			Kind:     v.Kind,
+			IsActive: v.ID == proj.View.ID,
+			Href:     basePublicURL + "?" + q.Encode(),
+		})
+	}
+
+	props := make([]view.DatabaseProperty, 0, len(proj.Properties))
+	for _, prop := range proj.Properties {
+		cfg, _ := dbview.ParsePropertyConfig(prop.Config)
+		props = append(props, view.DatabaseProperty{
+			ID:      prop.ID,
+			Name:    prop.Name,
+			Type:    prop.Type,
+			Options: convertViewPropertyOptions(cfg),
+		})
+	}
+
+	rows := make([]view.DatabaseRow, 0, len(proj.Rows))
+	for _, pr := range proj.Rows {
+		vr := mapProjectedRowToView("", pr, proj.Properties, memberByID)
+		scrubPublicDatabaseRow(&vr)
+		rows = append(rows, vr)
+	}
+
+	boardCols := make([]view.BoardColumn, 0, len(proj.BoardColumns))
+	boardCounts := make(map[string]int, len(proj.BoardColumns))
+	for _, col := range proj.BoardColumns {
+		colRows := make([]view.DatabaseRow, 0, len(col.Rows))
+		for _, pr := range col.Rows {
+			vr := mapProjectedRowToView("", pr, proj.Properties, memberByID)
+			scrubPublicDatabaseRow(&vr)
+			colRows = append(colRows, vr)
+		}
+		boardCounts[col.Label] = col.Count
+		boardCols = append(boardCols, view.BoardColumn{
+			Key:         col.Label,
+			Label:       col.Label,
+			StatusClass: statusClassFor(col.Label),
+			Count:       col.Count,
+			Rows:        colRows,
+		})
+	}
+
+	var visiblePropIDs []string
+	if strings.TrimSpace(proj.View.VisiblePropertyIDs) != "" && proj.View.VisiblePropertyIDs != "[]" {
+		_ = json.Unmarshal([]byte(proj.View.VisiblePropertyIDs), &visiblePropIDs)
+	}
+
+	return view.DatabaseViewData{
+		CollectionID:       proj.Collection.ID,
+		PageID:             proj.Collection.PageID,
+		Title:              proj.Collection.Name,
+		ActiveViewID:       proj.View.ID,
+		ActiveKind:         proj.View.Kind,
+		ActiveFilter:       proj.QuickFilter,
+		ActiveSort:         proj.SortBy,
+		ActiveSortDir:      proj.SortDir,
+		PublicMode:         true,
+		CanEdit:            false,
+		TotalCount:         proj.TotalCount,
+		BoardCounts:        boardCounts,
+		HasMore:            proj.HasMore,
+		NextCursor:         proj.NextCursor,
+		Tabs:               tabs,
+		Properties:         props,
+		VisiblePropertyIDs: visiblePropIDs,
+		Rows:               rows,
+		BoardColumns:       boardCols,
+	}, nil
+}
+
+func (s *Server) attachPublicDatabases(ctx context.Context, sl store.ShareLink, nodes []view.BlockView, qView, basePublicURL string) {
+	for i := range nodes {
+		if nodes[i].Type == "database" && nodes[i].CollectionID != "" {
+			vParam := qView
+			if vParam == "" {
+				vParam = nodes[i].ViewID
+			}
+			dbData, err := s.buildPublicDatabaseViewData(ctx, sl, nodes[i].CollectionID, vParam, basePublicURL)
+			if err != nil && vParam != "" && vParam != nodes[i].ViewID {
+				dbData, err = s.buildPublicDatabaseViewData(ctx, sl, nodes[i].CollectionID, nodes[i].ViewID, basePublicURL)
+			}
+			if err != nil && (vParam != "" || nodes[i].ViewID != "") {
+				dbData, err = s.buildPublicDatabaseViewData(ctx, sl, nodes[i].CollectionID, "", basePublicURL)
+			}
+			if err == nil {
+				nodes[i].Database = &dbData
+			}
+		}
+		if len(nodes[i].Children) > 0 {
+			s.attachPublicDatabases(ctx, sl, nodes[i].Children, qView, basePublicURL)
+		}
+	}
+}
+
+func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, sl store.ShareLink, wsID, pageID, shareLinkID, qView, basePublicURL string) ([]view.BlockView, error) {
 	rawBlocks, err := s.deps.Store.ListLiveBlocksWindow(ctx, pageID, initialPageBlockLimit, 0)
 	if err != nil {
 		return nil, err
@@ -1198,6 +1369,7 @@ func (s *Server) buildReadOnlyPublicBlockTree(ctx context.Context, wsID, pageID,
 		if shareLinkID != "" {
 			s.attachShareMediaQueries(tree, wsID, pageID, shareLinkID, s.nowFn().UTC().Add(shareMediaTokenTTL))
 		}
+		s.attachPublicDatabases(ctx, sl, tree, qView, basePublicURL)
 	}
 	return tree, err
 }
@@ -1296,10 +1468,25 @@ func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), sl.WorkspaceID, pg.ID, sl.ID)
+	basePublicURL := "/pub/" + url.PathEscape(slug)
+	if wsSlug != "" {
+		basePublicURL = "/pub/" + url.PathEscape(wsSlug) + "/" + url.PathEscape(slug)
+	}
+	qView := strings.TrimSpace(r.URL.Query().Get("view"))
+
+	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), sl, sl.WorkspaceID, pg.ID, sl.ID, qView, basePublicURL)
 	if err != nil {
 		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to render published page.")
 		return
+	}
+
+	var pubDB *view.DatabaseViewData
+	if pg.Kind == "collection" {
+		if coll, cerr := s.dbViewSvc.GetCollectionByPageID(r.Context(), sl.WorkspaceID, pg.ID); cerr == nil {
+			if dbData, derr := s.buildPublicDatabaseViewData(r.Context(), sl, coll.ID, qView, basePublicURL); derr == nil {
+				pubDB = &dbData
+			}
+		}
 	}
 
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -1315,6 +1502,7 @@ func (s *Server) handlePublicPageGet(w http.ResponseWriter, r *http.Request) {
 		Kind:       "publish",
 		AllowIndex: sl.AllowIndex,
 		BlockTree:  tree,
+		Database:   pubDB,
 	}); err != nil {
 		s.logger.Error("public page render error", "request_id", RequestIDFromContext(r.Context()), "error", err)
 	}
@@ -1450,7 +1638,12 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 		return
 	}
 
-	actionURL := "/s/" + url.PathEscape(token)
+	qView := strings.TrimSpace(r.URL.Query().Get("view"))
+	baseShareURL := "/s/" + url.PathEscape(token)
+	actionURL := baseShareURL
+	if qView != "" {
+		actionURL = baseShareURL + "?view=" + url.QueryEscape(qView)
+	}
 	shareCSRF := s.signShareCSRF(sl.ID, now)
 	var notice, errMsg string
 
@@ -1536,10 +1729,19 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 		return
 	}
 
-	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), sl.WorkspaceID, pg.ID, sl.ID)
+	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), sl, sl.WorkspaceID, pg.ID, sl.ID, qView, baseShareURL)
 	if err != nil {
 		s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to render shared page.")
 		return
+	}
+
+	var shareDB *view.DatabaseViewData
+	if pg.Kind == "collection" {
+		if coll, cerr := s.dbViewSvc.GetCollectionByPageID(r.Context(), sl.WorkspaceID, pg.ID); cerr == nil {
+			if dbData, derr := s.buildPublicDatabaseViewData(r.Context(), sl, coll.ID, qView, baseShareURL); derr == nil {
+				shareDB = &dbData
+			}
+		}
 	}
 
 	var commentsView []view.CommentItem
@@ -1578,6 +1780,7 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 		Notice:           notice,
 		Error:            errMsg,
 		BlockTree:        tree,
+		Database:         shareDB,
 		Comments:         commentsView,
 	}); err != nil {
 		s.logger.Error("share link render error", "request_id", RequestIDFromContext(r.Context()), "error", err)

@@ -1,7 +1,7 @@
 // D1 Chrome island: theme, density, sidebar collapse, workspace switcher,
 // new page, favorite toggle, inline page title rename, and <=1024px mobile drawer.
 
-import { del, errMsg, get, getCSRFToken, patch, post, remotePrefix, scopeUrl, withRetry } from '../js/api.js';
+import { del, errMsg, get, getCSRFToken, patch, post, remotePrefix, request, scopeUrl, withRetry } from '../js/api.js';
 import { $, $$, aria, ask, avatarClass, clearChildren, copyText, el, emit, enc, focusElement, hit, on, readBootstrap, selectAllText, setCE } from '../js/dom.js';
 import { sendPresence, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
@@ -263,7 +263,7 @@ function initSidebarChrome() {
     if (!pid) return;
     e.preventDefault();
     const rowEl = link?.closest('.nav-row-wrap') || link || null;
-    fed().then((m) => m.default.openPageContextMenu(e, { pid, href, rowEl, opener: link || document.activeElement, keyboard }, { bootstrap, get, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove })).catch(fail);
+    fed().then((m) => m.default.openPageContextMenu(e, { pid, href, rowEl, opener: link || document.activeElement, keyboard }, { bootstrap, get, post, patch, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove })).catch(fail);
   };
   document.addEventListener('contextmenu', (e) => openCtx(e, hit(e, 'a[data-page-id]') || $('a[data-page-id]', hit(e, '.nav-row-wrap'))));
   const sb = $('#sidebar');
@@ -314,6 +314,40 @@ function rebindPageChrome() {
     withRetry(() => patch(pg(id, '/state'), { favorited: next })).then(() => showToast(next ? 'Added to favorites' : 'Removed from favorites')).catch((err) => { setFav(prev); fail(err); });
   }, opt);
 
+  const watchBtn = $('#btn-watch-page');
+  const setWatch = (v) => {
+    if (watchBtn) {
+      aria(watchBtn, 'pressed', v);
+      watchBtn.classList.toggle('is-watching', v);
+      const lbl = v ? 'Stop watching page' : 'Watch page for edits';
+      watchBtn.setAttribute('aria-label', lbl);
+      watchBtn.title = lbl;
+    }
+    const m = $('[data-paction="watch"]');
+    if (m) {
+      m.dataset.watching = v ? '1' : '0';
+      m.textContent = v ? 'Stop watching' : 'Watch page';
+    }
+  };
+  const toggleWatch = () => {
+    const id = watchBtn?.dataset.pageId || bootstrap.page_id;
+    if (!id) return;
+    const prev = watchBtn ? isOn(watchBtn) : ($('[data-paction="watch"]')?.dataset.watching === '1');
+    const next = !prev;
+    setWatch(next);
+    withRetry(() => (next ? request('PUT', pg(id, '/watch')) : del(pg(id, '/watch'))))
+      .then(() => showToast(next ? 'Watching page' : 'Stopped watching page'))
+      .catch((err) => { setWatch(prev); fail(err); });
+  };
+  watchBtn?.addEventListener('click', toggleWatch, opt);
+  on(document, 'submit', 'form[data-confirm]', (e, f) => {
+    if (f.dataset.confirmed === '1') return;
+    e.preventDefault();
+    ask(f.dataset.confirm, undefined, e.submitter).then((ok) => {
+      if (ok) { f.dataset.confirmed = '1'; f.submit(); }
+    });
+  }, opt);
+
   initShareModal();
   const h1 = $('#page-title-h1[data-editable-title]');
   if (h1) { setCE(h1, true); tree('initInlineTitle', { h1, bootstrap, patch, pg, pageSel, emit, selectAllText, showToast, fail, opt }).catch(fail); }
@@ -327,6 +361,7 @@ function rebindPageChrome() {
       setOpen(false);
       const act = it.dataset.paction, pid = bootstrap.page_id, slug = bootstrap.workspace_slug;
       if (act === 'width') return toggleWidth();
+      if (act === 'watch') return toggleWatch();
       if (act === 'history') return emit('metis:open-history');
       if (act === 'print') return window.print();
       if (act === 'export-png') return expPng();
@@ -334,7 +369,10 @@ function rebindPageChrome() {
       if (act === 'copy-link') return copyMsg($('#copy-share-link')?.dataset?.canonicalUrl || location.href);
       if (act === 'move') return openMove(undefined, opener);
       if (act === 'cover') return cov('openPicker');
-      if (act === 'duplicate' && pid) goPage(post(pg(pid, '/duplicate'), {}));
+      if (act === 'archive' && pid) {
+        const nextArch = it.dataset.archived !== '1';
+        patch(pg(pid), { archived: nextArch }).then(() => location.reload()).catch(fail);
+      } else if (act === 'duplicate' && pid) goPage(post(pg(pid, '/duplicate'), {}));
       else if (act === 'subpage' && pid) mkPage({ parent_page_id: pid });
       else if (act === 'delete' && pid && await ask('Move this page to trash?', undefined, opener)) del(pg(pid)).then(() => goHome(slug)).catch(fail);
     });

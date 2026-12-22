@@ -244,6 +244,8 @@ func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, pat
 		evalPg := pg
 		if pg.DeletedAt != nil && (pattern == "POST /api/v1/pages/{pageID}/restore" ||
 			pattern == "POST /w/{ws}/trash/{pageID}/restore" ||
+			pattern == "POST /w/{ws}/trash/{pageID}/purge" ||
+			pattern == "DELETE /api/v1/trash/{pageID}" ||
 			pattern == "PATCH /api/v1/pages/{pageID}" ||
 			pattern == "DELETE /api/v1/pages/{pageID}" ||
 			pattern == "GET /api/v1/pages/{pageID}/watch" ||
@@ -252,9 +254,14 @@ func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, pat
 			evalPg.DeletedAt = nil
 			evalPg.ArchivedAt = nil
 		}
+		if pg.ArchivedAt != nil && pg.DeletedAt == nil && (pattern == "PATCH /api/v1/pages/{pageID}" ||
+			pattern == "POST /w/{ws}/trash/{pageID}/unarchive" ||
+			pattern == "DELETE /api/v1/pages/{pageID}") {
+			evalPg.ArchivedAt = nil
+		}
 		var reqAction acl.Capability
 		switch {
-		case pattern == "DELETE /api/v1/pages/{pageID}":
+		case pattern == "DELETE /api/v1/pages/{pageID}" || pattern == "DELETE /api/v1/trash/{pageID}" || pattern == "POST /w/{ws}/trash/{pageID}/purge":
 			reqAction = acl.CapDelete
 		case cap == CapPageFull:
 			reqAction = acl.CapShare
@@ -364,6 +371,11 @@ func (s *Server) registerRoutes() error {
 		{"GET /w/{ws}/search", CapMember, s.handleWorkspaceSearch},
 		{"GET /w/{ws}/trash", CapMember, s.handleWorkspaceTrashGet},
 		{"POST /w/{ws}/trash/{pageID}/restore", CapPageEdit, s.handleWorkspaceTrashRestorePost},
+		{"POST /w/{ws}/trash/{pageID}/purge", CapPageEdit, s.handleWorkspaceTrashPurgePost},
+		{"POST /w/{ws}/trash/{pageID}/unarchive", CapPageEdit, s.handleWorkspaceTrashUnarchivePost},
+		{"POST /w/{ws}/trash/empty", CapMember, s.handleWorkspaceTrashEmptyPost},
+		{"DELETE /api/v1/trash/{pageID}", CapPageEdit, s.handleAPITrashPageDelete},
+		{"POST /api/v1/workspaces/{workspaceID}/trash/empty", CapMember, s.handleAPITrashEmpty},
 		{"GET /p/{slug}", CapPublic, s.handleLegacyPageRedirect},
 
 		{"GET /w/{ws}/settings", CapMember, s.handleSettingsRedirect},
@@ -407,6 +419,7 @@ func (s *Server) registerRoutes() error {
 		{"DELETE /api/v1/views/{viewID}", CapPageEdit, s.handleAPIViewDelete},
 		{"POST /api/v1/collections/{collectionID}/properties", CapPageEdit, s.handleAPICollectionPropertyCreate},
 		{"PATCH /api/v1/properties/{propertyID}", CapPageEdit, s.handleAPIPropertyPatch},
+		{"DELETE /api/v1/properties/{propertyID}", CapPageEdit, s.handleAPIPropertyDelete},
 		{"GET /api/v1/pages/{pageID}/threads", CapPageView, s.handleAPIPageThreadsList},
 		{"POST /api/v1/pages/{pageID}/threads", CapPageComment, s.handleAPIPageThreadCreate},
 		{"POST /api/v1/threads/{threadID}/comments", CapPageComment, s.handleAPIThreadCommentCreate},

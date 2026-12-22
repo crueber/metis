@@ -20,6 +20,7 @@ import (
 
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/blob"
+	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/store"
 )
@@ -400,11 +401,18 @@ func (s *Server) writeExportZipToDisk(ctx context.Context, exportID, workspaceID
 		md.WriteString("\n\n")
 		pgBlocks, _ := s.deps.Store.ListLiveBlocksByPage(ctx, pg.ID)
 		for _, b := range pgBlocks {
-			if strings.TrimSpace(b.PlainText) == "" {
+			rendered := block.ExportMarkdown(b.Type, json.RawMessage(b.Props), b.PlainText, b.Depth)
+			if strings.TrimSpace(rendered) == "" {
 				continue
 			}
-			md.WriteString(b.PlainText)
-			md.WriteString("\n\n")
+			md.WriteString(rendered)
+			if !strings.HasSuffix(rendered, "\n\n") {
+				if strings.HasSuffix(rendered, "\n") {
+					md.WriteByte('\n')
+				} else {
+					md.WriteString("\n\n")
+				}
+			}
 		}
 		if _, err := io.WriteString(pw, md.String()); err != nil {
 			return "", 0, err

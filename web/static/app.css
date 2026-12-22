@@ -1361,7 +1361,8 @@ main#main-content:focus {
   flex-shrink: 0;
 }
 
-.btn-fav[aria-pressed="true"] {
+.btn-fav[aria-pressed="true"],
+.btn-watch[aria-pressed="true"] {
   color: var(--accent-ink);
 }
 
@@ -3337,6 +3338,7 @@ body.drawer-open .toast {
 
 .db-tools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
 }
@@ -4976,6 +4978,14 @@ dialog.modal-picker .form-field:last-child {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   background: var(--accent-tint);
+}
+
+.nav-drop-before {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.nav-drop-after {
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .link-page-results {

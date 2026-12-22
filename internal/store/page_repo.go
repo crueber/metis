@@ -318,7 +318,11 @@ func (s *Store) RenamePage(ctx context.Context, workspaceID, pageID, newTitle, u
 			}
 		}
 
-		if !s.isPostgres() {
+		if cur.Kind == "row" {
+			if err := s.upsertRowPageFTSTx(ctx, tx, workspaceID, pageID, cur.Title); err != nil {
+				return err
+			}
+		} else if !s.isPostgres() {
 			if _, err := tx.ExecContext(ctx, `UPDATE page_fts SET title = ? WHERE page_id = ? AND workspace_id = ?;`, cur.Title, pageID, workspaceID); err != nil {
 				return err
 			}
@@ -1755,8 +1759,13 @@ func (s *Store) MovePageToWorkspace(ctx context.Context, srcWorkspaceID, dstWork
 				INSERT INTO page_fts (page_id, workspace_id, title, body)
 				SELECT id, workspace_id, title, ''
 				FROM page
-				WHERE workspace_id = ? AND id IN (`+pagePH+`) AND deleted_at IS NULL AND archived_at IS NULL;`,
+				WHERE workspace_id = ? AND id IN (`+pagePH+`) AND deleted_at IS NULL AND archived_at IS NULL AND kind != 'row';`,
 				append([]any{dstWorkspaceID}, pageArgs...)...); err != nil {
+				return err
+			}
+		}
+		for _, cid := range collIDs {
+			if err := s.reindexCollectionRowsFTSTx(ctx, tx, dstWorkspaceID, cid); err != nil {
 				return err
 			}
 		}
@@ -2309,8 +2318,22 @@ func nextSiblingPageOrderKeyTx(ctx context.Context, tx *sql.Tx, workspaceID stri
 		return strings.Join(conds, " AND "), args
 	}
 
-	if afterPageID != nil && *afterPageID != "" {
-		err := tx.QueryRowContext(ctx, `SELECT order_key FROM page WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, *afterPageID).Scan(&lo)
+	if afterPageID != nil {
+		if *afterPageID == "" {
+			where, args := buildWhere("")
+			err := tx.QueryRowContext(ctx, `SELECT order_key FROM page WHERE `+where+` ORDER BY order_key ASC LIMIT 1;`, args...).Scan(&hi)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", err
+			}
+			return keyBetween("", hi), nil
+		}
+		parentCond := "parent_page_id IS NULL"
+		parentArgs := []any{workspaceID, *afterPageID}
+		if parentPageID != nil && *parentPageID != "" {
+			parentCond = "parent_page_id = ?"
+			parentArgs = append(parentArgs, *parentPageID)
+		}
+		err := tx.QueryRowContext(ctx, `SELECT order_key FROM page WHERE workspace_id = ? AND id = ? AND `+parentCond+` AND deleted_at IS NULL;`, parentArgs...).Scan(&lo)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
@@ -2428,6 +2451,27 @@ var selectPageColumns = `SELECT ` + pageColumnsList("") + ` FROM page`
 func (s *Store) ListTrashedPages(ctx context.Context, workspaceID string) ([]Page, error) {
 	rows, err := s.reader.QueryContext(ctx,
 		selectPageColumns+` WHERE workspace_id = ? AND deleted_at IS NOT NULL AND kind != 'row' ORDER BY deleted_at DESC LIMIT 200;`,
+		workspaceID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pages []Page
+	for rows.Next() {
+		p, err := scanPage(rows)
+		if err != nil {
+			return nil, err
+		}
+		pages = append(pages, p)
+	}
+	return pages, rows.Err()
+}
+
+// ListArchivedPages returns live non-row archived pages in a workspace ordered newest-archived first.
+func (s *Store) ListArchivedPages(ctx context.Context, workspaceID string) ([]Page, error) {
+	rows, err := s.reader.QueryContext(ctx,
+		selectPageColumns+` WHERE workspace_id = ? AND deleted_at IS NULL AND archived_at IS NOT NULL AND kind != 'row' ORDER BY archived_at DESC LIMIT 200;`,
 		workspaceID,
 	)
 	if err != nil {

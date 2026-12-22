@@ -827,7 +827,7 @@ export default {
 
   openPageContextMenu(event, target, h) {
     const { pid, href, rowEl } = target || {};
-    const { bootstrap, post, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove } = h || {};
+    const { bootstrap, post, patch, del, fail, showToast, copyText, ask, mkPage, goPage, goHome, pg, pageHref, enc, getCSRFToken, openMove } = h || {};
     const slug = bootstrap?.workspace_slug || '';
     if (!pid || !slug) return;
 
@@ -945,6 +945,11 @@ export default {
       sep.className = 'ws-menu-sep';
       sep.setAttribute('role', 'separator');
       ctxMenuEl.appendChild(sep);
+      if (patch) {
+        addItem('Archive page', () => {
+          patch(pg(pid), { archived: true }).then(() => (pid === bootstrap?.page_id ? location.reload() : goHome(slug))).catch(fail);
+        });
+      }
       addItem('Delete page', async () => {
         if (await ask('Move this page to trash?')) {
           del(pg(pid)).then(() => (pid === bootstrap?.page_id ? goHome(slug) : location.reload())).catch(fail);

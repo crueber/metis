@@ -22,6 +22,11 @@ type AuditPseudonymizationReport struct {
 	UsersScrubbed       int64
 }
 
+type purgePageTarget struct {
+	id    string
+	depth int
+}
+
 // PurgeExpiredTrash hard-deletes trashed pages, blocks, and comments older than olderThan
 // in strict bottom-up foreign-key order inside a single write transaction.
 // Share links and audit_event rows are never cascade-deleted (share links are revoked & unlinked).
@@ -42,14 +47,10 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 		if err != nil {
 			return err
 		}
-		type pageTarget struct {
-			id    string
-			depth int
-		}
-		var pageTargets []pageTarget
+		var pageTargets []purgePageTarget
 		pageIDSet := make(map[string]struct{})
 		for pageRows.Next() {
-			var pt pageTarget
+			var pt purgePageTarget
 			if err := pageRows.Scan(&pt.id, &pt.depth); err != nil {
 				_ = pageRows.Close()
 				return err
@@ -67,214 +68,8 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 		}
 
 		candidateSHAs := make(map[string]struct{})
-		collectFileSHAs := func(query string, qargs ...any) error {
-			fRows, ferr := tx.QueryContext(ctx, query, qargs...)
-			if ferr != nil {
-				return ferr
-			}
-			defer fRows.Close()
-			for fRows.Next() {
-				var sha string
-				if err := fRows.Scan(&sha); err != nil {
-					return err
-				}
-				if sha != "" {
-					candidateSHAs[sha] = struct{}{}
-				}
-			}
-			return fRows.Err()
-		}
-
-		if len(pageTargets) > 0 {
-			pageIDs := make([]string, 0, len(pageTargets))
-			for _, pt := range pageTargets {
-				pageIDs = append(pageIDs, pt.id)
-			}
-			ph := placeholdersFor(len(pageIDs))
-			args := stringsToAny(pageIDs)
-
-			// Collect SHAs for files tied to purged pages (by page_id or media block reference) and hard-delete those file rows.
-			collectFileSQL := `
-				SELECT DISTINCT sha256 FROM file
-				WHERE page_id IN (` + ph + `)
-				   OR id IN (
-				     SELECT json_extract(b.props, '$.file_id')
-				     FROM block b
-				     WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
-				       AND json_extract(b.props, '$.file_id') IS NOT NULL
-				   );`
-			// #nosec G202 -- static placeholders built from a count; values are bound args
-			deleteFileSQL := `
-				DELETE FROM file
-				WHERE page_id IN (` + ph + `)
-				   OR (
-				     id IN (
-				       SELECT json_extract(b.props, '$.file_id')
-				       FROM block b
-				       WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
-				         AND json_extract(b.props, '$.file_id') IS NOT NULL
-				     )
-				     AND NOT EXISTS (
-				       SELECT 1 FROM block lb
-				       JOIN page lp ON lp.id = lb.page_id AND lp.workspace_id = lb.workspace_id
-				       WHERE lb.workspace_id = file.workspace_id
-				         AND lb.deleted_at IS NULL AND lp.deleted_at IS NULL
-				         AND lb.page_id NOT IN (` + ph + `)
-				         AND lb.type IN ('image', 'file')
-				         AND json_extract(lb.props, '$.file_id') = file.id
-				     )
-				   );`
-			if s.isPostgres() {
-				collectFileSQL = `
-				SELECT DISTINCT sha256 FROM file
-				WHERE page_id IN (` + ph + `)
-				   OR id::text IN (
-				     SELECT b.props->>'file_id'
-				     FROM block b
-				     WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
-				       AND NULLIF(b.props->>'file_id', '') IS NOT NULL
-				   );`
-				deleteFileSQL = `
-				DELETE FROM file
-				WHERE page_id IN (` + ph + `)
-				   OR (
-				     id::text IN (
-				       SELECT b.props->>'file_id'
-				       FROM block b
-				       WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
-				         AND NULLIF(b.props->>'file_id', '') IS NOT NULL
-				     )
-				     AND NOT EXISTS (
-				       SELECT 1 FROM block lb
-				       JOIN page lp ON lp.id = lb.page_id AND lp.workspace_id = lb.workspace_id
-				       WHERE lb.workspace_id = file.workspace_id
-				         AND lb.deleted_at IS NULL AND lp.deleted_at IS NULL
-				         AND lb.page_id NOT IN (` + ph + `)
-				         AND lb.type IN ('image', 'file')
-				         AND lb.props->>'file_id' = file.id::text
-				     )
-				   );`
-			}
-			if err := collectFileSHAs(collectFileSQL, append(append([]any{}, args...), args...)...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			fRes, err := tx.ExecContext(ctx, deleteFileSQL, append(append(append([]any{}, args...), args...), args...)...)
-			if err != nil {
-				return err
-			}
-			if n, _ := fRes.RowsAffected(); n > 0 {
-				report.FilesPurged += n
-			}
-
-			// 2. Leases
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM lease WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// 3. Revisions
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM block_revision WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// 4. Comments & Threads
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM comment WHERE page_id IN (`+ph+`) OR thread_id IN (SELECT id FROM thread WHERE page_id IN (`+ph+`));`, append(append([]any{}, args...), args...)...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM thread WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// 5. Row values
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM row_values WHERE row_page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// 6. Page ACLs, links, aliases, user state, access requests, notifications
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM page_acl WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM page_link WHERE source_page_id IN (`+ph+`) OR target_page_id IN (`+ph+`);`, append(append([]any{}, args...), args...)...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM page_slug_alias WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM user_page_state WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM access_request WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM notification WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-			// Revoke share links pointing to purged pages (never delete share_link rows)
-			revokeArgs := append([]any{cutoff}, args...)
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `UPDATE share_link SET revoked_at = COALESCE(revoked_at, ?), page_id = NULL WHERE page_id IN (`+ph+`);`, revokeArgs...); err != nil {
-				return err
-			}
-			// FTS cleanup (SQLite page_fts only; block_fts triggers run on step 7 DELETE FROM block; Postgres cascades automatically)
-			if !s.isPostgres() {
-				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-				if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
-					return err
-				}
-			}
-
-			// 7. Blocks bottom-up by depth 4 -> 0
-			for d := 4; d >= 0; d-- {
-				dArgs := append([]any{d}, args...)
-				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-				res, err := tx.ExecContext(ctx, `DELETE FROM block WHERE depth = ? AND page_id IN (`+ph+`);`, dArgs...)
-				if err != nil {
-					return err
-				}
-				n, _ := res.RowsAffected()
-				report.BlocksPurged += n
-			}
-
-			// 8. Collections, properties, views hosted by purged pages: null page.collection_id first
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `UPDATE page SET collection_id = NULL WHERE collection_id IN (SELECT id FROM collection WHERE page_id IN (`+ph+`));`, args...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM view_config WHERE view_id IN (SELECT v.id FROM view v JOIN collection c ON c.id = v.collection_id WHERE c.page_id IN (`+ph+`));`, args...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM view WHERE collection_id IN (SELECT id FROM collection WHERE page_id IN (`+ph+`));`, args...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM property WHERE collection_id IN (SELECT id FROM collection WHERE page_id IN (`+ph+`));`, args...); err != nil {
-				return err
-			}
-			// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-			if _, err := tx.ExecContext(ctx, `DELETE FROM collection WHERE page_id IN (`+ph+`);`, args...); err != nil {
-				return err
-			}
-
-			// 9. Host & row pages bottom-up by depth 9 -> 0
-			for d := MaxPageDepth; d >= 0; d-- {
-				dArgs := append([]any{d}, args...)
-				// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
-				res, err := tx.ExecContext(ctx, `DELETE FROM page WHERE depth = ? AND id IN (`+ph+`);`, dArgs...)
-				if err != nil {
-					return err
-				}
-				n, _ := res.RowsAffected()
-				report.PagesPurged += n
-			}
+		if err := s.purgePageTargetsTx(ctx, tx, cutoff, pageTargets, candidateSHAs, &report); err != nil {
+			return err
 		}
 
 		// 10. Purge expired standalone trashed blocks (on live pages) bottom-up
@@ -325,7 +120,7 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 		report.CommentsPurged, _ = cRes.RowsAffected()
 
 		// 12. Purge expired soft-deleted file rows (e.g. from deleted/replaced media blocks)
-		if err := collectFileSHAs(`SELECT DISTINCT sha256 FROM file WHERE deleted_at IS NOT NULL AND deleted_at <= ?;`, cutoff); err != nil {
+		if err := collectFileSHAsTx(ctx, tx, candidateSHAs, `SELECT DISTINCT sha256 FROM file WHERE deleted_at IS NOT NULL AND deleted_at <= ?;`, cutoff); err != nil {
 			return err
 		}
 		efRes, err := tx.ExecContext(ctx, `DELETE FROM file WHERE deleted_at IS NOT NULL AND deleted_at <= ?;`, cutoff)
@@ -336,21 +131,305 @@ func (s *Store) PurgeExpiredTrash(ctx context.Context, olderThan time.Time) (Pur
 			report.FilesPurged += n
 		}
 
-		// Determine which purged SHAs now have zero remaining references in the file table.
-		for sha := range candidateSHAs {
-			var rem int
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM file WHERE sha256 = ?;`, sha).Scan(&rem); err != nil {
-				return err
-			}
-			if rem == 0 {
-				report.OrphanedSHA256 = append(report.OrphanedSHA256, sha)
-			}
-		}
-
-		return nil
+		return collectOrphanedSHAsTx(ctx, tx, candidateSHAs, &report)
 	})
 
 	return report, err
+}
+
+// PurgeTrashedPages permanently deletes the specified soft-deleted pages in workspaceID
+// (along with their trashed descendant subtrees and hosted collection row pages).
+func (s *Store) PurgeTrashedPages(ctx context.Context, workspaceID string, seedPageIDs []string, now time.Time) (PurgeReport, error) {
+	var report PurgeReport
+	if workspaceID == "" || len(seedPageIDs) == 0 {
+		return report, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	nowStr := formatTime(now)
+	seedPH, seedArgs := inClauseArgs(seedPageIDs)
+
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		qArgs := make([]any, 0, 3+len(seedArgs))
+		qArgs = append(qArgs, workspaceID)
+		qArgs = append(qArgs, seedArgs...)
+		qArgs = append(qArgs, workspaceID, workspaceID)
+		// #nosec G202 -- seedPH only expands fixed "?,?" placeholders for parameterized IDs
+		pageRows, err := tx.QueryContext(ctx, `
+			WITH RECURSIVE sub(id, depth, lvl) AS (
+				SELECT id, depth, 0 FROM page
+				WHERE workspace_id = ? AND id IN (`+seedPH+`) AND deleted_at IS NOT NULL
+				UNION ALL
+				SELECT p.id, p.depth, s.lvl + 1 FROM page p
+				JOIN sub s ON p.parent_page_id = s.id AND p.workspace_id = ?
+				WHERE p.deleted_at IS NOT NULL AND s.lvl < 10
+			)
+			SELECT id, depth FROM sub
+			UNION
+			SELECT rp.id, rp.depth FROM page rp
+			JOIN collection c ON c.id = rp.collection_id AND c.workspace_id = rp.workspace_id
+			WHERE rp.workspace_id = ? AND rp.kind = 'row' AND c.page_id IN (SELECT id FROM sub);`, qArgs...)
+		if err != nil {
+			return err
+		}
+		var pageTargets []purgePageTarget
+		pageIDSet := make(map[string]struct{})
+		for pageRows.Next() {
+			var pt purgePageTarget
+			if err := pageRows.Scan(&pt.id, &pt.depth); err != nil {
+				_ = pageRows.Close()
+				return err
+			}
+			if _, seen := pageIDSet[pt.id]; !seen {
+				pageIDSet[pt.id] = struct{}{}
+				pageTargets = append(pageTargets, pt)
+			}
+		}
+		if err := pageRows.Close(); err != nil {
+			return err
+		}
+		if err := pageRows.Err(); err != nil {
+			return err
+		}
+		if len(pageTargets) == 0 {
+			return nil
+		}
+
+		candidateSHAs := make(map[string]struct{})
+		if err := s.purgePageTargetsTx(ctx, tx, nowStr, pageTargets, candidateSHAs, &report); err != nil {
+			return err
+		}
+		return collectOrphanedSHAsTx(ctx, tx, candidateSHAs, &report)
+	})
+	return report, err
+}
+
+func collectFileSHAsTx(ctx context.Context, tx *sql.Tx, candidateSHAs map[string]struct{}, query string, qargs ...any) error {
+	fRows, ferr := tx.QueryContext(ctx, query, qargs...)
+	if ferr != nil {
+		return ferr
+	}
+	defer fRows.Close()
+	for fRows.Next() {
+		var sha string
+		if err := fRows.Scan(&sha); err != nil {
+			return err
+		}
+		if sha != "" {
+			candidateSHAs[sha] = struct{}{}
+		}
+	}
+	return fRows.Err()
+}
+
+func collectOrphanedSHAsTx(ctx context.Context, tx *sql.Tx, candidateSHAs map[string]struct{}, report *PurgeReport) error {
+	for sha := range candidateSHAs {
+		var rem int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM file WHERE sha256 = ?;`, sha).Scan(&rem); err != nil {
+			return err
+		}
+		if rem == 0 {
+			report.OrphanedSHA256 = append(report.OrphanedSHA256, sha)
+		}
+	}
+	return nil
+}
+
+func (s *Store) purgePageTargetsTx(ctx context.Context, tx *sql.Tx, cutoff string, pageTargets []purgePageTarget, candidateSHAs map[string]struct{}, report *PurgeReport) error {
+	if len(pageTargets) == 0 {
+		return nil
+	}
+	pageIDs := make([]string, 0, len(pageTargets))
+	for _, pt := range pageTargets {
+		pageIDs = append(pageIDs, pt.id)
+	}
+	ph := placeholdersFor(len(pageIDs))
+	args := stringsToAny(pageIDs)
+
+	collectFileSQL := `
+		SELECT DISTINCT sha256 FROM file
+		WHERE page_id IN (` + ph + `)
+		   OR id IN (
+		     SELECT json_extract(b.props, '$.file_id')
+		     FROM block b
+		     WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
+		       AND json_extract(b.props, '$.file_id') IS NOT NULL
+		   );`
+	// #nosec G202 -- static placeholders built from a count; values are bound args
+	deleteFileSQL := `
+		DELETE FROM file
+		WHERE page_id IN (` + ph + `)
+		   OR (
+		     id IN (
+		       SELECT json_extract(b.props, '$.file_id')
+		       FROM block b
+		       WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
+		         AND json_extract(b.props, '$.file_id') IS NOT NULL
+		     )
+		     AND NOT EXISTS (
+		       SELECT 1 FROM block lb
+		       JOIN page lp ON lp.id = lb.page_id AND lp.workspace_id = lb.workspace_id
+		       WHERE lb.workspace_id = file.workspace_id
+		         AND lb.deleted_at IS NULL AND lp.deleted_at IS NULL
+		         AND lb.page_id NOT IN (` + ph + `)
+		         AND lb.type IN ('image', 'file')
+		         AND json_extract(lb.props, '$.file_id') = file.id
+		     )
+		   );`
+	if s.isPostgres() {
+		collectFileSQL = `
+		SELECT DISTINCT sha256 FROM file
+		WHERE page_id IN (` + ph + `)
+		   OR id::text IN (
+		     SELECT b.props->>'file_id'
+		     FROM block b
+		     WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
+		       AND NULLIF(b.props->>'file_id', '') IS NOT NULL
+		   );`
+		deleteFileSQL = `
+		DELETE FROM file
+		WHERE page_id IN (` + ph + `)
+		   OR (
+		     id::text IN (
+		       SELECT b.props->>'file_id'
+		       FROM block b
+		       WHERE b.page_id IN (` + ph + `) AND b.type IN ('image', 'file')
+		         AND NULLIF(b.props->>'file_id', '') IS NOT NULL
+		     )
+		     AND NOT EXISTS (
+		       SELECT 1 FROM block lb
+		       JOIN page lp ON lp.id = lb.page_id AND lp.workspace_id = lb.workspace_id
+		       WHERE lb.workspace_id = file.workspace_id
+		         AND lb.deleted_at IS NULL AND lp.deleted_at IS NULL
+		         AND lb.page_id NOT IN (` + ph + `)
+		         AND lb.type IN ('image', 'file')
+		         AND lb.props->>'file_id' = file.id::text
+		     )
+		   );`
+	}
+	if err := collectFileSHAsTx(ctx, tx, candidateSHAs, collectFileSQL, append(append([]any{}, args...), args...)...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	fRes, err := tx.ExecContext(ctx, deleteFileSQL, append(append(append([]any{}, args...), args...), args...)...)
+	if err != nil {
+		return err
+	}
+	if n, _ := fRes.RowsAffected(); n > 0 {
+		report.FilesPurged += n
+	}
+
+	// Leases, revisions, comments & threads
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM lease WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM block_revision WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM comment WHERE page_id IN (`+ph+`) OR thread_id IN (SELECT id FROM thread WHERE page_id IN (`+ph+`));`, append(append([]any{}, args...), args...)...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM thread WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// Row values
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM row_values WHERE row_page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// Page ACLs, links, aliases, user state, watches, access requests, notifications
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM page_acl WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM page_link WHERE source_page_id IN (`+ph+`) OR target_page_id IN (`+ph+`);`, append(append([]any{}, args...), args...)...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM page_slug_alias WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_page_state WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM page_watch WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM access_request WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM notification WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+	// Revoke share links pointing to purged pages (never delete share_link rows)
+	revokeArgs := append([]any{cutoff}, args...)
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `UPDATE share_link SET revoked_at = COALESCE(revoked_at, ?), page_id = NULL WHERE page_id IN (`+ph+`);`, revokeArgs...); err != nil {
+		return err
+	}
+	if !s.isPostgres() {
+		// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+		if _, err := tx.ExecContext(ctx, `DELETE FROM page_fts WHERE page_id IN (`+ph+`);`, args...); err != nil {
+			return err
+		}
+	}
+
+	// Blocks bottom-up by depth 4 -> 0
+	for d := 4; d >= 0; d-- {
+		dArgs := append([]any{d}, args...)
+		// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+		res, err := tx.ExecContext(ctx, `DELETE FROM block WHERE depth = ? AND page_id IN (`+ph+`);`, dArgs...)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		report.BlocksPurged += n
+	}
+
+	// Collections, properties, views hosted by purged pages: null page.collection_id first
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `UPDATE page SET collection_id = NULL WHERE collection_id IN (SELECT id FROM collection WHERE page_id IN (`+ph+`));`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM view_config WHERE view_id IN (SELECT v.id FROM view v JOIN collection c ON c.id = v.collection_id WHERE c.page_id IN (`+ph+`));`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM view WHERE collection_id IN (SELECT id FROM collection WHERE page_id IN (`+ph+`));`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM property WHERE collection_id IN (SELECT id FROM collection WHERE page_id IN (`+ph+`));`, args...); err != nil {
+		return err
+	}
+	// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+	if _, err := tx.ExecContext(ctx, `DELETE FROM collection WHERE page_id IN (`+ph+`);`, args...); err != nil {
+		return err
+	}
+
+	// Host & row pages bottom-up by depth 9 -> 0
+	for d := MaxPageDepth; d >= 0; d-- {
+		dArgs := append([]any{d}, args...)
+		// #nosec G202 -- IN placeholders are generated from slice length; all values bound via ?
+		res, err := tx.ExecContext(ctx, `DELETE FROM page WHERE depth = ? AND id IN (`+ph+`);`, dArgs...)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		report.PagesPurged += n
+	}
+	return nil
 }
 
 // PruneOldRevisions deletes block_revision rows older than olderThan while preserving

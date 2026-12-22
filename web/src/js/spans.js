@@ -507,7 +507,7 @@ export function applyPasteToEditable(ed, dt) {
   const { plain, html } = readClip(dt);
   const { anchor, focus } = getCaretOffset(ed), start = Math.min(anchor, focus), end = Math.max(anchor, focus);
   let ins;
-  if (html && /<(strong|b|em|i|s|del|strike|code|a)\b/i.test(html)) ins = parseHTMLToSpans(html);
+  if (html && /<(strong|b|em|i|u|s|del|strike|code|a)\b/i.test(html)) ins = parseHTMLToSpans(html);
   else if (plain) {
     const clean = normalizePasteText(plain), tr = clean.trim();
     ins = ALLOWED_SCHEMES.test(tr) && !/\s/.test(tr) ? [{ t: 'link', href: tr, v: tr }] : [{ t: 'text', v: clean }];
