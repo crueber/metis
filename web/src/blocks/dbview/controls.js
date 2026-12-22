@@ -1,8 +1,8 @@
 // Lazy-loaded DB view secondary controls: expanded schema editor, compound filters,
 // multi-sort, footer aggregations, rich cell popovers, templates, CSV, and view CRUD (<= 24 KiB gz, zero innerHTML).
 
-import { ApiError, del, get, patch, post, scopeUrl } from '../../js/api.js';
-import { $, $$, ask, btn as mkBtn, clearChildren, el, enc, focusElement, readBootstrap } from '../../js/dom.js';
+import { ApiError, del, errMsg, get, patch, post, scopeUrl } from '../../js/api.js';
+import { $, $$, ask, btn as mkBtn, clearChildren, el, enc, focusElement, hit, readBootstrap } from '../../js/dom.js';
 import { showToast } from '../../js/toast.js';
 
 const ADDABLE_PROP_TYPES = [
@@ -359,15 +359,129 @@ function mountRowProps(sec, commitWrap, fail) {
   });
 }
 
+function initRowProperties(sec) {
+  if (!sec || !sec.dataset.rowPageId) return;
+  const fail = (err, msg = 'Action failed') => showToast(errMsg(err, msg));
+  const rowPageId = sec.dataset.rowPageId, snapVal = (c) => (c.type === 'checkbox' ? c.checked : c.value);
+  for (const c of $$('input,select', sec)) c.dataset.prevVal = snapVal(c);
+  async function commitWrap(wrap, ctrl, valOverride, revert) {
+    const pid = wrap.dataset.propId, pt = wrap.dataset.propType, ver = Number(wrap.dataset.propVersion || 0);
+    const prev = ctrl?.dataset.prevVal ?? '', cur = ctrl ? String(snapVal(ctrl)) : '';
+    if (ctrl && valOverride === undefined && cur === prev) return;
+    const val = valOverride !== undefined ? valOverride : (pt === 'checkbox' ? ctrl.checked : pt === 'number' ? (ctrl.value === '' ? null : Number(ctrl.value)) : (ctrl.value || null));
+    try {
+      const res = await patch(`/api/v1/rows/${enc(rowPageId)}/values`, { values: [{ property_id: pid, value: val, expected_version: ver || undefined }] });
+      wrap.dataset.propVersion = res?.row?.values?.[pid]?.version ?? ver + 1;
+      if (ctrl) ctrl.dataset.prevVal = cur;
+      $('.row-conflict-banner', sec)?.remove();
+      showToast('Saved property');
+    } catch (err) {
+      if (revert) revert();
+      else if (ctrl) { if (pt === 'checkbox') ctrl.checked = prev === 'true'; else ctrl.value = prev; }
+      if (err?.status === 409) {
+        const b = $('.row-conflict-banner', sec) || sec.prepend(el('div', { className: 'editor-status-banner row-conflict-banner', role: 'alert' })) || $('.row-conflict-banner', sec);
+        if (b) { clearChildren(b); b.append(el('span', null, 'Property changed elsewhere — reload.'), mkBtn('btn-xs', 'Reload', { onClick: () => location.reload() })); }
+      } else fail(err);
+    }
+  }
+  mountRowProps(sec, commitWrap, fail);
+  sec.addEventListener('change', (e) => { const w = hit(e, '[data-prop-id]'); if (w && !['multi_select', 'date'].includes(w.dataset.propType) && (e.target.tagName === 'SELECT' || e.target.type === 'checkbox')) commitWrap(w, e.target); });
+  sec.addEventListener('focusout', (e) => { const w = hit(e, '[data-prop-id]'); if (w && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && e.target.type !== 'date') commitWrap(w, e.target); });
+  sec.addEventListener('submit', (e) => e.preventDefault());
+}
+
 export function initDBControls(ctx) {
-  const { section, model, canEdit, tabsWrap, colsPop, fail } = ctx;
+  const { section, model, canEdit, container, tabsWrap, colsPop, fail } = ctx;
   let schemaBar = null, schemaExtra = null, filterBar = null, filterChips = null, pagerWrap = null;
-  let loadingMore = false, cachedCollections = null;
+  let loadingMore = false, cachedCollections = null, recalcSeq = 0, recalcTimer = null;
   const targetPropsCache = new Map();
+  const DERIVED_TYPES = new Set(['formula', 'rollup', 'last_edited_time', 'last_edited_by']);
   let filterDraft = normalizeFilterGroup(model.filter_group, ctx.getState().savedFilters);
 
   const headerAnchor = () => $('.db-header', section);
   const getWSID = () => readBootstrap()?.workspace_id || '';
+
+  const formatAggLabel = (a, sFn) => {
+    const fn = a?.fn || sFn || 'none';
+    return a?.display ? (fn && fn !== 'none' ? `${fn.replace('_', ' ')}: ${a.display}` : a.display) : (canEdit ? 'Calculate' : '');
+  };
+
+  function patchDerivedAndAggsDOM(r) {
+    if (!r) return;
+    model.aggregations = r.aggregations || {};
+    if (r.view && 'aggregations' in r.view) model.saved_aggregations = parseJson(r.view.aggregations, {});
+    const aggs = model.aggregations || {}, sAggs = model.saved_aggregations || {};
+    const tfoot = $('tfoot', container);
+    if (tfoot) {
+      for (const p of ctx.visProps()) {
+        const aggBtn = $(`[data-db-agg="${CSS.escape(p.id)}"]`, tfoot);
+        if (!aggBtn) continue;
+        const txt = formatAggLabel(aggs[p.id], sAggs[p.id]);
+        aggBtn.textContent = txt;
+        aggBtn.setAttribute('aria-label', `${txt} (${p.name})`);
+      }
+    }
+    const derivedProps = ctx.getProps().filter((p) => DERIVED_TYPES.has(p.type));
+    if (derivedProps.length && Array.isArray(r.rows)) {
+      const srvById = new Map(r.rows.map((x) => {
+        const vr = x.view_row || x;
+        return [vr.page_id, vr];
+      }));
+      const peekPanel = $('#row-peek-panel');
+      for (const row of ctx.getRows()) {
+        const srv = srvById.get(row.page_id);
+        if (!srv?.cells) continue;
+        row.cells = row.cells || [];
+        const srvCells = new Map(srv.cells.map((c) => [c.property_id, c]));
+        const tr = $(`tr[data-row-page-id="${CSS.escape(row.page_id)}"]`, container);
+        for (const dp of derivedProps) {
+          const fresh = srvCells.get(dp.id);
+          if (!fresh) continue;
+          const idx = row.cells.findIndex((c) => c.property_id === dp.id);
+          if (idx >= 0) row.cells[idx] = fresh;
+          else row.cells.push(fresh);
+          const td = tr ? $(`td[data-db-col="${CSS.escape(dp.id)}"]`, tr) : null;
+          if (td) td.replaceChildren(ctx.mkCellNode(row, dp, false, row.row_code));
+          if (peekPanel?.dataset?.rowPageId === row.page_id) {
+            const pField = $(`[data-peek-prop="${CSS.escape(dp.id)}"]`, peekPanel);
+            if (pField) pField.replaceChildren(el('span', 'row-peek-label', dp.name), ctx.mkCellNode(row, dp, true));
+          }
+        }
+      }
+      if (ctx.getState().activeKind !== 'table') ctx.renderView();
+    }
+  }
+
+  function syncDerivedAndAggs(debounceMs = 0) {
+    if (!model.collection_id || !model.active_view_id) return Promise.resolve(null);
+    const hasCalc = Object.values(model.saved_aggregations || {}).some((v) => v && v !== 'none')
+      || Object.keys(model.aggregations || {}).length
+      || ctx.getProps().some((p) => /rollup|formula/.test(p.type));
+    if (!hasCalc) return Promise.resolve(null);
+    if (recalcTimer) { clearTimeout(recalcTimer); recalcTimer = null; }
+    const run = async () => {
+      const st = ctx.getState();
+      const seq = ++recalcSeq;
+      const q = [`view=${enc(model.active_view_id)}`];
+      if (st.activeFilter && st.activeFilter !== 'all') q.push(`filter=${enc(st.activeFilter)}`);
+      const sq = ($('.db-search-inp', section)?.value || '').trim().toLowerCase();
+      if (sq) q.push(`q=${enc(sq)}`);
+      try {
+        const r = await get(`/api/v1/collections/${enc(model.collection_id)}/rows?${q.join('&')}`);
+        if (seq !== recalcSeq || !r) return null;
+        patchDerivedAndAggsDOM(r);
+        return r;
+      } catch {
+        return null;
+      }
+    };
+    if (debounceMs > 0) {
+      return new Promise((resolve) => {
+        recalcTimer = setTimeout(() => { recalcTimer = null; run().then(resolve); }, debounceMs);
+      });
+    }
+    return run();
+  }
 
   async function loadWorkspaceCollections() {
     if (cachedCollections) return cachedCollections;
@@ -959,11 +1073,11 @@ export function initDBControls(ctx) {
       cell,
       fail,
       onCommit: async (val, links) => {
-        await ctx.patchProp(rowId, propId, val);
+        const isRel = prop.type === 'relation';
+        await ctx.patchProp(rowId, propId, val, undefined, isRel);
         const c = ctx.cellOf(row, propId);
         if (c && Array.isArray(links)) c.links = links;
-        const hasDerived = ctx.getProps().some((p) => p.type === 'rollup' || p.type === 'formula');
-        if (hasDerived || prop.type === 'relation') await refreshRowsFromServer();
+        if (isRel) await refreshRowsFromServer();
         else ctx.renderView();
       },
     });
@@ -1130,11 +1244,12 @@ export function initDBControls(ctx) {
       document.body.append(panel);
     }
     clearChildren(panel);
+    panel.dataset.rowPageId = r.page_id;
     const bodyBox = el('div', 'row-peek-body', el('div', 'task-due-cell', 'Loading…'));
     panel.append(
       el('div', 'row-peek-head', el('span', 'task-id', r.row_code), el('a', { className: 'btn btn-ghost btn-xs', href: r.href, textContent: 'Open full page ↗' }), mkBtn('btn-ghost btn-xs', '×', { 'aria-label': 'Close peek panel', onClick: () => panel.remove() })),
       el('h3', 'row-peek-title', r.title),
-      el('div', 'row-peek-props', ctx.getProps().map((p) => el('div', 'row-peek-field', el('span', 'row-peek-label', p.name), ctx.mkCellNode(r, p, true)))),
+      el('div', 'row-peek-props', ctx.getProps().map((p) => el('div', { className: 'row-peek-field', dataset: { peekProp: p.id } }, el('span', 'row-peek-label', p.name), ctx.mkCellNode(r, p, true)))),
       bodyBox
     );
     try {
@@ -1253,10 +1368,10 @@ export function initDBControls(ctx) {
   return {
     openSchemaBar, toggleSchemaBar, toggleFilterBar, deleteProp, openRowPeek,
     renderColsMenu, renameView, deleteView, addView, persistView,
-    refreshRowsFromServer, loadMoreRows, syncFilterChips, syncPager, syncInlineCell,
+    refreshRowsFromServer, syncDerivedAndAggs, loadMoreRows, syncFilterChips, syncPager, syncInlineCell,
     openSortPopover, openAggPicker, openRichCellPopover, openTemplatesMenu,
     exportCSV, openCSVImportModal, hydrateCell,
   };
 }
 
-export default { initDBControls, openRichCell, hydrateCell, mountRowProps };
+export default { initDBControls, openRichCell, hydrateCell, mountRowProps, initRowProperties };

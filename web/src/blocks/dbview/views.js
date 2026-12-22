@@ -332,6 +332,7 @@ export function renderCalendarView(ctx) {
             ctx.syncRowCellCache(newRow.page_id, [{ property_id: dateProp.id, value: dayStr }], res);
             setLocalDateCell(ctx, newRow, dateProp, dayStr);
             ctx.renderView();
+            ctx.syncCalc?.();
             showToast(`Added ${newRow.row_code}`);
           }
         } catch (err) { ctx.fail(err); }

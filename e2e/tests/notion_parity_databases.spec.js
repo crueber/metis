@@ -213,6 +213,39 @@ test.describe('Notion Parity 3/5: Database Parity (Properties, Relations, Rollup
       await aggPop.locator('button', { hasText: /^Sum$/ }).click();
       await expect(dbSec.locator('tfoot button[data-db-agg][aria-label*="Budget"]')).toContainText('300');
 
+      // Live recalculation on inline row edit (no reload): Budget footer Sum & formula Tier update, focus preserved
+      const liveR1Budget = dbSec.locator('tbody tr').nth(0).locator('input[aria-label*="Budget"]');
+      const liveR2Budget = dbSec.locator('tbody tr').nth(1).locator('input[aria-label*="Budget"]');
+      await liveR2Budget.fill('150');
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/v1/rows/') && r.url().includes('/values') && r.request().method() === 'PATCH'),
+        liveR1Budget.focus(),
+      ]);
+      await expect(dbSec.locator('tfoot button[data-db-agg][aria-label*="Budget"]')).toContainText('400');
+      await expect(dbSec.locator('tbody tr').nth(1)).toContainText('High');
+      await expect(liveR1Budget).toBeFocused();
+
+      // Revert row 2 Budget -> 50 and verify live recalculation back to 300 / Normal
+      await liveR2Budget.fill('50');
+      await Promise.all([
+        page.waitForResponse((r) => r.url().includes('/api/v1/rows/') && r.url().includes('/values') && r.request().method() === 'PATCH'),
+        liveR2Budget.blur(),
+      ]);
+      await expect(dbSec.locator('tfoot button[data-db-agg][aria-label*="Budget"]')).toContainText('300');
+      await expect(dbSec.locator('tbody tr').nth(1)).toContainText('Normal');
+
+      // Live recalculation on row add & row delete (Title Count all: 2 -> 3 -> 2)
+      await dbSec.locator('tfoot button[data-db-agg][aria-label*="Title"]').click();
+      await expect(page.locator('.db-popover')).toBeVisible();
+      await page.locator('.db-popover button', { hasText: /^Count all$/ }).click();
+      await expect(dbSec.locator('tfoot button[data-db-agg][aria-label*="Title"]')).toContainText('2');
+      await dbSec.locator('[data-db-add-row]').click();
+      await expect(dbSec.locator('tbody tr')).toHaveCount(3);
+      await expect(dbSec.locator('tfoot button[data-db-agg][aria-label*="Title"]')).toContainText('3');
+      await dbSec.locator('tbody tr').nth(2).locator('[data-db-del-row]').click();
+      await expect(dbSec.locator('tbody tr')).toHaveCount(2);
+      await expect(dbSec.locator('tfoot button[data-db-agg][aria-label*="Title"]')).toContainText('2');
+
       // Compound OR filter: Budget > 200 OR Title contains Quick
       await dbSec.locator('[data-db-filter-rules]').click();
       const fPanel = dbSec.locator('.db-filter-panel');
