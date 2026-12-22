@@ -90,12 +90,20 @@ For local/LAN testing without TLS, run `docker compose up -d --build` and verify
 
 ### Desktop app
 
+Install prebuilt Linux/Omarchy desktop binaries into `~/.local` (adds Metis directly to Walker / app launchers):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/crueber/metis/main/scripts/install-desktop.sh | sh
+```
+
+Or build from source:
+
 ```sh
 make dev                      # launches Metis Desktop locally (Linux, macOS, Windows)
 make build-desktop            # builds dist/metis-desktop (and dist/Metis.app on macOS)
 ```
 
-Prebuilt archives and federated remote connection steps live in [Desktop App, Federation & Exports](docs/DESKTOP-AND-FEDERATION.md).
+Native Arch/Omarchy (`.pkg.tar.zst`), `.deb`, `.rpm`, macOS `.dmg`, Windows bundles, and federated remote connection steps live in [Desktop App, Federation & Exports](docs/DESKTOP-AND-FEDERATION.md).
 
 ### Local or hosted MCP
 

@@ -136,7 +136,10 @@
     },
     linux: {
       primary: /^metis-desktop-.*-linux-amd64\.tar\.gz$/i,
-      alt: /^metis[_-].*amd64\.deb$/i
+      alt: /^metis-desktop[_-].*amd64\.deb$/i
+    },
+    'linux-arch': {
+      primary: /^metis-desktop[_-].*(x86_64|amd64)\.pkg\.tar\.zst$/i
     },
     'server-linux': {
       primary: /^metis-(?!desktop-).*linux-amd64\.tar\.gz$/i
@@ -145,10 +148,10 @@
       primary: /^metis-(?!desktop-).*linux-arm64\.tar\.gz$/i
     },
     deb: {
-      primary: /^metis[_-].*amd64\.deb$/i
+      primary: /^metis(?!-desktop)[_-].*amd64\.deb$/i
     },
     rpm: {
-      primary: /^metis[_-].*(x86_64|amd64)\.rpm$/i
+      primary: /^metis(?!-desktop)[_-].*(x86_64|amd64)\.rpm$/i
     }
   };
 

@@ -7,6 +7,9 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+- **Easy Linux & Omarchy Desktop Installer and Native Packages (`scripts/install-desktop.sh`, `deploy/nfpm-desktop.yaml`, `deploy/scripts/desktop-postinstall.sh`, `build/linux/metis-desktop.desktop`, `scripts/package-desktop.sh`, `scripts/install-smoke.sh`, `.github/workflows/release.yml`, `.forgejo/workflows/release.yml`, `site/`, `docs/DESKTOP-AND-FEDERATION.md`, `README.md`)**: Added a POSIX user-local installer (`scripts/install-desktop.sh` supporting `--version`, `--from-archive`, `--from-dir`, `--prefix`, `--with-cli`, `--uninstall`, SHA-256 verification, atomic binary installation under `~/.local/bin/metis-desktop`, absolute `Exec=` `.desktop` registration for Omarchy Walker/Hyprland, hicolor icons, desktop/icon cache refresh, and GTK 3 / WebKitGTK 4.1 runtime hints); added `deploy/nfpm-desktop.yaml` to build native Linux desktop packages (`.pkg.tar.zst` for Arch/Omarchy declaring `gtk3` + `webkit2gtk-4.1`, `.deb`, and `.rpm`) alongside desktop `.tar.gz` bundles; added Walker search `Keywords=` to `metis-desktop.desktop`; and fixed Linux desktop vs. server package download matching in `site/app.js` and `site/index.html`.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

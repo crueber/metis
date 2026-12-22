@@ -1,0 +1,75 @@
+name: metis-desktop
+arch: ${METIS_ARCH}
+platform: linux
+version: ${METIS_VERSION}
+section: utils
+priority: optional
+maintainer: Christopher Rueber <chris@packden.us>
+description: Metis local-first personal knowledge management desktop application
+vendor: Packden
+homepage: https://github.com/crueber/metis
+license: MIT
+
+overrides:
+  archlinux:
+    depends:
+      - gtk3
+      - webkit2gtk-4.1
+  deb:
+    depends:
+      - libgtk-3-0 | libgtk-3-0t64
+      - libwebkit2gtk-4.1-0
+  rpm:
+    depends:
+      - gtk3
+      - webkit2gtk4.1
+
+scripts:
+  postinstall: deploy/scripts/desktop-postinstall.sh
+  postremove: deploy/scripts/desktop-postinstall.sh
+
+contents:
+  - src: ${METIS_DESKTOP_BIN}
+    dst: /usr/bin/metis-desktop
+    file_info:
+      mode: 0755
+  - src: build/linux/metis-desktop.desktop
+    dst: /usr/share/applications/metis-desktop.desktop
+    file_info:
+      mode: 0644
+  - src: build/linux/icons/scalable/metis.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/metis.svg
+    file_info:
+      mode: 0644
+  - src: build/linux/icons/16x16/metis.png
+    dst: /usr/share/icons/hicolor/16x16/apps/metis.png
+    file_info:
+      mode: 0644
+  - src: build/linux/icons/32x32/metis.png
+    dst: /usr/share/icons/hicolor/32x32/apps/metis.png
+    file_info:
+      mode: 0644
+  - src: build/linux/icons/48x48/metis.png
+    dst: /usr/share/icons/hicolor/48x48/apps/metis.png
+    file_info:
+      mode: 0644
+  - src: build/linux/icons/128x128/metis.png
+    dst: /usr/share/icons/hicolor/128x128/apps/metis.png
+    file_info:
+      mode: 0644
+  - src: build/linux/icons/256x256/metis.png
+    dst: /usr/share/icons/hicolor/256x256/apps/metis.png
+    file_info:
+      mode: 0644
+  - src: build/linux/icons/512x512/metis.png
+    dst: /usr/share/icons/hicolor/512x512/apps/metis.png
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/metis-desktop/LICENSE
+    file_info:
+      mode: 0644
+  - src: NOTICE
+    dst: /usr/share/doc/metis-desktop/NOTICE
+    file_info:
+      mode: 0644

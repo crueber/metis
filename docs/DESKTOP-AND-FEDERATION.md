@@ -21,12 +21,28 @@ On first launch, Metis initializes your local SQLite WAL database and creates a 
 Priority platforms supported: **Linux**, **macOS**, and **Windows**.
 *(Desktop bundles in pre-1.0 releases are unsigned / unnotarized.)*
 
-**Linux** (requires GTK 4 and WebKitGTK 6.0 runtime libraries):
+**Linux & Omarchy** (requires GTK 3 and WebKitGTK 4.1 runtime libraries):
 
-```sh
-tar -xzf metis-desktop-*-linux-*.tar.gz
-./metis-desktop-*/metis-desktop
-```
+- **Quick user install (Omarchy & any Linux — adds Metis to Walker / app pickers with no `sudo` required):**
+
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/crueber/metis/main/scripts/install-desktop.sh | sh
+  ```
+
+  - Installs `~/.local/bin/metis-desktop`, registers `~/.local/share/applications/metis-desktop.desktop` (with an absolute `Exec=` path so **Walker** (`Super + Space`) and Hyprland launch it cleanly), and installs the full `hicolor` icon theme.
+  - Append `-s -- --with-cli` to also install `~/.local/bin/metis` (e.g., for `metis mcp`), or `--uninstall` to remove the app while keeping `${METIS_DATA_DIR:-~/.config/Metis}`. User-local installs work directly with the built-in self-updater.
+
+- **Native Linux packages:** Download from [GitHub Releases](https://github.com/crueber/metis/releases/latest):
+  - **Omarchy / Arch Linux:** `sudo pacman -U metis-desktop-*-x86_64.pkg.tar.zst` (pulls `gtk3` and `webkit2gtk-4.1` automatically; remove anytime with `omarchy pkg drop metis-desktop` or `sudo pacman -Rns metis-desktop`)
+  - **Debian / Ubuntu:** `sudo apt install ./metis-desktop_*_amd64.deb`
+  - **Fedora / RHEL:** `sudo dnf install ./metis-desktop-*.x86_64.rpm`
+
+- **Manual tarball:**
+
+  ```sh
+  tar -xzf metis-desktop-*-linux-*.tar.gz
+  ./metis-desktop-*/install-desktop.sh   # or run ./metis-desktop-*/metis-desktop directly
+  ```
 
 **macOS** (11 or later):
 

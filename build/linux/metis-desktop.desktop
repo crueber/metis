@@ -7,5 +7,6 @@ Exec=metis-desktop
 Icon=metis
 Terminal=false
 Categories=Office;Utility;
+Keywords=notes;wiki;knowledge;pkm;notion;markdown;database;diagrams;whiteboard;
 StartupNotify=true
 StartupWMClass=us.packden.metis.desktop

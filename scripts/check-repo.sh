@@ -34,6 +34,7 @@ REQUIRED_FILES=(
   "scripts/check-licenses.sh"
   "scripts/release.sh"
   "scripts/package-desktop.sh"
+  "scripts/install-desktop.sh"
   ".forgejo/workflows/ci.yml"
   ".forgejo/workflows/nightly.yml"
   ".forgejo/workflows/release.yml"
@@ -51,6 +52,8 @@ REQUIRED_FILES=(
   "Dockerfile"
   "compose.yaml"
   "deploy/nfpm.yaml"
+  "deploy/nfpm-desktop.yaml"
+  "deploy/scripts/desktop-postinstall.sh"
   "deploy/systemd/metis.service"
   "deploy/proxy/Caddyfile"
   "deploy/proxy/nginx.conf"
@@ -62,7 +65,7 @@ for f in "${REQUIRED_FILES[@]}"; do
 done
 
 # 2. Shell scripts must be executable
-for s in scripts/check-repo.sh scripts/check-licenses.sh scripts/release.sh scripts/package-desktop.sh scripts/install-smoke.sh; do
+for s in scripts/check-repo.sh scripts/check-licenses.sh scripts/release.sh scripts/package-desktop.sh scripts/install-desktop.sh scripts/install-smoke.sh deploy/scripts/desktop-postinstall.sh; do
   [ -x "$s" ] || fail "script is not executable: $s"
 done
 

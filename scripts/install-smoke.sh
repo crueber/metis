@@ -67,16 +67,48 @@ for deb in dist/*.deb; do
   if command -v dpkg-deb >/dev/null 2>&1; then
     echo "==> Verifying Debian package structure: ${deb}"
     deb_listing="$(dpkg-deb -c "$deb")"
-    grep -qE '(^|[[:space:]])\.?/usr/local/bin/metis$' <<< "$deb_listing"
-    grep -qE '(^|[[:space:]])\.?/etc/systemd/system/metis\.service$' <<< "$deb_listing"
+    case "$(basename "$deb")" in
+      metis-desktop*)
+        grep -qE '(^|[[:space:]])\.?/usr/bin/metis-desktop$' <<< "$deb_listing"
+        grep -qE '(^|[[:space:]])\.?/usr/share/applications/metis-desktop\.desktop$' <<< "$deb_listing"
+        grep -qE '(^|[[:space:]])\.?/usr/share/icons/hicolor/scalable/apps/metis\.svg$' <<< "$deb_listing"
+        ;;
+      *)
+        grep -qE '(^|[[:space:]])\.?/usr/local/bin/metis$' <<< "$deb_listing"
+        grep -qE '(^|[[:space:]])\.?/etc/systemd/system/metis\.service$' <<< "$deb_listing"
+        ;;
+    esac
   fi
 done
 for rpm in dist/*.rpm; do
   if command -v rpm >/dev/null 2>&1; then
     echo "==> Verifying RPM package structure: ${rpm}"
     rpm_listing="$(rpm -qlp "$rpm")"
-    grep -qx "/usr/local/bin/metis" <<< "$rpm_listing"
-    grep -qx "/etc/systemd/system/metis.service" <<< "$rpm_listing"
+    case "$(basename "$rpm")" in
+      metis-desktop*)
+        grep -qx "/usr/bin/metis-desktop" <<< "$rpm_listing"
+        grep -qx "/usr/share/applications/metis-desktop.desktop" <<< "$rpm_listing"
+        grep -qx "/usr/share/icons/hicolor/scalable/apps/metis.svg" <<< "$rpm_listing"
+        ;;
+      *)
+        grep -qx "/usr/local/bin/metis" <<< "$rpm_listing"
+        grep -qx "/etc/systemd/system/metis.service" <<< "$rpm_listing"
+        ;;
+    esac
+  fi
+done
+for pkg in dist/*.pkg.tar.zst; do
+  pkg_listing=""
+  if command -v bsdtar >/dev/null 2>&1; then
+    pkg_listing="$(bsdtar -tf "$pkg")"
+  elif command -v tar >/dev/null 2>&1 && command -v zstd >/dev/null 2>&1; then
+    pkg_listing="$(tar --zstd -tf "$pkg")"
+  fi
+  if [ -n "$pkg_listing" ]; then
+    echo "==> Verifying Arch package structure: ${pkg}"
+    grep -qE '(^|\./)usr/bin/metis-desktop$' <<< "$pkg_listing"
+    grep -qE '(^|\./)usr/share/applications/metis-desktop\.desktop$' <<< "$pkg_listing"
+    grep -qE '(^|\./)usr/share/icons/hicolor/scalable/apps/metis\.svg$' <<< "$pkg_listing"
   fi
 done
 

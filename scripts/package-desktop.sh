@@ -46,6 +46,8 @@ if [ "$host_os" = "darwin" ]; then
   codesign --force --deep --sign - "${app_bundle}"
   codesign --verify --deep --strict --verbose=2 "${app_bundle}"
 elif [ "$host_os" = "linux" ]; then
+  cp scripts/install-desktop.sh "${desktop_dir}/install-desktop.sh"
+  chmod 0755 "${desktop_dir}/install-desktop.sh"
   mkdir -p "${desktop_dir}/share/applications" "${desktop_dir}/share/icons/hicolor/scalable/apps"
   cp build/linux/metis-desktop.desktop "${desktop_dir}/share/applications/metis-desktop.desktop"
   cp build/linux/icons/scalable/metis.svg "${desktop_dir}/share/icons/hicolor/scalable/apps/metis.svg"
@@ -60,6 +62,28 @@ fi
 cp LICENSE NOTICE README.md "${desktop_dir}/"
 archive="dist/metis-desktop-${VERSION}-${host_os}-${host_arch}.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "${archive}" -C dist "metis-desktop-${VERSION}-${host_os}-${host_arch}"
+
+if [ "$host_os" = "linux" ]; then
+  if command -v nfpm >/dev/null 2>&1; then
+    for pkg in archlinux deb rpm; do
+      echo "  -> packaging desktop ${pkg} (${host_arch}) via nfpm"
+      nfpm_cfg="$(mktemp -t metis-desktop-nfpm-XXXXXX.yaml)"
+      sed \
+        -e "s|\${METIS_ARCH}|${host_arch}|g" \
+        -e "s|\${METIS_VERSION}|${CLEAN_VERSION}|g" \
+        -e "s|\${METIS_DESKTOP_BIN}|${desktop_dir}/metis-desktop|g" \
+        deploy/nfpm-desktop.yaml > "$nfpm_cfg"
+      nfpm package -f "$nfpm_cfg" -p "$pkg" -t "dist/"
+      rm -f "$nfpm_cfg"
+    done
+  elif [ "${REQUIRE_NFPM:-0}" = "1" ]; then
+    rm -rf "${desktop_dir}"
+    echo "ERROR: nfpm is required for Linux desktop packaging (REQUIRE_NFPM=1) but was not found in PATH." >&2
+    exit 1
+  else
+    echo "Note: nfpm not installed; skipping Linux desktop .pkg.tar.zst/.deb/.rpm generation."
+  fi
+fi
 
 if [ "$host_os" = "darwin" ]; then
   dmg_stage="dist/metis-desktop-${VERSION}-${host_os}-${host_arch}-dmg"
