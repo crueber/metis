@@ -7,6 +7,8 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-22
+
 ### Added
 - **Expanded Theme System (`web/static/themes.css`, `web/static/cover.css`, `web/src/blocks/{editor,dbview,drawer,whiteboard,diagram,export}/`, `web/src/islands/chrome.js`, `web/src/js/block-registry.js`, `web/templates/{layouts/app.html,layouts/auth.html,partials/sidebar.html,screens/settings_account.html}`, `internal/store/prefs_repo.go`, `internal/server/`)**: Added 12 curated WCAG 2.2 AA themes alongside Editorial Paper (`light`), Evening Study (`dark`), and `system` — including Papyrus (`papyrus`), Soft Linen (`linen`), Warm Mist (`chalk`), Dusk Stone (`dusk`), Twilight Slate (`twilight`), Soft Charcoal (`ash`), Soft Slate (`slate`), Blackout OLED (`blackout`), Sage Leaf (`sage`), Rose Paper (`rose`), Pine Study (`forest`), and Midnight Indigo (`midnight`). Loaded palettes from a dedicated `themes.css` (`3.4 KiB` gz, keeping `app.css` untouched at `18.3 KiB` gz), added `data-theme-tone` propagation for secondary stylesheets, diagrams, whiteboards, and PNG exports, added a sidebar split theme picker menu (`#toggle-theme-menu` / `#theme-menu`), and added a grouped `<select>` and visual `.theme-swatch-grid` in **Settings → Account → Appearance**.
 
