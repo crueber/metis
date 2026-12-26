@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"git.packden.us/crueber/metis/internal/app"
+	"git.packden.us/crueber/metis/internal/audit"
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/config"
 	"git.packden.us/crueber/metis/internal/store"
@@ -250,6 +251,7 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	fs := newBackupFlagSet(stderr)
 	fs.String("key-file", "", "path to file containing backup encryption key")
 	fs.String("key-env", "", "name of environment variable containing backup encryption key")
+	fs.Bool("include-blobs", false, "copy blobs directory alongside the database snapshot")
 	if helpRequested(args, fs, stdout) || helpWordRequested(args, fs, stdout) {
 		return 0
 	}
@@ -259,9 +261,9 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		return 2
 	}
 
-	// Extract --dest, --encrypt, --key-file, and --key-env before passing remaining args to config.Load.
+	// Extract --dest, --encrypt, --include-blobs, --key-file, and --key-env before passing remaining args to config.Load.
 	var destVal, keyFileVal, keyEnvVal string
-	var encryptFlag bool
+	var encryptFlag, includeBlobs bool
 	var cfgArgs []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -285,6 +287,10 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 			encryptFlag = true
 		case a == "--encrypt=false":
 			encryptFlag = false
+		case a == "--include-blobs" || a == "--include-blobs=true":
+			includeBlobs = true
+		case a == "--include-blobs=false":
+			includeBlobs = false
 		default:
 			cfgArgs = append(cfgArgs, a)
 		}
@@ -316,17 +322,21 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 	}
 
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{})
+	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{NoLock: true, NoMigrate: true})
 	if err != nil {
 		fmt.Fprintf(stderr, "store open error: %v\n", err)
 		return 1
 	}
 	defer st.Close()
 
-	manifest, err := st.Backup(ctx, destVal)
+	manifest, err := st.BackupWithOptions(ctx, destVal, store.BackupOptions{IncludeBlobs: includeBlobs})
 	if err != nil {
 		fmt.Fprintf(stderr, "backup error: %v\n", err)
 		return 1
+	}
+
+	if !includeBlobs {
+		fmt.Fprintln(stderr, "Note: database snapshot only (blob manifest recorded, blob files not copied). Pass --include-blobs for a self-contained backup.")
 	}
 
 	if wantsEncrypt {
@@ -506,7 +516,7 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 }
 
 func runUser(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string) int {
-	const userUsage = "usage: metis user create --email <email> --name <name> (--password-file <path> | --password-stdin | METIS_USER_PASSWORD) [--admin] [--data-dir <dir>] [--db-url <url>]"
+	const userUsage = "usage: metis user <create|rebind-oidc> [flags]"
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, userUsage)
 		return 2
@@ -514,6 +524,9 @@ func runUser(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 	if isHelpArg(args[0]) || (len(args) == 1 && args[0] == "help") {
 		printUserUsage(stdout)
 		return 0
+	}
+	if args[0] == "rebind-oidc" {
+		return runUserRebindOIDC(args[1:], stdout, stderr, getenv)
 	}
 	if args[0] != "create" {
 		fmt.Fprintln(stderr, userUsage)
@@ -607,6 +620,80 @@ func runUser(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv fu
 	}
 
 	fmt.Fprintf(stdout, "created user id=%s email=%s admin=%t\n", u.ID, u.Email, u.IsInstanceAdmin)
+	return 0
+}
+
+func runUserRebindOIDC(args []string, stdout, stderr io.Writer, getenv func(string) string) int {
+	fs := flag.NewFlagSet("user rebind-oidc", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	email := fs.String("email", "", "user email to rebind")
+	issuer := fs.String("issuer", "", "new OIDC issuer URL")
+	subject := fs.String("subject", "", "new OIDC subject identifier")
+	dataDir := fs.String("data-dir", "", "data directory")
+	dbURL := fs.String("db-url", "", "database path/url")
+	fs.Usage = func() {
+		printCommandUsage(fs.Output(), fs, "metis user rebind-oidc --email <email> --issuer <url> --subject <sub> [flags]",
+			"Rebind an existing user account to a new OIDC issuer and subject, recording an audit event.")
+	}
+
+	if helpRequested(args, fs, stdout) || helpWordRequested(args, fs, stdout) {
+		return 0
+	}
+	if err := fs.Parse(args); err != nil {
+		return parseExit(err)
+	}
+	if strings.TrimSpace(*email) == "" || strings.TrimSpace(*issuer) == "" || strings.TrimSpace(*subject) == "" {
+		fmt.Fprintln(stderr, "--email, --issuer, and --subject are required")
+		return 2
+	}
+
+	var cfgArgs []string
+	if *dataDir != "" {
+		cfgArgs = append(cfgArgs, "--data-dir="+*dataDir)
+	}
+	if *dbURL != "" {
+		cfgArgs = append(cfgArgs, "--db-url="+*dbURL)
+	}
+	cfg, err := loadServerConfig(cfgArgs, getenv, config.ModeStandalone)
+	if err != nil {
+		fmt.Fprintf(stderr, "config error: %v\n", err)
+		return 1
+	}
+
+	ctx := context.Background()
+	st, err := store.Open(ctx, cfg.DataDir, cfg.DBPath(), store.Options{})
+	if err != nil {
+		fmt.Fprintf(stderr, "store open error: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+
+	u, err := st.RebindOIDCIdentity(ctx, *email, *issuer, *subject)
+	if err != nil {
+		fmt.Fprintf(stderr, "rebind-oidc error: %v\n", err)
+		return 1
+	}
+
+	cleanIssuer := strings.TrimRight(strings.TrimSpace(*issuer), "/")
+	cleanSubject := strings.TrimSpace(*subject)
+	if _, aerr := audit.NewService(st).Record(ctx, nil, audit.EventInput{
+		ActorID:    u.ID,
+		ActorKind:  "system",
+		Action:     "user_rebind_oidc",
+		TargetType: "user",
+		TargetID:   u.ID,
+		Outcome:    "allow",
+		Metadata: map[string]any{
+			"email":   u.Email,
+			"issuer":  cleanIssuer,
+			"subject": cleanSubject,
+		},
+	}); aerr != nil {
+		fmt.Fprintf(stderr, "rebind-oidc audit error: %v\n", aerr)
+		return 1
+	}
+
+	fmt.Fprintf(stdout, "rebound OIDC identity for user id=%s email=%s issuer=%s subject=%s\n", u.ID, u.Email, cleanIssuer, cleanSubject)
 	return 0
 }
 

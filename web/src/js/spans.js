@@ -280,7 +280,7 @@ export function applyColorToRange(ed, start, end, val, onAfter) {
   renderSpansToElement(ed, [...before, ...next, ...after]);
   focusElement(ed);
   setCaretOffset(ed, start, end);
-  onAfter?.(bEl);
+  onAfter?.(bEl, ed);
   return true;
 }
 
@@ -316,7 +316,7 @@ export function applyLinkToRange(ed, start, end, href, onAfter) {
     renderSpansToElement(ed, [...before, { t: 'link', href: tr, v: spansPlainText(mid) }, ...after]);
   }
   focusElement(ed); setCaretOffset(ed, start, end);
-  onAfter?.(bEl);
+  onAfter?.(bEl, ed);
   return true;
 }
 
@@ -324,7 +324,7 @@ export function applyFormatToCurrentSelection(fmt, onAfter, onRequestLink, val =
   const sel = window.getSelection();
   if (!sel?.rangeCount) return;
   const range = sel.getRangeAt(0), sn = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
-  const ed = sn?.closest?.('.block-editable'), bEl = ed?.closest('[data-block-id]');
+  const ed = sn?.closest?.('.block-editable,.table-cell-editable'), bEl = ed?.closest('[data-block-id]');
   if (!ed || !bEl) return;
   const { anchor, focus } = getCaretOffset(ed), start = Math.min(anchor, focus), end = Math.max(anchor, focus);
   if (end <= start) return;
@@ -346,5 +346,5 @@ export function applyFormatToCurrentSelection(fmt, onAfter, onRequestLink, val =
   } else nextSpans = applyMarkToRange(spans, start, end, fmt);
   renderSpansToElement(ed, nextSpans);
   setCaretOffset(ed, start, end);
-  onAfter(bEl);
+  onAfter(bEl, ed);
 }

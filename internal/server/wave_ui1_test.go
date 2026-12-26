@@ -72,7 +72,7 @@ func TestUIWave1TrashWorkspaceAndShareLinkControls(t *testing.T) {
 		t.Fatalf("bob trash leaked private page: code=%d", recTrashBob.Code)
 	}
 
-	// Bob cannot POST restore (403)
+	// Bob cannot POST restore (404 per B6)
 	reqRestoreBob := httptest.NewRequest(http.MethodPost, base+"/w/"+ws.Slug+"/trash/"+pg.ID+"/restore", strings.NewReader("csrf_token="+bobCSRF))
 	reqRestoreBob.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqRestoreBob.Header.Set("Origin", base)
@@ -81,8 +81,8 @@ func TestUIWave1TrashWorkspaceAndShareLinkControls(t *testing.T) {
 	}
 	recRestoreBob := httptest.NewRecorder()
 	env.server.Handler().ServeHTTP(recRestoreBob, reqRestoreBob)
-	if recRestoreBob.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for bob restore, got %d", recRestoreBob.Code)
+	if recRestoreBob.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for bob restore, got %d", recRestoreBob.Code)
 	}
 
 	// Alice sees Trashed Spec and restores it via SSR POST

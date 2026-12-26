@@ -295,6 +295,69 @@ func (s *Server) resolvePageRestriction(ctx context.Context, ws store.Workspace,
 	return true, true, roleFromCaps(narrowestCaps)
 }
 
+func (s *Server) hasRestrictedAncestor(ctx context.Context, ws store.Workspace, pg store.Page) bool {
+	if pg.Restricted {
+		return false
+	}
+	batch := aclBatchFromContext(ctx)
+	visited := map[string]bool{pg.ID: true}
+	walkAncestors := func(start store.Page, includeStart bool) bool {
+		cur := start
+		if includeStart && cur.Restricted {
+			return true
+		}
+		for i := 0; i < 12; i++ {
+			if cur.ParentPageID == nil || *cur.ParentPageID == "" {
+				return false
+			}
+			pid := *cur.ParentPageID
+			if visited[pid] {
+				return false
+			}
+			visited[pid] = true
+			var parent store.Page
+			var found bool
+			if batch != nil && batch.pagesByID != nil {
+				parent, found = batch.pagesByID[pid]
+			}
+			if !found {
+				p, err := s.deps.Store.GetPageByID(ctx, ws.ID, pid)
+				if err != nil {
+					return false
+				}
+				parent = p
+			}
+			if parent.Restricted {
+				return true
+			}
+			cur = parent
+		}
+		return false
+	}
+	if walkAncestors(pg, false) {
+		return true
+	}
+	if pg.CollectionID != nil && *pg.CollectionID != "" && s.dbViewSvc != nil {
+		if coll, err := s.dbViewSvc.GetCollection(ctx, ws.ID, *pg.CollectionID); err == nil {
+			var hostPage store.Page
+			var found bool
+			if batch != nil && batch.pagesByID != nil {
+				hostPage, found = batch.pagesByID[coll.PageID]
+			}
+			if !found {
+				if hp, herr := s.deps.Store.GetPageByID(ctx, ws.ID, coll.PageID); herr == nil {
+					hostPage = hp
+					found = true
+				}
+			}
+			if found && walkAncestors(hostPage, true) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *Server) evaluatePageACL(ctx context.Context, w http.ResponseWriter, r *http.Request, ws store.Workspace, mem store.Membership, pg store.Page, action acl.Capability) acl.Decision {
 	d := s.pageEffectiveDecision(ctx, w, r, ws, mem, pg)
 	if pg.ArchivedAt != nil {

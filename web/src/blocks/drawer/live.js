@@ -561,6 +561,18 @@ async function renderHistoryDiff(drawer, pageId, triggerBtn, forcedMode = null) 
       })
     ));
 
+    const targetLbl = `v${res?.session_version || ver}`;
+    const baseSessVer = Number(res?.baseline_session_version || 0);
+    const baseVer = res?.baseline_version ?? res?.compare_version ?? 0;
+    const noteTxt = mode === 'current'
+      ? `Comparing ${targetLbl} to ${baseSessVer ? `v${baseSessVer}` : `v${baseVer}`} (current)`
+      : baseSessVer
+        ? `Comparing ${targetLbl} to v${baseSessVer} (previous session)`
+        : baseVer === 0
+          ? `Comparing ${targetLbl} to initial empty page`
+          : `Comparing ${targetLbl} to initial page (v${baseVer})`;
+    box.append(el('div', 'diff-baseline-note', noteTxt));
+
     const diff = res?.diff;
     if (diff) {
       for (const mf of diff.meta_diff || []) {
@@ -568,9 +580,9 @@ async function renderHistoryDiff(drawer, pageId, triggerBtn, forcedMode = null) 
         const lbl = mf.field ? mf.field[0].toUpperCase() + mf.field.slice(1) : 'Field';
         box.append(el('div', 'diff-meta-row',
           el('strong', null, `${lbl}:`),
-          mf.before ? el('del', 'diff-del', mf.before) : null,
+          mf.before ? el('del', 'diff-del', el('span', 'sr-only', 'Removed: '), mf.before) : null,
           '→',
-          mf.after ? el('ins', 'diff-ins', mf.after) : el('span', null, '(cleared)')
+          mf.after ? el('ins', 'diff-ins', el('span', 'sr-only', 'Added: '), mf.after) : el('span', null, '(cleared)')
         ));
       }
       const changed = (diff.blocks || []).filter((b) => b.kind !== 'unchanged');
@@ -584,10 +596,14 @@ async function renderHistoryDiff(drawer, pageId, triggerBtn, forcedMode = null) 
           const row = el('div', cls);
           if (Array.isArray(b.segments) && b.segments.length) {
             for (const seg of b.segments) {
-              if (seg.kind === 'add') row.append(el('ins', 'diff-ins', seg.text));
-              else if (seg.kind === 'del') row.append(el('del', 'diff-del', seg.text));
+              if (seg.kind === 'add') row.append(el('ins', 'diff-ins', el('span', 'sr-only', 'Added: '), seg.text));
+              else if (seg.kind === 'del') row.append(el('del', 'diff-del', el('span', 'sr-only', 'Removed: '), seg.text));
               else row.append(document.createTextNode(seg.text));
             }
+          } else if (b.kind === 'added') {
+            row.append(el('span', 'sr-only', 'Added: '), b.after_text || `[${b.type}]`);
+          } else if (b.kind === 'removed') {
+            row.append(el('span', 'sr-only', 'Removed: '), b.before_text || `[${b.type}]`);
           } else {
             row.textContent = b.after_text || b.before_text || `[${b.type}]`;
           }

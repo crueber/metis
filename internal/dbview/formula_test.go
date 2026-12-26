@@ -316,6 +316,76 @@ func TestFormulaErrorsAndBounds(t *testing.T) {
 	}
 }
 
+func TestRenameFormulaPropertyRefs(t *testing.T) {
+	cases := []struct {
+		name    string
+		expr    string
+		oldName string
+		newName string
+		want    string
+		changed bool
+	}{
+		{
+			name:    "basic_double_quote",
+			expr:    `prop("Cost") * prop("Qty")`,
+			oldName: "Cost",
+			newName: "Unit Cost",
+			want:    `prop("Unit Cost") * prop("Qty")`,
+			changed: true,
+		},
+		{
+			name:    "single_quote_and_case_insensitive",
+			expr:    `PROP('cost') + 10`,
+			oldName: "Cost",
+			newName: "Base Cost",
+			want:    `PROP('Base Cost') + 10`,
+			changed: true,
+		},
+		{
+			name:    "preserves_non_prop_strings_and_substrings",
+			expr:    `concat("prop(\"Cost\") Cost ", prop("Cost"), prop("Costly"))`,
+			oldName: "Cost",
+			newName: "Price",
+			want:    `concat("prop(\"Cost\") Cost ", prop("Price"), prop("Costly"))`,
+			changed: true,
+		},
+		{
+			name:    "escapes_quotes_in_new_name",
+			expr:    `prop("Cost") * 2`,
+			oldName: "Cost",
+			newName: `Unit "Cost"`,
+			want:    `prop("Unit \"Cost\"") * 2`,
+			changed: true,
+		},
+		{
+			name:    "no_match",
+			expr:    `prop("Price") * 2`,
+			oldName: "Cost",
+			newName: "Unit Cost",
+			want:    `prop("Price") * 2`,
+			changed: false,
+		},
+		{
+			name:    "invalid_formula_noop",
+			expr:    `prop("Cost" +`,
+			oldName: "Cost",
+			newName: "Unit Cost",
+			want:    `prop("Cost" +`,
+			changed: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, changed := RenameFormulaPropertyRefs(tc.expr, tc.oldName, tc.newName)
+			if changed != tc.changed || got != tc.want {
+				t.Fatalf("RenameFormulaPropertyRefs(%q, %q, %q) = (%q, %v), want (%q, %v)",
+					tc.expr, tc.oldName, tc.newName, got, changed, tc.want, tc.changed)
+			}
+		})
+	}
+}
+
 func FuzzFormula(f *testing.F) {
 	seeds := []string{
 		`1 + 2 * 3`,

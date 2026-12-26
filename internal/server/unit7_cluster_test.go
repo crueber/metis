@@ -339,13 +339,13 @@ func TestServerClusterACLInvalidationAndWSRevocation(t *testing.T) {
 		if aclF.PageID != pg.ID || !aclF.Revoked {
 			t.Fatalf("expected revoked acl.changed for page %s on Replica B, got %+v", pg.ID, aclF)
 		}
-		// Replica B's old ACL cache entry MUST be invalidated and subsequent HTTP snapshot MUST be 403!
+		// Replica B's old ACL cache entry MUST be invalidated and subsequent HTTP snapshot MUST be 404!
 		if _, ok := repB.server.aclCache.Get(oldCacheKey); ok {
 			t.Fatalf("expected oldCacheKey %+v evicted from Replica B aclCache after Replica A revocation", oldCacheKey)
 		}
 		recAfter := doAuthedForm(repB, http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/snapshot", memberCookies, nil)
-		if recAfter.Code != http.StatusForbidden {
-			t.Fatalf("expected 403 on Replica B after page ACL revocation, got %d", recAfter.Code)
+		if recAfter.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on Replica B after page ACL revocation, got %d", recAfter.Code)
 		}
 
 		// 4. Remove member from workspace and publish workspace ACL change on Replica A -> Replica B disconnects member WS!

@@ -39,7 +39,7 @@ func (s *Server) resolveWatchPage(w http.ResponseWriter, r *http.Request) (auth.
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
 		_ = s.deps.Store.UnwatchPage(r.Context(), ws.ID, pg.ID, p.UserID)
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return p, store.Workspace{}, store.Page{}, false
 	}
 	return p, ws, pg, true

@@ -1229,9 +1229,137 @@ export function initShareModal({ modal, openBtn, getLastTrigger, clearTrigger, b
     finally { sel.disabled = false; }
   });
   const generalSel = $('#share-general-role', modal);
-  generalSel?.addEventListener('change', () => {
-    const prev = generalSel.dataset.currentRole || '', next = generalSel.value;
-    if (pageApi) patch(`${pageApi}/share`, { general_role: next || null }).then(() => { generalSel.dataset.currentRole = next; showToast('Updated access'); }).catch((err) => { generalSel.value = prev; fail(err); });
+  const generalSub = $('#share-general-sub', modal);
+  const accessList = $('#share-access-list', modal);
+  const canSharePage = modal.dataset.canShare === 'true';
+
+  const avatarCls = (c) => {
+    const v = String(c || '').trim().toLowerCase();
+    if (v === 'av-e' || v === 'slate' || v === 'blue') return 'av-e';
+    if (v === 'av-h' || v === 'sage' || v === 'green') return 'av-h';
+    if (v === 'av-m' || v === 'plum' || v === 'purple') return 'av-m';
+    return 'av-l';
+  };
+
+  const renderGrantsList = (grants) => {
+    if (!accessList) return;
+    clearChildren(accessList);
+    const list = Array.isArray(grants) ? grants : [];
+    if (!list.length) {
+      accessList.append(el('div', 'access-sub', 'No individual overrides. Workspace managers and Owners always have access.'));
+      return;
+    }
+    for (const g of list) {
+      const sel = el('select', {
+        className: 'select-compact',
+        ariaLabel: `${g.display_name || g.email || 'Member'} access level`,
+        dataset: { grantSelect: g.grant_id, currentRole: g.role },
+        disabled: !canSharePage || Boolean(g.is_self),
+      });
+      for (const [val, lbl] of [['full', 'Full access'], ['edit', 'Can edit'], ['comment', 'Can comment'], ['view', 'Can view']]) {
+        const opt = el('option', { value: val, textContent: lbl });
+        if (g.role === val) opt.selected = true;
+        sel.append(opt);
+      }
+      if (canSharePage && !g.is_self) {
+        sel.append(el('option', { value: '__remove__', textContent: 'Remove access' }));
+      }
+      accessList.append(el('div', { className: 'access-row', dataset: { grantId: g.grant_id } },
+        el('div', 'access-person',
+          el('span', { className: `avatar-pill ${avatarCls(g.avatar_color)}`, 'aria-hidden': 'true', textContent: g.initials || '?' }),
+          el('div', null,
+            el('div', 'access-name', `${g.display_name || g.email || ''}${g.is_self ? ' (You)' : ''}`),
+            el('div', 'access-sub', g.email || '')
+          )
+        ),
+        sel
+      ));
+    }
+  };
+
+  const updateGeneralSubcopy = (effRole, isDefault, inheritedRestricted, editProtected) => {
+    if (!generalSub) return;
+    let text = 'Only people listed above and workspace managers can open.';
+    if (inheritedRestricted) text = 'Restricted by a parent page. Manage access on the parent page.';
+    else if (effRole === 'view') text = 'All workspace members can view. Managers and Owners keep full access.';
+    else if (effRole === 'comment') text = 'All workspace members can view and comment. Guests stay view-only.';
+    else if (effRole === 'edit') {
+      text = isDefault
+        ? 'Workspace default: all members can edit. Guests stay view-only.'
+        : 'All workspace members can edit content. Guests stay view-only.';
+    }
+    if (editProtected) text += ' Edit protection is on — non-manager edits are paused until unlocked.';
+    generalSub.textContent = text;
+  };
+
+  const applyGeneralRoleState = (res, fallbackRole) => {
+    if (!generalSel) return;
+    const eff = res?.effective_general_role != null ? String(res.effective_general_role) : String(fallbackRole || '');
+    const isDef = Boolean(res?.general_role_is_default);
+    const inhRestr = Boolean(res?.inherited_restricted);
+    const editProt = res?.edit_protected != null ? Boolean(res.edit_protected) : (generalSel.dataset.editProtected === 'true');
+    generalSel.dataset.currentRole = eff;
+    generalSel.dataset.generalRoleIsDefault = isDef ? 'true' : 'false';
+    generalSel.dataset.inheritedRestricted = inhRestr ? 'true' : 'false';
+    generalSel.dataset.editProtected = editProt ? 'true' : 'false';
+    const editOpt = generalSel.querySelector('option[value="edit"]');
+    if (editOpt) editOpt.textContent = isDef ? 'Can edit (workspace default)' : 'Can edit';
+    generalSel.value = eff;
+    updateGeneralSubcopy(eff, isDef, inhRestr, editProt);
+    if (Array.isArray(res?.grants)) renderGrantsList(res.grants);
+  };
+
+  const showGeneralUndoBar = (wsName, prevRole) => {
+    $('#share-general-undo', modal)?.remove();
+    const box = generalSel?.closest('.general-access-box');
+    if (!box) return;
+    const undoBtn = el('button', { className: 'btn btn-ghost btn-xs', type: 'button', textContent: 'Undo' });
+    const bar = el('div', { id: 'share-general-undo', className: 'form-notice', role: 'status' },
+      el('span', null, `Updated: everyone at ${wsName} can now edit. `),
+      undoBtn
+    );
+    undoBtn.addEventListener('click', async () => {
+      undoBtn.disabled = true;
+      try {
+        const res = await patch(`${pageApi}/share`, { general_role: prevRole || null });
+        applyGeneralRoleState(res, prevRole);
+        bar.remove();
+        showToast('Restricted to invited people and managers');
+      } catch (err) {
+        undoBtn.disabled = false;
+        fail(err);
+      }
+    });
+    box.insertAdjacentElement('afterend', bar);
+  };
+
+  generalSel?.addEventListener('change', async () => {
+    if (!pageApi || generalSel.dataset.inheritedRestricted === 'true') return;
+    const prev = generalSel.dataset.currentRole || '';
+    const next = generalSel.value;
+    const hadExplicitGrants = Boolean(accessList?.querySelector('.access-row'));
+    const wsName = generalSel.dataset.workspaceName || 'this workspace';
+    $('#share-general-undo', modal)?.remove();
+    generalSel.disabled = true;
+    try {
+      const res = await patch(`${pageApi}/share`, { general_role: next || null });
+      applyGeneralRoleState(res, next);
+      if (!next) {
+        showToast('Restricted to invited people and managers');
+      } else {
+        showToast(`Updated: everyone at ${wsName} can now ${next}`);
+        if (prev === '' && next === 'edit' && hadExplicitGrants) {
+          showGeneralUndoBar(wsName, prev);
+        }
+      }
+    } catch (err) {
+      generalSel.value = prev;
+      fail(err);
+    } finally {
+      if (canSharePage && generalSel.dataset.inheritedRestricted !== 'true') {
+        generalSel.disabled = false;
+      }
+    }
   });
   const pubToggle = $('#pub-toggle', modal);
   const indexToggle = $('#index-toggle', modal);

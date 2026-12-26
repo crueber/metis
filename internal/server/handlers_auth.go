@@ -45,6 +45,8 @@ func (s *Server) handleLoginGet(w http.ResponseWriter, r *http.Request) {
 		errMsg = "This account has been deactivated."
 	case "email_unverified":
 		errMsg = "Your OIDC account email must be verified before signing in."
+	case "oidc_identity_conflict":
+		errMsg = "An account with this email is linked to a different sign-in provider. Contact your workspace administrator to update your account mapping."
 	}
 
 	notice := ""

@@ -402,7 +402,7 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 			},
 		},
 		{
-			name:    "POST /oauth/register (PolicyLogin)",
+			name:    "POST /oauth/register (PolicyOAuthClient)",
 			maxReqs: 15,
 			makeReqFn: func(i int) *http.Request {
 				req := httptest.NewRequest(http.MethodPost, base+"/oauth/register", strings.NewReader(`{"client_name":"rl","redirect_uris":["http://127.0.0.1/cb"]}`))
@@ -412,7 +412,7 @@ func TestRouteMatrixNegativesAndAllHandlers(t *testing.T) {
 			},
 		},
 		{
-			name:    "POST /oauth/token (PolicyLogin)",
+			name:    "POST /oauth/token (PolicyOAuthClient)",
 			maxReqs: 15,
 			makeReqFn: func(i int) *http.Request {
 				req := httptest.NewRequest(http.MethodPost, base+"/oauth/token", strings.NewReader("grant_type=authorization_code"))

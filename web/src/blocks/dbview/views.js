@@ -129,6 +129,7 @@ function getStateFor(ctx) {
     st = {
       calMode: opts.calendar_mode === 'week' ? 'week' : 'month',
       calAnchor: todayDay(),
+      expandedCalWeeks: new Set(),
       tlZoom: ['day', 'week', 'month'].includes(opts.timeline_zoom) ? opts.timeline_zoom : 'week',
       tlAnchor: todayDay(),
     };
@@ -264,122 +265,233 @@ export function renderCalendarView(ctx) {
     )
   );
 
-  const byDay = new Map();
+  const singleByDay = new Map();
+  const multiItems = [];
   const undated = [];
   for (const r of rows) {
     const { start, end } = rowDates(ctx, r, dateProp);
     if (!start) { undated.push(r); continue; }
-    if (!byDay.has(start)) byDay.set(start, []);
-    byDay.get(start).push({ row: r, start, end });
+    if (end && end > start) {
+      multiItems.push({ row: r, start, end, spanDays: diffDays(start, end) + 1 });
+    } else {
+      if (!singleByDay.has(start)) singleByDay.set(start, []);
+      singleByDay.get(start).push({ row: r, start, end: start });
+    }
   }
+  multiItems.sort((a, b) => (b.spanDays - a.spanDays) || a.start.localeCompare(b.start) || (a.row.row_code || '').localeCompare(b.row.row_code || ''));
 
   let dragRowId = null;
   const clearCalDrag = () => container.querySelectorAll('.db-cal-day.is-drag-over').forEach((n) => n.classList.remove('is-drag-over'));
+  const bindDrag = (elNode, rowId) => {
+    if (!editable) return;
+    elNode.addEventListener('dragstart', (e) => {
+      dragRowId = rowId;
+      e.dataTransfer?.setData('text/plain', rowId);
+    });
+    elNode.addEventListener('dragend', () => { dragRowId = null; clearCalDrag(); });
+  };
 
   const grid = el('div', 'db-cal-grid');
   const totalDays = diffDays(gridStart, gridEnd) + 1;
-  for (let i = 0; i < totalDays; i++) {
-    const dayStr = addDays(gridStart, i);
-    const dObj = new Date(parseDay(dayStr));
-    const isOutside = st.calMode === 'month' && dObj.getUTCMonth() !== curMonth;
-    const isToday = dayStr === today;
-    const dayNum = dObj.getUTCDate();
-    const dayHeadTxt = dayNum === 1 || st.calMode === 'week' ? `${WEEKDAYS[dObj.getUTCDay()]} ${MONTHS[dObj.getUTCMonth()]} ${dayNum}` : String(dayNum);
+  const MAX_CAL_TRACKS = 3;
 
-    const dayItems = el('div', 'db-cal-items');
-    for (const item of (byDay.get(dayStr) || [])) {
-      const r = item.row, rl = lbls.get(r.page_id);
-      const card = el('article', {
-        className: 'db-cal-item',
+  for (let w = 0; w < totalDays; w += 7) {
+    const weekStart = addDays(gridStart, w);
+    const weekEnd = addDays(weekStart, 6);
+    const weekDaysWrap = el('div', 'db-cal-week-days');
+    const weekTracksWrap = el('div', 'db-cal-week-tracks');
+
+    // Longest-first track packing for multi-day events overlapping [weekStart, weekEnd].
+    const segs = [];
+    const occupied = []; // occupied[track] = [[cStart, cEnd], ...]
+    for (const item of multiItems) {
+      if (item.start > weekEnd || item.end < weekStart) continue;
+      const segStart = item.start > weekStart ? item.start : weekStart;
+      const segEnd = item.end < weekEnd ? item.end : weekEnd;
+      const colStart = diffDays(weekStart, segStart) + 1;
+      const colSpan = diffDays(segStart, segEnd) + 1;
+      const colEnd = colStart + colSpan - 1;
+      let trackIdx = 0;
+      while (true) {
+        const list = occupied[trackIdx] || [];
+        if (!list.some(([a, b]) => !(colEnd < a || colStart > b))) break;
+        trackIdx++;
+      }
+      if (!occupied[trackIdx]) occupied[trackIdx] = [];
+      occupied[trackIdx].push([colStart, colEnd]);
+      segs.push({
+        item,
+        colStart,
+        colSpan,
+        trackIdx,
+        clipLeft: item.start < weekStart,
+        clipRight: item.end > weekEnd,
+      });
+    }
+
+    const totalTracks = occupied.length;
+    const expanded = st.expandedCalWeeks?.has(weekStart);
+    const hasOverflow = !expanded && totalTracks > MAX_CAL_TRACKS;
+    const visibleTracks = expanded ? totalTracks : Math.min(totalTracks, MAX_CAL_TRACKS);
+    const trackSlots = visibleTracks + (hasOverflow ? 1 : 0);
+
+    for (const seg of segs) {
+      if (!expanded && seg.trackIdx >= MAX_CAL_TRACKS) continue;
+      const r = seg.item.row, rl = lbls.get(r.page_id);
+      const barEl = el('article', {
+        className: `db-cal-span-bar ${r.status_class || 'st-todo'}${seg.clipLeft ? ' is-cont-left' : ''}${seg.clipRight ? ' is-cont-right' : ''}`,
         draggable: editable ? 'true' : null,
+        title: `${r.title} (${seg.item.start} → ${seg.item.end})`,
         dataset: { rowPageId: r.page_id },
       },
         el('span', 'task-id', r.row_code),
         el('a', { className: 'db-cal-title', href: r.href, textContent: r.title }),
-        item.end && item.end !== item.start ? el('span', 'db-bar-label', `→ ${item.end.slice(5)}`) : null,
-        r.status ? ctx.renderPill(r.status) : null,
         ctx.peekBtnFor(r, rl, 'btn-ghost btn-xs')
       );
-      if (editable) {
-        card.addEventListener('dragstart', (e) => {
-          dragRowId = r.page_id;
-          e.dataTransfer?.setData('text/plain', r.page_id);
-        });
-        card.addEventListener('dragend', () => { dragRowId = null; clearCalDrag(); });
+      barEl.style.gridColumn = `${seg.colStart} / span ${seg.colSpan}`;
+      barEl.style.gridRow = String(seg.trackIdx + 1);
+      bindDrag(barEl, r.page_id);
+      weekTracksWrap.append(barEl);
+    }
+
+    if (hasOverflow) {
+      const hiddenCount = segs.filter((s) => s.trackIdx >= MAX_CAL_TRACKS).length;
+      const moreBtn = mkBtn('btn-ghost btn-xs db-cal-more', `+${hiddenCount} more`, {
+        onClick: () => { st.expandedCalWeeks.add(weekStart); ctx.renderView(); },
+      });
+      moreBtn.style.gridColumn = '1 / -1';
+      moreBtn.style.gridRow = String(MAX_CAL_TRACKS + 1);
+      weekTracksWrap.append(moreBtn);
+    }
+
+    for (let d = 0; d < 7 && (w + d) < totalDays; d++) {
+      const dayStr = addDays(gridStart, w + d);
+      const dObj = new Date(parseDay(dayStr));
+      const isOutside = st.calMode === 'month' && dObj.getUTCMonth() !== curMonth;
+      const isToday = dayStr === today;
+      const dayNum = dObj.getUTCDate();
+      const dayHeadTxt = dayNum === 1 || st.calMode === 'week' ? `${WEEKDAYS[dObj.getUTCDay()]} ${MONTHS[dObj.getUTCMonth()]} ${dayNum}` : String(dayNum);
+
+      const dayItems = el('div', 'db-cal-items');
+      // Mobile fallback chips for multi-day items active on this day (<= 640px).
+      for (const item of multiItems) {
+        if (dayStr < item.start || dayStr > item.end) continue;
+        const r = item.row, rl = lbls.get(r.page_id);
+        const dayIdx = diffDays(item.start, dayStr) + 1;
+        const chip = el('article', {
+          className: 'db-cal-item is-mobile-multiday',
+          draggable: editable ? 'true' : null,
+          dataset: { rowPageId: r.page_id },
+        },
+          el('span', 'task-id', r.row_code),
+          el('a', { className: 'db-cal-title', href: r.href, textContent: r.title }),
+          el('span', 'db-bar-label', `Day ${dayIdx} of ${item.spanDays} → ${item.end.slice(5)}`),
+          r.status ? ctx.renderPill(r.status) : null,
+          ctx.peekBtnFor(r, rl, 'btn-ghost btn-xs')
+        );
+        bindDrag(chip, r.page_id);
+        dayItems.append(chip);
       }
-      dayItems.append(card);
-    }
 
-    const addBtn = editable ? mkBtn('btn-ghost btn-xs db-cal-add', '+', {
-      title: `Add row on ${dayStr}`,
-      'aria-label': `Add row on ${dayStr}`,
-      onClick: async () => {
-        try {
-          const res = await post(`/api/v1/collections/${enc(model.collection_id)}/rows`, { title: 'Untitled', values: { [dateProp.id]: dayStr } });
-          if (res?.row) {
-            const sp = ctx.getProps().find((p) => p.type === 'status');
-            const newRow = {
-              page_id: res.row.page_id,
-              row_code: res.row.row_code || 'NEW',
-              title: res.row.title || 'Untitled',
-              href: scopeUrl(res.row.href || `/w/${enc(model.workspace_slug || '')}/p/${enc(res.row.page_id)}`),
-              status: sp ? (ctx.optLabels(sp)[0] || 'To Do') : '',
-              status_class: 'st-todo',
-              cells: [],
-              version: 1,
-            };
-            model.rows = [...(model.rows || []), newRow];
-            ctx.syncRowCellCache(newRow.page_id, [{ property_id: dateProp.id, value: dayStr }], res);
-            setLocalDateCell(ctx, newRow, dateProp, dayStr);
-            ctx.renderView();
-            ctx.syncCalc?.();
-            showToast(`Added ${newRow.row_code}`);
-          }
-        } catch (err) { ctx.fail(err); }
+      for (const item of (singleByDay.get(dayStr) || [])) {
+        const r = item.row, rl = lbls.get(r.page_id);
+        const card = el('article', {
+          className: 'db-cal-item',
+          draggable: editable ? 'true' : null,
+          dataset: { rowPageId: r.page_id },
+        },
+          el('span', 'task-id', r.row_code),
+          el('a', { className: 'db-cal-title', href: r.href, textContent: r.title }),
+          r.status ? ctx.renderPill(r.status) : null,
+          ctx.peekBtnFor(r, rl, 'btn-ghost btn-xs')
+        );
+        bindDrag(card, r.page_id);
+        dayItems.append(card);
+      }
+
+      const addBtn = editable ? mkBtn('btn-ghost btn-xs db-cal-add', '+', {
+        title: `Add row on ${dayStr}`,
+        'aria-label': `Add row on ${dayStr}`,
+        onClick: async () => {
+          try {
+            const res = await post(`/api/v1/collections/${enc(model.collection_id)}/rows`, {
+              title: 'Untitled',
+              values: { [dateProp.id]: dayStr },
+              use_default_template: true,
+            });
+            if (res?.row) {
+              const sp = ctx.getProps().find((p) => p.type === 'status');
+              const sv = sp && res.row.values?.[sp.id];
+              const sk = (sv?.sort_text || String(sv?.value || '').replace(/^"|"$/g, '')).toLowerCase();
+              const statusLbl = sp ? ((sp.options || []).find((o) => o.id.toLowerCase() === sk || o.label.toLowerCase() === sk)?.label || ctx.optLabels(sp)[0] || 'To Do') : '';
+              const cells = Object.entries(res.row.values || {}).map(([pid, cv]) => ({ property_id: pid, raw_value: cv.value || '', version: cv.version || 1 }));
+              const newRow = {
+                page_id: res.row.page_id,
+                row_code: res.row.row_code || 'NEW',
+                title: res.row.title || 'Untitled',
+                href: scopeUrl(res.row.href || `/w/${enc(model.workspace_slug || '')}/p/${enc(res.row.page_id)}`),
+                status: statusLbl,
+                status_class: statusClassFor(statusLbl),
+                cells,
+                version: res.row.version || 1,
+              };
+              model.rows = [...(model.rows || []), newRow];
+              ctx.syncRowCellCache(newRow.page_id, [{ property_id: dateProp.id, value: dayStr }], res);
+              setLocalDateCell(ctx, newRow, dateProp, dayStr);
+              ctx.renderView();
+              ctx.syncCalc?.();
+              showToast(`Added ${newRow.row_code}`);
+            }
+          } catch (err) { ctx.fail(err); }
+        },
+      }) : null;
+
+      const dayCell = el('section', {
+        className: `db-cal-day${isOutside ? ' is-outside' : ''}${isToday ? ' is-today' : ''}`,
+        'aria-label': dayStr,
+        dataset: { calDate: dayStr },
       },
-    }) : null;
+        el('h3', 'db-cal-day-head', el('span', null, dayHeadTxt), addBtn),
+        dayItems
+      );
 
-    const dayCell = el('section', {
-      className: `db-cal-day${isOutside ? ' is-outside' : ''}${isToday ? ' is-today' : ''}`,
-      'aria-label': dayStr,
-      dataset: { calDate: dayStr },
-    },
-      el('h3', 'db-cal-day-head', el('span', null, dayHeadTxt), addBtn),
-      dayItems
-    );
-
-    if (editable) {
-      dayCell.addEventListener('dragover', (e) => {
-        if (!dragRowId) return;
-        e.preventDefault();
-        clearCalDrag();
-        dayCell.classList.add('is-drag-over');
-      });
-      dayCell.addEventListener('dragleave', (e) => {
-        if (!dayCell.contains(e.relatedTarget)) dayCell.classList.remove('is-drag-over');
-      });
-      dayCell.addEventListener('drop', (e) => {
-        clearCalDrag();
-        const rid = dragRowId;
-        dragRowId = null;
-        if (!rid) return;
-        e.preventDefault();
-        const r = ctx.rowById(rid);
-        if (!r) return;
-        const prev = rowDates(ctx, r, dateProp);
-        if (prev.start === dayStr) return;
-        const span = prev.start && prev.end ? Math.max(0, diffDays(prev.start, prev.end)) : 0;
-        const nextVal = span > 0 ? { start: dayStr, end: addDays(dayStr, span) } : dayStr;
-        const prevVal = prev.start ? (prev.end && prev.end !== prev.start ? { start: prev.start, end: prev.end } : prev.start) : null;
-        setLocalDateCell(ctx, r, dateProp, nextVal);
-        ctx.renderView();
-        ctx.patchProp(rid, dateProp.id, nextVal, () => {
-          setLocalDateCell(ctx, r, dateProp, prevVal);
-          ctx.renderView();
+      if (editable) {
+        dayCell.addEventListener('dragover', (e) => {
+          if (!dragRowId) return;
+          e.preventDefault();
+          clearCalDrag();
+          dayCell.classList.add('is-drag-over');
         });
-      });
+        dayCell.addEventListener('dragleave', (e) => {
+          if (!dayCell.contains(e.relatedTarget)) dayCell.classList.remove('is-drag-over');
+        });
+        dayCell.addEventListener('drop', (e) => {
+          clearCalDrag();
+          const rid = dragRowId;
+          dragRowId = null;
+          if (!rid) return;
+          e.preventDefault();
+          const r = ctx.rowById(rid);
+          if (!r) return;
+          const prev = rowDates(ctx, r, dateProp);
+          if (prev.start === dayStr) return;
+          const span = prev.start && prev.end ? Math.max(0, diffDays(prev.start, prev.end)) : 0;
+          const nextVal = span > 0 ? { start: dayStr, end: addDays(dayStr, span) } : dayStr;
+          const prevVal = prev.start ? (prev.end && prev.end !== prev.start ? { start: prev.start, end: prev.end } : prev.start) : null;
+          setLocalDateCell(ctx, r, dateProp, nextVal);
+          ctx.renderView();
+          ctx.patchProp(rid, dateProp.id, nextVal, () => {
+            setLocalDateCell(ctx, r, dateProp, prevVal);
+            ctx.renderView();
+          });
+        });
+      }
+      weekDaysWrap.append(dayCell);
     }
-    grid.append(dayCell);
+
+    const weekRow = el('div', 'db-cal-week', weekDaysWrap, trackSlots ? weekTracksWrap : null);
+    if (trackSlots) weekRow.style.setProperty('--cal-tracks', String(trackSlots));
+    grid.append(weekRow);
   }
 
   const calWrap = el('div', 'db-calendar',

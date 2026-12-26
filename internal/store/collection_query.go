@@ -104,7 +104,7 @@ func encodeCollectionCursor(sortKind string, isNull bool, numVal float64, strVal
 		nullFlag = "1"
 	}
 	valPart := strVal
-	if sortKind == "number" || sortKind == "id" || sortKind == "status" {
+	if isNumericSortKind(sortKind) {
 		if !isNull {
 			valPart = strconv.FormatFloat(numVal, 'g', -1, 64)
 		} else {
@@ -137,7 +137,7 @@ func decodeCollectionCursor(sortKind, cursor string) (collectionCursorKey, error
 		pageID: pid,
 	}
 	if !out.isNull {
-		if sortKind == "number" || sortKind == "id" || sortKind == "status" {
+		if isNumericSortKind(sortKind) {
 			f, ferr := strconv.ParseFloat(parts[2], 64)
 			if ferr != nil {
 				return collectionCursorKey{}, errors.New("invalid cursor")
@@ -787,6 +787,22 @@ func (s *Store) QueryCollectionRows(ctx context.Context, in QueryCollectionRowsI
 			}
 		}
 
+	case "checkbox":
+		joinSQL = ` LEFT JOIN row_values sv ON sv.workspace_id = p.workspace_id AND sv.row_page_id = p.id AND sv.property_id = ? `
+		joinArgs = append(joinArgs, in.SortPropertyID)
+		selectNullExpr = "0"
+		selectNumExpr = "COALESCE(sv.sort_num, 0)"
+		selectStrExpr = "CAST('' AS text)"
+		orderExprs = []string{
+			"COALESCE(sv.sort_num, 0) " + dirSQL,
+			"COALESCE(p.row_number, 0) ASC",
+			"p.id ASC",
+		}
+		if curKey != nil {
+			cursorPred = fmt.Sprintf("((COALESCE(sv.sort_num, 0) %s ?) OR (COALESCE(sv.sort_num, 0) = ? AND (COALESCE(p.row_number, 0) > ? OR (COALESCE(p.row_number, 0) = ? AND p.id > ?))))", cmpOp)
+			cursorArgs = []any{curKey.numVal, curKey.numVal, curKey.rowNum, curKey.rowNum, curKey.pageID}
+		}
+
 	case "date":
 		joinSQL = ` LEFT JOIN row_values sv ON sv.workspace_id = p.workspace_id AND sv.row_page_id = p.id AND sv.property_id = ? `
 		joinArgs = append(joinArgs, in.SortPropertyID)
@@ -966,9 +982,14 @@ func (s *Store) queryCollectionRowsMultiSort(
 				"0 AS "+nullAlias,
 				"COALESCE(p.row_number, 0) AS "+valAlias,
 			)
-		case "number", "checkbox":
+		case "number":
 			selectExprs = append(selectExprs,
 				fmt.Sprintf("CASE WHEN %s.sort_num IS NULL THEN 1 ELSE 0 END AS %s", svAlias, nullAlias),
+				fmt.Sprintf("COALESCE(%s.sort_num, 0) AS %s", svAlias, valAlias),
+			)
+		case "checkbox":
+			selectExprs = append(selectExprs,
+				"0 AS "+nullAlias,
 				fmt.Sprintf("COALESCE(%s.sort_num, 0) AS %s", svAlias, valAlias),
 			)
 		case "status":
@@ -995,7 +1016,7 @@ func (s *Store) queryCollectionRowsMultiSort(
 			if isPG {
 				selectExprs = append(selectExprs,
 					"0 AS "+nullAlias,
-					`to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS `+valAlias,
+					`to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS `+valAlias,
 				)
 			} else {
 				selectExprs = append(selectExprs,
@@ -1007,7 +1028,7 @@ func (s *Store) queryCollectionRowsMultiSort(
 			if isPG {
 				selectExprs = append(selectExprs,
 					"0 AS "+nullAlias,
-					`to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS `+valAlias,
+					`to_char(p.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS `+valAlias,
 				)
 			} else {
 				selectExprs = append(selectExprs,

@@ -72,8 +72,8 @@ Sharing authority is deliberately narrow: only a page `full` grant or a workspac
 ### 3.3 Inheritance and override rules (ADR-033)
 
 - **R1 — Hard deny first.** A disabled user, suspended workspace, expired/revoked link, or trashed page terminates evaluation with `deny`, regardless of other grants.
-- **R2 — Specificity wins.** Evaluation layers, highest first and exactly: direct page grant (`page_acl`) → direct collection grant → workspace role (with `edit_protected`/`protect_managers` caps) → general access. The first layer that names the principal supplies the decision; lower layers are not merged.
-- **R3 — Private-page isolation.** Private pages (`owner_member_id IS NOT NULL`) ignore workspace baseline roles for non-owners; non-owners require an explicit `page_acl` or `general_role` grant.
+- **R2 — Specificity wins.** Evaluation layers, highest first and exactly: direct page grant (`page_acl`) → direct collection grant → own private page (`owner_member_id == caller`) → explicit `general_role` (`general_access`) → workspace baseline role (`IsWorkspacePage`, with `edit_protected`/`protect_managers` caps). The first layer that names the principal supplies the decision; lower layers are not merged.
+- **R3 — Private-page isolation.** Private pages (`owner_member_id IS NOT NULL`) ignore workspace baseline roles for non-owners; non-owners require an explicit `page_acl` or `general_role` grant. On workspace pages (`owner_member_id IS NULL`), explicit `general_role` (`"view"`, `"comment"`, `"edit"`) governs non-manager `member`s above the `IsWorkspacePage` baseline (preserving `R6`, `R7`, `R9`, and `EditProtected`).
 - **R4 — Overrides may reduce.** A page entry of `comment` for a workspace `member` yields comment-only. A page entry of `none` blocks all lower layers for that principal. There are no explicit deny entries in v1; `none` is the deny.
 - **R5 — No escalation on grant.** A grantor cannot grant a capability they do not hold at that resource, cannot grant `owner`, and cannot add a principal to a workspace without `administer` at workspace scope. Only an owner can transfer ownership. Only a page `full` grant or a workspace owner/admin may invite or change ACL/share links; page `edit` cannot.
 - **R6 — Ceiling by principal class.** A `guest` cannot exceed `view`; a share link cannot exceed `comment`.
@@ -96,7 +96,7 @@ func Authorize(p Principal, pageID uuid.UUID, action Action) Decision {
         return allow("admin_override")                             // R7 (respects protect_managers for Admin)
     }
     if !p.IsWorkspaceMember { return deny("not_member") }
-    role, source := resolve(pageID, p)   // R2–R4: page → collection → workspace → general access
+    role, source := resolve(pageID, p)   // R2–R4: page → collection → own private → general_role → workspace baseline
     caps := expand(role)
     caps = intersect(caps, classCeiling(p), pageRestriction(pageID), commentOnly(pageID, p))
     return decide(caps, action, source)  // R5, R8, R9
@@ -110,7 +110,10 @@ func Authorize(p Principal, pageID uuid.UUID, action Action) Decision {
 | Scenario | Result | Why |
 |---|---|---|
 | Workspace `member`; page entry `comment` for Maya | Comment only | R2, R4: page layer is more specific |
-| `guest` (`metis_guest`) in shared workspace | View-only on granted pages; no edits or workspace creation | R6: guest ceiling is `view` |
+| Workspace `member`; workspace page with explicit `general_role = "view"` (or `"comment"`) | View only (or comment only) | R2, R3: explicit `general_role` governs non-manager `member`s above `IsWorkspacePage` baseline (`edit` via `general_role` grants `view`/`comment`/`edit_content`/`create` without `delete`/`share`) |
+| Workspace `member`; workspace page with `general_role = "edit"` AND `edit_protected = true` | View/comment only (no edit) | `EditProtected` strips edit/create/delete for `member`s even when `general_role = "edit"` |
+| `guest` (`metis_guest`) in shared workspace; `general_role = "edit"` | View-only on granted pages; no edits or workspace creation | R6: guest ceiling is `view` |
+| Workspace `admin` (Manager); workspace page with `general_role = "view"` | Full access, audited `admin_override` | R7: manager/owner override supersedes `general_role` (respecting `protect_managers` on `edit_protected`) |
 | Share link `comment`, creator demoted to `view` | Link becomes `view`; existing comments stay readable | R10 attenuation |
 | Page `edit` grant; attempt to invite or change ACL | Denied | R5: `share` requires page `full` or workspace owner/admin |
 | Workspace `member` on `edit_protected` page | View/comment only (no edit) | Edit protection caps `User` edits while leaving `Owner` unaffected |

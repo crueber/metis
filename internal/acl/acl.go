@@ -337,11 +337,14 @@ func resolveLayer(in EvalInput) (Role, string, bool) {
 	if in.HasCollectionGrant {
 		return in.CollectionGrantRole, "collection", true
 	}
-	if in.IsOwnPrivatePage || in.IsWorkspacePage {
+	if in.IsOwnPrivatePage {
 		return in.WorkspaceRole, "workspace", true
 	}
 	if in.HasGeneralRole {
 		return in.GeneralRole, "general_access", true
+	}
+	if in.IsWorkspacePage {
+		return in.WorkspaceRole, "workspace", true
 	}
 	return RoleNone, "", false
 }

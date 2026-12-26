@@ -60,14 +60,63 @@ func (s *Store) GetCollectionPropertyTx(ctx context.Context, tx *sql.Tx, workspa
 	return p, err
 }
 
-// UpdatePropertyTypeTx updates a property's type and bumps its collection's schema_version.
+// UpdatePropertyTypeTx updates a property's type, re-projects all existing row_values sort columns,
+// reindexes collection row FTS, and bumps the collection's schema_version in the same transaction.
 func (s *Store) UpdatePropertyTypeTx(ctx context.Context, tx *sql.Tx, workspaceID, collectionID, propertyID, newType string, now time.Time) error {
+	var propConfig string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT config FROM property WHERE workspace_id = ? AND collection_id = ? AND id = ? AND deleted_at IS NULL;`,
+		workspaceID, collectionID, propertyID,
+	).Scan(&propConfig); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+
 	nowStr := formatTime(now)
 	if _, err := tx.ExecContext(ctx, `UPDATE property SET type = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, newType, nowStr, workspaceID, propertyID); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, collectionID)
-	return err
+
+	rows, err := tx.QueryContext(ctx, `SELECT row_page_id, value FROM row_values WHERE workspace_id = ? AND property_id = ?;`, workspaceID, propertyID)
+	if err != nil {
+		return err
+	}
+	type rowVal struct {
+		rowPageID string
+		rawVal    string
+	}
+	var existing []rowVal
+	for rows.Next() {
+		var rv rowVal
+		if serr := rows.Scan(&rv.rowPageID, &rv.rawVal); serr != nil {
+			_ = rows.Close()
+			return serr
+		}
+		existing = append(existing, rv)
+	}
+	if cerr := rows.Close(); cerr != nil {
+		return cerr
+	}
+	if rerr := rows.Err(); rerr != nil {
+		return rerr
+	}
+
+	for _, rv := range existing {
+		st, sn, sts := computeSortProjectionsWithConfig(newType, propConfig, rv.rawVal)
+		if _, uerr := tx.ExecContext(ctx,
+			`UPDATE row_values SET sort_text = ?, sort_num = ?, sort_ts = ? WHERE workspace_id = ? AND row_page_id = ? AND property_id = ?;`,
+			st, sn, sts, workspaceID, rv.rowPageID, propertyID,
+		); uerr != nil {
+			return uerr
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, collectionID); err != nil {
+		return err
+	}
+	return s.reindexCollectionRowsFTSTx(ctx, tx, workspaceID, collectionID)
 }
 
 // ListRowCellValues returns all stored cell values for a single row page keyed by property_id.

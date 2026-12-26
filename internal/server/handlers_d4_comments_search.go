@@ -524,7 +524,7 @@ func (s *Server) handleWorkspacePageDrawerFragment(w http.ResponseWriter, r *htt
 		return
 	}
 	if !s.canViewPageACL(r.Context(), w, r, wctx.ws, wctx.mem, pg) {
-		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false)
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
 		return
 	}
 
@@ -558,8 +558,7 @@ func (s *Server) handleAPIPageThreadsList(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
-		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
 
@@ -614,6 +613,10 @@ func (s *Server) handleAPIPageThreadCreate(w http.ResponseWriter, r *http.Reques
 	}
 	if pg.DeletedAt != nil {
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Thread not found.", false, nil)
 		return
 	}
 	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
@@ -721,6 +724,10 @@ func (s *Server) handleAPIThreadCommentCreate(w http.ResponseWriter, r *http.Req
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Thread not found.", false, nil)
+		return
+	}
 	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Commenting requires comment access or higher.", false, nil)
@@ -803,6 +810,10 @@ func (s *Server) handleAPIThreadPatch(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Thread not found.", false, nil)
+		return
+	}
 	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageComment)})
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Resolving threads requires comment access or higher.", false, nil)
@@ -852,6 +863,10 @@ func (s *Server) handleAPICommentPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if pg.DeletedAt != nil {
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Comment not found.", false, nil)
 		return
 	}
 	if !s.canCommentPageACL(r.Context(), w, r, ws, mem, pg) {
@@ -940,8 +955,7 @@ func (s *Server) handleAPIPageMentionables(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
-		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
 
@@ -1379,11 +1393,7 @@ func (s *Server) handleAPISearch(w http.ResponseWriter, r *http.Request) {
 		s.servePersonSearch(w, r, ws.ID, queryText, limit)
 		return
 	}
-	switch typeFilter {
-	case "page":
-		titleOnly = true
-		typeFilter = ""
-	case "block":
+	if typeFilter == "block" {
 		typeFilter = "doc"
 	}
 

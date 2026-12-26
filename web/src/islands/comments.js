@@ -55,11 +55,13 @@ export function mountComments() {
   };
 
   const setDrawerOpen = (open) => {
+    if (open && window.innerWidth <= 1024 && $('#sidebar')?.classList.contains('mobile-open')) nav.closeDrawer?.();
     drawer.classList.toggle('hidden', !open);
     document.body.classList.toggle('drawer-open', open);
     if (toggleBtn) { toggleBtn.classList.toggle('active', open); aria(toggleBtn, 'expanded', open); }
     if (open) { ensureRich(); autoSizeReply(getInput()); }
   };
+  const closeToBtn = () => { setDrawerOpen(false); focusElement(toggleBtn); };
   const selectTab = (name) => {
     const tab = $(`.drawer-tab[data-drawer-tab="${CSS.escape(name)}"]`, drawer);
     if (tab) setTabActive($$('.drawer-tab', drawer), tab);
@@ -68,13 +70,12 @@ export function mountComments() {
     if (name === 'comments') autoSizeReply(getInput());
     if (name === 'history') loadLive().then((m) => m.loadHistory(drawer, getPageId())).catch(fail);
   };
-  toggleBtn?.addEventListener('click', () => setDrawerOpen(drawer.classList.contains('hidden')));
+  toggleBtn?.addEventListener('click', () => setDrawerOpen(drawer.classList.contains('hidden')), opt);
+  $('#drawer-scrim')?.addEventListener('click', closeToBtn, opt);
+  document.addEventListener('metis:close-drawer', () => setDrawerOpen(false), opt);
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !drawer.classList.contains('hidden') && (window.innerWidth <= 1080 || drawer.contains(document.activeElement))) {
-      setDrawerOpen(false);
-      if (toggleBtn) focusElement(toggleBtn);
-    }
+    if (e.key === 'Escape' && !drawer.classList.contains('hidden') && (window.innerWidth <= 1080 || drawer.contains(document.activeElement))) closeToBtn();
   }, opt);
 
   document.addEventListener('metis:open-comments', (e) => {
@@ -127,7 +128,7 @@ export function mountComments() {
   }, opt);
 
   drawer.addEventListener('click', async (e) => {
-    if (hit(e, '#close-drawer')) { setDrawerOpen(false); if (toggleBtn) focusElement(toggleBtn); return; }
+    if (hit(e, '#close-drawer')) { closeToBtn(); return; }
     if (hit(e, '[data-anchor-clear], [data-clear-anchor]')) { pendingBlockId = ''; pendingAnchor = null; syncAnchorPreview(); setPlaceholder(getInput(), 'Reply or start thread...'); return; }
     if (hit(e, '[data-cfmt]')) { ensureRich(); return; }
     const tab = hit(e, '.drawer-tab[data-drawer-tab]');

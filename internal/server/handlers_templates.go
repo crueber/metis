@@ -2,15 +2,18 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"git.packden.us/crueber/metis/internal/acl"
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/blob"
 	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/ids"
 	"git.packden.us/crueber/metis/internal/page"
@@ -415,6 +418,67 @@ func (s *Server) handleAPITemplateDelete(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type pubDuplicateTargetDTO struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Slug      string `json:"slug"`
+	Kind      string `json:"kind"`
+	IsDefault bool   `json:"is_default"`
+}
+
+// GET /api/v1/pub/duplicate/targets
+func (s *Server) handleAPIPubDuplicateTargets(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	callerUser, uerr := s.deps.Store.GetUserByID(r.Context(), p.UserID)
+	if uerr != nil || (callerUser.OIDCTier == "metis_guest" && !(callerUser.OIDCIssuer != nil && callerUser.IsInstanceAdmin)) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"can_duplicate": false,
+			"workspaces":    []pubDuplicateTargetDTO{},
+		})
+		return
+	}
+
+	workspaces, err := s.deps.Store.ListUserWorkspaces(r.Context(), p.UserID)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load user workspaces.", true, nil)
+		return
+	}
+
+	targets := make([]pubDuplicateTargetDTO, 0, len(workspaces))
+	for _, ws := range workspaces {
+		if ws.DeletedAt != nil {
+			continue
+		}
+		mem, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), ws.ID, p.UserID)
+		if merr != nil || mem.Role == "guest" || !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, nil) {
+			continue
+		}
+		targets = append(targets, pubDuplicateTargetDTO{
+			ID:   ws.ID,
+			Name: ws.Name,
+			Slug: ws.Slug,
+			Kind: ws.Kind,
+		})
+	}
+
+	sort.SliceStable(targets, func(i, j int) bool {
+		iPriv := targets[i].Kind == "private" || targets[i].Kind == "local"
+		jPriv := targets[j].Kind == "private" || targets[j].Kind == "local"
+		if iPriv != jPriv {
+			return iPriv
+		}
+		return strings.ToLower(targets[i].Name) < strings.ToLower(targets[j].Name)
+	})
+	if len(targets) > 0 {
+		targets[0].IsDefault = true
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"can_duplicate": len(targets) > 0,
+		"workspaces":    targets,
+	})
+}
+
 // POST /api/v1/pub/duplicate
 func (s *Server) handleAPIPublicPageDuplicate(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCSRF(w, r) {
@@ -520,6 +584,19 @@ func (s *Server) handleAPIPublicPageDuplicate(w http.ResponseWriter, r *http.Req
 			}
 		}
 		if !foundTarget {
+			for _, ws := range workspaces {
+				if ws.DeletedAt != nil {
+					continue
+				}
+				memCand, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), ws.ID, p.UserID)
+				if merr == nil && memCand.Role != "guest" && s.canCreatePageInContainer(r.Context(), w, r, ws, memCand, nil) {
+					targetWS = ws
+					foundTarget = true
+					break
+				}
+			}
+		}
+		if !foundTarget {
 			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "No writable target workspace available.", false, nil)
 			return
 		}
@@ -537,10 +614,17 @@ func (s *Server) handleAPIPublicPageDuplicate(w http.ResponseWriter, r *http.Req
 	}
 
 	var dupCover *string
+	var imgCover store.PageCover
+	hasImgCover := false
 	if srcPg.Cover != nil && strings.TrimSpace(*srcPg.Cover) != "" {
-		if pc, ok := store.ParsePageCover(*srcPg.Cover); ok && pc.Kind != "image" {
-			cCopy := *srcPg.Cover
-			dupCover = &cCopy
+		if pc, ok := store.ParsePageCover(*srcPg.Cover); ok {
+			if pc.Kind == "image" && pc.FileID != "" {
+				imgCover = pc
+				hasImgCover = true
+			} else if pc.Kind != "image" {
+				cCopy := *srcPg.Cover
+				dupCover = &cCopy
+			}
 		}
 	}
 
@@ -558,10 +642,172 @@ func (s *Server) handleAPIPublicPageDuplicate(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	liveBlocks, err := s.deps.Store.ListLiveBlocksByPage(r.Context(), srcPg.ID)
-	if err == nil && len(liveBlocks) > 0 && s.pageSvc != nil {
+	liveBlocks, blocksErr := s.deps.Store.ListLiveBlocksByPage(r.Context(), srcPg.ID)
+
+	warnings := []store.ImportWarning{}
+	fileIDMap := make(map[string]string)
+	seenFileIDs := make(map[string]bool)
+	var orderedFileIDs []string
+	if hasImgCover {
+		seenFileIDs[imgCover.FileID] = true
+		orderedFileIDs = append(orderedFileIDs, imgCover.FileID)
+	}
+	if blocksErr == nil {
+		for _, b := range liveBlocks {
+			for _, fid := range block.ExtractFileIDs(b.Type, json.RawMessage(b.Props)) {
+				if fid != "" && !seenFileIDs[fid] {
+					seenFileIDs[fid] = true
+					orderedFileIDs = append(orderedFileIDs, fid)
+				}
+			}
+		}
+	}
+
+	if len(orderedFileIDs) > 0 {
+		var (
+			srcWS       store.Workspace
+			creatorMem  store.Membership
+			srcACLReady bool
+		)
+		loadSrcACL := func() bool {
+			if srcACLReady {
+				return true
+			}
+			w, werr := s.deps.Store.GetWorkspaceByID(r.Context(), srcPg.WorkspaceID)
+			if werr != nil {
+				return false
+			}
+			m, merr := s.deps.Store.GetWorkspaceMembership(r.Context(), srcPg.WorkspaceID, sl.CreatedBy)
+			if merr != nil {
+				return false
+			}
+			srcWS = w
+			creatorMem = m
+			srcACLReady = true
+			return true
+		}
+
+		usedBytes, uerr := s.deps.Store.WorkspaceBlobUsageBytes(r.Context(), targetWS.ID)
+		if uerr != nil {
+			usedBytes = 0
+		}
+		quota := s.deps.Config.WorkspaceQuotaBytes
+		if quota <= 0 {
+			quota = blob.DefaultWorkspaceQuota
+		}
+
+		for _, oldFID := range orderedFileIDs {
+			srcRec, ferr := s.deps.Store.GetFileByID(r.Context(), srcPg.WorkspaceID, oldFID)
+			if ferr != nil || srcRec.DeletedAt != nil || srcRec.Status != "ready" {
+				warnings = append(warnings, store.ImportWarning{
+					Code:    "missing_blob_skipped",
+					Message: fmt.Sprintf("Skipped missing media file %q.", oldFID),
+					FileID:  oldFID,
+				})
+				continue
+			}
+			if srcRec.PageID != nil && *srcRec.PageID != "" && *srcRec.PageID != srcPg.ID {
+				canViewFile := false
+				if loadSrcACL() {
+					if fpg, perr := s.deps.Store.GetPageByID(r.Context(), srcPg.WorkspaceID, *srcRec.PageID); perr == nil && fpg.DeletedAt == nil {
+						canViewFile = s.canViewPageACL(r.Context(), nil, nil, srcWS, creatorMem, fpg)
+					}
+				}
+				if !canViewFile {
+					warnings = append(warnings, store.ImportWarning{
+						Code:    "inaccessible_media_skipped",
+						Message: fmt.Sprintf("Skipped inaccessible media file %q.", srcRec.Name),
+						FileID:  oldFID,
+					})
+					continue
+				}
+			}
+			if s.blobSvc == nil || s.blobSvc.Store() == nil || s.blobSvc.Store().Backend() == nil {
+				warnings = append(warnings, store.ImportWarning{
+					Code:    "missing_blob_skipped",
+					Message: fmt.Sprintf("Skipped media file %q (blob storage unavailable).", srcRec.Name),
+					FileID:  oldFID,
+				})
+				continue
+			}
+			storageKey := srcRec.StorageKey
+			if storageKey == "" {
+				storageKey = blob.StorageKey(srcRec.SHA256)
+			}
+			exists, exErr := s.blobSvc.Store().Backend().Exists(r.Context(), storageKey)
+			if exErr != nil || !exists {
+				warnings = append(warnings, store.ImportWarning{
+					Code:    "missing_blob_skipped",
+					Message: fmt.Sprintf("Skipped missing media file %q.", srcRec.Name),
+					FileID:  oldFID,
+				})
+				continue
+			}
+			if usedBytes+srcRec.SizeBytes > quota {
+				warnings = append(warnings, store.ImportWarning{
+					Code:    "quota_exceeded_skipped",
+					Message: fmt.Sprintf("Skipped media file %q because target workspace storage quota was reached.", srcRec.Name),
+					FileID:  oldFID,
+				})
+				continue
+			}
+			var clonedRec store.FileRecord
+			lockErr := s.deps.Store.WithBlobSHALock(r.Context(), srcRec.SHA256, func(tx *sql.Tx) error {
+				var cerr error
+				clonedRec, cerr = s.deps.Store.CreateFileRecordTx(r.Context(), tx, store.FileRecord{
+					ID:          ids.New(),
+					WorkspaceID: targetWS.ID,
+					PageID:      &createdPage.ID,
+					UploaderID:  p.UserID,
+					Name:        srcRec.Name,
+					MIME:        srcRec.MIME,
+					SizeBytes:   srcRec.SizeBytes,
+					SHA256:      srcRec.SHA256,
+					StorageKey:  storageKey,
+					Width:       srcRec.Width,
+					Height:      srcRec.Height,
+					Status:      "ready",
+					CreatedAt:   now,
+				})
+				return cerr
+			})
+			if lockErr != nil {
+				warnings = append(warnings, store.ImportWarning{
+					Code:    "media_clone_skipped",
+					Message: fmt.Sprintf("Skipped media file %q due to storage error.", srcRec.Name),
+					FileID:  oldFID,
+				})
+				continue
+			}
+			fileIDMap[oldFID] = clonedRec.ID
+			usedBytes += srcRec.SizeBytes
+		}
+	}
+
+	if hasImgCover {
+		if newCoverFID, ok := fileIDMap[imgCover.FileID]; ok && newCoverFID != "" {
+			imgCover.FileID = newCoverFID
+			if normCover, _, nerr := store.NormalizePageCover(imgCover); nerr == nil && normCover != "" {
+				if upPg, uerr := s.deps.Store.UpdatePageCover(r.Context(), targetWS.ID, createdPage.ID, &normCover, p.UserID, now); uerr == nil {
+					createdPage = upPg
+				}
+			}
+		}
+	}
+
+	if blocksErr == nil && len(liveBlocks) > 0 && s.pageSvc != nil {
 		snaps, serr := sanitizeBlocksForTemplate(liveBlocks)
 		if serr == nil && len(snaps) > 0 {
+			if len(fileIDMap) > 0 {
+				rwMaps := store.PropsRewriteMaps{FileIDMap: fileIDMap}
+				for i := range snaps {
+					if rw, changed := store.RewritePropsLinksAndIDs(string(snaps[i].Props), rwMaps); changed {
+						if normProps, _, verr := block.Validate(snaps[i].Type, json.RawMessage(rw)); verr == nil {
+							snaps[i].Props = normProps
+						}
+					}
+				}
+			}
 			ops := buildTemplateInsertOps(snaps)
 			if newVer, berr := applyImportBlocksBatched(r.Context(), s.pageSvc, targetWS.ID, createdPage.ID, p.UserID, int64(createdPage.Version), ops); berr == nil {
 				createdPage.Version = int(newVer)
@@ -582,8 +828,10 @@ func (s *Server) handleAPIPublicPageDuplicate(w http.ResponseWriter, r *http.Req
 			"slug":    createdPage.Slug,
 			"version": createdPage.Version,
 		},
+		"workspace_id":   targetWS.ID,
 		"workspace_slug": targetWS.Slug,
 		"redirect_url":   fmt.Sprintf("/w/%s/p/%s", targetWS.Slug, createdPage.ID),
+		"warnings":       warnings,
 	})
 }
 
@@ -735,11 +983,13 @@ func buildTemplateInsertOps(snaps []templateBlockSnapshot) []page.Op {
 		if len(props) == 0 {
 			props = json.RawMessage("{}")
 		}
+		prependFalse := false
 		ops = append(ops, page.Op{
 			OpID:          ids.New(),
 			Kind:          "insert_block",
 			ClientBlockID: newID,
 			ParentID:      mappedParent,
+			Prepend:       &prependFalse,
 			Type:          sn.Type,
 			Props:         props,
 		})

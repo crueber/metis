@@ -28,16 +28,19 @@ const (
 )
 
 var (
-	notionTrailingUUIDRe = regexp.MustCompile(`^(.*\S)\s+[0-9a-fA-F]{32}$`)
-	notionOnlyUUIDRe     = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
-	atxHeadingRe         = regexp.MustCompile(`^(#{1,6})(?:[ \t]+(.*))?$`)
-	calloutHeaderRe      = regexp.MustCompile(`^\[!([A-Za-z0-9_-]+)\]([+-])?(?:[ \t]+(.*))?$`)
-	todoLineRe           = regexp.MustCompile(`^[-*+][ \t]+\[([ xX])\](?:[ \t]+(.*))?$`)
-	bulletLineRe         = regexp.MustCompile(`^[-*+][ \t]+(.*)$`)
-	numberedLineRe       = regexp.MustCompile(`^(\d{1,6})[.)][ \t]+(.*)$`)
-	tableSepCellRe       = regexp.MustCompile(`^:?-{1,}:?$`)
-	uriSchemeRe          = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
-	detailsSummaryRe     = regexp.MustCompile(`(?is)^<details(\s+open)?\s*>\s*<summary>(.*?)</summary>(.*)</details>\s*$`)
+	notionTrailingUUIDRe  = regexp.MustCompile(`^(.*\S)\s+[0-9a-fA-F]{32}$`)
+	notionOnlyUUIDRe      = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
+	atxHeadingRe          = regexp.MustCompile(`^(#{1,6})(?:[ \t]+(.*))?$`)
+	calloutHeaderRe       = regexp.MustCompile(`^\[!([A-Za-z0-9_-]+)\]([+-])?(?:[ \t]+(.*))?$`)
+	todoLineRe            = regexp.MustCompile(`^[-*+][ \t]+\[([ xX])\](?:[ \t]+(.*))?$`)
+	bulletLineRe          = regexp.MustCompile(`^[-*+][ \t]+(.*)$`)
+	numberedLineRe        = regexp.MustCompile(`^(\d{1,6})[.)][ \t]+(.*)$`)
+	tableSepCellRe        = regexp.MustCompile(`^:?-{1,}:?$`)
+	uriSchemeRe           = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
+	detailsSummaryRe      = regexp.MustCompile(`(?is)^<details(?:\s+([^>]*))?>\s*<summary(?:\s+[^>]*)?>(.*?)</summary>(.*)</details>\s*$`)
+	detailsOpenPrefixRe   = regexp.MustCompile(`(?is)^<details(?:\s+([^>]*))?>`)
+	detailsSummaryInnerRe = regexp.MustCompile(`(?is)^\s*<summary(?:\s+[^>]*)?>(.*?)</summary>(.*)$`)
+	detailsTagTokenRe     = regexp.MustCompile(`(?is)<details(?:\s+[^>]*)?>|</details\s*>`)
 )
 
 // ParsedInline represents a parsed inline element prior to link/media resolution.
@@ -58,21 +61,22 @@ type ParsedListItem struct {
 
 // ParsedMarkdownBlock represents an intermediate parsed Markdown block prior to link/media resolution.
 type ParsedMarkdownBlock struct {
-	Type       string             `json:"type"`
-	Level      int                `json:"level,omitempty"`
-	Start      int                `json:"start,omitempty"`
-	Icon       string             `json:"icon,omitempty"`
-	Tone       string             `json:"tone,omitempty"`
-	Language   string             `json:"language,omitempty"`
-	Code       string             `json:"code,omitempty"`
-	Expression string             `json:"expression,omitempty"`
-	Open       bool               `json:"open,omitempty"`
-	Header     bool               `json:"header,omitempty"`
-	Inlines    []ParsedInline     `json:"inlines,omitempty"`
-	Items      []ParsedListItem   `json:"items,omitempty"`
-	Rows       [][][]ParsedInline `json:"rows,omitempty"`
-	MediaRef   string             `json:"media_ref,omitempty"`
-	MediaAlt   string             `json:"media_alt,omitempty"`
+	Type       string                `json:"type"`
+	Level      int                   `json:"level,omitempty"`
+	Start      int                   `json:"start,omitempty"`
+	Icon       string                `json:"icon,omitempty"`
+	Tone       string                `json:"tone,omitempty"`
+	Language   string                `json:"language,omitempty"`
+	Code       string                `json:"code,omitempty"`
+	Expression string                `json:"expression,omitempty"`
+	Open       bool                  `json:"open,omitempty"`
+	Header     bool                  `json:"header,omitempty"`
+	Inlines    []ParsedInline        `json:"inlines,omitempty"`
+	Items      []ParsedListItem      `json:"items,omitempty"`
+	Rows       [][][]ParsedInline    `json:"rows,omitempty"`
+	MediaRef   string                `json:"media_ref,omitempty"`
+	MediaAlt   string                `json:"media_alt,omitempty"`
+	Children   []ParsedMarkdownBlock `json:"children,omitempty"`
 }
 
 // ParsedMarkdownDoc holds document-level metadata and parsed blocks from a Markdown file.
@@ -90,6 +94,7 @@ type ImportedBlock struct {
 	Type      string          `json:"type"`
 	Props     json.RawMessage `json:"props"`
 	PlainText string          `json:"plain_text,omitempty"`
+	Children  []ImportedBlock `json:"children,omitempty"`
 }
 
 // StripNotionUUID strips an optional .md/.csv extension and a trailing whitespace + 32-hex-char
@@ -147,6 +152,12 @@ func ParseMarkdownDocument(raw string) ParsedMarkdownDoc {
 		if h1Text != "" {
 			doc.Title = sanitizeSingleLine(h1Text)
 			doc.PromotedH1 = true
+			doc.Blocks = doc.Blocks[1:]
+		}
+	} else if doc.Title != "" && len(doc.Blocks) > 0 && doc.Blocks[0].Type == TypeHeading && doc.Blocks[0].Level == 1 {
+		h1Norm := strings.Join(strings.Fields(sanitizeSingleLine(parsedInlinesPlainText(doc.Blocks[0].Inlines))), " ")
+		titleNorm := strings.Join(strings.Fields(doc.Title), " ")
+		if h1Norm != "" && strings.EqualFold(h1Norm, titleNorm) {
 			doc.Blocks = doc.Blocks[1:]
 		}
 	}
@@ -293,14 +304,10 @@ func parseMarkdownBlocks(lines []string) []ParsedMarkdownBlock {
 			continue
 		}
 
-		// Single-line <details><summary>...</summary>...</details> toggle round-trip.
-		if m := detailsSummaryRe.FindStringSubmatch(trimmed); len(m) == 4 {
-			blocks = append(blocks, ParsedMarkdownBlock{
-				Type:    TypeToggle,
-				Open:    strings.TrimSpace(m[1]) != "",
-				Inlines: parseInlineSpans(strings.TrimSpace(m[2])),
-			})
-			i++
+		// Single-line or multi-line <details><summary>...</summary>...</details> toggle round-trip.
+		if toggleBlock, nextIdx, ok := parseDetailsBlock(lines, i); ok {
+			blocks = append(blocks, toggleBlock)
+			i = nextIdx
 			continue
 		}
 
@@ -510,7 +517,175 @@ func isBlockBoundaryStart(lines []string, i int) bool {
 	if _, _, ok := parseStandaloneMediaLine(trimmed); ok {
 		return true
 	}
+	if _, _, ok := parseDetailsBlock(lines, i); ok {
+		return true
+	}
 	return false
+}
+
+func hasOpenAttr(attrs string) bool {
+	for _, field := range strings.Fields(strings.ToLower(strings.TrimSpace(attrs))) {
+		if field == "open" || strings.HasPrefix(field, "open=") {
+			return true
+		}
+	}
+	return false
+}
+
+func parseDetailsBlock(lines []string, startIdx int) (ParsedMarkdownBlock, int, bool) {
+	if startIdx < 0 || startIdx >= len(lines) {
+		return ParsedMarkdownBlock{}, startIdx, false
+	}
+	trimmed := strings.TrimSpace(lines[startIdx])
+	openMatch := detailsOpenPrefixRe.FindStringSubmatch(trimmed)
+	if len(openMatch) != 2 {
+		return ParsedMarkdownBlock{}, startIdx, false
+	}
+	isOpen := hasOpenAttr(openMatch[1])
+
+	// Fast path: complete <details><summary>...</summary>...</details> on a single line
+	// with balanced tags (no nested unclosed <details> inside).
+	if m := detailsSummaryRe.FindStringSubmatch(trimmed); len(m) == 4 {
+		bodyRaw := strings.TrimSpace(m[3])
+		if !detailsTagTokenRe.MatchString(bodyRaw) {
+			var children []ParsedMarkdownBlock
+			if bodyRaw != "" {
+				children = parseMarkdownBlocks(strings.Split(bodyRaw, "\n"))
+			}
+			return ParsedMarkdownBlock{
+				Type:     TypeToggle,
+				Open:     hasOpenAttr(m[1]),
+				Inlines:  parseInlineSpans(sanitizeSingleLine(m[2])),
+				Children: children,
+			}, startIdx + 1, true
+		}
+	}
+
+	depth := 1
+	inFence := false
+	var fenceChar byte
+	var fenceLen int
+	var innerLines []string
+
+	firstRem := trimmed[len(openMatch[0]):]
+	if firstRem != "" {
+		// Check if firstRem itself closes or nests <details> on the opening line.
+		if endLine, closed := scanDetailsTagDepth(firstRem, &depth); closed {
+			innerLines = append(innerLines, endLine)
+			return buildDetailsToggleBlock(isOpen, innerLines), startIdx + 1, true
+		}
+		innerLines = append(innerLines, firstRem)
+	}
+
+	endIdx := -1
+	for j := startIdx + 1; j < len(lines); j++ {
+		line := lines[j]
+		if !inFence {
+			if ch, flen, _, ok := parseFenceStart(line); ok {
+				inFence = true
+				fenceChar = ch
+				fenceLen = flen
+				innerLines = append(innerLines, line)
+				continue
+			}
+		} else {
+			innerLines = append(innerLines, line)
+			if isFenceEnd(line, fenceChar, fenceLen) {
+				inFence = false
+			}
+			continue
+		}
+
+		if beforeClose, closed := scanDetailsTagDepth(line, &depth); closed {
+			if strings.TrimSpace(beforeClose) != "" {
+				innerLines = append(innerLines, beforeClose)
+			}
+			endIdx = j + 1
+			break
+		}
+		innerLines = append(innerLines, line)
+	}
+
+	if endIdx < 0 || depth != 0 {
+		return ParsedMarkdownBlock{}, startIdx, false
+	}
+
+	return buildDetailsToggleBlock(isOpen, innerLines), endIdx, true
+}
+
+func scanDetailsTagDepth(line string, depth *int) (beforeClose string, closed bool) {
+	locs := detailsTagTokenRe.FindAllStringIndex(line, -1)
+	for _, loc := range locs {
+		tok := strings.ToLower(line[loc[0]:loc[1]])
+		if strings.HasPrefix(tok, "</details") {
+			*depth--
+			if *depth == 0 {
+				return line[:loc[0]], true
+			}
+		} else {
+			*depth++
+		}
+	}
+	return line, false
+}
+
+func buildDetailsToggleBlock(isOpen bool, innerLines []string) ParsedMarkdownBlock {
+	inner := strings.Join(innerLines, "\n")
+	summaryText := "Toggle"
+	bodyRaw := inner
+	if sm := detailsSummaryInnerRe.FindStringSubmatch(inner); len(sm) == 3 {
+		if s := sanitizeSingleLine(sm[1]); s != "" {
+			summaryText = s
+		} else {
+			summaryText = ""
+		}
+		bodyRaw = sm[2]
+	}
+
+	bodyLines := dedentCommonIndent(strings.Split(strings.Trim(bodyRaw, "\n"), "\n"))
+	var children []ParsedMarkdownBlock
+	if len(bodyLines) > 0 && !(len(bodyLines) == 1 && strings.TrimSpace(bodyLines[0]) == "") {
+		children = parseMarkdownBlocks(bodyLines)
+	}
+
+	return ParsedMarkdownBlock{
+		Type:     TypeToggle,
+		Open:     isOpen,
+		Inlines:  parseInlineSpans(summaryText),
+		Children: children,
+	}
+}
+
+func dedentCommonIndent(lines []string) []string {
+	minSpaces := -1
+	for _, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		n := 0
+		for n < len(l) && l[n] == ' ' {
+			n++
+		}
+		if minSpaces == -1 || n < minSpaces {
+			minSpaces = n
+		}
+	}
+	if minSpaces <= 0 {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			out[i] = ""
+			continue
+		}
+		if len(l) >= minSpaces {
+			out[i] = l[minSpaces:]
+		} else {
+			out[i] = l
+		}
+	}
+	return out
 }
 
 func parseFenceStart(line string) (char byte, length int, lang string, ok bool) {
@@ -1479,14 +1654,21 @@ func resolveParsedBlock(
 
 	case TypeToggle:
 		spans := resolveInlines(b.Inlines, resolveLink, resolveMedia)
+		var children []ImportedBlock
+		for _, ch := range b.Children {
+			children = append(children, resolveParsedBlock(ch, resolveLink, resolveMedia)...)
+		}
 		if ib, ok := validateImportedBlock(TypeToggle, ToggleProps{
 			Text:               spans,
 			Open:               b.Open,
 			PropsSchemaVersion: CurrentPropsSchemaVersion,
 		}); ok {
+			ib.Children = children
 			return []ImportedBlock{ib}
 		}
-		return emitParagraphChunks(spans)
+		out := emitParagraphChunks(spans)
+		out = append(out, children...)
+		return out
 
 	case TypeCallout:
 		icon := truncateRunes(sanitizeSingleLine(b.Icon), maxIconRunes)

@@ -100,7 +100,13 @@
                   <input class="input-compact" type="date" name="prop_{{.PropertyID}}_end" value="{{.DateEnd}}" aria-label="{{.Name}} end">
                 </div>
               {{else if eq .Type "number"}}
+                {{if eq .NumberFormat "percent"}}
+                <div class="db-num-wrap db-num-percent"><input class="input-compact" type="text" inputmode="decimal" name="prop_{{.PropertyID}}" value="{{.Value}}" data-number-format="percent" aria-label="{{.Name}}"><span class="db-num-adorn" aria-hidden="true">%</span></div>
+                {{else if eq .NumberFormat "currency"}}
+                <div class="db-num-wrap db-num-currency"><span class="db-num-adorn" aria-hidden="true">{{if eq .Currency "EUR"}}€{{else if eq .Currency "GBP"}}£{{else if eq .Currency "JPY"}}¥{{else if eq .Currency "CAD"}}CA${{else if eq .Currency "AUD"}}A${{else if eq .Currency "CHF"}}CHF{{else if and .Currency (ne .Currency "USD")}}{{.Currency}}{{else}}${{end}}</span><input class="input-compact" type="number" step="any" name="prop_{{.PropertyID}}" value="{{.Value}}" data-number-format="currency" aria-label="{{.Name}}"></div>
+                {{else}}
                 <input class="input-compact" type="number" step="any" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}">
+                {{end}}
               {{else if eq .Type "url"}}
                 <input class="input-compact" type="url" name="prop_{{.PropertyID}}" value="{{.Value}}" aria-label="{{.Name}}" placeholder="https://...">
               {{else if eq .Type "email"}}

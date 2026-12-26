@@ -1006,3 +1006,226 @@ func TestProjectViewCanViewRowACLEnforcement(t *testing.T) {
 		}
 	}
 }
+
+func TestCSVImportPercentDateRangeAutoSelectAndRowErrors(t *testing.T) {
+	env := newDBTestEnv(t)
+	ctx := context.Background()
+
+	csvBody := strings.Join([]string{
+		"Title,Progress,Window",
+		"Launch,75%,2026-01-01 → 2026-01-05",
+		"Negative,-12.5%,2026-02-01..2026-02-03",
+		"Zero,0%,2026-03-01",
+	}, "\n")
+	res, err := env.svc.ImportCollectionCSV(ctx, ImportCSVInput{
+		WorkspaceID: env.wsID,
+		Title:       "CSV Parity",
+		ActorID:     env.userID,
+		CSVData:     []byte(csvBody),
+	})
+	if err != nil {
+		t.Fatalf("ImportCollectionCSV new: %v", err)
+	}
+	if res.ImportedRows != 3 || res.SkippedRows != 0 || len(res.RowErrors) != 0 {
+		t.Fatalf("unexpected import result: %+v", res)
+	}
+
+	props, err := env.svc.ListProperties(ctx, env.wsID, res.Collection.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var progProp, winProp store.Property
+	for _, p := range props {
+		if p.Name == "Progress" {
+			progProp = p
+		} else if p.Name == "Window" {
+			winProp = p
+		}
+	}
+	if progProp.ID == "" || winProp.ID == "" {
+		t.Fatalf("missing inferred properties: %+v", props)
+	}
+	if progProp.Type != PropNumber || !strings.Contains(progProp.Config, `"percent"`) {
+		t.Fatalf("Progress inferred = %+v, want number+percent", progProp)
+	}
+	if winProp.Type != PropDate {
+		t.Fatalf("Window inferred = %+v, want date", winProp)
+	}
+
+	// Verify existing collection percent, bare ratio, unseen select option, and RowErrors on invalid row.
+	pctColl, _, err := env.svc.CreateCollection(ctx, store.CreateCollectionInput{
+		WorkspaceID: env.wsID, Name: "Pct Target", RowIDPrefix: "PCT", CreatedBy: env.userID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pctProp, err := env.svc.CreateProperty(ctx, env.wsID, pctColl.ID, "Pct", PropNumber, `{"number_format":"percent"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2, err := env.svc.ImportCollectionCSV(ctx, ImportCSVInput{
+		WorkspaceID:  env.wsID,
+		CollectionID: pctColl.ID,
+		ActorID:      env.userID,
+		CSVData:      []byte("Title,Pct,Priority\nOne,42%,Critical\nTwo,0.42,High\nBad,1_000,Low\n"),
+	})
+	if err != nil {
+		t.Fatalf("ImportCollectionCSV existing: %v", err)
+	}
+	if res2.ImportedRows != 2 || res2.SkippedRows != 1 || len(res2.RowErrors) != 1 || res2.RowErrors[0].Row != 3 || res2.RowErrors[0].Column != "Pct" {
+		t.Fatalf("unexpected existing import result: %+v", res2)
+	}
+	proj, err := env.svc.ProjectView(ctx, ProjectViewInput{WorkspaceID: env.wsID, CollectionID: pctColl.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(proj.Rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(proj.Rows))
+	}
+	if proj.Rows[0].Cells[pctProp.ID].Display != "42%" || proj.Rows[1].Cells[pctProp.ID].Display != "42%" {
+		t.Fatalf("unexpected percent displays: %q vs %q", proj.Rows[0].Cells[pctProp.ID].Display, proj.Rows[1].Cells[pctProp.ID].Display)
+	}
+}
+
+func TestPropertyRenameFormulaRewriteDependenciesAndDeletePruning(t *testing.T) {
+	env := newDBTestEnv(t)
+	ctx := context.Background()
+
+	scoreProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Score", PropNumber, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Score", PropNumber, `{}`); !errors.Is(err, ErrDuplicateProperty) {
+		t.Fatalf("expected ErrDuplicateProperty, got %v", err)
+	}
+	formulaProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Double", PropFormula, `{"expression":"prop(\"Score\") * 2"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	views, err := env.svc.ListViews(ctx, env.wsID, env.coll.ID)
+	if err != nil || len(views) == 0 {
+		t.Fatal(err)
+	}
+	fgJSON, _ := json.Marshal(FilterGroup{Op: "and", Rules: []FilterNode{{Rule: &FilterRule{PropertyID: scoreProp.ID, Op: "gt", Value: "0"}}}})
+	sortsJSON, _ := json.Marshal([]SortRule{{PropertyID: scoreProp.ID, Dir: "desc"}})
+	aggsJSON, _ := json.Marshal(map[string]string{scoreProp.ID: "sum"})
+	voJSON, _ := json.Marshal(map[string]any{"date_property_id": scoreProp.ID})
+	fgStr, sStr, aStr, voStr := string(fgJSON), string(sortsJSON), string(aggsJSON), string(voJSON)
+	if _, err := env.svc.UpdateViewConfig(ctx, env.wsID, views[0].ID, store.UpdateViewConfigInput{
+		Filters:           &fgStr,
+		Sorts:             &sStr,
+		GroupByPropertyID: &scoreProp.ID,
+		CoverPropertyID:   &scoreProp.ID,
+		Aggregations:      &aStr,
+		ViewOptions:       &voStr,
+	}); err != nil {
+		t.Fatalf("UpdateViewConfig: %v", err)
+	}
+
+	defJSON, _ := json.Marshal(map[string]any{scoreProp.ID: 5})
+	tpl, err := env.svc.CreateTemplate(ctx, CreateTemplateInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, Name: "Scored", DefaultValues: string(defJSON),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deps, err := env.svc.InspectPropertyDependencies(ctx, env.wsID, env.coll.ID, scoreProp.ID)
+	if err != nil {
+		t.Fatalf("InspectPropertyDependencies: %v", err)
+	}
+	if !deps.HasImpact || len(deps.Formulas) != 1 || len(deps.Views) != 1 || len(deps.Templates) != 1 {
+		t.Fatalf("unexpected dependencies: %+v", deps)
+	}
+
+	updRes, err := env.svc.UpdateProperty(ctx, UpdatePropertyInput{
+		WorkspaceID: env.wsID, PropertyID: scoreProp.ID, Name: "Points",
+	})
+	if err != nil {
+		t.Fatalf("UpdateProperty rename: %v", err)
+	}
+	if updRes.UpdatedFormulas != 1 {
+		t.Fatalf("UpdatedFormulas = %d, want 1", updRes.UpdatedFormulas)
+	}
+	reloadedFormula, err := env.store.GetPropertyByID(ctx, env.wsID, formulaProp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reloadedFormula.Config, `prop(\"Points\")`) {
+		t.Fatalf("formula config not rewritten: %s", reloadedFormula.Config)
+	}
+
+	if err := env.svc.DeleteProperty(ctx, env.wsID, scoreProp.ID); err != nil {
+		t.Fatalf("DeleteProperty: %v", err)
+	}
+	viewsAfter, _ := env.svc.ListViews(ctx, env.wsID, env.coll.ID)
+	va := viewsAfter[0]
+	if va.GroupByPropertyID != nil || va.CoverPropertyID != nil || strings.Contains(va.Filters, scoreProp.ID) || strings.Contains(va.Sorts, scoreProp.ID) || strings.Contains(va.Aggregations, scoreProp.ID) || strings.Contains(va.ViewOptions, scoreProp.ID) {
+		t.Fatalf("dangling references not pruned from view: %+v", va)
+	}
+	tplAfter, _ := env.store.GetCollectionTemplateByID(ctx, env.wsID, tpl.ID)
+	if strings.Contains(tplAfter.DefaultValues, scoreProp.ID) {
+		t.Fatalf("dangling reference not pruned from template: %s", tplAfter.DefaultValues)
+	}
+}
+
+func TestCheckboxNullCoalesceSort(t *testing.T) {
+	env := newDBTestEnv(t)
+	ctx := context.Background()
+
+	chkProp, err := env.svc.CreateProperty(ctx, env.wsID, env.coll.ID, "Verified", PropCheckbox, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rNil, err := env.svc.CreateRow(ctx, CreateRowInput{WorkspaceID: env.wsID, CollectionID: env.coll.ID, Title: "Untouched", ActorID: env.userID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rFalse, err := env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, Title: "Unchecked", ActorID: env.userID,
+		InitialValues: map[string]json.RawMessage{chkProp.ID: json.RawMessage(`false`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rTrue, err := env.svc.CreateRow(ctx, CreateRowInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, Title: "Checked", ActorID: env.userID,
+		InitialValues: map[string]json.RawMessage{chkProp.ID: json.RawMessage(`true`)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	projDesc, err := env.svc.ProjectView(ctx, ProjectViewInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, SortBy: chkProp.ID, SortDir: SortDesc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projDesc.Rows) != 3 || projDesc.Rows[0].PageID != rTrue.Page.ID {
+		t.Fatalf("expected Checked first on DESC, got %+v", projDesc.Rows)
+	}
+	// On ASC, Untouched (nil -> 0) and Unchecked (false -> 0) must both precede Checked (true -> 1).
+	projAsc, err := env.svc.ProjectView(ctx, ProjectViewInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, SortBy: chkProp.ID, SortDir: SortAsc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projAsc.Rows) != 3 || projAsc.Rows[2].PageID != rTrue.Page.ID {
+		t.Fatalf("expected Checked last on ASC (after nil & false), got %+v", projAsc.Rows)
+	}
+	// Also verify in-memory search+sort path matches!
+	projMem, err := env.svc.ProjectView(ctx, ProjectViewInput{
+		WorkspaceID: env.wsID, CollectionID: env.coll.ID, SortBy: chkProp.ID, SortDir: SortAsc, SearchQuery: "e",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projMem.Rows) != 3 || projMem.Rows[2].PageID != rTrue.Page.ID {
+		t.Fatalf("in-memory checkbox ASC expected Checked last, got %+v", projMem.Rows)
+	}
+	_ = rNil
+	_ = rFalse
+}

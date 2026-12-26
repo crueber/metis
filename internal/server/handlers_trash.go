@@ -135,7 +135,12 @@ func (s *Server) handleWorkspaceTrashPurgePost(w http.ResponseWriter, r *http.Re
 	checkPg := pg
 	checkPg.DeletedAt = nil
 	checkPg.ArchivedAt = nil
-	if !s.evaluatePageACL(ctx, w, r, wctx.ws, wctx.mem, checkPg, acl.CapDelete).Allowed {
+	dec := s.evaluatePageACL(ctx, w, r, wctx.ws, wctx.mem, checkPg, acl.CapDelete)
+	if !dec.Caps.Has(acl.CapView) {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Trashed page not found.", false)
+		return
+	}
+	if !dec.Allowed {
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to permanently delete this page.", false)
 		return
 	}
@@ -206,6 +211,10 @@ func (s *Server) handleWorkspaceTrashUnarchivePost(w http.ResponseWriter, r *htt
 	}
 	checkPg := pg
 	checkPg.ArchivedAt = nil
+	if !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, checkPg) {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
 	if !s.canEditPageACL(ctx, w, r, wctx.ws, wctx.mem, checkPg) {
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to unarchive this page.", false)
 		return
@@ -245,7 +254,12 @@ func (s *Server) handleAPITrashPageDelete(w http.ResponseWriter, r *http.Request
 	checkPg := pg
 	checkPg.DeletedAt = nil
 	checkPg.ArchivedAt = nil
-	if !s.evaluatePageACL(r.Context(), w, r, ws, mem, checkPg, acl.CapDelete).Allowed {
+	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, checkPg, acl.CapDelete)
+	if !dec.Caps.Has(acl.CapView) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Trashed page not found.", false, nil)
+		return
+	}
+	if !dec.Allowed {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to permanently delete this page.", false, nil)
 		return
 	}
@@ -333,7 +347,12 @@ func (s *Server) handleWorkspaceTrashRestorePost(w http.ResponseWriter, r *http.
 	checkPg := pg
 	checkPg.DeletedAt = nil
 	checkPg.ArchivedAt = nil
-	if !s.evaluatePageACL(ctx, w, r, wctx.ws, wctx.mem, checkPg, acl.CapDelete).Allowed {
+	dec := s.evaluatePageACL(ctx, w, r, wctx.ws, wctx.mem, checkPg, acl.CapDelete)
+	if !dec.Caps.Has(acl.CapView) {
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+		return
+	}
+	if !dec.Allowed {
 		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to restore this page.", false)
 		return
 	}
@@ -366,7 +385,7 @@ func (s *Server) handleAPIPageDuplicate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, src) {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
 	if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, src.ParentPageID) {

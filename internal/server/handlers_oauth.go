@@ -7,9 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -282,9 +284,18 @@ func (s *Server) handleOAuthServerMetadata(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func writeOAuthRateLimited(w http.ResponseWriter, retryAfter time.Duration) {
+	secs := int(math.Ceil(retryAfter.Seconds()))
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeOAuthError(w, http.StatusTooManyRequests, "rate_limited", "Rate limit exceeded.")
+}
+
 func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
-	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "dcr:"+s.clientIP(r)); !allowed {
-		s.writeRateLimited(w, r, retryAfter, "error", nil)
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyOAuthClient, "dcr:"+s.clientIP(r)); !allowed {
+		writeOAuthRateLimited(w, retryAfter)
 		return
 	}
 	raw, ok := s.readLimitedJSON(w, r)
@@ -604,8 +615,8 @@ func (s *Server) handleOAuthAuthorizePost(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleOAuthToken(w http.ResponseWriter, r *http.Request) {
-	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "oauth_tok:"+s.clientIP(r)); !allowed {
-		s.writeRateLimited(w, r, retryAfter, "error", nil)
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyOAuthClient, "oauth_tok:"+s.clientIP(r)); !allowed {
+		writeOAuthRateLimited(w, retryAfter)
 		return
 	}
 	if err := r.ParseForm(); err != nil {

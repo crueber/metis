@@ -895,6 +895,18 @@ func ptrEqual(a, b *string) bool {
 	return *a == *b
 }
 
+func validateBlockParenting(childType string, parent *store.Block) error {
+	if childType == block.TypeColumn {
+		if parent == nil || parent.Type != block.TypeColumnList {
+			return fmt.Errorf("%w: column must have a column_list parent", ErrInvalidMove)
+		}
+	}
+	if parent != nil && parent.Type == block.TypeColumnList && childType != block.TypeColumn {
+		return fmt.Errorf("%w: column_list can only contain column children", ErrInvalidMove)
+	}
+	return nil
+}
+
 func (s *Service) computeOrderKeyAndInsertTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -1082,6 +1094,7 @@ func (s *Service) applyInsertTx(
 
 	parentID := normalizeParentPtr(op.ParentID)
 	depth := 0
+	var parentPtr *store.Block
 	if parentID != nil {
 		parent, err := s.store.GetBlockTx(ctx, tx, req.PageID, *parentID)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && parent.DeletedAt != nil) {
@@ -1090,10 +1103,14 @@ func (s *Service) applyInsertTx(
 		if err != nil {
 			return AppliedOp{}, nil, nil, nil, err
 		}
+		parentPtr = &parent
 		depth = parent.Depth + 1
 		if depth > MaxBlockDepth {
 			return AppliedOp{}, nil, nil, reject(op.OpID, bid, "invalid_move", "maximum block depth (4) exceeded", nil), ErrInvalidMove
 		}
+	}
+	if err := validateBlockParenting(op.Type, parentPtr); err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, bid, "invalid_move", err.Error(), nil), err
 	}
 
 	childCount, err := s.store.CountLiveChildrenTx(ctx, tx, req.PageID, parentID)
@@ -1790,6 +1807,10 @@ func (s *Service) applyIndentTx(
 		return AppliedOp{}, nil, nil, nil, err
 	}
 
+	if cur.Type == block.TypeColumn || cur.Type == block.TypeColumnList {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "column and column_list blocks cannot be indented", nil), ErrInvalidMove
+	}
+
 	siblings, err := s.listLiveSiblingsTx(ctx, tx, req.PageID, cur.ParentBlockID, "")
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1805,6 +1826,9 @@ func (s *Service) applyIndentTx(
 	}
 	if prevSib == nil {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "no previous sibling to indent under", nil), ErrInvalidMove
+	}
+	if err := validateBlockParenting(cur.Type, prevSib); err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", err.Error(), nil), err
 	}
 
 	maxSubDepth, err := s.maxSubtreeRelativeDepthTx(ctx, tx, req.PageID, cur.ID, cur.Depth)
@@ -1894,6 +1918,9 @@ func (s *Service) applyOutdentTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
+	if cur.Type == block.TypeColumn {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "column cannot be outdented out of column_list", nil), ErrInvalidMove
+	}
 	if cur.ParentBlockID == nil || *cur.ParentBlockID == "" {
 		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "root-level block cannot be outdented", nil), ErrInvalidMove
 	}
@@ -1905,8 +1932,25 @@ func (s *Service) applyOutdentTx(
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
 	}
+	if parent.Type == block.TypeColumn {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "cannot outdent block out of column into column_list", nil), ErrInvalidMove
+	}
 
 	grandParentID := parent.ParentBlockID
+	var grandParentPtr *store.Block
+	if grandParentID != nil && *grandParentID != "" {
+		gp, gerr := s.store.GetBlockTx(ctx, tx, req.PageID, *grandParentID)
+		if errors.Is(gerr, store.ErrNotFound) || (gerr == nil && gp.DeletedAt != nil) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "grandparent block not found", nil), ErrInvalidMove
+		}
+		if gerr != nil {
+			return AppliedOp{}, nil, nil, nil, gerr
+		}
+		grandParentPtr = &gp
+	}
+	if err := validateBlockParenting(cur.Type, grandParentPtr); err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", err.Error(), nil), err
+	}
 	childCount, err := s.store.CountLiveChildrenTx(ctx, tx, req.PageID, grandParentID)
 	if err != nil {
 		return AppliedOp{}, nil, nil, nil, err
@@ -1980,6 +2024,7 @@ func (s *Service) applyMoveTx(
 
 	destParentID := normalizeParentPtr(op.ParentID)
 	newDepth := 0
+	var destParentPtr *store.Block
 	if destParentID != nil {
 		parent, err := s.store.GetBlockTx(ctx, tx, req.PageID, *destParentID)
 		if errors.Is(err, store.ErrNotFound) || (err == nil && parent.DeletedAt != nil) {
@@ -1988,6 +2033,7 @@ func (s *Service) applyMoveTx(
 		if err != nil {
 			return AppliedOp{}, nil, nil, nil, err
 		}
+		destParentPtr = &parent
 		// Cycle check using recursive CTE capped at depth 5.
 		hasCycle, err := s.wouldCreateCycleTx(ctx, tx, req.PageID, cur.ID, *destParentID)
 		if err != nil {
@@ -1997,6 +2043,9 @@ func (s *Service) applyMoveTx(
 			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "move would create a cycle", nil), ErrInvalidMove
 		}
 		newDepth = parent.Depth + 1
+	}
+	if err := validateBlockParenting(cur.Type, destParentPtr); err != nil {
+		return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", err.Error(), nil), err
 	}
 
 	maxSubDepth, err := s.maxSubtreeRelativeDepthTx(ctx, tx, req.PageID, cur.ID, cur.Depth)
@@ -2212,6 +2261,9 @@ func (s *Service) applyDeleteTx(
 		children, err := s.listLiveSiblingsTx(ctx, tx, req.PageID, &cur.ID, "")
 		if err != nil {
 			return AppliedOp{}, nil, nil, nil, err
+		}
+		if len(children) > 0 && (cur.Type == block.TypeColumn || cur.Type == block.TypeColumnList) {
+			return AppliedOp{}, nil, nil, reject(op.OpID, op.BlockID, "invalid_move", "cannot unwrap children of column or column_list via block delete", nil), ErrInvalidMove
 		}
 		afterID := cur.ID
 		for _, ch := range children {

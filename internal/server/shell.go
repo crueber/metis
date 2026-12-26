@@ -308,6 +308,10 @@ func (s *Server) buildShellData(
 
 	canCreatePages := wctx.mem.Role == "owner" || wctx.mem.Role == "admin" || wctx.mem.Role == "member"
 	canPin := isWorkspaceAdmin(wctx.mem.Role)
+	var watchedIDs []string
+	if s != nil && s.deps.Store != nil && wctx.ws.ID != "" && wctx.principal.UserID != "" {
+		watchedIDs, _ = s.deps.Store.ListUserWatchedPageIDs(ctx, wctx.ws.ID, wctx.principal.UserID)
+	}
 
 	pageTree := buildWorkspacePageTree(visibleSidebar, favSet, activePageID, wctx.sidebarHasChildren, wctx.sidebarChildCounts, wctx.sidebarHasMoreByParent, wctx.sidebarNextOffsetByParent)
 	softNavAncestors := extractActiveNavBranches(pageTree, activePageID)
@@ -366,6 +370,7 @@ func (s *Server) buildShellData(
 			CanCreatePages:     canCreatePages,
 			CanPin:             canPin,
 			PinnedPageIDs:      pinnedIDs,
+			WatchedPageIDs:     watchedIDs,
 		},
 	}
 }

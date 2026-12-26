@@ -173,10 +173,10 @@ func TestSecurityF11MoveOutOfRestrictedAncestor(t *testing.T) {
 	if !moved.Restricted {
 		t.Fatalf("F11: moved child must have restricted=true propagated from restricted ancestor")
 	}
-	// Outsider (not granted on Secret Parent) MUST still get 403 on moved child!
+	// Outsider (not granted on Secret Parent) MUST still get 404 on moved child!
 	recOut := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+child.ID+"/snapshot", outsiderCookies, "", nil, nil)
-	if recOut.Code != http.StatusForbidden {
-		t.Fatalf("F11: outsider snapshot on moved restricted child got %d, want 403", recOut.Code)
+	if recOut.Code != http.StatusNotFound {
+		t.Fatalf("F11: outsider snapshot on moved restricted child got %d, want 404", recOut.Code)
 	}
 	// Bob (had grant on Secret Parent) MUST retain access on moved child!
 	recBob := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+child.ID+"/snapshot", bobCookies, "", nil, nil)

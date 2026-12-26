@@ -724,12 +724,12 @@ func TestShareAndPublishMatrix500(t *testing.T) {
 		t.Fatalf("plainMember re-authed page after revocation got %d, want 403", rec.Code)
 	}
 	totalHTTPRequests++
-	if rec := doAuthedForm(env, http.MethodGet, base+"/f/"+privFileID, plainMember.cookies, nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("plainMember /f/{id} after revocation got %d, want 403", rec.Code)
+	if rec := doAuthedForm(env, http.MethodGet, base+"/f/"+privFileID, plainMember.cookies, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("plainMember /f/{id} after revocation got %d, want 404", rec.Code)
 	}
 	totalHTTPRequests++
-	if rec := doAuthedForm(env, http.MethodGet, base+"/api/v1/files/"+privFileID, plainMember.cookies, nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("plainMember /api/v1/files/{id} after revocation got %d, want 403", rec.Code)
+	if rec := doAuthedForm(env, http.MethodGet, base+"/api/v1/files/"+privFileID, plainMember.cookies, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("plainMember /api/v1/files/{id} after revocation got %d, want 404", rec.Code)
 	}
 	totalHTTPRequests++
 

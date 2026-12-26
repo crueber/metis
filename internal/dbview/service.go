@@ -32,6 +32,8 @@ func NewService(st *store.Store) *Service {
 	}
 }
 
+var ErrDuplicateProperty = errors.New("a property with this name already exists")
+
 func (s *Service) nowUTC() time.Time {
 	if s.Now != nil {
 		return s.Now().UTC()
@@ -45,6 +47,9 @@ func mapStoreErr(err error) error {
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		return ErrNotFound
+	}
+	if errors.Is(err, store.ErrDuplicateProperty) {
+		return ErrDuplicateProperty
 	}
 	if errors.Is(err, store.ErrConflict) {
 		return ErrConflict
@@ -539,89 +544,372 @@ type UpdatePropertyInput struct {
 	ConfirmLossy bool
 }
 
-// PropertyUpdateResult returns the updated property and any type-conversion impact metadata.
+// PropertyUpdateResult returns the updated property, type-conversion impact metadata, and rewritten formula count.
 type PropertyUpdateResult struct {
-	Property store.Property
-	Impact   TypeChangeImpact
+	Property        store.Property
+	Impact          TypeChangeImpact
+	UpdatedFormulas int
 }
 
-// UpdateProperty validates config and optionally changes property type, enforcing lossy-conversion confirmation (FR-050).
-func (s *Service) UpdateProperty(ctx context.Context, in UpdatePropertyInput) (PropertyUpdateResult, error) {
-	var curProp store.Property
-	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
-		var txErr error
-		curProp, txErr = s.store.GetPropertyTx(ctx, tx, in.WorkspaceID, in.PropertyID)
-		return txErr
-	})
-	if errors.Is(err, store.ErrNotFound) {
-		return PropertyUpdateResult{}, ErrNotFound
+// PropertyDependencyFormula identifies a sibling formula referencing a property.
+type PropertyDependencyFormula struct {
+	PropertyID   string `json:"property_id"`
+	PropertyName string `json:"property_name"`
+}
+
+// PropertyDependencyRollup identifies a rollup referencing a property.
+type PropertyDependencyRollup struct {
+	CollectionID string `json:"collection_id,omitempty"`
+	PropertyID   string `json:"property_id"`
+	PropertyName string `json:"property_name"`
+	Role         string `json:"role"` // "relation" | "target"
+}
+
+// PropertyDependencyRelation identifies a synced two-way relation property.
+type PropertyDependencyRelation struct {
+	CollectionID string `json:"collection_id"`
+	PropertyID   string `json:"property_id"`
+	PropertyName string `json:"property_name"`
+}
+
+// PropertyDependencyView identifies a view referencing a property.
+type PropertyDependencyView struct {
+	ViewID   string   `json:"view_id"`
+	ViewName string   `json:"view_name"`
+	Usages   []string `json:"usages"`
+}
+
+// PropertyDependencyTemplate identifies a collection template defaulting a property.
+type PropertyDependencyTemplate struct {
+	TemplateID   string `json:"template_id"`
+	TemplateName string `json:"template_name"`
+}
+
+// PropertyDependencies summarizes all formulas, rollups, relations, views, and templates referencing a property.
+type PropertyDependencies struct {
+	PropertyID   string                       `json:"property_id"`
+	PropertyName string                       `json:"property_name"`
+	Formulas     []PropertyDependencyFormula  `json:"formulas,omitempty"`
+	Rollups      []PropertyDependencyRollup   `json:"rollups,omitempty"`
+	Relations    []PropertyDependencyRelation `json:"relations,omitempty"`
+	Views        []PropertyDependencyView     `json:"views,omitempty"`
+	Templates    []PropertyDependencyTemplate `json:"templates,omitempty"`
+	HasImpact    bool                         `json:"has_impact"`
+}
+
+func filterGroupContainsProp(fg *FilterGroup, propID string) bool {
+	if fg == nil {
+		return false
 	}
+	for _, n := range fg.Rules {
+		if n.Rule != nil && n.Rule.PropertyID == propID {
+			return true
+		}
+		if n.Group != nil && filterGroupContainsProp(n.Group, propID) {
+			return true
+		}
+	}
+	return false
+}
+
+// InspectPropertyDependencies returns formulas, rollups, two-way relations, views, and templates referencing propertyID.
+func (s *Service) InspectPropertyDependencies(ctx context.Context, wsID, collectionID, propertyID string) (PropertyDependencies, error) {
+	if _, err := s.store.GetCollectionByID(ctx, wsID, collectionID); err != nil {
+		return PropertyDependencies{}, mapStoreErr(err)
+	}
+	props, err := s.store.ListProperties(ctx, wsID, collectionID)
 	if err != nil {
-		return PropertyUpdateResult{}, err
+		return PropertyDependencies{}, mapStoreErr(err)
 	}
-
-	targetType := curProp.Type
-	impact := TypeChangeImpact{Allowed: true, Lossy: false}
-	if in.NewType != "" && in.NewType != curProp.Type {
-		impact, err = CheckPropertyTypeChange(curProp.Type, in.NewType)
-		if err != nil {
-			return PropertyUpdateResult{Impact: impact}, err
-		}
-		if impact.Lossy && !in.ConfirmLossy {
-			return PropertyUpdateResult{Impact: impact}, fmt.Errorf("%w: %s", ErrLossyTypeChange, impact.Warning)
-		}
-		targetType = in.NewType
-	}
-
-	targetName := curProp.Name
-	if strings.TrimSpace(in.Name) != "" {
-		targetName = strings.TrimSpace(in.Name)
-		if len([]rune(targetName)) > 120 {
-			return PropertyUpdateResult{}, fmt.Errorf("%w: property name exceeds 120 characters", ErrInvalidPropertyConfig)
+	var target *store.Property
+	propByID := make(map[string]store.Property, len(props))
+	for i := range props {
+		propByID[props[i].ID] = props[i]
+		if props[i].ID == propertyID {
+			target = &props[i]
 		}
 	}
+	if target == nil {
+		return PropertyDependencies{}, ErrNotFound
+	}
 
-	cfgStr := in.ConfigJSON
-	if strings.TrimSpace(cfgStr) != "" {
-		cfg, perr := ParsePropertyConfig(cfgStr)
+	out := PropertyDependencies{
+		PropertyID:   target.ID,
+		PropertyName: target.Name,
+	}
+	targetCfg, _ := ParsePropertyConfig(target.Config)
+
+	for _, p := range props {
+		if p.ID == target.ID {
+			continue
+		}
+		cfg, perr := ParsePropertyConfig(p.Config)
 		if perr != nil {
-			return PropertyUpdateResult{}, perr
+			continue
 		}
-		if verr := ValidatePropertyConfig(targetType, cfg); verr != nil {
-			return PropertyUpdateResult{}, verr
+		if p.Type == PropFormula && strings.TrimSpace(cfg.Expression) != "" {
+			if ast, ferr := ParseFormula(cfg.Expression); ferr == nil {
+				for _, ref := range ast.PropRefs {
+					if strings.EqualFold(strings.TrimSpace(ref), strings.TrimSpace(target.Name)) {
+						out.Formulas = append(out.Formulas, PropertyDependencyFormula{
+							PropertyID:   p.ID,
+							PropertyName: p.Name,
+						})
+						break
+					}
+				}
+			}
+		} else if p.Type == PropRollup {
+			if cfg.RelationPropertyID == target.ID {
+				out.Rollups = append(out.Rollups, PropertyDependencyRollup{
+					CollectionID: collectionID,
+					PropertyID:   p.ID,
+					PropertyName: p.Name,
+					Role:         "relation",
+				})
+			} else if cfg.TargetPropertyID == target.ID {
+				if relProp, ok := propByID[cfg.RelationPropertyID]; ok {
+					if relCfg, rerr := ParsePropertyConfig(relProp.Config); rerr == nil && relCfg.TargetCollectionID == collectionID {
+						out.Rollups = append(out.Rollups, PropertyDependencyRollup{
+							CollectionID: collectionID,
+							PropertyID:   p.ID,
+							PropertyName: p.Name,
+							Role:         "target",
+						})
+					}
+				}
+			}
 		}
-		if targetType == PropFormula {
-			props, lerr := s.store.ListProperties(ctx, in.WorkspaceID, curProp.CollectionID)
+	}
+
+	if allColls, cerr := s.store.ListCollections(ctx, wsID); cerr == nil {
+		for _, c := range allColls {
+			if c.ID == collectionID {
+				continue
+			}
+			cProps, lerr := s.store.ListProperties(ctx, wsID, c.ID)
 			if lerr != nil {
-				return PropertyUpdateResult{}, mapStoreErr(lerr)
+				continue
 			}
-			if cerr := checkFormulaCycles(props, curProp.ID, targetName, cfg.Expression); cerr != nil {
-				return PropertyUpdateResult{}, cerr
+			cPropMap := make(map[string]store.Property, len(cProps))
+			for _, cp := range cProps {
+				cPropMap[cp.ID] = cp
 			}
-		} else if targetType == PropRelation {
-			if _, cerr := s.store.GetCollectionByID(ctx, in.WorkspaceID, cfg.TargetCollectionID); cerr != nil {
-				return PropertyUpdateResult{}, mapStoreErr(cerr)
+			for _, cp := range cProps {
+				cfg, perr := ParsePropertyConfig(cp.Config)
+				if perr != nil {
+					continue
+				}
+				if cp.Type == PropRelation && (cfg.SyncedPropertyID == target.ID || (target.Type == PropRelation && targetCfg.TwoWay && targetCfg.SyncedPropertyID == cp.ID)) {
+					out.Relations = append(out.Relations, PropertyDependencyRelation{
+						CollectionID: c.ID,
+						PropertyID:   cp.ID,
+						PropertyName: cp.Name,
+					})
+				} else if cp.Type == PropRollup && cfg.TargetPropertyID == target.ID {
+					if relProp, ok := cPropMap[cfg.RelationPropertyID]; ok {
+						if relCfg, rerr := ParsePropertyConfig(relProp.Config); rerr == nil && relCfg.TargetCollectionID == collectionID {
+							out.Rollups = append(out.Rollups, PropertyDependencyRollup{
+								CollectionID: c.ID,
+								PropertyID:   cp.ID,
+								PropertyName: cp.Name,
+								Role:         "target",
+							})
+						}
+					}
+				}
 			}
 		}
-		normB, _ := json.Marshal(cfg)
-		cfgStr = string(normB)
 	}
 
-	updated, err := s.store.UpdateProperty(ctx, in.WorkspaceID, in.PropertyID, in.Name, cfgStr, in.Position)
+	if target.Type == PropRelation && targetCfg.TwoWay && targetCfg.SyncedPropertyID != "" && targetCfg.TargetCollectionID == collectionID {
+		if sp, ok := propByID[targetCfg.SyncedPropertyID]; ok {
+			out.Relations = append(out.Relations, PropertyDependencyRelation{
+				CollectionID: collectionID,
+				PropertyID:   sp.ID,
+				PropertyName: sp.Name,
+			})
+		}
+	}
+
+	if views, verr := s.store.ListViews(ctx, wsID, collectionID); verr == nil {
+		for _, v := range views {
+			var usages []string
+			if fg, ferr := parseViewFilterGroup(v.Filters); ferr == nil && filterGroupContainsProp(fg, target.ID) {
+				usages = append(usages, "filter")
+			}
+			var sortRules []SortRule
+			if json.Unmarshal([]byte(v.Sorts), &sortRules) == nil {
+				for _, sr := range sortRules {
+					if sr.PropertyID == target.ID {
+						usages = append(usages, "sort")
+						break
+					}
+				}
+			}
+			if v.GroupByPropertyID != nil && *v.GroupByPropertyID == target.ID {
+				usages = append(usages, "group_by")
+			}
+			if v.CoverPropertyID != nil && *v.CoverPropertyID == target.ID {
+				usages = append(usages, "cover")
+			}
+			var aggs map[string]string
+			if json.Unmarshal([]byte(v.Aggregations), &aggs) == nil {
+				if fn := strings.TrimSpace(aggs[target.ID]); fn != "" && fn != "none" {
+					usages = append(usages, "aggregation")
+				}
+			}
+			var vOpts map[string]any
+			if json.Unmarshal([]byte(v.ViewOptions), &vOpts) == nil {
+				if dp, _ := vOpts["date_property_id"].(string); dp == target.ID {
+					usages = append(usages, "date")
+				}
+				if cs, _ := vOpts["cover_source"].(string); cs == target.ID {
+					usages = append(usages, "cover")
+				}
+			}
+			if len(usages) > 0 {
+				out.Views = append(out.Views, PropertyDependencyView{
+					ViewID:   v.ID,
+					ViewName: v.Name,
+					Usages:   usages,
+				})
+			}
+		}
+	}
+
+	if tpls, terr := s.store.ListCollectionTemplates(ctx, wsID, collectionID); terr == nil {
+		for _, tpl := range tpls {
+			var defMap map[string]json.RawMessage
+			if json.Unmarshal([]byte(tpl.DefaultValues), &defMap) != nil || len(defMap) == 0 {
+				continue
+			}
+			matched := false
+			if _, ok := defMap[target.ID]; ok {
+				matched = true
+			} else {
+				for k := range defMap {
+					if strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(target.Name)) {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				out.Templates = append(out.Templates, PropertyDependencyTemplate{
+					TemplateID:   tpl.ID,
+					TemplateName: tpl.Name,
+				})
+			}
+		}
+	}
+
+	out.HasImpact = len(out.Formulas)+len(out.Rollups)+len(out.Relations)+len(out.Views)+len(out.Templates) > 0
+	return out, nil
+}
+
+// UpdateProperty atomically validates config, rewrites sibling formula references on rename,
+// and optionally converts property type + re-projects row_values in a single transaction (FR-050).
+func (s *Service) UpdateProperty(ctx context.Context, in UpdatePropertyInput) (PropertyUpdateResult, error) {
+	if strings.TrimSpace(in.Name) != "" && len([]rune(strings.TrimSpace(in.Name))) > 120 {
+		return PropertyUpdateResult{}, fmt.Errorf("%w: property name exceeds 120 characters", ErrInvalidPropertyConfig)
+	}
+
+	now := s.nowUTC()
+	var updated store.Property
+	impact := TypeChangeImpact{Allowed: true, Lossy: false}
+	updatedFormulas := 0
+
+	err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
+		curProp, err := s.store.GetPropertyTx(ctx, tx, in.WorkspaceID, in.PropertyID)
+		if err != nil {
+			return err
+		}
+
+		targetType := curProp.Type
+		if in.NewType != "" && in.NewType != curProp.Type {
+			var terr error
+			impact, terr = CheckPropertyTypeChange(curProp.Type, in.NewType)
+			if terr != nil {
+				return terr
+			}
+			if impact.Lossy && !in.ConfirmLossy {
+				return fmt.Errorf("%w: %s", ErrLossyTypeChange, impact.Warning)
+			}
+			targetType = in.NewType
+		}
+
+		targetName := curProp.Name
+		if strings.TrimSpace(in.Name) != "" {
+			targetName = strings.TrimSpace(in.Name)
+		}
+
+		props, err := s.store.ListPropertiesTx(ctx, tx, in.WorkspaceID, curProp.CollectionID)
+		if err != nil {
+			return err
+		}
+
+		cfgStr := in.ConfigJSON
+		if strings.TrimSpace(cfgStr) != "" {
+			cfg, perr := ParsePropertyConfig(cfgStr)
+			if perr != nil {
+				return perr
+			}
+			if verr := ValidatePropertyConfig(targetType, cfg); verr != nil {
+				return verr
+			}
+			if targetType == PropFormula {
+				if cerr := checkFormulaCycles(props, curProp.ID, targetName, cfg.Expression); cerr != nil {
+					return cerr
+				}
+			} else if targetType == PropRelation {
+				if _, cerr := s.store.GetCollectionByID(ctx, in.WorkspaceID, cfg.TargetCollectionID); cerr != nil {
+					return cerr
+				}
+			}
+			normB, _ := json.Marshal(cfg)
+			cfgStr = string(normB)
+		}
+
+		updated, err = s.store.UpdatePropertyTx(ctx, tx, in.WorkspaceID, in.PropertyID, in.Name, cfgStr, in.Position, now)
+		if err != nil {
+			return err
+		}
+
+		if in.NewType != "" && in.NewType != curProp.Type {
+			if err := s.store.UpdatePropertyTypeTx(ctx, tx, in.WorkspaceID, updated.CollectionID, in.PropertyID, in.NewType, now); err != nil {
+				return err
+			}
+			updated.Type = in.NewType
+		}
+
+		if targetName != curProp.Name {
+			for _, p := range props {
+				if p.ID == curProp.ID || p.Type != PropFormula {
+					continue
+				}
+				pcfg, perr := ParsePropertyConfig(p.Config)
+				if perr != nil || strings.TrimSpace(pcfg.Expression) == "" {
+					continue
+				}
+				if nextExpr, changed := RenameFormulaPropertyRefs(pcfg.Expression, curProp.Name, targetName); changed {
+					pcfg.Expression = nextExpr
+					nb, _ := json.Marshal(pcfg)
+					if _, uerr := s.store.UpdatePropertyTx(ctx, tx, in.WorkspaceID, p.ID, "", string(nb), "", now); uerr != nil {
+						return uerr
+					}
+					updatedFormulas++
+				}
+			}
+		}
+
+		return nil
+	})
 	if err != nil {
-		return PropertyUpdateResult{}, mapStoreErr(err)
+		return PropertyUpdateResult{Impact: impact}, mapStoreErr(err)
 	}
 
-	if in.NewType != "" && in.NewType != curProp.Type {
-		if err := s.store.WithTx(ctx, func(tx *sql.Tx) error {
-			return s.store.UpdatePropertyTypeTx(ctx, tx, in.WorkspaceID, updated.CollectionID, in.PropertyID, in.NewType, s.nowUTC())
-		}); err != nil {
-			return PropertyUpdateResult{}, err
-		}
-		updated.Type = in.NewType
-	}
-
-	return PropertyUpdateResult{Property: updated, Impact: impact}, nil
+	return PropertyUpdateResult{Property: updated, Impact: impact, UpdatedFormulas: updatedFormulas}, nil
 }
 
 func (s *Service) DeleteProperty(ctx context.Context, wsID, propertyID string) error {
@@ -1052,8 +1340,10 @@ func sortKindForProperty(p store.Property) string {
 	switch p.Type {
 	case PropStatus:
 		return "status"
-	case PropNumber, PropCheckbox:
+	case PropNumber:
 		return "number"
+	case PropCheckbox:
+		return "checkbox"
 	case PropDate:
 		return "date"
 	case PropTitle:
@@ -1881,7 +2171,7 @@ func sortProjectedRows(rows []ProjectedRow, sorts []store.CollectionSortRule, pr
 					}
 					return cmp < 0
 				}
-			case "number", "checkbox":
+			case "number":
 				ca, cb := a.Cells[sr.PropertyID], b.Cells[sr.PropertyID]
 				if ca.SortNum == nil && cb.SortNum == nil {
 					continue
@@ -1894,6 +2184,26 @@ func sortProjectedRows(rows []ProjectedRow, sorts []store.CollectionSortRule, pr
 				}
 				if *ca.SortNum != *cb.SortNum {
 					if *ca.SortNum < *cb.SortNum {
+						cmp = -1
+					} else {
+						cmp = 1
+					}
+					if desc {
+						cmp = -cmp
+					}
+					return cmp < 0
+				}
+			case "checkbox":
+				ca, cb := a.Cells[sr.PropertyID], b.Cells[sr.PropertyID]
+				va, vb := 0.0, 0.0
+				if ca.SortNum != nil {
+					va = *ca.SortNum
+				}
+				if cb.SortNum != nil {
+					vb = *cb.SortNum
+				}
+				if va != vb {
+					if va < vb {
 						cmp = -1
 					} else {
 						cmp = 1
@@ -3417,6 +3727,14 @@ type ImportCSVInput struct {
 	CSVData      []byte
 }
 
+// CSVRowError describes a single row/cell validation or creation failure during CSV import.
+type CSVRowError struct {
+	Row    int    `json:"row"`
+	Column string `json:"column,omitempty"`
+	Value  string `json:"value,omitempty"`
+	Reason string `json:"reason"`
+}
+
 // ImportCSVResult summarizes a CSV import operation.
 type ImportCSVResult struct {
 	Collection   store.Collection `json:"collection"`
@@ -3424,6 +3742,17 @@ type ImportCSVResult struct {
 	CreatedProps int              `json:"created_props"`
 	ImportedRows int              `json:"imported_rows"`
 	SkippedRows  int              `json:"skipped_rows"`
+	RowErrors    []CSVRowError    `json:"row_errors,omitempty"`
+}
+
+const maxCSVRowErrors = 50
+
+func truncateCSVErrVal(s string) string {
+	r := []rune(s)
+	if len(r) > 80 {
+		return string(r[:80]) + "…"
+	}
+	return s
 }
 
 // ImportCollectionCSV parses CSVData, infers/creates properties, and imports validated rows.
@@ -3513,7 +3842,10 @@ func (s *Service) ImportCollectionCSV(ctx context.Context, in ImportCSVInput) (I
 			newType = PropText
 		}
 		cfgJSON := "{}"
-		if newType == PropSelect && len(col.Options) > 0 {
+		if newType == PropNumber && col.NumberFormat == "percent" {
+			b, _ := json.Marshal(PropertyConfig{NumberFormat: "percent"})
+			cfgJSON = string(b)
+		} else if newType == PropSelect && len(col.Options) > 0 {
 			opts := make([]PropertyOption, 0, len(col.Options))
 			usedOptIDs := make(map[string]bool, len(col.Options))
 			palette := []string{"slate", "amber", "sage", "accent"}
@@ -3541,8 +3873,92 @@ func (s *Service) ImportCollectionCSV(ctx context.Context, in ImportCSVInput) (I
 		propByName[strings.ToLower(strings.TrimSpace(created.Name))] = created
 	}
 
+	// Auto-add unseen select/status/multi_select options on existing collections when options are configured.
+	if strings.TrimSpace(in.CollectionID) != "" {
+		palette := []string{"slate", "amber", "sage", "accent"}
+		for _, col := range parsed.Columns {
+			prop := colPropMap[col.Name]
+			if prop.Type != PropSelect && prop.Type != PropStatus && prop.Type != PropMultiSelect {
+				continue
+			}
+			cfg, perr := ParsePropertyConfig(prop.Config)
+			if perr != nil || len(cfg.Options) == 0 {
+				continue
+			}
+			known := make(map[string]bool, len(cfg.Options)*2)
+			usedIDs := make(map[string]bool, len(cfg.Options))
+			for _, o := range cfg.Options {
+				known[strings.ToLower(strings.TrimSpace(o.ID))] = true
+				known[strings.ToLower(strings.TrimSpace(o.Label))] = true
+				usedIDs[o.ID] = true
+			}
+			added := false
+			for _, rowMap := range parsed.Rows {
+				rawStr := strings.TrimSpace(rowMap[col.Name])
+				if rawStr == "" {
+					continue
+				}
+				var candidates []string
+				if prop.Type == PropMultiSelect {
+					for _, part := range strings.Split(rawStr, ",") {
+						if t := strings.TrimSpace(part); t != "" {
+							candidates = append(candidates, t)
+						}
+					}
+				} else {
+					candidates = []string{rawStr}
+				}
+				for _, cand := range candidates {
+					if validateCellString(cand, false, 80) != nil {
+						continue
+					}
+					key := strings.ToLower(cand)
+					if known[key] {
+						continue
+					}
+					oid := sanitizeExportFilename(cand)
+					if oid == "" {
+						oid = fmt.Sprintf("opt_%d", len(cfg.Options)+1)
+					}
+					base := oid
+					for suf := 2; usedIDs[oid]; suf++ {
+						oid = fmt.Sprintf("%s_%d", base, suf)
+					}
+					usedIDs[oid] = true
+					known[key] = true
+					known[strings.ToLower(oid)] = true
+					cfg.Options = append(cfg.Options, PropertyOption{
+						ID:    oid,
+						Label: cand,
+						Color: palette[len(cfg.Options)%len(palette)],
+					})
+					added = true
+				}
+			}
+			if added {
+				nb, _ := json.Marshal(cfg)
+				if upd, uerr := s.store.UpdateProperty(ctx, in.WorkspaceID, prop.ID, "", string(nb), ""); uerr == nil {
+					colPropMap[col.Name] = upd
+				}
+			}
+		}
+	}
+
 	importedRows := 0
 	skippedRows := 0
+	var rowErrors []CSVRowError
+	addRowErr := func(rowNum int, colName, val, reason string) {
+		if len(rowErrors) >= maxCSVRowErrors {
+			return
+		}
+		rowErrors = append(rowErrors, CSVRowError{
+			Row:    rowNum,
+			Column: colName,
+			Value:  truncateCSVErrVal(val),
+			Reason: reason,
+		})
+	}
+
 	for rIdx, rowMap := range parsed.Rows {
 		rowTitle := ""
 		initVals := make(map[string]json.RawMessage)
@@ -3569,10 +3985,12 @@ func (s *Service) ImportCollectionCSV(ctx context.Context, in ImportCSVInput) (I
 			rawJSON, convErr := csvValueToJSON(prop, rawStr)
 			if convErr != nil {
 				rowInvalid = true
+				addRowErr(rIdx+1, col.Name, rawStr, convErr.Error())
 				break
 			}
 			if _, _, verr := ValidateCellValue(prop, rawJSON); verr != nil {
 				rowInvalid = true
+				addRowErr(rIdx+1, col.Name, rawStr, verr.Error())
 				break
 			}
 			initVals[prop.ID] = rawJSON
@@ -3593,6 +4011,7 @@ func (s *Service) ImportCollectionCSV(ctx context.Context, in ImportCSVInput) (I
 			InitialValues: initVals,
 		}); rerr != nil {
 			skippedRows++
+			addRowErr(rIdx+1, "", rowTitle, rerr.Error())
 			continue
 		}
 		importedRows++
@@ -3604,6 +4023,7 @@ func (s *Service) ImportCollectionCSV(ctx context.Context, in ImportCSVInput) (I
 		CreatedProps: createdProps,
 		ImportedRows: importedRows,
 		SkippedRows:  skippedRows,
+		RowErrors:    rowErrors,
 	}, nil
 }
 
@@ -3619,27 +4039,22 @@ func csvValueToJSON(prop store.Property, val string) (json.RawMessage, error) {
 			return nil, ErrInvalidCellValue
 		}
 	case PropNumber:
-		f, err := strconv.ParseFloat(strings.TrimSpace(val), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		f, _, ok := parseCSVNumber(val)
+		if !ok {
 			return nil, ErrInvalidCellValue
 		}
 		b, _ := json.Marshal(f)
 		return b, nil
 	case PropDate:
-		for _, layout := range []string{
-			"2006-01-02",
-			"2006-01-02T15:04:05.000Z",
-			time.RFC3339Nano,
-			time.RFC3339,
-			"2006-01-02T15:04:05",
-			"2006-01-02 15:04:05",
-		} {
-			if t, err := time.Parse(layout, val); err == nil {
-				if layout == "2006-01-02" {
-					b, _ := json.Marshal(t.Format("2006-01-02"))
-					return b, nil
-				}
-				b, _ := json.Marshal(t.UTC().Format("2006-01-02T15:04:05.000Z"))
+		if norm, _, ok := parseCSVDateToken(val); ok {
+			b, _ := json.Marshal(norm)
+			return b, nil
+		}
+		if left, right, ok := splitCSVDateRange(val); ok {
+			s1, t1, ok1 := parseCSVDateToken(left)
+			s2, t2, ok2 := parseCSVDateToken(right)
+			if ok1 && ok2 && !t2.Before(t1) {
+				b, _ := json.Marshal(DateRangeValue{Start: s1, End: s2})
 				return b, nil
 			}
 		}
@@ -3834,11 +4249,16 @@ func encodeMultiSortCollectionRowCursor(sorts []store.CollectionSortRule, status
 				rn = *r.Page.RowNumber
 			}
 			parts[i].Num = float64(rn)
-		case "number", "checkbox":
+		case "number":
 			cv, ok := r.Values[sr.PropertyID]
 			if !ok || cv.SortNum == nil {
 				parts[i].Null = true
 			} else {
+				parts[i].Num = *cv.SortNum
+			}
+		case "checkbox":
+			cv, ok := r.Values[sr.PropertyID]
+			if ok && cv.SortNum != nil {
 				parts[i].Num = *cv.SortNum
 			}
 		case "status":
@@ -3950,6 +4370,11 @@ func encodeCollectionRowCursor(sortKind, sortPropID string, statusOptionIDs []st
 		} else {
 			numVal = *cv.SortNum
 		}
+	case "checkbox":
+		cv, ok := r.Values[sortPropID]
+		if ok && cv.SortNum != nil {
+			numVal = *cv.SortNum
+		}
 	case "date":
 		cv, ok := r.Values[sortPropID]
 		if !ok || cv.SortTS == nil || *cv.SortTS == "" {
@@ -3979,7 +4404,7 @@ func encodeCollectionRowCursor(sortKind, sortPropID string, statusOptionIDs []st
 		nullFlag = "1"
 	}
 	valPart := strVal
-	if sortKind == "number" || sortKind == "id" || sortKind == "status" {
+	if sortKind == "number" || sortKind == "checkbox" || sortKind == "id" || sortKind == "status" {
 		if !isNull {
 			valPart = strconv.FormatFloat(numVal, 'g', -1, 64)
 		} else {

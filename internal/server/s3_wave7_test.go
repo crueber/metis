@@ -114,12 +114,12 @@ func TestWave7BackendPolishAndAuditLifecycle(t *testing.T) {
 	if noneRec.Code != http.StatusOK {
 		t.Fatalf("PATCH grant role=none: got %d body=%s", noneRec.Code, noneRec.Body.String())
 	}
-	// Verify explicit deny blocks member even on a shared workspace page.
+	// Verify explicit deny blocks member even on a shared workspace page (404 per B6).
 	deniedRec := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/threads", memberCookies, memberCSRF, map[string]any{
 		"body": []map[string]any{{"t": "text", "v": "Should be denied"}},
 	})
-	if deniedRec.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 while explicit deny role=none is set, got %d body=%s", deniedRec.Code, deniedRec.Body.String())
+	if deniedRec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 while explicit deny role=none is set, got %d body=%s", deniedRec.Code, deniedRec.Body.String())
 	}
 	// Clearing the grant restores workspace access.
 	clearRec := doAuthedJSON(env, http.MethodPatch, base+"/api/v1/pages/"+pg.ID+"/share/grants/"+grant.ID, ownerCookies, ownerCSRF, map[string]any{

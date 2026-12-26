@@ -387,13 +387,13 @@ func TestD5SharingPublishInvitesAccessRequestsAndACL(t *testing.T) {
 		t.Fatalf("A31 SVG got %d, want 415: %s", recSVG.Code, recSVG.Body.String())
 	}
 
-	// Unauthenticated /f/{id} -> 403
-	if rec := env.serve(httptest.NewRequest(http.MethodGet, base+upResp.File.URL, nil)); rec.Code != http.StatusForbidden {
-		t.Fatalf("unauthenticated /f/{id} got %d, want 403", rec.Code)
+	// Unauthenticated /f/{id} -> 401
+	if rec := env.serve(httptest.NewRequest(http.MethodGet, base+upResp.File.URL, nil)); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /f/{id} got %d, want 401", rec.Code)
 	}
-	// Newbie (no access to privPage) -> 403
-	if rec := doAuthedForm(env, http.MethodGet, base+upResp.File.URL, newbieCookies, nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("unauthorized user /f/{id} got %d, want 403", rec.Code)
+	// Newbie (no access to privPage) -> 404
+	if rec := doAuthedForm(env, http.MethodGet, base+upResp.File.URL, newbieCookies, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("unauthorized user /f/{id} got %d, want 404", rec.Code)
 	}
 	// Editor -> 200 image/png + X-Content-Type-Options: nosniff
 	recFile := doAuthedForm(env, http.MethodGet, base+upResp.File.URL, editorCookies, nil)
@@ -832,5 +832,141 @@ func TestRepublishUpgradesLegacySlugToOpaqueID(t *testing.T) {
 	_ = json.Unmarshal(recRepub2.Body.Bytes(), &pub2)
 	if pub2.Publish.Slug != pub1.Publish.Slug || pub2.Publish.URL != wantURL {
 		t.Fatalf("expected second republish to reuse %q (%q), got %+v", pub1.Publish.Slug, wantURL, pub2.Publish)
+	}
+}
+
+func TestB2B6B33ShareGeneralRoleAccessRequestAndRateLimits(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	base := "https://metis.example.com"
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "b2-owner@example.com", "Owner", "StrongPass!12345")
+	member, memberCookies, memberCSRF := loginTestUser(t, env, "b2-member@example.com", "Member", "StrongPass!12345")
+	guest, guestCookies, guestCSRF := loginTestUser(t, env, "b2-guest@example.com", "Guest", "StrongPass!12345")
+
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "b2-ws", "B2 Workspace", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addWorkspaceMember(t, env, ws.ID, member.ID, "member")
+	addWorkspaceMember(t, env, ws.ID, guest.ID, "guest")
+
+	wsPg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Workspace General Access Doc",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// B2: Initial unset workspace page reports effective_general_role="edit" and general_role_is_default=true.
+	recGet0 := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+wsPg.ID+"/share", ownerCookies, "", nil, nil)
+	if recGet0.Code != http.StatusOK || !strings.Contains(recGet0.Body.String(), `"effective_general_role":"edit"`) || !strings.Contains(recGet0.Body.String(), `"general_role_is_default":true`) {
+		t.Fatalf("initial share GET mismatch: code=%d body=%s", recGet0.Code, recGet0.Body.String())
+	}
+
+	// B2: restricted:true + non-empty general_role -> 422 validation_failed.
+	rec422 := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+wsPg.ID+"/share", ownerCookies, ownerCSRF, nil, []byte(`{"restricted":true,"general_role":"view"}`))
+	if rec422.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("restricted+general_role expected 422, got %d: %s", rec422.Code, rec422.Body.String())
+	}
+
+	// B2: Setting general_role="view" restricts non-manager workspace member to view-only!
+	recView := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+wsPg.ID+"/share", ownerCookies, ownerCSRF, nil, []byte(`{"general_role":"view"}`))
+	if recView.Code != http.StatusOK || !strings.Contains(recView.Body.String(), `"effective_general_role":"view"`) || !strings.Contains(recView.Body.String(), `"general_role_is_default":false`) {
+		t.Fatalf("PATCH general_role=view failed: code=%d body=%s", recView.Code, recView.Body.String())
+	}
+	if recSnap := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+wsPg.ID+"/snapshot", memberCookies, "", nil, nil); recSnap.Code != http.StatusOK {
+		t.Fatalf("member view on general_role=view got %d, want 200", recSnap.Code)
+	}
+	if recComm := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+wsPg.ID+"/threads", memberCookies, memberCSRF, nil, []byte(`{"body":"hi","client_op_id":"`+ids.New()+`"}`)); recComm.Code != http.StatusForbidden {
+		t.Fatalf("member comment on general_role=view got %d, want 403", recComm.Code)
+	}
+
+	// B2: Switching general_role=null sets restricted=true and grants actor "full" in grants list.
+	recOnlyInv := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+wsPg.ID+"/share", ownerCookies, ownerCSRF, nil, []byte(`{"general_role":null}`))
+	if recOnlyInv.Code != http.StatusOK || !strings.Contains(recOnlyInv.Body.String(), `"restricted":true`) || !strings.Contains(recOnlyInv.Body.String(), `"role":"full"`) {
+		t.Fatalf("PATCH general_role=null failed: code=%d body=%s", recOnlyInv.Code, recOnlyInv.Body.String())
+	}
+
+	// B2: Child under restricted parent reports inherited_restricted=true.
+	childPg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID:  ws.ID,
+		ParentPageID: &wsPg.ID,
+		Title:        "Child Page",
+		CreatedBy:    owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recChildShare := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+childPg.ID+"/share", ownerCookies, "", nil, nil)
+	if recChildShare.Code != http.StatusOK || !strings.Contains(recChildShare.Body.String(), `"inherited_restricted":true`) {
+		t.Fatalf("child inherited_restricted expected true: code=%d body=%s", recChildShare.Code, recChildShare.Body.String())
+	}
+
+	// B6: Non-viewable page returns 403 on HTML (with Back to Home) and 404 on API.
+	recHTMLDenied := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+wsPg.ID, memberCookies, nil)
+	if recHTMLDenied.Code != http.StatusForbidden || !strings.Contains(recHTMLDenied.Body.String(), "Back to Home") {
+		t.Fatalf("expected 403 access_denied with Back to Home, got %d", recHTMLDenied.Code)
+	}
+	if recAPISnap := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/pages/"+wsPg.ID+"/snapshot", memberCookies, "", nil, nil); recAPISnap.Code != http.StatusNotFound {
+		t.Fatalf("member !canView /snapshot expected 404, got %d", recAPISnap.Code)
+	}
+	// B6: Pending access request persists across reload without ?requested=1.
+	if recAR := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+wsPg.ID+"/access-requests", memberCookies, memberCSRF, nil, []byte(`{"desired_role":"edit"}`)); recAR.Code != http.StatusCreated {
+		t.Fatalf("access request create got %d: %s", recAR.Code, recAR.Body.String())
+	}
+	recReload := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+wsPg.ID, memberCookies, nil)
+	if recReload.Code != http.StatusForbidden || !strings.Contains(recReload.Body.String(), "Your access request is pending review.") {
+		t.Fatalf("expected pending access request banner on reload, got %d body=%s", recReload.Code, recReload.Body.String())
+	}
+	// B6: Guest cannot request edit (422) and sees disabled view-only select.
+	recGuestDenied := doAuthedForm(env, http.MethodGet, base+"/w/"+ws.Slug+"/p/"+wsPg.ID, guestCookies, nil)
+	if recGuestDenied.Code != http.StatusForbidden || !strings.Contains(recGuestDenied.Body.String(), "disabled") {
+		t.Fatalf("expected guest access_denied disabled select, got %d", recGuestDenied.Code)
+	}
+	if recGuestAR := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+wsPg.ID+"/access-requests", guestCookies, guestCSRF, nil, []byte(`{"desired_role":"edit"}`)); recGuestAR.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("guest requesting edit expected 422, got %d: %s", recGuestAR.Code, recGuestAR.Body.String())
+	}
+
+	// B33: Share password rate limit uses PolicySharePassword (isolated from PolicyLogin) and renders 429 public_page.
+	linkReq, _ := json.Marshal(map[string]any{"role": "comment", "password": "pw-rate-limit-secret"})
+	recLink := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+wsPg.ID+"/share/links", ownerCookies, ownerCSRF, nil, linkReq)
+	if recLink.Code != http.StatusCreated {
+		t.Fatalf("create share link failed: %d", recLink.Code)
+	}
+	var linkResp struct {
+		Link struct {
+			Token string `json:"token"`
+		} `json:"link"`
+	}
+	_ = json.Unmarshal(recLink.Body.Bytes(), &linkResp)
+	recPrompt := env.serve(httptest.NewRequest(http.MethodGet, base+"/s/"+linkResp.Link.Token, nil))
+	reShareCSRF := regexp.MustCompile(`name="csrf_token"\s+value="([^"]+)"`)
+	csrfMatch := reShareCSRF.FindStringSubmatch(recPrompt.Body.String())
+	if len(csrfMatch) < 2 {
+		t.Fatalf("missing share CSRF token")
+	}
+	shareCSRF := csrfMatch[1]
+
+	got429 := false
+	for i := 0; i < 12; i++ {
+		f := url.Values{"password": {"wrong-pw"}, "csrf_token": {shareCSRF}}
+		req := httptest.NewRequest(http.MethodPost, base+"/s/"+linkResp.Link.Token, strings.NewReader(f.Encode()))
+		req.RemoteAddr = "198.51.100.77:12345"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", base)
+		rec := env.serve(req)
+		if rec.Code == http.StatusTooManyRequests {
+			got429 = true
+			if rec.Header().Get("Retry-After") == "" || !strings.Contains(rec.Body.String(), "public-password-card") {
+				t.Fatalf("share password 429 missing Retry-After or public_page password card: %s", rec.Body.String())
+			}
+			break
+		}
+	}
+	if !got429 {
+		t.Fatalf("expected 429 after exceeding share password rate limit")
 	}
 }

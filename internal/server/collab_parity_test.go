@@ -357,7 +357,7 @@ func TestCollabHistoryDiffMetaRevisionsAndRestoreInv(t *testing.T) {
 	if err := json.Unmarshal(diffPrevRec.Body.Bytes(), &diffOut); err != nil {
 		t.Fatalf("decode history diff: %v", err)
 	}
-	if diffOut.CompareMode != "prev" || diffOut.CompareVersion != 4 || diffOut.Meta.Title != "Updated Title" || diffOut.Meta.Icon != "📘" || diffOut.Diff.Summary.Modified != 1 {
+	if diffOut.CompareMode != "prev" || diffOut.CompareVersion != 1 || diffOut.Meta.Title != "Updated Title" || diffOut.Meta.Icon != "📘" || diffOut.Diff.Summary.Added != 1 || diffOut.Diff.Summary.MetaChanged != 2 {
 		t.Fatalf("unexpected history prev diff: %+v", diffOut)
 	}
 

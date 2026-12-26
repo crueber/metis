@@ -659,8 +659,11 @@ func (s *Store) SearchWorkspaceFTS(ctx context.Context, q SearchQuery) (SearchRe
 		maxCand = 500
 	}
 	normKind := strings.ToLower(strings.TrimSpace(q.Kind))
-	if normKind == "database" {
+	switch normKind {
+	case "database":
 		normKind = "collection"
+	case "page":
+		normKind = "doc"
 	}
 	q.Kind = normKind
 

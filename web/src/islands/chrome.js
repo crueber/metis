@@ -16,6 +16,7 @@ const mkPage = (extra = {}, btnEl = null) => {
 const copyMsg = (u, msg = 'Link copied') => u && copyText(u).then((ok) => (showToast(ok ? msg : 'Copy failed'), ok));
 const DARK_THEMES = new Set(['dark', 'twilight', 'ash', 'slate', 'blackout', 'forest', 'midnight']);
 const VALID_THEMES = new Set(['light', 'linen', 'chalk', 'papyrus', 'dusk', 'sage', 'rose', ...DARK_THEMES]);
+const lsTheme = (d, v) => { try { const k = `metis:theme-${d ? 'd' : 'l'}`; return v ? localStorage.setItem(k, v) : localStorage.getItem(k); } catch {} };
 let pageAC = null, shellReady = Promise.resolve();
 
 function bindMenuToggle(trigger, menu, focusFirst = false, opt = undefined) {
@@ -63,6 +64,8 @@ function bindMenuToggle(trigger, menu, focusFirst = false, opt = undefined) {
 function applyTheme(pref) {
   const resolved = VALID_THEMES.has(pref) ? pref : (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
   const dark = DARK_THEMES.has(resolved);
+  if (VALID_THEMES.has(pref)) lsTheme(dark, resolved);
+  const name = ($(`#theme-menu [data-pick-theme="${resolved}"] .theme-menu-label`)?.textContent || resolved).trim();
   htmlEl.classList.add('theme-switching');
   htmlEl.dataset.theme = resolved;
   htmlEl.dataset.themeTone = dark ? 'dark' : 'light';
@@ -72,9 +75,10 @@ function applyTheme(pref) {
   if (tb) {
     aria(tb, 'pressed', dark);
     if (!tb.getAttribute('aria-label')) tb.setAttribute('aria-label', 'Dark theme');
+    tb.title = name;
   }
   const label = $('#theme-label');
-  if (label) { label.setAttribute('aria-hidden', 'true'); label.textContent = dark ? 'Dark' : 'Light'; }
+  if (label) label.textContent = name;
   const act = VALID_THEMES.has(pref) ? pref : 'system';
   for (const b of $$('#theme-menu [data-pick-theme]')) {
     const on = b.dataset.pickTheme === act;
@@ -123,14 +127,17 @@ function boot() {
   bootstrap.theme = initialPref;
   applyTheme(initialPref);
   window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', () => { if (bootstrap.theme === 'system') applyTheme('system'); });
-  $('#toggle-theme')?.addEventListener('click', () => pickTheme(htmlEl.dataset.themeTone === 'dark' ? 'light' : 'dark'));
+  $('#toggle-theme')?.addEventListener('click', () => {
+    const d = htmlEl.dataset.themeTone !== 'dark', s = lsTheme(d);
+    pickTheme(s && VALID_THEMES.has(s) && DARK_THEMES.has(s) === d ? s : (d ? 'dark' : 'light'));
+  });
   const tBtn = $('#toggle-theme-menu'), tMenu = $('#theme-menu');
   if (tBtn && tMenu) {
     const setTOpen = bindMenuToggle(tBtn, tMenu, true);
     on(tMenu, 'click', '[data-pick-theme]', (_e, it) => { setTOpen(false); pickTheme(it.dataset.pickTheme); });
   }
   on(document, 'click', '.theme-swatch-card[data-pick-theme]', (_e, c) => pickTheme(c.dataset.pickTheme));
-  on(document, 'change', '#pref_theme', (_e, s) => { applyTheme(s.value); bootstrap.theme = s.value; });
+  on(document, 'change', '#pref_theme', (_e, s) => pickTheme(s.value));
   const dBtn = $('#toggle-density'), dMenu = $('#density-menu');
   if (dBtn && dMenu) {
     const setDOpen = bindMenuToggle(dBtn, dMenu, true);
@@ -233,7 +240,10 @@ function initMobileDrawer() {
   syncMob();
   if (mq?.matches) fed().then((m) => m.default.initMobileDrawer(true)).catch(fail);
   mq?.addEventListener?.('change', () => { syncMob(); fed().then((m) => m.default.initMobileDrawer(true)).catch(fail); });
-  on(document, 'click', '#mobile-menu-btn', () => fed().then((m) => m.default.toggleMobileDrawer()).catch(fail));
+  on(document, 'click', '#mobile-menu-btn', () => {
+    if (window.innerWidth <= 1024) emit('metis:close-drawer');
+    fed().then((m) => m.default.toggleMobileDrawer()).catch(fail);
+  });
 }
 
 function initShareModal() {

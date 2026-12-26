@@ -86,18 +86,18 @@ func TestFileAccelOffloadAndACL(t *testing.T) {
 	smallRec := uploadFile("small.png", "image/png", makeSizedPNGBytes(t, 16, 16))
 	pdfRec := uploadFile("doc.pdf", "application/pdf", []byte("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n"))
 
-	// 1. Unauthorized callers get 403/404 and NO accel header.
+	// 1. Unauthorized callers get 401 (unauth) or 404 (!canView) and NO accel header.
 	unauthRec := env.serve(httptest.NewRequest(http.MethodGet, base+"/f/"+largeRec.ID, nil))
-	if unauthRec.Code != http.StatusForbidden {
-		t.Fatalf("unauthenticated /f/{id} got %d, want 403", unauthRec.Code)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /f/{id} got %d, want 401", unauthRec.Code)
 	}
 	if h := unauthRec.Header().Get("X-Accel-Redirect"); h != "" {
 		t.Fatalf("unauthenticated response unexpectedly leaked X-Accel-Redirect: %q", h)
 	}
 
 	memberRec := doAuthedForm(env, http.MethodGet, base+"/f/"+largeRec.ID, memberCookies, nil)
-	if memberRec.Code != http.StatusForbidden {
-		t.Fatalf("unauthorized workspace member /f/{id} got %d, want 403", memberRec.Code)
+	if memberRec.Code != http.StatusNotFound {
+		t.Fatalf("unauthorized workspace member /f/{id} got %d, want 404", memberRec.Code)
 	}
 	if h := memberRec.Header().Get("X-Accel-Redirect"); h != "" {
 		t.Fatalf("unauthorized member response unexpectedly leaked X-Accel-Redirect: %q", h)

@@ -13,7 +13,10 @@ import (
 	"git.packden.us/crueber/metis/internal/ids"
 )
 
-var ErrInvalidPropertyType = errors.New("invalid property type")
+var (
+	ErrInvalidPropertyType = errors.New("invalid property type")
+	ErrDuplicateProperty   = errors.New("a property with this name already exists")
+)
 
 var validPropertyTypes = map[string]bool{
 	"title":            true,
@@ -511,6 +514,27 @@ func (s *Store) ListProperties(ctx context.Context, workspaceID, collectionID st
 	return props, rows.Err()
 }
 
+// ListPropertiesTx loads all live properties for collectionID inside an existing transaction.
+func (s *Store) ListPropertiesTx(ctx context.Context, tx *sql.Tx, workspaceID, collectionID string) ([]Property, error) {
+	query := `SELECT id, workspace_id, collection_id, name, type, config, position, created_at, updated_at, deleted_at
+		FROM property WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL ORDER BY position ASC, id ASC;`
+	rows, err := tx.QueryContext(ctx, query, workspaceID, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var props []Property
+	for rows.Next() {
+		pr, err := scanProperty(rows)
+		if err != nil {
+			return nil, err
+		}
+		props = append(props, pr)
+	}
+	return props, rows.Err()
+}
+
 func (s *Store) CreateProperty(ctx context.Context, workspaceID, collectionID, name, propType, configJSON string) (Property, error) {
 	if !validPropertyTypes[propType] {
 		return Property{}, fmt.Errorf("%w: %q", ErrInvalidPropertyType, propType)
@@ -548,7 +572,7 @@ func (s *Store) CreateProperty(ctx context.Context, workspaceID, collectionID, n
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
 			prop.ID, prop.WorkspaceID, prop.CollectionID, prop.Name, prop.Type, prop.Config, prop.Position, nowStr, nowStr); err != nil {
 			if isUniqueViolation(err) {
-				return fmt.Errorf("%w: duplicate property name or title column", ErrConflict)
+				return fmt.Errorf("%w: duplicate property name or title column", ErrDuplicateProperty)
 			}
 			return err
 		}
@@ -582,41 +606,50 @@ func (s *Store) CreateProperty(ctx context.Context, workspaceID, collectionID, n
 	return prop, err
 }
 
+// UpdatePropertyTx updates a property's name, config, and position inside an existing transaction.
+func (s *Store) UpdatePropertyTx(ctx context.Context, tx *sql.Tx, workspaceID, propertyID, name, configJSON, position string, now time.Time) (Property, error) {
+	cur, err := scanProperty(tx.QueryRowContext(ctx, `SELECT id, workspace_id, collection_id, name, type, config, position, created_at, updated_at, deleted_at
+		FROM property WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, propertyID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Property{}, ErrNotFound
+	}
+	if err != nil {
+		return Property{}, err
+	}
+	if strings.TrimSpace(name) != "" {
+		cur.Name = strings.TrimSpace(name)
+	}
+	if strings.TrimSpace(configJSON) != "" {
+		cur.Config = configJSON
+	}
+	if strings.TrimSpace(position) != "" {
+		cur.Position = position
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	cur.UpdatedAt = now.UTC()
+	nowStr := formatTime(cur.UpdatedAt)
+
+	if _, err := tx.ExecContext(ctx, `UPDATE property SET name = ?, config = ?, position = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+		cur.Name, cur.Config, cur.Position, nowStr, workspaceID, propertyID); err != nil {
+		if isUniqueViolation(err) {
+			return Property{}, fmt.Errorf("%w: property name already exists", ErrDuplicateProperty)
+		}
+		return Property{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, cur.CollectionID); err != nil {
+		return Property{}, err
+	}
+	return cur, nil
+}
+
 func (s *Store) UpdateProperty(ctx context.Context, workspaceID, propertyID, name, configJSON, position string) (Property, error) {
 	var updated Property
 	err := s.WithTx(ctx, func(tx *sql.Tx) error {
-		cur, err := scanProperty(tx.QueryRowContext(ctx, `SELECT id, workspace_id, collection_id, name, type, config, position, created_at, updated_at, deleted_at
-			FROM property WHERE workspace_id = ? AND id = ? AND deleted_at IS NULL;`, workspaceID, propertyID))
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(name) != "" {
-			cur.Name = strings.TrimSpace(name)
-		}
-		if strings.TrimSpace(configJSON) != "" {
-			cur.Config = configJSON
-		}
-		if strings.TrimSpace(position) != "" {
-			cur.Position = position
-		}
-		cur.UpdatedAt = time.Now().UTC()
-		nowStr := formatTime(cur.UpdatedAt)
-
-		if _, err := tx.ExecContext(ctx, `UPDATE property SET name = ?, config = ?, position = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
-			cur.Name, cur.Config, cur.Position, nowStr, workspaceID, propertyID); err != nil {
-			if isUniqueViolation(err) {
-				return fmt.Errorf("%w: property name already exists", ErrConflict)
-			}
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, cur.CollectionID); err != nil {
-			return err
-		}
-		updated = cur
-		return nil
+		var txErr error
+		updated, txErr = s.UpdatePropertyTx(ctx, tx, workspaceID, propertyID, name, configJSON, position, time.Now().UTC())
+		return txErr
 	})
 	return updated, err
 }
@@ -638,7 +671,13 @@ func (s *Store) DeletePropertySoft(ctx context.Context, workspaceID, propertyID 
 		if _, err := tx.ExecContext(ctx, `UPDATE property SET deleted_at = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, nowStr, workspaceID, propertyID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE view_config SET group_by_property_id = NULL, version = version + 1, updated_at = ? WHERE workspace_id = ? AND group_by_property_id = ?;`, nowStr, workspaceID, propertyID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM row_relation WHERE workspace_id = ? AND property_id = ?;`, workspaceID, propertyID); err != nil {
+			return err
+		}
+		if err := s.pruneDeletedPropertyFromViewsTx(ctx, tx, workspaceID, cur.CollectionID, propertyID, nowStr); err != nil {
+			return err
+		}
+		if err := s.pruneDeletedPropertyFromTemplatesTx(ctx, tx, workspaceID, cur.CollectionID, propertyID, cur.Name, nowStr); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE collection SET schema_version = schema_version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?;`, nowStr, workspaceID, cur.CollectionID); err != nil {
@@ -646,6 +685,343 @@ func (s *Store) DeletePropertySoft(ctx context.Context, workspaceID, propertyID 
 		}
 		return s.reindexCollectionRowsFTSTx(ctx, tx, workspaceID, cur.CollectionID)
 	})
+}
+
+func (s *Store) pruneDeletedPropertyFromViewsTx(ctx context.Context, tx *sql.Tx, workspaceID, collectionID, propertyID, nowStr string) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT v.id, COALESCE(vc.filters, '[]'), COALESCE(vc.sorts, '[]'), vc.group_by_property_id,
+			COALESCE(vc.visible_property_ids, '[]'), vc.cover_property_id,
+			COALESCE(vc.aggregations, '{}'), COALESCE(vc.view_options, '{}')
+		FROM view v
+		LEFT JOIN view_config vc ON vc.view_id = v.id
+		WHERE v.workspace_id = ? AND v.collection_id = ? AND v.deleted_at IS NULL;`,
+		workspaceID, collectionID)
+	if err != nil {
+		return err
+	}
+	type vcRow struct {
+		viewID     string
+		filters    string
+		sorts      string
+		groupBy    sql.NullString
+		visibleIDs string
+		coverProp  sql.NullString
+		aggs       string
+		viewOpts   string
+	}
+	var items []vcRow
+	for rows.Next() {
+		var r vcRow
+		if serr := rows.Scan(&r.viewID, &r.filters, &r.sorts, &r.groupBy, &r.visibleIDs, &r.coverProp, &r.aggs, &r.viewOpts); serr != nil {
+			_ = rows.Close()
+			return serr
+		}
+		items = append(items, r)
+	}
+	if cerr := rows.Close(); cerr != nil {
+		return cerr
+	}
+	if rerr := rows.Err(); rerr != nil {
+		return rerr
+	}
+
+	for _, it := range items {
+		changed := false
+		nextFilters, fChg := prunePropertyFromFiltersJSON(it.filters, propertyID)
+		changed = changed || fChg
+		nextSorts, sChg := prunePropertyFromSortsJSON(it.sorts, propertyID)
+		changed = changed || sChg
+		nextVisible, vChg := prunePropertyFromStringArrayJSON(it.visibleIDs, propertyID)
+		changed = changed || vChg
+		nextAggs, aChg := prunePropertyFromMapJSON(it.aggs, propertyID)
+		changed = changed || aChg
+		nextViewOpts, voChg := prunePropertyFromViewOptionsJSON(it.viewOpts, propertyID)
+		changed = changed || voChg
+
+		var nextGroupBy *string
+		if it.groupBy.Valid && it.groupBy.String != "" {
+			if it.groupBy.String == propertyID {
+				changed = true
+			} else {
+				v := it.groupBy.String
+				nextGroupBy = &v
+			}
+		}
+		var nextCover *string
+		if it.coverProp.Valid && it.coverProp.String != "" {
+			if it.coverProp.String == propertyID {
+				changed = true
+			} else {
+				v := it.coverProp.String
+				nextCover = &v
+			}
+		}
+		if !changed {
+			continue
+		}
+		if _, uerr := tx.ExecContext(ctx, `UPDATE view_config
+			SET filters = ?, sorts = ?, group_by_property_id = ?, visible_property_ids = ?, cover_property_id = ?, aggregations = ?, view_options = ?, version = version + 1, updated_at = ?
+			WHERE view_id = ? AND workspace_id = ?;`,
+			nextFilters, nextSorts, nullStringPtr(nextGroupBy), nextVisible, nullStringPtr(nextCover), nextAggs, nextViewOpts, nowStr, it.viewID, workspaceID); uerr != nil {
+			return uerr
+		}
+	}
+	return nil
+}
+
+func (s *Store) pruneDeletedPropertyFromTemplatesTx(ctx context.Context, tx *sql.Tx, workspaceID, collectionID, propertyID, propName, nowStr string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, default_values FROM collection_template WHERE workspace_id = ? AND collection_id = ? AND deleted_at IS NULL;`,
+		workspaceID, collectionID)
+	if err != nil {
+		return err
+	}
+	type tplRow struct {
+		id      string
+		defVals string
+	}
+	var items []tplRow
+	for rows.Next() {
+		var r tplRow
+		if serr := rows.Scan(&r.id, &r.defVals); serr != nil {
+			_ = rows.Close()
+			return serr
+		}
+		items = append(items, r)
+	}
+	if cerr := rows.Close(); cerr != nil {
+		return cerr
+	}
+	if rerr := rows.Err(); rerr != nil {
+		return rerr
+	}
+
+	for _, it := range items {
+		trimmed := strings.TrimSpace(it.defVals)
+		if trimmed == "" || trimmed == "{}" {
+			continue
+		}
+		var m map[string]json.RawMessage
+		if uerr := json.Unmarshal([]byte(trimmed), &m); uerr != nil || len(m) == 0 {
+			continue
+		}
+		changed := false
+		if _, ok := m[propertyID]; ok {
+			delete(m, propertyID)
+			changed = true
+		}
+		for k := range m {
+			if strings.EqualFold(strings.TrimSpace(k), strings.TrimSpace(propName)) {
+				delete(m, k)
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		b, _ := json.Marshal(m)
+		if len(m) == 0 {
+			b = []byte("{}")
+		}
+		if _, uerr := tx.ExecContext(ctx, `UPDATE collection_template SET default_values = ?, updated_at = ? WHERE workspace_id = ? AND id = ?;`,
+			string(b), nowStr, workspaceID, it.id); uerr != nil {
+			return uerr
+		}
+	}
+	return nil
+}
+
+func prunePropertyFromFiltersJSON(raw, propertyID string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "{}" || trimmed == "null" {
+		return raw, false
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var rules []map[string]any
+		if json.Unmarshal([]byte(trimmed), &rules) != nil {
+			return raw, false
+		}
+		kept := make([]map[string]any, 0, len(rules))
+		changed := false
+		for _, r := range rules {
+			if pid, _ := r["property_id"].(string); pid == propertyID {
+				changed = true
+				continue
+			}
+			kept = append(kept, r)
+		}
+		if !changed {
+			return raw, false
+		}
+		b, _ := json.Marshal(kept)
+		return string(b), true
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var grp map[string]any
+		if json.Unmarshal([]byte(trimmed), &grp) != nil {
+			return raw, false
+		}
+		nextGrp, changed := prunePropertyFromFilterGroupMap(grp, propertyID)
+		if !changed {
+			return raw, false
+		}
+		if nextGrp == nil {
+			return "[]", true
+		}
+		b, _ := json.Marshal(nextGrp)
+		return string(b), true
+	}
+	return raw, false
+}
+
+func prunePropertyFromFilterGroupMap(grp map[string]any, propertyID string) (map[string]any, bool) {
+	rawRules, _ := grp["rules"].([]any)
+	if len(rawRules) == 0 {
+		return grp, false
+	}
+	kept := make([]any, 0, len(rawRules))
+	changed := false
+	for _, nodeAny := range rawRules {
+		node, ok := nodeAny.(map[string]any)
+		if !ok {
+			kept = append(kept, nodeAny)
+			continue
+		}
+		if ruleMap, ok := node["rule"].(map[string]any); ok && ruleMap != nil {
+			if pid, _ := ruleMap["property_id"].(string); pid == propertyID {
+				changed = true
+				continue
+			}
+			kept = append(kept, node)
+			continue
+		}
+		if subGrp, ok := node["group"].(map[string]any); ok && subGrp != nil {
+			nextSub, subChg := prunePropertyFromFilterGroupMap(subGrp, propertyID)
+			if subChg {
+				changed = true
+				if nextSub == nil {
+					continue
+				}
+				nodeCopy := make(map[string]any, len(node))
+				for k, v := range node {
+					nodeCopy[k] = v
+				}
+				nodeCopy["group"] = nextSub
+				kept = append(kept, nodeCopy)
+				continue
+			}
+			kept = append(kept, node)
+			continue
+		}
+		kept = append(kept, nodeAny)
+	}
+	if !changed {
+		return grp, false
+	}
+	if len(kept) == 0 {
+		return nil, true
+	}
+	out := make(map[string]any, len(grp))
+	for k, v := range grp {
+		out[k] = v
+	}
+	out["rules"] = kept
+	return out, true
+}
+
+func prunePropertyFromSortsJSON(raw, propertyID string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
+		return raw, false
+	}
+	var sorts []map[string]any
+	if json.Unmarshal([]byte(trimmed), &sorts) != nil {
+		return raw, false
+	}
+	kept := make([]map[string]any, 0, len(sorts))
+	changed := false
+	for _, s := range sorts {
+		if pid, _ := s["property_id"].(string); pid == propertyID {
+			changed = true
+			continue
+		}
+		kept = append(kept, s)
+	}
+	if !changed {
+		return raw, false
+	}
+	b, _ := json.Marshal(kept)
+	return string(b), true
+}
+
+func prunePropertyFromStringArrayJSON(raw, propertyID string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
+		return raw, false
+	}
+	var arr []string
+	if json.Unmarshal([]byte(trimmed), &arr) != nil {
+		return raw, false
+	}
+	kept := make([]string, 0, len(arr))
+	changed := false
+	for _, id := range arr {
+		if id == propertyID {
+			changed = true
+			continue
+		}
+		kept = append(kept, id)
+	}
+	if !changed {
+		return raw, false
+	}
+	b, _ := json.Marshal(kept)
+	return string(b), true
+}
+
+func prunePropertyFromMapJSON(raw, propertyID string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return raw, false
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(trimmed), &m) != nil {
+		return raw, false
+	}
+	if _, ok := m[propertyID]; !ok {
+		return raw, false
+	}
+	delete(m, propertyID)
+	if len(m) == 0 {
+		return "{}", true
+	}
+	b, _ := json.Marshal(m)
+	return string(b), true
+}
+
+func prunePropertyFromViewOptionsJSON(raw, propertyID string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" || trimmed == "null" {
+		return raw, false
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(trimmed), &m) != nil {
+		return raw, false
+	}
+	changed := false
+	for _, k := range []string{"date_property_id", "cover_source"} {
+		if v, _ := m[k].(string); v == propertyID {
+			delete(m, k)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	if len(m) == 0 {
+		return "{}", true
+	}
+	b, _ := json.Marshal(m)
+	return string(b), true
 }
 
 // Views

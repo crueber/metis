@@ -452,3 +452,125 @@ func TestSharedWorkspaceOIDCTiersAndPageProtection(t *testing.T) {
 		}
 	}
 }
+
+func TestB2GeneralRolePrecedenceOverWorkspacePage(t *testing.T) {
+	// Explicit general_role ("view", "comment", "edit") governs RoleUser above IsWorkspacePage.
+	dView := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageView,
+	}, CapView)
+	if !dView.Allowed || dView.Source != "general_access" || dView.Caps != CapabilitySet(CapView) {
+		t.Fatalf("expected general_access view-only, got %+v", dView)
+	}
+	if dComment := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageView,
+	}, CapComment); dComment.Allowed {
+		t.Fatalf("general_role=view must deny CapComment on workspace page, got %+v", dComment)
+	}
+
+	dComm := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageComment,
+	}, CapComment)
+	if !dComm.Allowed || dComm.Source != "general_access" || dComm.Caps.Has(CapEditContent) {
+		t.Fatalf("expected general_access comment without edit, got %+v", dComm)
+	}
+
+	dEdit := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageEdit,
+	}, CapEditContent)
+	if !dEdit.Allowed || dEdit.Source != "general_access" || dEdit.Caps.Has(CapDelete) || dEdit.Caps.Has(CapShare) {
+		t.Fatalf("expected general_access edit without delete/share, got %+v", dEdit)
+	}
+
+	// Direct page_acl grant still beats general_role (Layer 1 > Layer 3b).
+	dDirect := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageView,
+		HasPageGrant:      true,
+		PageGrantRole:     RolePageEdit,
+	}, CapEditContent)
+	if !dDirect.Allowed || dDirect.Source != "direct" {
+		t.Fatalf("direct grant must override general_role, got %+v", dDirect)
+	}
+
+	// Own private page keeps full page caps even if general_role is set to view.
+	dOwnPriv := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsOwnPrivatePage:  true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageView,
+	}, CapShare)
+	if !dOwnPriv.Allowed || dOwnPriv.Source != "workspace" {
+		t.Fatalf("own private page must retain CapShare above general_role, got %+v", dOwnPriv)
+	}
+
+	// Guardrails: R6 guest ceiling, R7 manager override, R9 restriction, EditProtected.
+	if dGuest := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleGuest,
+		OIDCTier:          "metis_guest",
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageEdit,
+	}, CapComment); dGuest.Allowed || dGuest.Source != "workspace_guest" || dGuest.Caps != CapabilitySet(CapView) {
+		t.Fatalf("R6 guest must not be escalated by general_role=edit, got %+v", dGuest)
+	}
+	if dMgr := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleManager,
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageView,
+	}, CapDelete); !dMgr.Allowed || dMgr.Source != "admin_override" {
+		t.Fatalf("R7 manager must override general_role=view, got %+v", dMgr)
+	}
+	if dRestr := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageEdit,
+		PageRestricted:    true,
+	}, CapView); dRestr.Allowed || dRestr.Reason != "denied" {
+		t.Fatalf("R9 restriction without grant must deny even with general_role=edit, got %+v", dRestr)
+	}
+	if dProt := Authorize(EvalInput{
+		IsWorkspaceMember: true,
+		WorkspaceRole:     RoleUser,
+		SharedWorkspace:   true,
+		IsWorkspacePage:   true,
+		HasGeneralRole:    true,
+		GeneralRole:       RolePageEdit,
+		EditProtected:     true,
+	}, CapEditContent); dProt.Allowed || !dProt.Caps.Has(CapComment) {
+		t.Fatalf("EditProtected must block edit_content even with general_role=edit, got %+v", dProt)
+	}
+}

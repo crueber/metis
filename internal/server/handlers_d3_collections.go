@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"git.packden.us/crueber/metis/internal/auth"
 	"git.packden.us/crueber/metis/internal/dbview"
@@ -113,6 +114,8 @@ func (s *Server) writeDBViewError(w http.ResponseWriter, r *http.Request, err er
 	switch {
 	case errors.Is(err, dbview.ErrNotFound) || errors.Is(err, store.ErrNotFound):
 		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Resource not found.", false, nil)
+	case errors.Is(err, dbview.ErrDuplicateProperty) || errors.Is(err, store.ErrDuplicateProperty):
+		writeProblem(w, r, http.StatusConflict, "duplicate_property", "Duplicate Property", "A property with this name already exists.", false, []FieldError{{Field: "name", Code: "duplicate"}})
 	case errors.Is(err, dbview.ErrLossyTypeChange):
 		writeProblem(w, r, http.StatusConflict, "lossy_type_change", "Lossy Property Conversion", err.Error(), false, []FieldError{{Field: "type", Code: "lossy_conversion"}})
 	case errors.Is(err, dbview.ErrConflict) || errors.Is(err, store.ErrConflict):
@@ -836,6 +839,15 @@ func (s *Server) renderRowDetailPage(
 		display := vc.DisplayText
 		if prop.Type == dbview.PropNumber && cell.RawValue != "" && cell.RawValue != "null" {
 			val = cell.RawValue
+			if cfg.NumberFormat == "percent" {
+				if num, perr := strconv.ParseFloat(strings.TrimSpace(cell.RawValue), 64); perr == nil && !math.IsNaN(num) && !math.IsInf(num, 0) {
+					pct := math.Round(num*100*1e6) / 1e6
+					if pct == 0 {
+						pct = 0
+					}
+					val = strconv.FormatFloat(pct, 'f', -1, 64)
+				}
+			}
 		} else if prop.Type == dbview.PropTitle && val == "" {
 			val = detail.Title
 			display = detail.Title
@@ -870,6 +882,8 @@ func (s *Server) renderRowDetailPage(
 			DateStart:          vc.DateStart,
 			DateEnd:            vc.DateEnd,
 			TargetCollectionID: cfg.TargetCollectionID,
+			NumberFormat:       cfg.NumberFormat,
+			Currency:           cfg.Currency,
 			HasBar:             vc.HasBar,
 			BarPercent:         vc.BarPercent,
 			Required:           prop.Type == dbview.PropTitle,
@@ -998,10 +1012,15 @@ func (s *Server) handleWorkspaceRowValuesPost(w http.ResponseWriter, r *http.Req
 			if !present || valStr == "" {
 				jsonVal = json.RawMessage("null")
 			} else {
-				num, perr := strconv.ParseFloat(valStr, 64)
-				if perr != nil {
+				cfg, _ := dbview.ParsePropertyConfig(prop.Config)
+				cleanNum := strings.TrimSpace(strings.TrimSuffix(valStr, "%"))
+				num, perr := strconv.ParseFloat(cleanNum, 64)
+				if perr != nil || math.IsNaN(num) || math.IsInf(num, 0) {
 					s.writeErrorResponse(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", fmt.Sprintf("Invalid number for %s.", prop.Name), false)
 					return
+				}
+				if cfg.NumberFormat == "percent" {
+					num /= 100.0
 				}
 				b, _ := json.Marshal(num)
 				jsonVal = b
@@ -1213,7 +1232,7 @@ func (s *Server) handleAPICollectionFragment(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 		return
 	}
 	s.renderCollectionFragment(w, r, ws, mem, coll, hostPage)
@@ -1265,7 +1284,7 @@ func (s *Server) handleAPICollectionRowsList(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 		return
 	}
 	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
@@ -1387,6 +1406,10 @@ func (s *Server) handleAPICollectionRowCreate(w http.ResponseWriter, r *http.Req
 	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 		return
 	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
@@ -1547,12 +1570,81 @@ func (s *Server) handleAPIRowValuesPatch(w http.ResponseWriter, r *http.Request)
 			s.invalidatePageRender(coll.PageID)
 		}
 	}
+
+	type patchedCellOut struct {
+		PropertyID string                `json:"property_id"`
+		Value      string                `json:"value"`
+		RawValue   string                `json:"raw_value"`
+		Display    string                `json:"display"`
+		Links      []dbview.RelationLink `json:"links,omitempty"`
+		SortText   *string               `json:"sort_text,omitempty"`
+		SortNum    *float64              `json:"sort_num,omitempty"`
+		SortTS     *string               `json:"sort_ts,omitempty"`
+		Version    int64                 `json:"version"`
+		UpdatedAt  time.Time             `json:"updated_at"`
+	}
+	outCells := make(map[string]patchedCellOut, len(cells))
+	aclCtx := r.Context()
+	if bundle, berr := s.deps.Store.ResolveWorkspaceBundle(aclCtx, p.UserID, ws.Slug); berr == nil {
+		pageByID := make(map[string]store.Page, len(bundle.SidebarPages))
+		for _, sp := range bundle.SidebarPages {
+			pageByID[sp.ID] = sp
+		}
+		snap := bundle.ACLSnapshot
+		aclCtx = withACLBatchContext(aclCtx, &snap, pageByID)
+	}
+	var projCells map[string]dbview.ProjectedCell
+	if projRow, _, _, perr := s.dbViewSvc.ProjectRowACL(aclCtx, ws.ID, page.ID, func(rp store.Page) bool {
+		return s.canViewPageACL(aclCtx, nil, nil, ws, mem, rp)
+	}); perr == nil {
+		projCells = projRow.Cells
+	}
+	propByID := make(map[string]store.Property)
+	if page.CollectionID != nil && *page.CollectionID != "" {
+		if props, lerr := s.dbViewSvc.ListProperties(r.Context(), ws.ID, *page.CollectionID); lerr == nil {
+			for _, pr := range props {
+				propByID[pr.ID] = pr
+			}
+		}
+	}
+	for pid, cv := range cells {
+		out := patchedCellOut{
+			PropertyID: cv.PropertyID,
+			Value:      cv.Value,
+			RawValue:   cv.Value,
+			SortText:   cv.SortText,
+			SortNum:    cv.SortNum,
+			SortTS:     cv.SortTS,
+			Version:    cv.Version,
+			UpdatedAt:  cv.UpdatedAt,
+		}
+		if pc, ok := projCells[pid]; ok {
+			out.Display = pc.Display
+			if pc.RawValue != "" {
+				out.RawValue = pc.RawValue
+			}
+			if len(pc.Links) > 0 {
+				links := make([]dbview.RelationLink, 0, len(pc.Links))
+				for _, l := range pc.Links {
+					if l.Href == "" && ws.Slug != "" && l.PageID != "" {
+						l.Href = fmt.Sprintf("/w/%s/p/%s", ws.Slug, l.PageID)
+					}
+					links = append(links, l)
+				}
+				out.Links = links
+			}
+		} else if pr, ok := propByID[pid]; ok {
+			out.Display = dbview.FormatDisplayValue(pr, cv.Value)
+		}
+		outCells[pid] = out
+	}
+
 	s.recordAudit(r.Context(), r, p.UserID, "user", "row_values_update", "page", page.ID, "allow", ws.ID, nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"row": map[string]any{
 			"page_id": page.ID,
 			"version": ver,
-			"values":  cells,
+			"values":  outCells,
 		},
 	})
 }
@@ -1567,6 +1659,10 @@ func (s *Server) handleAPICollectionViewCreate(w http.ResponseWriter, r *http.Re
 	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 		return
 	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
@@ -1616,6 +1712,10 @@ func (s *Server) handleAPIViewPatch(w http.ResponseWriter, r *http.Request) {
 	ws, mem, v, hostPage, err := s.resolveAccessibleView(r.Context(), p.UserID, viewID)
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to load view.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "View not found.", false, nil)
 		return
 	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
@@ -1742,6 +1842,10 @@ func (s *Server) handleAPIViewDelete(w http.ResponseWriter, r *http.Request) {
 		s.writeDBViewError(w, r, err, "Unable to load view.")
 		return
 	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "View not found.", false, nil)
+		return
+	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to delete this view.", false, nil)
 		return
@@ -1796,6 +1900,10 @@ func (s *Server) handleAPICollectionPropertyCreate(w http.ResponseWriter, r *htt
 		s.writeDBViewError(w, r, err, "Unable to load collection.")
 		return
 	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
+		return
+	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this collection.", false, nil)
 		return
@@ -1847,6 +1955,28 @@ func (s *Server) handleAPICollectionPropertyCreate(w http.ResponseWriter, r *htt
 	})
 }
 
+// GET /api/v1/collections/{collectionID}/properties/{propertyID}/dependencies
+func (s *Server) handleAPIPropertyDependenciesGet(w http.ResponseWriter, r *http.Request) {
+	p, _ := auth.PrincipalFromContext(r.Context())
+	collectionID := strings.TrimSpace(r.PathValue("collectionID"))
+	propertyID := strings.TrimSpace(r.PathValue("propertyID"))
+	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
+		return
+	}
+	deps, err := s.dbViewSvc.InspectPropertyDependencies(r.Context(), ws.ID, coll.ID, propertyID)
+	if err != nil {
+		s.writeDBViewError(w, r, err, "Unable to inspect property dependencies.")
+		return
+	}
+	writeJSON(w, http.StatusOK, deps)
+}
+
 // A20: PATCH /api/v1/properties/{propertyID}
 func (s *Server) handleAPIPropertyPatch(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCSRF(w, r) {
@@ -1857,6 +1987,10 @@ func (s *Server) handleAPIPropertyPatch(w http.ResponseWriter, r *http.Request) 
 	ws, mem, prop, hostPage, err := s.resolveAccessibleProperty(r.Context(), p.UserID, propertyID)
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to load property.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Property not found.", false, nil)
 		return
 	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
@@ -1938,7 +2072,8 @@ func (s *Server) handleAPIPropertyPatch(w http.ResponseWriter, r *http.Request) 
 			"config":   res.Property.Config,
 			"position": res.Property.Position,
 		},
-		"impact": res.Impact,
+		"impact":           res.Impact,
+		"updated_formulas": res.UpdatedFormulas,
 	})
 }
 
@@ -1952,6 +2087,10 @@ func (s *Server) handleAPIPropertyDelete(w http.ResponseWriter, r *http.Request)
 	ws, mem, prop, hostPage, err := s.resolveAccessibleProperty(r.Context(), p.UserID, propertyID)
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to load property.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Property not found.", false, nil)
 		return
 	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
@@ -1977,7 +2116,7 @@ func (s *Server) handleAPICollectionTemplatesList(w http.ResponseWriter, r *http
 		return
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 		return
 	}
 	tpls, err := s.dbViewSvc.ListTemplates(r.Context(), ws.ID, coll.ID)
@@ -2001,6 +2140,10 @@ func (s *Server) handleAPICollectionTemplateCreate(w http.ResponseWriter, r *htt
 	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 		return
 	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
@@ -2057,6 +2200,10 @@ func (s *Server) handleAPICollectionTemplatePatch(w http.ResponseWriter, r *http
 	ws, mem, coll, hostPage, err := s.resolveAccessibleCollection(r.Context(), p.UserID, collectionID)
 	if err != nil {
 		s.writeDBViewError(w, r, err, "Unable to load collection.")
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 		return
 	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
@@ -2121,6 +2268,10 @@ func (s *Server) handleAPICollectionTemplateDelete(w http.ResponseWriter, r *htt
 		s.writeDBViewError(w, r, err, "Unable to load collection.")
 		return
 	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
+		return
+	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this collection.", false, nil)
 		return
@@ -2166,7 +2317,7 @@ func (s *Server) handleAPICollectionFormulaPreview(w http.ResponseWriter, r *htt
 		return
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 		return
 	}
 	raw, ok := s.readLimitedJSON(w, r)
@@ -2210,7 +2361,7 @@ func (s *Server) handleAPICollectionExportCSV(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this collection.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 		return
 	}
 	aclCtx := r.Context()
@@ -2281,24 +2432,17 @@ func (s *Server) handleAPICollectionImportCSV(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	ws, mem, err := s.resolveAPIWorkspace(r.Context(), p.UserID, body.WorkspaceID, p.WorkspaceID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
-		return
-	}
-	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
-		return
-	}
-
-	if strings.TrimSpace(body.CollectionID) != "" {
-		coll, cerr := s.dbViewSvc.GetCollection(r.Context(), ws.ID, strings.TrimSpace(body.CollectionID))
+	var ws store.Workspace
+	var mem store.Membership
+	if strings.TrimSpace(body.WorkspaceID) == "" && strings.TrimSpace(body.CollectionID) != "" {
+		var hostPage store.Page
+		var cerr error
+		ws, mem, _, hostPage, cerr = s.resolveAccessibleCollection(r.Context(), p.UserID, strings.TrimSpace(body.CollectionID))
 		if cerr != nil {
-			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
+			s.writeDBViewError(w, r, cerr, "Unable to load collection.")
 			return
 		}
-		hostPage, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, coll.PageID)
-		if perr != nil || hostPage.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+		if !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
 			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 			return
 		}
@@ -2307,16 +2451,43 @@ func (s *Server) handleAPICollectionImportCSV(w http.ResponseWriter, r *http.Req
 			return
 		}
 	} else {
-		if body.ParentPageID != nil && strings.TrimSpace(*body.ParentPageID) != "" {
-			parentPg, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, strings.TrimSpace(*body.ParentPageID))
-			if perr != nil || parentPg.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, parentPg) {
-				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Parent page not found.", false, nil)
+		ws, mem, err = s.resolveAPIWorkspace(r.Context(), p.UserID, body.WorkspaceID, p.WorkspaceID)
+		if errors.Is(err, store.ErrNotFound) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Workspace not found.", false, nil)
+			return
+		}
+		if err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve workspace.", true, nil)
+			return
+		}
+
+		if strings.TrimSpace(body.CollectionID) != "" {
+			coll, cerr := s.dbViewSvc.GetCollection(r.Context(), ws.ID, strings.TrimSpace(body.CollectionID))
+			if cerr != nil {
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
 				return
 			}
-		}
-		if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, body.ParentPageID) {
-			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to create collections here.", false, nil)
-			return
+			hostPage, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, coll.PageID)
+			if perr != nil || hostPage.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, hostPage) {
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Collection not found.", false, nil)
+				return
+			}
+			if !s.canEditPageACL(r.Context(), w, r, ws, mem, hostPage) {
+				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this collection.", false, nil)
+				return
+			}
+		} else {
+			if body.ParentPageID != nil && strings.TrimSpace(*body.ParentPageID) != "" {
+				parentPg, perr := s.deps.Store.GetPageByID(r.Context(), ws.ID, strings.TrimSpace(*body.ParentPageID))
+				if perr != nil || parentPg.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, parentPg) {
+					writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Parent page not found.", false, nil)
+					return
+				}
+			}
+			if !s.canCreatePageInContainer(r.Context(), w, r, ws, mem, body.ParentPageID) {
+				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to create collections here.", false, nil)
+				return
+			}
 		}
 	}
 
@@ -2354,6 +2525,7 @@ func (s *Server) handleAPICollectionImportCSV(w http.ResponseWriter, r *http.Req
 		"created_props": res.CreatedProps,
 		"imported_rows": res.ImportedRows,
 		"skipped_rows":  res.SkippedRows,
+		"row_errors":    res.RowErrors,
 		"href":          fmt.Sprintf("/w/%s/p/%s", ws.Slug, res.HostPage.ID),
 	})
 }

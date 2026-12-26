@@ -307,6 +307,124 @@ func EvalFormula(expr string, ctx FormulaContext) (FormulaValue, error) {
 	return ast.Eval(ctx)
 }
 
+// RenameFormulaPropertyRefs rewrites AST-validated prop("<oldName>") string literals in expr
+// to "<newName>", preserving whitespace, quoting style, and non-prop string literals.
+func RenameFormulaPropertyRefs(expr, oldName, newName string) (string, bool) {
+	oldTrim := strings.TrimSpace(oldName)
+	newTrim := strings.TrimSpace(newName)
+	if oldTrim == "" || newTrim == "" {
+		return expr, false
+	}
+	if _, err := ParseFormula(expr); err != nil {
+		return expr, false
+	}
+	tokens, err := tokenizeFormula(expr)
+	if err != nil {
+		return expr, false
+	}
+
+	type replacement struct {
+		start int
+		end   int
+		lit   string
+	}
+	var reps []replacement
+	for i := 0; i+3 < len(tokens); i++ {
+		if tokens[i].kind != tokIdent || !strings.EqualFold(tokens[i].raw, "prop") {
+			continue
+		}
+		if tokens[i+1].kind != tokLParen {
+			continue
+		}
+		j := i + 2
+		parens := 1
+		for j < len(tokens) && tokens[j].kind == tokLParen {
+			parens++
+			j++
+		}
+		if j >= len(tokens) || tokens[j].kind != tokString {
+			continue
+		}
+		closeEnd := j + 1
+		matchedParens := 0
+		for closeEnd < len(tokens) && matchedParens < parens && tokens[closeEnd].kind == tokRParen {
+			matchedParens++
+			closeEnd++
+		}
+		if matchedParens != parens {
+			continue
+		}
+		strTok := tokens[j]
+		if !strings.EqualFold(strings.TrimSpace(strTok.str), oldTrim) || strTok.str == newTrim {
+			i = closeEnd - 1
+			continue
+		}
+		quote := byte('"')
+		if len(strTok.raw) > 0 && strTok.raw[0] == '\'' {
+			quote = '\''
+		}
+		reps = append(reps, replacement{
+			start: strTok.pos,
+			end:   strTok.pos + len(strTok.raw),
+			lit:   formatFormulaStringLiteral(newTrim, quote),
+		})
+		i = closeEnd - 1
+	}
+	if len(reps) == 0 {
+		return expr, false
+	}
+
+	var b strings.Builder
+	b.Grow(len(expr))
+	cursor := 0
+	for _, r := range reps {
+		b.WriteString(expr[cursor:r.start])
+		b.WriteString(r.lit)
+		cursor = r.end
+	}
+	b.WriteString(expr[cursor:])
+	out := b.String()
+	if _, err := ParseFormula(out); err != nil {
+		return expr, false
+	}
+	return out, true
+}
+
+func formatFormulaStringLiteral(s string, quote byte) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte(quote)
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch ch {
+		case '\\':
+			b.WriteString(`\\`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '"':
+			if quote == '"' {
+				b.WriteString(`\"`)
+			} else {
+				b.WriteByte('"')
+			}
+		case '\'':
+			if quote == '\'' {
+				b.WriteString(`\'`)
+			} else {
+				b.WriteByte('\'')
+			}
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	b.WriteByte(quote)
+	return b.String()
+}
+
 // --- Lexer ---
 
 type tokenKind uint8

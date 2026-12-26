@@ -1,4 +1,4 @@
-import { del as apiDel, errMsg, get as apiGet, post as apiPost, remotePrefix, scopeUrl } from '../../js/api.js';
+import { del as apiDel, errMsg, get as apiGet, post as apiPost, remotePrefix, request as apiRequest, scopeUrl } from '../../js/api.js';
 import { $, aria, ask as defaultAsk, btn, clearChildren, el, enc, focusElement, getFocusable, on, readBootstrap } from '../../js/dom.js';
 import { onRealtimeStatus, subscribeRealtime } from '../../js/realtime.js';
 import { showToast } from '../../js/toast.js';
@@ -152,8 +152,18 @@ async function submitWorkspaceCreate(target, name, kind, { post, fail }, onBefor
 let ctxMenuEl = null;
 let ctxCloseCleanup = null;
 let ctxPinnedSet = null;
+let ctxWatchedSet = null;
 let ctxTargetEl = null;
 let ctxOpener = null;
+
+function sanitizeOutboxError(raw) {
+  const s = String(raw || '').replace(/[\r\n\t]+/g, ' ').trim();
+  if (!s) return '';
+  if (/\b(?:dial tcp|lookup |https?:\/\/|ws:\/\/|x509:|tls:)/i.test(s)) {
+    return 'Unable to reach remote server.';
+  }
+  return s.length > 180 ? `${s.slice(0, 179)}…` : s;
+}
 
 function closePageContextMenu(restoreFocus = false) {
   if (ctxCloseCleanup) {
@@ -510,7 +520,7 @@ export default {
             if (rm.error) {
               const errEl = document.createElement('div');
               errEl.className = 'ws-menu-item';
-              errEl.textContent = `Offline (${rm.error})`;
+              errEl.textContent = `Offline (${sanitizeOutboxError(rm.error)})`;
               remoteList.appendChild(errEl);
             } else {
               for (const ws of rm.workspaces || []) {
@@ -612,7 +622,7 @@ export default {
           const desc = document.createElement('div');
           desc.className = 'danger-desc';
           if (rm.error) {
-            desc.textContent = `Offline: ${rm.error}`;
+            desc.textContent = `Offline: ${sanitizeOutboxError(rm.error)}`;
           } else if (!(rm.workspaces || []).length) {
             desc.textContent = 'Connected — no workspaces available yet.';
           } else {
@@ -627,6 +637,19 @@ export default {
           }
           info.appendChild(desc);
           row.appendChild(info);
+          const actions = document.createElement('span');
+          actions.className = 'settings-inline-row';
+          if (rm.error) {
+            const retryBtn = document.createElement('button');
+            retryBtn.className = 'btn btn-secondary btn-xs';
+            retryBtn.type = 'button';
+            retryBtn.textContent = 'Retry';
+            retryBtn.addEventListener('click', () => {
+              retryBtn.disabled = true;
+              refresh();
+            });
+            actions.appendChild(retryBtn);
+          }
           const btn = document.createElement('button');
           btn.className = 'btn btn-danger btn-xs';
           btn.type = 'button';
@@ -637,9 +660,11 @@ export default {
               refresh();
             }).catch(fail);
           });
-          row.appendChild(btn);
+          actions.appendChild(btn);
+          row.appendChild(actions);
           panel.appendChild(row);
         }
+        refreshOutboxBanner();
       } catch (e) { fail(e); }
     };
 
@@ -1066,6 +1091,16 @@ export default {
       if (topbarPinInput.value === 'unpin') ctxPinnedSet.add(pid);
       else ctxPinnedSet.delete(pid);
     }
+    if (!ctxWatchedSet) ctxWatchedSet = new Set(bootstrap?.watched_page_ids || []);
+    const topbarWatchBtn = pid === bootstrap?.page_id ? document.getElementById('btn-watch-page') : null;
+    const topbarWatchItem = pid === bootstrap?.page_id ? document.querySelector('#page-menu [data-paction="watch"]') : null;
+    if (topbarWatchBtn || topbarWatchItem) {
+      const watchingCur = topbarWatchBtn
+        ? topbarWatchBtn.getAttribute('aria-pressed') === 'true'
+        : topbarWatchItem?.dataset.watching === '1';
+      if (watchingCur) ctxWatchedSet.add(pid);
+      else ctxWatchedSet.delete(pid);
+    }
 
     if (!ctxMenuEl) {
       ctxMenuEl = document.createElement('div');
@@ -1080,8 +1115,13 @@ export default {
     const canCreate = Boolean(bootstrap?.can_create_pages ?? (pid === bootstrap?.page_id && bootstrap?.can_edit));
     const canEdit = pid === bootstrap?.page_id ? Boolean(bootstrap?.can_edit) : canCreate;
     const canPin = Boolean(bootstrap?.can_pin);
+    const menuArchiveBtn = pid === bootstrap?.page_id ? document.querySelector('#page-menu [data-paction="archive"]') : null;
+    const hasPageMenu = pid === bootstrap?.page_id && Boolean(document.getElementById('page-menu'));
+    const canArchive = hasPageMenu ? Boolean(menuArchiveBtn) : canEdit;
+    const isArchived = menuArchiveBtn?.dataset.archived === '1';
     const isHosted = !bootstrap?.is_standalone;
     const isPinned = ctxPinnedSet.has(pid);
+    const isWatched = ctxWatchedSet.has(pid);
 
     ctxMenuEl.replaceChildren();
     if (rawTitle) {
@@ -1143,6 +1183,34 @@ export default {
         copyText(url).then((ok) => showToast(ok ? 'Link copied' : 'Copy failed'));
       });
     }
+    addItem(isWatched ? 'Stop watching' : 'Watch page', async () => {
+      const next = !isWatched;
+      const watchPath = pg ? pg(pid, '/watch') : `/api/v1/pages/${enc(pid)}/watch`;
+      try {
+        await (next ? apiRequest('PUT', watchPath) : (del || apiDel)(watchPath));
+        if (next) ctxWatchedSet.add(pid);
+        else ctxWatchedSet.delete(pid);
+        if (Array.isArray(bootstrap?.watched_page_ids)) {
+          bootstrap.watched_page_ids = [...ctxWatchedSet];
+        }
+        if (pid === bootstrap?.page_id) {
+          const watchBtn = document.getElementById('btn-watch-page');
+          if (watchBtn) {
+            aria(watchBtn, 'pressed', next);
+            watchBtn.classList.toggle('is-watching', next);
+            const lbl = next ? 'Stop watching page' : 'Watch page for edits';
+            watchBtn.setAttribute('aria-label', lbl);
+            watchBtn.title = lbl;
+          }
+          const topWatch = document.querySelector('#page-menu [data-paction="watch"]');
+          if (topWatch) {
+            topWatch.dataset.watching = next ? '1' : '0';
+            topWatch.textContent = next ? 'Stop watching' : 'Watch page';
+          }
+        }
+        showToast(next ? 'Watching page' : 'Stopped watching page');
+      } catch (err) { fail(err); }
+    });
     addItem('Export as PNG', () => {
       if (pid === bootstrap?.page_id) {
         import('/static/blocks/export/page-png.js').then((m) => m.default.exportCurrentPagePNG({ showToast })).catch(fail);
@@ -1176,21 +1244,23 @@ export default {
         post('/_desktop/window/new', { path: pageHref(slug, pid) }, { local: true }).catch(fail);
       });
     }
-    if (canEdit) {
+    if (canArchive || canEdit) {
       const sep = document.createElement('div');
       sep.className = 'ws-menu-sep';
       sep.setAttribute('role', 'separator');
       ctxMenuEl.appendChild(sep);
-      if (patch) {
-        addItem('Archive page', () => {
-          patch(pg(pid), { archived: true }).then(() => (pid === bootstrap?.page_id ? location.reload() : goHome(slug))).catch(fail);
+      if (canArchive && patch) {
+        addItem(isArchived ? 'Unarchive page' : 'Archive page', () => {
+          patch(pg(pid), { archived: !isArchived }).then(() => (pid === bootstrap?.page_id ? location.reload() : goHome(slug))).catch(fail);
         });
       }
-      addItem('Delete page', async () => {
-        if (await ask('Move this page to trash?')) {
-          del(pg(pid)).then(() => (pid === bootstrap?.page_id ? goHome(slug) : location.reload())).catch(fail);
-        }
-      }, 'danger');
+      if (canEdit) {
+        addItem('Delete page', async () => {
+          if (await ask('Move this page to trash?')) {
+            del(pg(pid)).then(() => (pid === bootstrap?.page_id ? goHome(slug) : location.reload())).catch(fail);
+          }
+        }, 'danger');
+      }
     }
 
     ctxMenuEl.hidden = false;
@@ -1513,6 +1583,85 @@ function ensureOutboxListeners() {
   });
 }
 
+function renderOutboxIssueActions(cid, item) {
+  const targetTitle = item.page_title || item.page_id || 'this page';
+  return el('span', 'settings-inline-row',
+    btn('btn-xs', 'Retry', {
+      onClick: async (ev) => {
+        ev.currentTarget.disabled = true;
+        try {
+          await apiPost(`/api/v1/remotes/${enc(cid)}/outbox/${enc(item.device_seq)}/retry`, {}, { local: true });
+          showToast('Queued for retry');
+        } catch (err) { showToast(errMsg(err, 'Retry failed')); }
+        refreshOutboxBanner();
+      },
+    }),
+    btn('btn-ghost btn-xs danger', 'Discard', {
+      onClick: async (ev) => {
+        const b = ev.currentTarget;
+        const ok = await defaultAsk(`Discard unsynced changes for ${targetTitle}? This cannot be undone.`, undefined, b);
+        if (!ok) return;
+        b.disabled = true;
+        try {
+          await apiDel(`/api/v1/remotes/${enc(cid)}/outbox/${enc(item.device_seq)}`, { local: true });
+          showToast('Outbox item discarded');
+        } catch (err) { showToast(errMsg(err, 'Discard failed')); }
+        refreshOutboxBanner();
+      },
+    })
+  );
+}
+
+function hydrateSettingsOutboxSection({ pending = 0, conflict = 0, dead = 0, items = [], syncConns = new Set() } = {}) {
+  const section = document.getElementById('settings-outbox-section');
+  if (!section) return false;
+  const badge = $('[data-outbox-badge]', section);
+  const syncBtn = $('[data-outbox-sync]', section);
+  const listEl = $('[data-outbox-list]', section);
+
+  if (badge) {
+    const parts = [];
+    if (pending > 0) parts.push(`${pending} pending`);
+    if (conflict > 0) parts.push(`${conflict} ${conflict === 1 ? 'conflict' : 'conflicts'}`);
+    if (dead > 0) parts.push(`${dead} failed`);
+    badge.textContent = parts.length ? parts.join(' · ') : '0 pending';
+  }
+  if (syncBtn) {
+    syncBtn.hidden = syncConns.size === 0;
+    syncBtn.disabled = false;
+    syncBtn.onclick = async () => {
+      syncBtn.disabled = true;
+      try {
+        await Promise.all([...syncConns].map((cid) => apiPost(`/api/v1/remotes/${enc(cid)}/outbox/flush`, {}, { local: true })));
+        showToast('Remote sync complete');
+      } catch (err) {
+        showToast(errMsg(err, 'Remote sync failed'));
+      }
+      refreshOutboxBanner();
+    };
+  }
+  if (listEl) {
+    clearChildren(listEl);
+    if (!items.length) {
+      listEl.append(el('p', 'settings-section-desc', 'No queued remote edits.'));
+    } else {
+      ensureDrawerStyle();
+      for (const { cid, item } of items) {
+        const cleanErr = sanitizeOutboxError(item.last_error);
+        const stateText = item.state || 'pending';
+        const label = cleanErr
+          ? `${item.page_title || item.page_id || 'Page'} (${stateText}): ${cleanErr}`
+          : `${item.page_title || item.page_id || 'Page'} (${stateText})`;
+        listEl.append(el('div', 'remote-sync-conflict-row',
+          el('span', null, label),
+          renderOutboxIssueActions(cid, item)
+        ));
+      }
+    }
+  }
+  return true;
+}
+
 async function refreshOutboxBanner() {
   const seq = ++outboxRefreshSeq;
   const host = $('.settings-content') || $('.page-canvas') || $('#main-content');
@@ -1520,16 +1669,26 @@ async function refreshOutboxBanner() {
   let connIDs = [];
   if (remotePrefix.startsWith('/r/')) {
     connIDs = [decodeURIComponent(remotePrefix.slice(3))];
-  } else if ($('#settings-remotes-panel')) {
+  } else if ($('#settings-remotes-panel') || $('#settings-outbox-section')) {
     try {
       const rem = await apiGet('/api/v1/remotes', { local: true });
       connIDs = (rem?.remotes || []).map((r) => r.id).filter(Boolean);
-    } catch { return; }
+    } catch {
+      if (seq !== outboxRefreshSeq) return;
+      existing?.remove();
+      hydrateSettingsOutboxSection();
+      return;
+    }
   } else {
     existing?.remove();
+    hydrateSettingsOutboxSection();
     return;
   }
-  if (!connIDs.length || !host) { existing?.remove(); return; }
+  if (!connIDs.length || !host) {
+    existing?.remove();
+    hydrateSettingsOutboxSection();
+    return;
+  }
 
   const results = await Promise.all(connIDs.map((cid) => (
     apiGet(`/api/v1/remotes/${enc(cid)}/outbox`, { local: true })
@@ -1540,6 +1699,7 @@ async function refreshOutboxBanner() {
 
   let pending = 0, conflict = 0, dead = 0;
   const syncConns = new Set();
+  const allItems = [];
   const issues = [];
   for (const entry of results) {
     if (!entry?.res) continue;
@@ -1553,9 +1713,12 @@ async function refreshOutboxBanner() {
     dead += d;
     if (p > 0) syncConns.add(cid);
     for (const it of res.items || []) {
+      if (it.state !== 'acked') allItems.push({ cid, item: it });
       if (it.state === 'conflict' || it.state === 'dead') issues.push({ cid, item: it });
     }
   }
+
+  const hasSettingsQueue = hydrateSettingsOutboxSection({ pending, conflict, dead, items: allItems, syncConns });
 
   if (pending === 0 && conflict === 0 && dead === 0) {
     existing?.remove();
@@ -1586,36 +1749,19 @@ async function refreshOutboxBanner() {
     });
     actions.append(syncBtn);
   }
+  if (hasSettingsQueue) {
+    actions.append(el('a', { className: 'btn btn-xs', href: '#settings-outbox-section' }, 'View queue ↓'));
+  }
   banner.append(summary, actions);
 
-  if (issues.length) {
+  if (!hasSettingsQueue && issues.length) {
     const list = el('div', 'remote-sync-conflicts');
     for (const { cid, item } of issues) {
-      const label = `${item.page_title || item.page_id || 'Page'}: ${item.last_error || item.state}`;
+      const cleanErr = sanitizeOutboxError(item.last_error);
+      const label = `${item.page_title || item.page_id || 'Page'}: ${cleanErr || item.state}`;
       const row = el('div', 'remote-sync-conflict-row',
         el('span', null, label),
-        el('span', 'settings-inline-row',
-          btn('btn-xs', 'Retry', {
-            onClick: async (ev) => {
-              ev.currentTarget.disabled = true;
-              try {
-                await apiPost(`/api/v1/remotes/${enc(cid)}/outbox/${enc(item.device_seq)}/retry`, {}, { local: true });
-                showToast('Queued for retry');
-              } catch (err) { showToast(errMsg(err, 'Retry failed')); }
-              refreshOutboxBanner();
-            },
-          }),
-          btn('btn-ghost btn-xs danger', 'Discard', {
-            onClick: async (ev) => {
-              ev.currentTarget.disabled = true;
-              try {
-                await apiDel(`/api/v1/remotes/${enc(cid)}/outbox/${enc(item.device_seq)}`, { local: true });
-                showToast('Outbox item discarded');
-              } catch (err) { showToast(errMsg(err, 'Discard failed')); }
-              refreshOutboxBanner();
-            },
-          })
-        )
+        renderOutboxIssueActions(cid, item)
       );
       list.append(row);
     }

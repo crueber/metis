@@ -54,24 +54,30 @@
         </select>
       </div>
       {{else}}
-        <div class="access-sub">Only invited workspace administrators have access.</div>
+        <div class="access-sub">No individual overrides. Workspace managers and Owners always have access.</div>
       {{end}}
     </div>
 
+    {{$effGeneral := .EffectiveGeneralRole}}
+    {{if and (eq $effGeneral "") (not .Restricted) (not .InheritedRestricted)}}{{$effGeneral = .GeneralRole}}{{end}}
     <div class="access-section-label">General access</div>
     <div class="general-access-box">
       <div class="access-person">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2.5 8h11M8 2a9.5 9.5 0 0 1 0 12M8 2a9.5 9.5 0 0 0 0 12"/></svg>
         <div>
           <div class="access-name">Everyone at {{.WorkspaceName}}</div>
-          <div class="access-sub">Workspace members can find and open</div>
+          <div class="access-sub" id="share-general-sub">{{if .InheritedRestricted}}Restricted by a parent page. Manage access on the parent page.{{else if eq $effGeneral ""}}Only people listed above and workspace managers can open.{{else if eq $effGeneral "view"}}All workspace members can view. Managers and Owners keep full access.{{else if eq $effGeneral "comment"}}All workspace members can view and comment. Guests stay view-only.{{else if .GeneralRoleIsDefault}}Workspace default: all members can edit. Guests stay view-only.{{else}}All workspace members can edit content. Guests stay view-only.{{end}}{{if .EditProtected}} Edit protection is on — non-manager edits are paused until unlocked.{{end}}</div>
         </div>
       </div>
-      <select class="select-compact" id="share-general-role" aria-label="General access level" data-current-role="{{.GeneralRole}}"{{if not .CanShare}} disabled{{end}}>
-        <option value=""{{if eq .GeneralRole ""}} selected{{end}}>Only invited</option>
-        <option value="view"{{if eq .GeneralRole "view"}} selected{{end}}>Can view</option>
-        <option value="comment"{{if eq .GeneralRole "comment"}} selected{{end}}>Can comment</option>
-        <option value="edit"{{if eq .GeneralRole "edit"}} selected{{end}}>Can edit</option>
+      <select class="select-compact" id="share-general-role" aria-label="General access level" data-current-role="{{$effGeneral}}" data-general-role-is-default="{{if .GeneralRoleIsDefault}}true{{else}}false{{end}}" data-inherited-restricted="{{if .InheritedRestricted}}true{{else}}false{{end}}" data-edit-protected="{{if .EditProtected}}true{{else}}false{{end}}" data-workspace-name="{{.WorkspaceName}}"{{if or (not .CanShare) .InheritedRestricted}} disabled{{end}}>
+        {{if .InheritedRestricted}}
+        <option value="" selected>Only invited (inherited)</option>
+        {{else}}
+        <option value=""{{if eq $effGeneral ""}} selected{{end}}>Only invited</option>
+        <option value="view"{{if eq $effGeneral "view"}} selected{{end}}>Can view</option>
+        <option value="comment"{{if eq $effGeneral "comment"}} selected{{end}}>Can comment</option>
+        <option value="edit"{{if eq $effGeneral "edit"}} selected{{end}}>{{if .GeneralRoleIsDefault}}Can edit (workspace default){{else}}Can edit{{end}}</option>
+        {{end}}
       </select>
     </div>
 

@@ -6,15 +6,18 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"io"
 	"mime"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"strings"
@@ -98,6 +101,7 @@ func (s *Server) handleAPIRemotesList(w http.ResponseWriter, r *http.Request) {
 		ServerURL  string     `json:"server_url"`
 		ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 		Workspaces []remoteWS `json:"workspaces,omitempty"`
+		ErrorCode  string     `json:"error_code,omitempty"`
 		Error      string     `json:"error,omitempty"`
 	}
 
@@ -112,7 +116,12 @@ func (s *Server) handleAPIRemotesList(w http.ResponseWriter, r *http.Request) {
 		if probe {
 			wss, probeErr := s.fetchRemoteWorkspaces(r.Context(), rc)
 			if probeErr != nil {
-				item.Error = probeErr.Error()
+				code, msg := sanitizeRemoteError(probeErr, 0)
+				if s.logger != nil {
+					s.logger.Warn("remote workspace probe failed", "conn_id", rc.ID, "error_code", code, "error", probeErr)
+				}
+				item.ErrorCode = code
+				item.Error = msg
 			} else {
 				for _, ws := range wss {
 					item.Workspaces = append(item.Workspaces, remoteWS{
@@ -130,6 +139,48 @@ func (s *Server) handleAPIRemotesList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"remotes": out})
 }
 
+type remoteTransportError struct {
+	Code    string
+	Message string
+	Cause   error
+}
+
+func (e *remoteTransportError) Error() string { return e.Message }
+func (e *remoteTransportError) Unwrap() error { return e.Cause }
+
+func sanitizeRemoteError(err error, statusCode int) (code, message string) {
+	var rte *remoteTransportError
+	if errors.As(err, &rte) && rte != nil {
+		return rte.Code, rte.Message
+	}
+	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+		return "auth_expired", "Authentication expired or denied. Reconnect this server."
+	}
+	if statusCode >= 500 {
+		return "unreachable", fmt.Sprintf("Remote server returned HTTP %d. Try again shortly.", statusCode)
+	}
+	if statusCode >= 400 {
+		return "unreachable", fmt.Sprintf("Remote server rejected the request (HTTP %d).", statusCode)
+	}
+	if err == nil {
+		return "unreachable", "Unable to reach remote server."
+	}
+	if errors.Is(err, errRemoteSSRFBlocked) || errors.Is(err, errRemoteBadURL) {
+		return "invalid_url", "Invalid or disallowed remote server URL."
+	}
+	var ne net.Error
+	if os.IsTimeout(err) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return "timeout", "Connection to remote server timed out."
+	}
+	var certErr *tls.CertificateVerificationError
+	var recErr tls.RecordHeaderError
+	low := strings.ToLower(err.Error())
+	if errors.As(err, &certErr) || errors.As(err, &recErr) || strings.Contains(low, "tls:") || strings.Contains(low, "x509:") {
+		return "tls_error", "TLS verification failed for remote server."
+	}
+	return "unreachable", "Unable to reach remote server."
+}
+
 func (s *Server) fetchRemoteWorkspaces(ctx context.Context, rc store.RemoteConnection) ([]struct {
 	ID       string `json:"id"`
 	Slug     string `json:"slug"`
@@ -139,26 +190,28 @@ func (s *Server) fetchRemoteWorkspaces(ctx context.Context, rc store.RemoteConne
 }, error) {
 	target, err := resolveAndValidateRemoteURL(rc.ServerURL, s.deps.Config.FederationAllowPrivateNetwork)
 	if err != nil {
-		return nil, err
+		return nil, &remoteTransportError{Code: "invalid_url", Message: "Invalid or disallowed remote server URL.", Cause: err}
 	}
 	tok, err := s.ensureValidRemoteToken(ctx, rc)
 	if err != nil || tok == "" {
-		return nil, errors.New("missing remote access token")
+		return nil, &remoteTransportError{Code: "auth_expired", Message: "Authentication expired or missing. Reconnect this server.", Cause: err}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.NormURL+"/api/v1/workspaces", nil)
 	if err != nil {
-		return nil, err
+		return nil, &remoteTransportError{Code: "invalid_url", Message: "Invalid remote server URL.", Cause: err}
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/json")
 	client := federationHTTPClientForTarget(target)
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		code, msg := sanitizeRemoteError(err, 0)
+		return nil, &remoteTransportError{Code: code, Message: msg, Cause: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return nil, errors.New("remote authentication failed")
+		code, msg := sanitizeRemoteError(nil, resp.StatusCode)
+		return nil, &remoteTransportError{Code: code, Message: msg}
 	}
 	var payload struct {
 		Workspaces []struct {
@@ -170,7 +223,7 @@ func (s *Server) fetchRemoteWorkspaces(ctx context.Context, rc store.RemoteConne
 		} `json:"workspaces"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&payload); err != nil {
-		return nil, err
+		return nil, &remoteTransportError{Code: "unreachable", Message: "Invalid response from remote server.", Cause: err}
 	}
 	return payload.Workspaces, nil
 }
@@ -756,6 +809,9 @@ func (s *Server) handleRemoteProxy(w http.ResponseWriter, r *http.Request) {
 	client := federationHTTPClientForTarget(target)
 	upResp, err := client.Do(upReq) // #nosec G704 -- target validated by resolveAndValidateRemoteURL; transport IP-pinned, redirects disabled
 	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("remote proxy request failed", "conn_id", connID, "subpath", subPath, "error", err)
+		}
 		if isPageOpsPost {
 			s.enqueueRemoteOutboxAndRespond(w, r, p.UserID, connID, opsPageID, subPath, opsBatchID, opsBaseVersion, opsPageTitle, bufferedBody)
 			return

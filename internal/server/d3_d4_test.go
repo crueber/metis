@@ -1343,3 +1343,161 @@ func TestD3DatabaseParityHTTPPublicAndACL(t *testing.T) {
 		t.Fatalf("delete template: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestM3SearchCollectionACLDependenciesCSVAndETag(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	base := "https://metis.example.com"
+	ctx := context.Background()
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "m3-owner@example.com", "M3 Owner", "strong-m3-owner-pass-123")
+	member, memCookies, memCSRF := loginTestUser(t, env, "m3-member@example.com", "M3 Member", "strong-m3-member-pass-123")
+
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "m3-shared", "M3 Shared", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.Writer().ExecContext(ctx,
+		`INSERT INTO membership (id, workspace_id, user_id, role, created_at, updated_at) VALUES (?, ?, ?, 'member', '2026-11-27T12:00:00.000Z', '2026-11-27T12:00:00.000Z');`,
+		ids.New(), ws.ID, member.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// B3: type=page filters kind='doc' while ?title_only=1 returns title hits across kinds without body noise.
+	docPg, err := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: "Nebula Guide", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	docBodyOnly, err := env.store.CreatePage(ctx, store.CreatePageInput{WorkspaceID: ws.ID, Title: "Other Page", CreatedBy: owner.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyOp, _ := json.Marshal(map[string]any{
+		"base_version": docBodyOnly.Version, "atomic": true, "client_id": "m3-b3",
+		"ops": []map[string]any{
+			{"op_id": ids.New(), "kind": "insert_block", "block_id": ids.New(), "type": "paragraph", "props": map[string]any{"text": []map[string]any{{"t": "text", "v": "Mentions Nebula in body only"}}}},
+		},
+	})
+	if rec := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+docBodyOnly.ID+"/ops", ownerCookies, ownerCSRF, map[string]string{"Idempotency-Key": ids.New()}, bodyOp); rec.Code != http.StatusOK {
+		t.Fatalf("insert body op: %d %s", rec.Code, rec.Body.String())
+	}
+
+	coll, hostPg, err := env.server.dbViewSvc.CreateCollection(ctx, store.CreateCollectionInput{
+		WorkspaceID: ws.ID, Name: "Nebula DB", RowIDPrefix: "NEB", CreatedBy: owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	recTypePage := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/search?workspace_id="+ws.ID+"&type=page&q=Nebula", ownerCookies, "", nil, nil)
+	if recTypePage.Code != http.StatusOK {
+		t.Fatalf("B3 search type=page: %d %s", recTypePage.Code, recTypePage.Body.String())
+	}
+	if !strings.Contains(recTypePage.Body.String(), docPg.ID) || strings.Contains(recTypePage.Body.String(), hostPg.ID) {
+		t.Fatalf("B3 type=page must return doc pages and exclude collection host pages: %s", recTypePage.Body.String())
+	}
+
+	recTitleOnly := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/search?workspace_id="+ws.ID+"&title_only=1&q=Nebula", ownerCookies, "", nil, nil)
+	if recTitleOnly.Code != http.StatusOK {
+		t.Fatalf("B3 search title_only=1: %d %s", recTitleOnly.Code, recTitleOnly.Body.String())
+	}
+	if !strings.Contains(recTitleOnly.Body.String(), docPg.ID) || !strings.Contains(recTitleOnly.Body.String(), hostPg.ID) || strings.Contains(recTitleOnly.Body.String(), docBodyOnly.ID) {
+		t.Fatalf("B3 title_only=1 mismatch: %s", recTitleOnly.Body.String())
+	}
+
+	// B6: Restricted collection returns 404 (not 403) across collection/property/template/CSV APIs.
+	if rec := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+hostPg.ID+"/share", ownerCookies, ownerCSRF, nil, []byte(`{"restricted":true}`)); rec.Code != http.StatusOK {
+		t.Fatalf("restrict collection: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, ep := range []string{
+		base + "/api/v1/collections/" + coll.ID + "/rows",
+		base + "/api/v1/collections/" + coll.ID + "/fragment",
+		base + "/api/v1/collections/" + coll.ID + "/templates",
+		base + "/api/v1/collections/" + coll.ID + "/export.csv",
+	} {
+		rec := doAuthedJSONWithHeaders(env, http.MethodGet, ep, memCookies, "", nil, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("B6 GET %s for !canView got %d, want 404: %s", ep, rec.Code, rec.Body.String())
+		}
+	}
+
+	// B8: Shared workspace CSV import with omitted workspace_id resolves collection_id's workspace cleanly (and 404s for unauthorized user).
+	csvPayload, _ := json.Marshal(map[string]any{
+		"collection_id": coll.ID,
+		"csv":           "Title,Notes\nShared Row,Hello\nBadRow,123\n",
+	})
+	recImpDen := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/import-csv", memCookies, memCSRF, nil, csvPayload)
+	if recImpDen.Code != http.StatusNotFound {
+		t.Fatalf("B8 !canView CSV import got %d, want 404: %s", recImpDen.Code, recImpDen.Body.String())
+	}
+	recImpOK := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/import-csv", ownerCookies, ownerCSRF, nil, csvPayload)
+	if recImpOK.Code != http.StatusOK || !strings.Contains(recImpOK.Body.String(), `"imported_rows":2`) {
+		t.Fatalf("B8 CSV import got %d: %s", recImpOK.Code, recImpOK.Body.String())
+	}
+
+	// B9 + B32 + B13: Dependencies endpoint, formula rename rewrite, duplicate_property 409, percent/currency PATCH display + row_detail SSR.
+	pctProp, err := env.server.dbViewSvc.CreateProperty(ctx, ws.ID, coll.ID, "Completion", dbview.PropNumber, `{"number_format":"percent"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dupBody, _ := json.Marshal(map[string]any{"name": "Completion", "type": "number"})
+	recDup := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/collections/"+coll.ID+"/properties", ownerCookies, ownerCSRF, nil, dupBody)
+	if recDup.Code != http.StatusConflict || !strings.Contains(recDup.Body.String(), `"duplicate_property"`) {
+		t.Fatalf("B32 duplicate property got %d: %s", recDup.Code, recDup.Body.String())
+	}
+	if _, err := env.server.dbViewSvc.CreateProperty(ctx, ws.ID, coll.ID, "Scaled", dbview.PropFormula, `{"expression":"prop(\"Completion\") * 100"}`); err != nil {
+		t.Fatal(err)
+	}
+	recDeps := doAuthedJSONWithHeaders(env, http.MethodGet, base+"/api/v1/collections/"+coll.ID+"/properties/"+pctProp.ID+"/dependencies", ownerCookies, "", nil, nil)
+	if recDeps.Code != http.StatusOK || !strings.Contains(recDeps.Body.String(), `"Scaled"`) {
+		t.Fatalf("B9 dependencies got %d: %s", recDeps.Code, recDeps.Body.String())
+	}
+	renBody, _ := json.Marshal(map[string]any{"name": "Progress"})
+	recRen := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/properties/"+pctProp.ID, ownerCookies, ownerCSRF, nil, renBody)
+	if recRen.Code != http.StatusOK || !strings.Contains(recRen.Body.String(), `"updated_formulas":1`) {
+		t.Fatalf("B9 rename got %d: %s", recRen.Code, recRen.Body.String())
+	}
+
+	// B13: PATCH cell returns display="75%" and row_detail renders scaled "75" with data-number-format="percent".
+	row, err := env.server.dbViewSvc.CreateRow(ctx, dbview.CreateRowInput{
+		WorkspaceID: ws.ID, CollectionID: coll.ID, Title: "Pct Row", ActorID: owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchPct, _ := json.Marshal(map[string]any{"values": []map[string]any{{"property_id": pctProp.ID, "value": 0.75}}})
+	recPct := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/rows/"+row.Page.ID+"/values", ownerCookies, ownerCSRF, nil, patchPct)
+	if recPct.Code != http.StatusOK || !strings.Contains(recPct.Body.String(), `"display":"75%"`) {
+		t.Fatalf("B13 PATCH cell display got %d: %s", recPct.Code, recPct.Body.String())
+	}
+	reqDetail := httptest.NewRequest(http.MethodGet, base+"/w/"+ws.Slug+"/p/"+row.Page.ID, nil)
+	for _, c := range ownerCookies {
+		reqDetail.AddCookie(c)
+	}
+	recDetail := env.serve(reqDetail)
+	if recDetail.Code != http.StatusOK || !strings.Contains(recDetail.Body.String(), `data-number-format="percent"`) || !strings.Contains(recDetail.Body.String(), `value="75"`) {
+		t.Fatalf("B13 row_detail percent render mismatch: code=%d", recDetail.Code)
+	}
+
+	// B19: Collection ETag state includes collection_template mutations.
+	etag1, err := env.store.GetCollectionETagState(ctx, ws.ID, coll.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl, err := env.server.dbViewSvc.CreateTemplate(ctx, dbview.CreateTemplateInput{
+		WorkspaceID: ws.ID, CollectionID: coll.ID, Name: "Tpl ETag",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	etag2, err := env.store.GetCollectionETagState(ctx, ws.ID, coll.ID)
+	if err != nil || etag2 == etag1 {
+		t.Fatalf("B19 ETag did not change on template create: %q vs %q (err=%v)", etag1, etag2, err)
+	}
+	if err := env.server.dbViewSvc.DeleteTemplate(ctx, ws.ID, tpl.ID); err != nil {
+		t.Fatal(err)
+	}
+	etag3, err := env.store.GetCollectionETagState(ctx, ws.ID, coll.ID)
+	if err != nil || etag3 == etag2 {
+		t.Fatalf("B19 ETag did not change on template delete: %q vs %q (err=%v)", etag2, etag3, err)
+	}
+}

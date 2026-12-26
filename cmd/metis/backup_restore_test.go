@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -213,5 +214,143 @@ func TestCLIBackupHardeningKeySourcesNoFallbackAndNoSuffixDecrypt(t *testing.T) 
 		"--target", filepath.Join(tmp, "restored-standalone"),
 	}, &out, &errBuf, noEnv); code != 0 {
 		t.Fatalf("restore standalone encrypted backup failed (%d): %s", code, errBuf.String())
+	}
+}
+
+func TestCLIBackupOnlineLockHeldIncludeBlobsAndOIDCRebind(t *testing.T) {
+	tmp := t.TempDir()
+	srcData := filepath.Join(tmp, "src-live")
+	noEnv := func(string) string { return "" }
+	var out, errBuf bytes.Buffer
+
+	if code := run([]string{"migrate", "--data-dir", srcData}, &out, &errBuf, noEnv); code != 0 {
+		t.Fatalf("migrate failed (%d): %s", code, errBuf.String())
+	}
+	if err := os.MkdirAll(filepath.Join(srcData, "blobs", "cd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcData, "blobs", "cd", "live.png"), []byte("live-png-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold the live data directory lock while running `metis backup`.
+	liveStore, err := store.Open(context.Background(), srcData, filepath.Join(srcData, "metis.db"), store.Options{})
+	if err != nil {
+		t.Fatalf("open live store: %v", err)
+	}
+	liveClosed := false
+	defer func() {
+		if !liveClosed {
+			_ = liveStore.Close()
+		}
+	}()
+
+	// 1. Online backup WITHOUT --include-blobs keeps stdout valid JSON and writes warning only to stderr.
+	bkDBOnly := filepath.Join(tmp, "bk-db-only")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"backup", "--data-dir", srcData, "--dest", bkDBOnly}, &out, &errBuf, noEnv); code != 0 {
+		t.Fatalf("online backup without --include-blobs failed (%d): %s", code, errBuf.String())
+	}
+	var mDBOnly store.BackupManifest
+	if err := json.Unmarshal(out.Bytes(), &mDBOnly); err != nil {
+		t.Fatalf("stdout must be clean JSON without warning text: %v (stdout=%q stderr=%q)", err, out.String(), errBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(bkDBOnly, "blobs")); !os.IsNotExist(err) {
+		t.Fatalf("expected no blobs dir copied without --include-blobs, stat err=%v", err)
+	}
+	if !strings.Contains(errBuf.String(), "--include-blobs") {
+		t.Fatalf("expected omitted-blobs warning on stderr, got %q", errBuf.String())
+	}
+
+	// 2. Online backup WITH --include-blobs copies blobs cleanly without warning on stderr.
+	bkFull := filepath.Join(tmp, "bk-full")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"backup", "--data-dir", srcData, "--dest", bkFull, "--include-blobs"}, &out, &errBuf, noEnv); code != 0 {
+		t.Fatalf("online backup --include-blobs failed (%d): %s", code, errBuf.String())
+	}
+	var mFull store.BackupManifest
+	if err := json.Unmarshal(out.Bytes(), &mFull); err != nil {
+		t.Fatalf("parse backup --include-blobs manifest: %v (%s)", err, out.String())
+	}
+	if len(mFull.Blobs) != 1 || filepath.ToSlash(mFull.Blobs[0].RelPath) != "cd/live.png" {
+		t.Fatalf("expected cd/live.png in manifest.Blobs, got %+v", mFull.Blobs)
+	}
+	if strings.Contains(errBuf.String(), "--include-blobs") {
+		t.Fatalf("unexpected omitted-blobs warning when --include-blobs set: %q", errBuf.String())
+	}
+
+	_ = liveStore.Close()
+	liveClosed = true
+
+	// 3. Restore using backed up blobs dir.
+	restoreDir := filepath.Join(tmp, "restored-live")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"restore", "--db", filepath.Join(bkFull, mFull.DBFile), "--blobs", filepath.Join(bkFull, "blobs"), "--target", restoreDir}, &out, &errBuf, noEnv); code != 0 {
+		t.Fatalf("restore --blobs failed (%d): %s", code, errBuf.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(restoreDir, "blobs", "cd", "live.png")); err != nil || string(got) != "live-png-bytes" {
+		t.Fatalf("restored blob mismatch: %q err=%v", string(got), err)
+	}
+
+	// 4. metis user rebind-oidc updates (issuer, subject) and records an audited event.
+	oidcData := filepath.Join(tmp, "oidc-rebind")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"migrate", "--data-dir", oidcData}, &out, &errBuf, noEnv); code != 0 {
+		t.Fatalf("migrate oidcData failed (%d): %s", code, errBuf.String())
+	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, oidcData, filepath.Join(oidcData, "metis.db"), store.Options{})
+	if err != nil {
+		t.Fatalf("open oidc store: %v", err)
+	}
+	if _, err := st.UpsertOIDCUser(ctx, store.UpsertOIDCUserInput{
+		Issuer:        "https://idp.old.example",
+		Subject:       "sub-old-1",
+		Email:         "rebind@acme.test",
+		EmailVerified: true,
+		DisplayName:   "Rebind Alice",
+		Tier:          "metis_user",
+	}); err != nil {
+		t.Fatalf("UpsertOIDCUser: %v", err)
+	}
+	_ = st.Close()
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{
+		"user", "rebind-oidc",
+		"--data-dir", oidcData,
+		"--email", "rebind@acme.test",
+		"--issuer", "https://idp.new.example",
+		"--subject", "sub-new-2",
+	}, &out, &errBuf, noEnv); code != 0 {
+		t.Fatalf("metis user rebind-oidc failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "rebound OIDC identity") {
+		t.Fatalf("unexpected rebind-oidc stdout: %q", out.String())
+	}
+
+	stAfter, err := store.Open(ctx, oidcData, filepath.Join(oidcData, "metis.db"), store.Options{})
+	if err != nil {
+		t.Fatalf("reopen oidc store: %v", err)
+	}
+	defer stAfter.Close()
+	if _, err := stAfter.GetUserByOIDC(ctx, "https://idp.old.example", "sub-old-1"); err == nil {
+		t.Fatal("old OIDC (issuer, subject) should no longer resolve")
+	}
+	rebound, err := stAfter.GetUserByOIDC(ctx, "https://idp.new.example", "sub-new-2")
+	if err != nil || rebound.Email != "rebind@acme.test" {
+		t.Fatalf("GetUserByOIDC after rebind failed: %+v err=%v", rebound, err)
+	}
+	if ok, verr := stAfter.VerifyAuditChain(ctx); verr != nil || !ok {
+		t.Fatalf("VerifyAuditChain after rebind-oidc failed: ok=%v err=%v", ok, verr)
+	}
+	var actionCount int
+	if err := stAfter.Reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_event WHERE action = 'user_rebind_oidc';`).Scan(&actionCount); err != nil || actionCount != 1 {
+		t.Fatalf("expected 1 user_rebind_oidc audit_event, got count=%d err=%v", actionCount, err)
 	}
 }

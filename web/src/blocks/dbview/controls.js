@@ -2,7 +2,7 @@
 // multi-sort, footer aggregations, rich cell popovers, templates, CSV, and view CRUD (<= 24 KiB gz, zero innerHTML).
 
 import { ApiError, del, errMsg, get, patch, post, scopeUrl } from '../../js/api.js';
-import { $, $$, ask, btn as mkBtn, clearChildren, el, enc, focusElement, hit, readBootstrap } from '../../js/dom.js';
+import { $, $$, ask, btn as mkBtn, clearChildren, copyText, el, emit, enc, focusElement, hit, readBootstrap } from '../../js/dom.js';
 import { showToast } from '../../js/toast.js';
 
 const ADDABLE_PROP_TYPES = [
@@ -141,6 +141,7 @@ async function openRichCell(triggerEl, rowId, prop, opts = {}) {
     const res = await patch(`/api/v1/rows/${enc(rowId)}/values`, {
       values: [{ property_id: prop.id, value: val, ...(opts.version ? { expected_version: opts.version } : {}) }],
     });
+    opts.version = res?.row?.values?.[prop.id]?.version ?? (opts.version ? opts.version + 1 : 1);
     opts.onPatched?.(res, val, meta);
     showToast('Saved property');
   };
@@ -288,6 +289,13 @@ const unwrapRaw = (raw) => {
   return raw;
 };
 
+const CURRENCY_SYMS = { USD: '$', EUR: '€', GBP: '£', JPY: '¥', CAD: 'CA$', AUD: 'A$', CHF: 'CHF' };
+const curSymFor = (c) => {
+  const k = String(c || '').trim().toUpperCase();
+  if (!k) return '$';
+  return CURRENCY_SYMS[k] || (k.length <= 4 && /^[A-Z]+$/.test(k) ? `${k} ` : k);
+};
+
 function hydrateCell(cell, prop) {
   const pt = prop?.type;
   if (!cell || !pt) return;
@@ -305,10 +313,18 @@ function hydrateCell(cell, prop) {
   } else if (pt === 'url' || pt === 'email' || pt === 'phone') {
     const u = unwrapRaw(cell.raw_value);
     cell.url = u ? (pt === 'email' ? `mailto:${u}` : pt === 'phone' ? `tel:${u}` : u) : '';
-  } else if (pt === 'number' && prop.number_format === 'bar') {
-    const n = Number(unwrapRaw(cell.raw_value));
-    cell.has_bar = Number.isFinite(n);
-    cell.bar_percent = cell.has_bar ? Math.max(0, Math.min(100, Math.round((prop.bar_max > 0 ? n / prop.bar_max : (n >= 0 && n <= 1 ? n : n / 100)) * 100))) : 0;
+  } else if (pt === 'number') {
+    const rawStr = unwrapRaw(cell.raw_value);
+    const n = Number(rawStr);
+    if (prop.number_format === 'bar') {
+      cell.has_bar = rawStr !== '' && Number.isFinite(n);
+      cell.bar_percent = cell.has_bar ? Math.max(0, Math.min(100, Math.round((prop.bar_max > 0 ? n / prop.bar_max : (n >= 0 && n <= 1 ? n : n / 100)) * 100))) : 0;
+    } else if (prop.number_format === 'percent' && rawStr !== '' && Number.isFinite(n)) {
+      const pct = Math.round(n * 100 * 1e6) / 1e6;
+      cell.display_text = `${pct === 0 ? 0 : pct}%`;
+    } else if (prop.number_format === 'currency' && rawStr !== '' && Number.isFinite(n)) {
+      cell.display_text = `${n < 0 ? '-' : ''}${curSymFor(prop.currency)}${Math.abs(n).toFixed(2)}`;
+    }
   }
 }
 
@@ -334,6 +350,7 @@ function mountRowProps(sec, commitWrap, fail) {
       version: Number(w.dataset.propVersion || 0), files, links, fail,
       onPatched: (res, val) => {
         w.dataset.propVersion = res?.row?.values?.[pid]?.version ?? (Number(w.dataset.propVersion || 0) + 1);
+        if (typeof res?.row?.version === 'number') emit('metis:page-version', { pageId: rowPageId, version: res.row.version });
         const box = pt === 'files' ? ($('.db-file-list', w) || el('div', 'db-file-list')) : ($('.db-rel-list', w) || el('div', 'db-rel-list'));
         clearChildren(box);
         if (pt === 'files') {
@@ -354,7 +371,14 @@ function mountRowProps(sec, commitWrap, fail) {
       commitWrap(w, null, vals, () => { e.target.checked = !e.target.checked; });
     } else if (w.dataset.propType === 'date') {
       const [s, en] = $$('input[type="date"]', w);
-      if (en) commitWrap(w, e.target, en.value ? (s?.value ? { start: s.value, end: en.value } : null) : (s?.value || null));
+      if (en) {
+        if (s?.value && en.value && en.value < s.value) {
+          showToast('End date must be on or after start date.');
+          if (e.target.dataset.prevVal !== undefined) e.target.value = e.target.dataset.prevVal;
+          return;
+        }
+        commitWrap(w, e.target, en.value ? (s?.value ? { start: s.value, end: en.value } : null) : (s?.value || null));
+      }
     }
   });
 }
@@ -368,10 +392,29 @@ function initRowProperties(sec) {
     const pid = wrap.dataset.propId, pt = wrap.dataset.propType, ver = Number(wrap.dataset.propVersion || 0);
     const prev = ctrl?.dataset.prevVal ?? '', cur = ctrl ? String(snapVal(ctrl)) : '';
     if (ctrl && valOverride === undefined && cur === prev) return;
-    const val = valOverride !== undefined ? valOverride : (pt === 'checkbox' ? ctrl.checked : pt === 'number' ? (ctrl.value === '' ? null : Number(ctrl.value)) : (ctrl.value || null));
+    let val = valOverride;
+    if (val === undefined) {
+      if (pt === 'checkbox') val = ctrl.checked;
+      else if (pt === 'number') {
+        if (ctrl?.dataset?.numberFormat === 'percent') {
+          const s = String(ctrl.value || '').trim().replace(/%$/, '').trim();
+          if (s === '') val = null;
+          else {
+            const n = Number(s);
+            if (!Number.isFinite(n)) { ctrl.value = prev; showToast('Invalid percentage value.'); return; }
+            val = n / 100;
+          }
+        } else {
+          val = ctrl.value === '' ? null : Number(ctrl.value);
+        }
+      } else {
+        val = ctrl.value || null;
+      }
+    }
     try {
       const res = await patch(`/api/v1/rows/${enc(rowPageId)}/values`, { values: [{ property_id: pid, value: val, expected_version: ver || undefined }] });
       wrap.dataset.propVersion = res?.row?.values?.[pid]?.version ?? ver + 1;
+      if (typeof res?.row?.version === 'number') emit('metis:page-version', { pageId: rowPageId, version: res.row.version });
       if (ctrl) ctrl.dataset.prevVal = cur;
       $('.row-conflict-banner', sec)?.remove();
       showToast('Saved property');
@@ -394,12 +437,67 @@ export function initDBControls(ctx) {
   const { section, model, canEdit, container, tabsWrap, colsPop, fail } = ctx;
   let schemaBar = null, schemaExtra = null, filterBar = null, filterChips = null, pagerWrap = null;
   let loadingMore = false, cachedCollections = null, recalcSeq = 0, recalcTimer = null;
+  let targetReqSeq = 0, searchTimer = null, searchSeq = 0, searchAbort = null, searchingRows = false;
   const targetPropsCache = new Map();
   const DERIVED_TYPES = new Set(['formula', 'rollup', 'last_edited_time', 'last_edited_by']);
   let filterDraft = normalizeFilterGroup(model.filter_group, ctx.getState().savedFilters);
 
   const headerAnchor = () => $('.db-header', section);
   const getWSID = () => readBootstrap()?.workspace_id || '';
+  const statusClassFor = (s) => (/progress|doing|reference|medium/i.test(s || '') ? 'st-progress' : /^(done|archive|complete)$/i.test(s || '') ? 'st-done' : 'st-todo');
+
+  function mkNumCell(r, p, cell, raw, lbl, mkBar) {
+    const nf = p.number_format || '', isPct = nf === 'percent';
+    const val = isPct && raw !== '' && !isNaN(+raw) ? String(Math.round(+raw * 100 * 1e6) / 1e6) : raw;
+    const inp = el('input', {
+      className: 'db-cell-input',
+      type: isPct ? 'text' : 'number',
+      ...(isPct ? { inputMode: 'decimal' } : { step: 'any' }),
+      value: val,
+      'aria-label': lbl,
+      dataset: { rowPropInput: r.page_id, propId: p.id, propType: p.type, ...(nf ? { nf } : {}), prevVal: val },
+    });
+    const node = isPct
+      ? el('div', 'db-num-wrap db-num-percent', inp, el('span', { className: 'db-num-adorn', 'aria-hidden': 'true', textContent: '%' }))
+      : nf === 'currency'
+        ? el('div', 'db-num-wrap db-num-currency', el('span', { className: 'db-num-adorn', 'aria-hidden': 'true', textContent: curSymFor(p.currency) }), inp)
+        : inp;
+    return (nf === 'bar' || cell?.has_bar) ? mkBar(cell?.bar_percent, node) : node;
+  }
+
+  function parseNum(inp, raw) {
+    if (inp?.dataset?.nf === 'percent') {
+      const s = String(raw ?? '').trim().replace(/%$/, '').trim();
+      if (s === '') return null;
+      const n = Number(s);
+      return Number.isFinite(n) ? n / 100 : NaN;
+    }
+    return raw === '' ? null : +raw;
+  }
+
+  function pushServerRow(rowRes) {
+    if (!rowRes) return null;
+    const props = ctx.getProps();
+    const cells = Object.entries(rowRes.values || {}).map(([pid, cv]) => ({ property_id: pid, raw_value: cv.value || '', version: cv.version || 1 }));
+    for (const c of cells) hydrateCell(c, props.find((x) => x.id === c.property_id));
+    const sp = props.find((p) => p.type === 'status');
+    const sv = sp && rowRes.values?.[sp.id];
+    const sk = (sv?.sort_text || unwrapRaw(sv?.value) || '').toLowerCase();
+    const stLbl = sp ? ((sp.options || []).find((o) => o.id.toLowerCase() === sk || o.label.toLowerCase() === sk)?.label || ctx.optLabels(sp)[0] || 'To Do') : '';
+    const nr = {
+      page_id: rowRes.page_id,
+      row_code: rowRes.row_code || 'NEW',
+      title: rowRes.title || 'Untitled',
+      href: scopeUrl(rowRes.href || `/w/${enc(model.workspace_slug || '')}/p/${enc(rowRes.page_id)}`),
+      status: stLbl,
+      status_class: statusClassFor(stLbl),
+      cells,
+      version: rowRes.version || 1,
+    };
+    model.rows = model.rows || [];
+    model.rows.push(nr);
+    return nr;
+  }
 
   const formatAggLabel = (a, sFn) => {
     const fn = a?.fn || sFn || 'none';
@@ -528,6 +626,7 @@ export function initDBControls(ctx) {
   async function renderSchemaExtra(type, prop = null) {
     if (!schemaExtra) return;
     clearChildren(schemaExtra);
+    if (schemaBar?.elements?.submitBtn) schemaBar.elements.submitBtn.disabled = false;
     if (type === 'select' || type === 'status' || type === 'multi_select') {
       schemaExtra.append(el('input', {
         className: 'input-compact', name: 'options',
@@ -572,19 +671,23 @@ export function initDBControls(ctx) {
       const relSel = el('select', { className: 'select-compact', name: 'relation_property_id', 'aria-label': 'Relation property' },
         relProps.length ? relProps.map((p) => mkOpt(p.id, p.name, p.id === curRel)) : [mkOpt('', 'No relation properties', true)]
       );
-      const targetPropSel = el('select', { className: 'select-compact', name: 'target_property_id', 'aria-label': 'Target property' });
+      const targetPropSel = el('select', { className: 'select-compact', name: 'target_property_id', 'aria-label': 'Target property', disabled: !relProps.length });
       const aggSel = el('select', { className: 'select-compact', name: 'aggregation', 'aria-label': 'Rollup aggregation' },
         ROLLUP_AGGS.map((a) => mkOpt(a, a, (prop?.aggregation || 'count') === a))
       );
+      const emptyNote = !relProps.length ? el('span', 'row-prop-readonly', 'Add a Relation property first to create a rollup.') : null;
+      if (schemaBar?.elements?.submitBtn) schemaBar.elements.submitBtn.disabled = relProps.length === 0;
       const populateTargets = async () => {
-        clearChildren(targetPropSel);
+        const seq = ++targetReqSeq;
         const rp = relProps.find((x) => x.id === relSel.value);
         const tProps = rp?.target_collection_id ? await loadTargetProps(rp.target_collection_id) : [];
+        if (seq !== targetReqSeq || !targetPropSel.isConnected) return;
+        clearChildren(targetPropSel);
         if (!tProps.length) targetPropSel.append(mkOpt('', 'Target property…', true));
         else targetPropSel.append(...tProps.map((tp) => mkOpt(tp.id, tp.name, tp.id === prop?.target_property_id)));
       };
       relSel.addEventListener('change', populateTargets);
-      schemaExtra.append(relSel, targetPropSel, aggSel);
+      schemaExtra.append(relSel, targetPropSel, aggSel, emptyNote);
       await populateTargets();
       return;
     }
@@ -671,7 +774,16 @@ export function initDBControls(ctx) {
             const idx = model.properties.findIndex((p) => p.id === editingPropId);
             if (idx >= 0) model.properties[idx] = mapStorePropToModel(res.property, cur);
           }
-          showToast(`Updated ${name}`);
+          const updF = res?.updated_formulas || 0;
+          if (cur.name !== name && updF > 0) showToast(`Renamed '${cur.name}' → '${name}' (updated ${updF} formula${updF === 1 ? '' : 's'})`);
+          else showToast(`Updated ${name}`);
+          if (updF > 0) {
+            ctx.setState({ editingPropId: '' });
+            schemaBar.reset();
+            schemaBar.classList.add('hidden');
+            await refreshRowsFromServer();
+            return;
+          }
         } else {
           const res = await post(`/api/v1/collections/${enc(model.collection_id)}/properties`, { name, type, config: cfg });
           if (res?.property) model.properties = [...ctx.getProps(), mapStorePropToModel(res.property)];
@@ -858,21 +970,90 @@ export function initDBControls(ctx) {
   function syncPager() {
     if (!pagerWrap) return;
     clearChildren(pagerWrap);
-    const show = Boolean(model.has_more && model.next_cursor);
-    pagerWrap.classList.toggle('hidden', !show);
-    if (!show) return;
-    const loaded = (model.rows || []).length, total = model.total_count || loaded;
-    const label = loadingMore ? 'Loading more rows…' : `Load more rows (${loaded} of ${total})`;
-    pagerWrap.append(mkBtn('btn-secondary btn-xs', label, { disabled: loadingMore, dataset: { dbLoadMore: '1' } }));
+    const st = ctx.getState();
+    const showMore = Boolean(model.has_more && model.next_cursor);
+    const showSearchStatus = Boolean(st._srvQ || searchingRows);
+    pagerWrap.classList.toggle('hidden', !showMore && !showSearchStatus);
+    if (!showMore && !showSearchStatus) return;
+    if (showSearchStatus) {
+      const inp = $('.db-search-inp', section);
+      pagerWrap.append(
+        el('span', 'row-prop-readonly', searchingRows ? 'Searching all rows…' : `${(model.rows || []).length} matching row${(model.rows || []).length === 1 ? '' : 's'}`),
+        !searchingRows && st._srvQ ? mkBtn('btn-ghost btn-xs', 'Clear search', {
+          onClick: () => {
+            if (inp) {
+              inp.value = '';
+              inp.dispatchEvent(new Event('input', { bubbles: true }));
+              focusElement(inp);
+            }
+          },
+        }) : null
+      );
+    }
+    if (showMore) {
+      const loaded = (model.rows || []).length, total = model.total_count || loaded;
+      const label = loadingMore ? 'Loading more rows…' : `Load more rows (${loaded} of ${total})`;
+      pagerWrap.append(mkBtn('btn-secondary btn-xs', label, { disabled: loadingMore, dataset: { dbLoadMore: '1' } }));
+    }
+  }
+
+  function searchServerRows(q) {
+    if (!model.collection_id) return;
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    const needle = String(q || '').trim();
+    const st = ctx.getState();
+    if (!needle && !st._srvQ) return;
+    searchTimer = setTimeout(async () => {
+      searchTimer = null;
+      const seq = ++searchSeq;
+      searchAbort?.abort();
+      searchAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      searchingRows = true;
+      syncPager();
+      try {
+        const curSt = ctx.getState();
+        const vid = model.active_view_id || '';
+        const params = ['limit=200'];
+        if (vid) params.push(`view=${enc(vid)}`);
+        if (curSt.activeFilter && curSt.activeFilter !== 'all') params.push(`filter=${enc(curSt.activeFilter)}`);
+        if (curSt.activeSort && curSt.activeSort !== 'id') params.push(`sort=${enc(curSt.activeSort)}`, `dir=${enc(curSt.sortDir || 'asc')}`);
+        if (needle) params.push(`q=${enc(needle)}`);
+        const r = await get(`/api/v1/collections/${enc(model.collection_id)}/rows?${params.join('&')}`, { signal: searchAbort?.signal });
+        if (seq !== searchSeq || !r) return;
+        searchingRows = false;
+        ctx.setState({ _srvQ: Boolean(needle) });
+        if (r.rows) model.rows = r.rows.map((x) => x.view_row || x);
+        if (typeof r.total_count === 'number') model.total_count = r.total_count;
+        model.has_more = Boolean(r.has_more);
+        model.next_cursor = r.next_cursor || '';
+        ctx.renderView();
+      } catch (err) {
+        if (err?.name === 'AbortError' || seq !== searchSeq) return;
+        searchingRows = false;
+        syncPager();
+        fail(err);
+      }
+    }, 250);
   }
 
   async function refreshRowsFromServer(viewParam) {
     if (!model.collection_id) return null;
+    if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+    searchAbort?.abort();
+    searchingRows = false;
     const st = ctx.getState();
     const vid = viewParam || model.active_view_id;
     if (!vid) return null;
     const q = [`view=${enc(vid)}`];
     if (st.activeFilter && st.activeFilter !== 'all') q.push(`filter=${enc(st.activeFilter)}`);
+    const sq = ($('.db-search-inp', section)?.value || '').trim();
+    ctx.setState({ _srvQ: Boolean(sq && model.has_more) });
+    if (sq && (model.has_more || st._srvQ)) {
+      q.push(`q=${enc(sq)}`);
+      ctx.setState({ _srvQ: true });
+    } else {
+      ctx.setState({ _srvQ: false });
+    }
     const r = await get(`/api/v1/collections/${enc(model.collection_id)}/rows?${q.join('&')}`);
     if (r) {
       if (Array.isArray(r.properties)) {
@@ -968,6 +1149,7 @@ export function initDBControls(ctx) {
 
   async function openSchemaBar(prop = null) {
     if (!schemaBar) return;
+    targetPropsCache.clear();
     ctx.setState({ editingPropId: prop ? prop.id : '' });
     schemaBar.elements.name.value = prop ? prop.name : '';
     const typeSel = schemaBar.elements.type;
@@ -1048,8 +1230,15 @@ export function initDBControls(ctx) {
   function openAggPicker(anchorEl, prop) {
     if (!canEdit || !prop) return;
     const cur = model.saved_aggregations?.[prop.id] || model.aggregations?.[prop.id]?.fn || 'none';
+    const isNumAgg = prop.type === 'number' || prop.type === 'formula' || (prop.type === 'rollup' && prop.aggregation !== 'show_original');
+    const isChkAgg = prop.type === 'checkbox' || prop.type === 'formula';
+    const allowed = VIEW_AGGS.filter(([fn]) => {
+      if (fn === 'none' || fn === 'count_all' || fn === 'count_values' || fn === 'count_empty') return true;
+      if (fn === 'percent_checked') return isChkAgg;
+      return isNumAgg;
+    });
     openPopover(anchorEl, `Calculate ${prop.name}`, (body, close) => {
-      for (const [fn, label] of VIEW_AGGS) {
+      for (const [fn, label] of allowed) {
         body.append(mkBtn(`db-popover-item${cur === fn ? ' is-active' : ''}`, label, {
           onClick: async () => {
             close();
@@ -1069,6 +1258,14 @@ export function initDBControls(ctx) {
     const prop = ctx.getProps().find((p) => p.id === propId);
     if (!row || !prop) return;
     const cell = ctx.cellOf(row, propId);
+    const syncPeekField = () => {
+      const peekPanel = $('#row-peek-panel');
+      if (peekPanel?.dataset?.rowPageId === rowId) {
+        const freshRow = ctx.rowById?.(rowId) || row;
+        const pField = $(`[data-peek-prop="${CSS.escape(propId)}"]`, peekPanel);
+        if (pField) pField.replaceChildren(el('span', 'row-peek-label', prop.name), ctx.mkCellNode(freshRow, prop, true));
+      }
+    };
     await openRichCell(triggerEl, rowId, prop, {
       cell,
       fail,
@@ -1077,8 +1274,11 @@ export function initDBControls(ctx) {
         await ctx.patchProp(rowId, propId, val, undefined, isRel);
         const c = ctx.cellOf(row, propId);
         if (c && Array.isArray(links)) c.links = links;
-        if (isRel) await refreshRowsFromServer();
-        else ctx.renderView();
+        syncPeekField();
+        if (isRel) {
+          await refreshRowsFromServer();
+          syncPeekField();
+        } else ctx.renderView();
       },
     });
   }
@@ -1109,16 +1309,183 @@ export function initDBControls(ctx) {
   async function openTemplatesModal() {
     openModal('Manage templates', (content) => {
       const listEl = el('div', 'db-popover-list', el('span', 'row-prop-readonly', 'Loading…'));
+      const editorEl = el('div', 'db-tpl-editor hidden');
       const nameInp = el('input', { className: 'input-compact', placeholder: 'New template name…', required: true, 'aria-label': 'Template name' });
       const defChk = el('input', { type: 'checkbox', 'aria-label': 'Default template' });
       const form = el('form', 'db-modal-form',
         listEl,
+        editorEl,
         el('div', 'db-filter-row',
           nameInp,
           el('label', 'db-col-opt', defChk, el('span', null, 'Default')),
           mkBtn('btn-primary btn-xs', 'Create', { type: 'submit' })
         )
       );
+
+      const TPL_BLOCK_TYPES = ['paragraph', 'heading', 'bullet_list', 'todo', 'callout', 'quote', 'code'];
+      const openTplEditor = (tpl) => {
+        clearChildren(editorEl);
+        editorEl.classList.remove('hidden');
+        const eName = el('input', { className: 'input-compact', value: tpl.name || '', required: true, 'aria-label': 'Edit template name' });
+        const eIcon = el('input', { className: 'input-compact db-tpl-icon-inp', value: tpl.icon || '', maxLength: 16, placeholder: 'Icon', 'aria-label': 'Template icon' });
+        const eDef = el('input', { type: 'checkbox', checked: Boolean(tpl.is_default), 'aria-label': 'Set as default template' });
+
+        const curDefs = parseJson(tpl.default_values, {});
+        const editableProps = ctx.getProps().filter((p) => !p.read_only && p.type !== 'title' && p.type !== 'files' && p.type !== 'relation');
+        const defReaders = [];
+        const defGrid = el('div', 'db-tpl-defs');
+        for (const p of editableProps) {
+          let rawVal = curDefs[p.id];
+          if (rawVal === undefined) {
+            const matchKey = Object.keys(curDefs).find((k) => k.toLowerCase() === p.name.toLowerCase());
+            if (matchKey) rawVal = curDefs[matchKey];
+          }
+          let ctrl = null;
+          let readVal = () => undefined;
+          if (p.type === 'checkbox') {
+            ctrl = el('input', { type: 'checkbox', checked: rawVal === true || rawVal === 'true', 'aria-label': `Default ${p.name}` });
+            readVal = () => (ctrl.checked ? true : undefined);
+          } else if (p.type === 'status' || p.type === 'select') {
+            const cur = rawVal == null ? '' : String(rawVal);
+            ctrl = el('select', { className: 'select-compact', 'aria-label': `Default ${p.name}` },
+              mkOpt('', '—', !cur),
+              ...(p.options || []).map((o) => mkOpt(o.id, o.label, cur.toLowerCase() === o.id.toLowerCase() || cur.toLowerCase() === o.label.toLowerCase()))
+            );
+            readVal = () => (ctrl.value || undefined);
+          } else if (p.type === 'number') {
+            const isPct = p.number_format === 'percent';
+            const initVal = rawVal != null && rawVal !== '' ? (isPct && Number.isFinite(Number(rawVal)) ? String(Math.round(Number(rawVal) * 100 * 1e6) / 1e6) : String(rawVal)) : '';
+            ctrl = el('input', { className: 'input-compact', type: isPct ? 'text' : 'number', ...(isPct ? { inputMode: 'decimal', placeholder: 'e.g. 50' } : { step: 'any' }), value: initVal, 'aria-label': `Default ${p.name}` });
+            readVal = () => {
+              const s = String(ctrl.value || '').trim().replace(/%$/, '').trim();
+              if (!s) return undefined;
+              const n = Number(s);
+              if (!Number.isFinite(n)) return undefined;
+              return isPct ? n / 100 : n;
+            };
+          } else if (p.type === 'date') {
+            const initVal = typeof rawVal === 'object' && rawVal ? (rawVal.start || '') : (rawVal || '');
+            ctrl = el('input', { className: 'input-compact', type: 'date', value: dateOnly(initVal), 'aria-label': `Default ${p.name}` });
+            readVal = () => (ctrl.value || undefined);
+          } else if (p.type === 'multi_select') {
+            const initArr = Array.isArray(rawVal) ? rawVal.join(', ') : '';
+            ctrl = el('input', { className: 'input-compact', value: initArr, placeholder: 'opt1, opt2', 'aria-label': `Default ${p.name}` });
+            readVal = () => {
+              const arr = ctrl.value.split(',').map((x) => x.trim()).filter(Boolean);
+              return arr.length ? arr : undefined;
+            };
+          } else {
+            ctrl = el('input', { className: 'input-compact', value: rawVal == null ? '' : String(rawVal), 'aria-label': `Default ${p.name}` });
+            readVal = () => (ctrl.value.trim() || undefined);
+          }
+          defReaders.push([p.id, readVal]);
+          defGrid.append(el('label', 'db-tpl-def-row', el('span', 'row-prop-readonly', p.name), ctrl));
+        }
+
+        const parsedBlocks = parseJson(tpl.blocks_json, []);
+        let blockDraft = Array.isArray(parsedBlocks) ? parsedBlocks.map((b) => ({ ...b })) : [];
+        let rawMode = false;
+        const blocksBox = el('div', 'db-popover-list');
+        const rawArea = el('textarea', { className: 'input-compact hidden', 'aria-label': 'Starter blocks JSON', value: JSON.stringify(blockDraft, null, 2) });
+        const errBox = el('div', { className: 'form-error hidden', role: 'alert' });
+
+        const extractBlockText = (b) => {
+          if (typeof b.text === 'string') return b.text;
+          const t = b.props?.text;
+          if (Array.isArray(t)) return t.map((s) => s.v || '').join('');
+          return '';
+        };
+        const renderBlocksList = () => {
+          clearChildren(blocksBox);
+          blockDraft.forEach((blk, idx) => {
+            const bType = el('select', {
+              className: 'select-compact', 'aria-label': `Starter block ${idx + 1} type`,
+              onChange: () => { blk.type = bType.value; delete blk.props; rawArea.value = JSON.stringify(blockDraft, null, 2); },
+            }, TPL_BLOCK_TYPES.map((t) => mkOpt(t, t, (blk.type || 'paragraph') === t)));
+            const bTxt = el('input', {
+              className: 'input-compact', value: extractBlockText(blk), placeholder: 'Block text…', 'aria-label': `Starter block ${idx + 1} text`,
+              onInput: () => { blk.text = bTxt.value; delete blk.props; rawArea.value = JSON.stringify(blockDraft, null, 2); },
+            });
+            blocksBox.append(el('div', 'db-filter-row', bType, bTxt, mkBtn('btn-ghost btn-xs', '×', {
+              'aria-label': `Remove block ${idx + 1}`,
+              onClick: () => { blockDraft.splice(idx, 1); rawArea.value = JSON.stringify(blockDraft, null, 2); renderBlocksList(); },
+            })));
+          });
+        };
+        renderBlocksList();
+
+        editorEl.append(
+          el('div', 'db-popover-head', el('span', null, `Edit: ${tpl.name}`), mkBtn('btn-ghost btn-xs', 'Close', { onClick: () => editorEl.classList.add('hidden') })),
+          errBox,
+          el('div', 'db-filter-row', eIcon, eName, el('label', 'db-col-opt', eDef, el('span', null, 'Default'))),
+          editableProps.length ? el('div', 'db-tpl-section', el('strong', null, 'Default values'), defGrid) : null,
+          el('div', 'db-tpl-section',
+            el('div', 'db-filter-head',
+              el('strong', null, 'Starter body blocks'),
+              mkBtn('btn-ghost btn-xs', '+ Add block', {
+                onClick: () => {
+                  if (rawMode) {
+                    try { blockDraft = JSON.parse(rawArea.value || '[]'); } catch { blockDraft = []; }
+                  }
+                  blockDraft.push({ type: 'paragraph', text: '' });
+                  rawArea.value = JSON.stringify(blockDraft, null, 2);
+                  renderBlocksList();
+                },
+              }),
+              mkBtn('btn-ghost btn-xs', 'JSON', {
+                onClick: () => {
+                  rawMode = !rawMode;
+                  blocksBox.classList.toggle('hidden', rawMode);
+                  rawArea.classList.toggle('hidden', !rawMode);
+                  if (!rawMode) {
+                    try {
+                      const p = JSON.parse(rawArea.value || '[]');
+                      if (Array.isArray(p)) { blockDraft = p; renderBlocksList(); }
+                    } catch {}
+                  }
+                },
+              })
+            ),
+            blocksBox,
+            rawArea
+          ),
+          el('div', 'db-popover-foot',
+            mkBtn('btn-primary btn-xs', 'Save template', {
+              onClick: async () => {
+                errBox.classList.add('hidden');
+                const nextName = (eName.value || '').trim();
+                if (!nextName) { errBox.textContent = 'Template name is required.'; errBox.classList.remove('hidden'); return; }
+                let nextBlocks = blockDraft;
+                if (rawMode) {
+                  try { nextBlocks = JSON.parse(rawArea.value || '[]'); }
+                  catch (jerr) { errBox.textContent = `Invalid blocks JSON: ${jerr.message}`; errBox.classList.remove('hidden'); return; }
+                }
+                const defObj = {};
+                for (const [pid, reader] of defReaders) {
+                  const v = reader();
+                  if (v !== undefined) defObj[pid] = v;
+                }
+                try {
+                  await patch(`/api/v1/collections/${enc(model.collection_id)}/templates/${enc(tpl.id)}`, {
+                    name: nextName,
+                    icon: (eIcon.value || '').trim(),
+                    is_default: eDef.checked,
+                    default_values: defObj,
+                    blocks_json: nextBlocks,
+                  });
+                  editorEl.classList.add('hidden');
+                  await reloadList();
+                  showToast('Updated template');
+                } catch (err) {
+                  errBox.textContent = errMsg(err, 'Unable to save template');
+                  errBox.classList.remove('hidden');
+                }
+              },
+            })
+          )
+        );
+      };
+
       const reloadList = async () => {
         try {
           const res = await get(`/api/v1/collections/${enc(model.collection_id)}/templates`);
@@ -1128,22 +1495,18 @@ export function initDBControls(ctx) {
           if (!tpls.length) { listEl.append(el('span', 'row-prop-readonly', 'No templates yet.')); return; }
           for (const tpl of tpls) {
             listEl.append(el('div', 'db-tpl-row',
-              el('span', null, `${tpl.name}${tpl.is_default ? ' • Default' : ''}`),
+              el('span', null, `${tpl.icon ? `${tpl.icon} ` : ''}${tpl.name}${tpl.is_default ? ' • Default' : ''}`),
               el('span', 'db-filter-row',
                 !tpl.is_default ? mkBtn('btn-ghost btn-xs', 'Set default', {
                   onClick: async () => { await patch(`/api/v1/collections/${enc(model.collection_id)}/templates/${enc(tpl.id)}`, { is_default: true }); reloadList(); },
                 }) : null,
-                mkBtn('btn-ghost btn-xs', 'Rename', {
-                  onClick: async () => {
-                    const n = ((await ask('Rename template', tpl.name)) || '').trim();
-                    if (n) { await patch(`/api/v1/collections/${enc(model.collection_id)}/templates/${enc(tpl.id)}`, { name: n }); reloadList(); }
-                  },
-                }),
+                mkBtn('btn-ghost btn-xs', 'Edit', { onClick: () => openTplEditor(tpl) }),
                 mkBtn('btn-ghost btn-xs', '×', {
                   'aria-label': `Delete ${tpl.name}`,
                   onClick: async () => {
                     if (await ask(`Delete template "${tpl.name}"?`)) {
                       await del(`/api/v1/collections/${enc(model.collection_id)}/templates/${enc(tpl.id)}`);
+                      editorEl.classList.add('hidden');
                       reloadList();
                     }
                   },
@@ -1184,12 +1547,14 @@ export function initDBControls(ctx) {
     openModal('Import CSV', (content, close) => {
       const fileInp = el('input', { type: 'file', accept: '.csv,text/csv', 'aria-label': 'Choose CSV file' });
       const textArea = el('textarea', { className: 'input-compact', placeholder: 'Title,Status,Priority\nTask A,To Do,High', 'aria-label': 'CSV content' });
+      const hint = el('p', 'row-prop-readonly', 'Percent columns: enter 42% or ratio 0.42. Date ranges: YYYY-MM-DD → YYYY-MM-DD.');
+      const reportBox = el('div', 'db-csv-report hidden');
       fileInp.addEventListener('change', async () => {
         const f = fileInp.files?.[0];
         if (f) textArea.value = await f.text();
       });
       const form = el('form', 'db-modal-form',
-        fileInp, textArea,
+        fileInp, textArea, hint, reportBox,
         el('div', 'modal-footer modal-footer-end',
           mkBtn('btn-ghost btn-xs', 'Cancel', { onClick: close }),
           mkBtn('btn-primary btn-xs', 'Import', { type: 'submit' })
@@ -1200,9 +1565,34 @@ export function initDBControls(ctx) {
         const csv = (textArea.value || '').trim();
         if (!csv) { showToast('Provide CSV data to import.'); return; }
         try {
-          const res = await post('/api/v1/collections/import-csv', { collection_id: model.collection_id, csv });
-          close();
+          const res = await post('/api/v1/collections/import-csv', { workspace_id: getWSID(), collection_id: model.collection_id, csv });
           await refreshRowsFromServer();
+          if ((res?.skipped_rows || 0) > 0) {
+            clearChildren(reportBox);
+            reportBox.classList.remove('hidden');
+            const errs = res.row_errors || [];
+            const errList = el('div', 'db-csv-errors');
+            for (const re of errs) {
+              errList.append(el('div', 'db-csv-err-row',
+                el('span', 'task-id', `Row ${re.row}`),
+                re.column ? el('strong', null, re.column) : null,
+                re.value ? el('code', null, re.value) : null,
+                el('span', null, re.reason)
+              ));
+            }
+            reportBox.append(
+              el('div', 'db-csv-summary',
+                el('span', null, `Imported ${res.imported_rows ?? 0} rows, skipped ${res.skipped_rows}.`),
+                errs.length ? mkBtn('btn-ghost btn-xs', 'Copy report', {
+                  onClick: () => copyText(errs.map((x) => `Row ${x.row}\t${x.column || ''}\t${x.value || ''}\t${x.reason}`).join('\n')).then((ok) => showToast(ok ? 'Copied report' : 'Copy failed')),
+                }) : null
+              ),
+              errs.length ? errList : null
+            );
+            showToast(`Imported ${res.imported_rows ?? 0} rows (${res.skipped_rows} skipped)`);
+            return;
+          }
+          close();
           showToast(`Imported ${res?.imported_rows ?? 0} rows`);
         } catch (err) { fail(err); }
       });
@@ -1211,19 +1601,60 @@ export function initDBControls(ctx) {
     });
   }
 
+  const pruneFilterNodeProp = (grp, pid) => {
+    if (!grp || !Array.isArray(grp.rules)) return null;
+    const kept = [];
+    for (const node of grp.rules) {
+      if (node.rule) {
+        if (node.rule.property_id !== pid) kept.push(node);
+      } else if (node.group) {
+        const sub = pruneFilterNodeProp(node.group, pid);
+        if (sub?.rules?.length) kept.push({ group: sub });
+      }
+    }
+    return kept.length ? { ...grp, rules: kept } : null;
+  };
+
   async function deleteProp(pid, propName) {
-    if (!canEdit || !await ask(`Delete "${propName}"?`)) return;
+    if (!canEdit) return;
+    let promptMsg = `Delete "${propName}"?`;
+    try {
+      const deps = await get(`/api/v1/collections/${enc(model.collection_id)}/properties/${enc(pid)}/dependencies`);
+      if (deps?.has_impact) {
+        const parts = [];
+        if (deps.formulas?.length) parts.push(`Formulas: ${deps.formulas.map((x) => x.property_name).join(', ')}`);
+        if (deps.rollups?.length) parts.push(`Rollups: ${deps.rollups.map((x) => x.property_name).join(', ')}`);
+        if (deps.relations?.length) parts.push(`Synced relations: ${deps.relations.map((x) => x.property_name).join(', ')}`);
+        if (deps.views?.length) parts.push(`Views: ${deps.views.map((v) => `${v.view_name} (${(v.usages || []).join(', ')})`).join(', ')}`);
+        if (deps.templates?.length) parts.push(`Templates: ${deps.templates.map((t) => t.template_name).join(', ')}`);
+        if (parts.length) promptMsg = `Delete "${propName}"?\n\nReferenced by:\n• ${parts.join('\n• ')}\n\nView and template references will be cleared.`;
+      }
+    } catch {}
+    if (!await ask(promptMsg)) return;
     try {
       await del(`/api/v1/properties/${enc(pid)}`);
       model.properties = ctx.getProps().filter((p) => p.id !== pid);
       ctx.hiddenCols.delete(pid);
+      if (model.filter_group) model.filter_group = pruneFilterNodeProp(model.filter_group, pid);
+      if (model.saved_aggregations) delete model.saved_aggregations[pid];
+      if (model.aggregations) delete model.aggregations[pid];
+      if (model.cover_property_id === pid) model.cover_property_id = '';
+      if (model.view_options?.date_property_id === pid) delete model.view_options.date_property_id;
+      if (model.view_options?.cover_source === pid) delete model.view_options.cover_source;
+      for (const tpl of (model.templates || [])) {
+        if (tpl.default_values && typeof tpl.default_values === 'object') delete tpl.default_values[pid];
+      }
       const st = ctx.getState();
-      const nextSt = { savedFilters: (st.savedFilters || []).filter((f) => f.property_id !== pid) };
+      const nextSt = {
+        savedFilters: (st.savedFilters || []).filter((f) => f.property_id !== pid),
+        savedSorts: (st.savedSorts || []).filter((s) => s.property_id !== pid),
+      };
       if (st.activeSort === pid) { nextSt.activeSort = 'id'; nextSt.sortDir = 'asc'; }
       if (st.filterCol === pid) nextSt.filterCol = '';
       if (st.groupById === pid) nextSt.groupById = '';
       if (st.editingPropId === pid) { nextSt.editingPropId = ''; schemaBar?.classList.add('hidden'); }
       ctx.setState(nextSt);
+      filterDraft = normalizeFilterGroup(model.filter_group, nextSt.savedFilters);
       ctx.renderView();
       showToast('Deleted property');
     } catch (err) { fail(err); }
@@ -1302,6 +1733,13 @@ export function initDBControls(ctx) {
     } catch (err) { fail(err); }
   }
 
+  const buildViewHref = (slug) => {
+    const u = new URL(location.href);
+    if (slug) u.searchParams.set('view', slug);
+    else u.searchParams.delete('view');
+    return u.pathname + u.search + u.hash;
+  };
+
   function addView() {
     if (!canEdit || !tabsWrap) return;
     openModal('New view', (content, close) => {
@@ -1331,7 +1769,7 @@ export function initDBControls(ctx) {
           if (!res?.view) return;
           close();
           const tab = el('a', {
-            className: 'view-tab', href: '#', role: 'tab', 'aria-selected': 'false',
+            className: 'view-tab', href: buildViewHref(res.view.slug || res.view.id), role: 'tab', 'aria-selected': 'false',
             textContent: res.view.name, dataset: { dbViewId: res.view.id, dbViewKind: res.view.kind },
           });
           tabsWrap.append(tab);
@@ -1364,13 +1802,16 @@ export function initDBControls(ctx) {
 
   syncFilterChips();
   syncPager();
+  if (ctx.getProps().some((p) => p.type === 'number' && /percent|currency/.test(p.number_format))) {
+    queueMicrotask(() => ctx.renderView());
+  }
 
   return {
     openSchemaBar, toggleSchemaBar, toggleFilterBar, deleteProp, openRowPeek,
     renderColsMenu, renameView, deleteView, addView, persistView,
-    refreshRowsFromServer, syncDerivedAndAggs, loadMoreRows, syncFilterChips, syncPager, syncInlineCell,
+    refreshRowsFromServer, syncDerivedAndAggs, loadMoreRows, searchServerRows, syncFilterChips, syncPager, syncInlineCell,
     openSortPopover, openAggPicker, openRichCellPopover, openTemplatesMenu,
-    exportCSV, openCSVImportModal, hydrateCell,
+    exportCSV, openCSVImportModal, hydrateCell, mkNumCell, parseNum, pushServerRow,
   };
 }
 

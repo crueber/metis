@@ -170,8 +170,10 @@ const CALLOUT_D = {
   warning: 'M8 2.5 14 13H2L8 2.5ZM8 6.5v3M8 11.25h.01',
   note: 'M4 2.5h8v11l-4-2.5-4 2.5v-11Z',
   check: 'M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Zm-2.5 6 1.8 1.8 3.2-3.6',
+  alert: 'M5.5 2h5L14 5.5v5L10.5 14h-5L2 10.5v-5L5.5 2ZM8 5v3.5M8 10.75h.01',
 };
 export const CALLOUT_ICONS = Object.keys(CALLOUT_D);
+const TONE_IC = { neutral: 'note', warning: 'warning', success: 'check', danger: 'alert', accent: 'tip' };
 export const calloutIconSvg = (name) => svgIcon([CALLOUT_D[name] || CALLOUT_D.info]);
 
 const CODE_TOK_RE = /(\/\/[^\n]*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:func|return|const|let|var|if|else|for|import|export|type|struct|async|await|function|SELECT|FROM|WHERE|true|false|null|nil)\b|\b\d+\b)/g;
@@ -224,7 +226,9 @@ export function buildStaticTableWrap(props, canEdit) {
   table.append(tbody);
   const wrap = el('div', { className: 'db-table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Table' }, table);
   if (!canEdit) return [wrap];
-  return [wrap, el('div', 'table-actions', [['+ Row', 'tableAddRow'], ['+ Column', 'tableAddCol'], ['- Row', 'tableDelRow'], ['- Column', 'tableDelCol']].map(([txt, key]) => btn('btn-ghost btn-xs', txt, { dataset: { [key]: '' } })))];
+  return [wrap, el('div', 'table-actions',
+    [['+ Row', 'tableAddRow'], ['+ Column', 'tableAddCol'], ['- Row', 'tableDelRow'], ['- Column', 'tableDelCol']].map(([t, k]) => btn('btn-ghost btn-xs', t, { dataset: { [k]: '' } })),
+    btn('btn-ghost btn-xs', 'Header row', { 'aria-pressed': String(hasHeader), dataset: { tableToggleHeader: '' } }))];
 }
 
 const edAttrs = (canEdit, label, field = 'text') => ({
@@ -287,6 +291,7 @@ const putCaret = (ed, dir) => {
 const edIn = (b) => $('.block-editable', ownContent(b));
 const focusSel = (sel) => (b) => { const t = $(sel, ownContent(b)); return t ? (focusElement(t), true) : false; };
 const focusTextBlock = (blockEl, dir) => putCaret(edIn(blockEl), dir);
+const replaceContent = (b, ...nodes) => { const c = ownContent(b); if (c) { clearChildren(c); c.append(...nodes); } return c; };
 const reconcileText = (blockEl, props) => {
   const ed = edIn(blockEl);
   if (ed) renderSpansToElement(ed, props?.text || []);
@@ -339,8 +344,7 @@ export function registerCoreBlocks() {
     reconcile: (blockEl, props, meta) => {
       const c = ownContent(blockEl), wasTog = !!$('.doc-heading-toggle', c);
       if (wasTog !== !!props?.toggleable) {
-        clearChildren(c);
-        renderHeading(c, props || {}, { id: blockEl.dataset.blockId || '', canEdit: !meta?.readOnly });
+        if (replaceContent(blockEl)) renderHeading(c, props || {}, { id: blockEl.dataset.blockId || '', canEdit: !meta?.readOnly });
       } else reconcileText(blockEl, props);
       syncBlockVisualAttrs(blockEl, props, 'heading');
     },
@@ -404,10 +408,7 @@ export function registerCoreBlocks() {
     trailingParagraph: true,
     defaultProps: () => ({ expression: '' }),
     render: (content, props, { canEdit }) => content.append(buildEquationEl(props, canEdit)),
-    reconcile: (blockEl, props, meta) => {
-      const c = ownContent(blockEl);
-      if (c) { clearChildren(c); c.append(buildEquationEl(props, !meta?.readOnly)); }
-    },
+    reconcile: (b, p, m) => replaceContent(b, buildEquationEl(p, !m?.readOnly)),
     focus: focusSel('.doc-equation'),
     serialize: (p) => { const s = `$$${p.expression || ''}$$`; return { node: el('p', null, s), plain: s }; },
   });
@@ -427,7 +428,7 @@ export function registerCoreBlocks() {
     trailingParagraph: true,
     defaultProps: () => ({ url: '' }),
     render: (content, props) => content.append(buildBookmarkEl(props)),
-    reconcile: (blockEl, props) => { const c = ownContent(blockEl); if (c) { clearChildren(c); c.append(buildBookmarkEl(props)); } },
+    reconcile: (b, p) => replaceContent(b, buildBookmarkEl(p)),
     focus: focusSel('.doc-bookmark'),
     serialize: (p) => ({ node: isSafeHttp(p.url) ? el('a', { href: p.url }, p.title || p.url) : null, plain: p.url || '' }),
   });
@@ -462,13 +463,13 @@ export function registerCoreBlocks() {
     type: 'callout',
     schemaVersion: 1,
     isText: true,
-    defaultProps: () => ({ icon: 'info', tone: 'neutral', text: [] }),
+    defaultProps: () => ({ icon: '', tone: 'neutral', text: [] }),
     render: (content, props, { canEdit }) => {
-      const ic = props.icon || 'info';
+      const tone = props.tone || 'neutral', ic = props.icon || TONE_IC[tone] || 'info';
       const icon = el('span', { className: 'callout-icon', 'aria-hidden': 'true', title: canEdit ? 'Callout icon' : null }, calloutIconSvg(ic));
       const body = el('div', { className: 'callout-body block-editable', ...edAttrs(canEdit, 'Callout') });
       renderSpansToElement(body, props.text || []);
-      content.append(el('aside', { className: `doc-callout tone-${props.tone || 'neutral'}`, dataset: { calloutIcon: ic }, role: 'note' }, icon, body));
+      content.append(el('aside', { className: `doc-callout tone-${tone}`, dataset: { calloutIcon: ic }, role: 'note' }, icon, body));
     },
     reconcile: reconcileText,
     focus: focusTextBlock,
@@ -578,6 +579,7 @@ export function registerCoreBlocks() {
     render: (content, props, { canEdit }) => {
       for (const part of buildStaticTableWrap(props, canEdit)) content.append(part);
     },
+    reconcile: (b, p, m) => replaceContent(b, ...buildStaticTableWrap(p, !m?.readOnly)),
     focus: (blockEl, dir) => {
       const cells = $$('.table-cell-editable', ownContent(blockEl));
       if (!cells.length) return false;

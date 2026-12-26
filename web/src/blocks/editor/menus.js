@@ -3,8 +3,10 @@ import { get, post, scopeUrl, uuidv7 } from '../../js/api.js';
 import { getManifest, loadBlock, resolveBlockDefault } from '../../js/block-registry.js';
 import { CALLOUT_ICONS, calloutIconSvg, isListType, ownContent, readListPropsFromDOM, rebuildListBlockDOM, syncBlockVisualAttrs } from '../../js/core-blocks.js';
 import { $, $$, aria, ask, clearChildren, copyText, el, emit, enc, focusElement, hit } from '../../js/dom.js';
-import { createBlockDOM, decorateColumnResizers, isContainerBlock, mountBlockDOM, nextBlockSibling, prevBlockSibling, refreshTOCs } from '../../js/editor-blocks.js';
+import { adjacentSurvivingBlocks, createBlockDOM, decorateColumnResizers, focusAfterBlockDelete, isContainerBlock, mountBlockDOM, mountInlineDatabase, nextBlockSibling, prevBlockSibling, refreshTOCs } from '../../js/editor-blocks.js';
 import { COLOR_LIST, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, sliceSpans, spansLength, spansPlainText, splitSpansAt } from '../../js/spans.js';
+
+const TONE_ICONS = { neutral: 'note', info: 'info', warning: 'warning', success: 'check', danger: 'alert', accent: 'tip' };
 
 const isIME = (e) => !!(e.isComposing || e.keyCode === 229);
 const CONTAINER_TYPES = new Set(['toggle', 'callout', 'blockquote', 'bullet_list', 'numbered_list', 'todo', 'column']);
@@ -26,7 +28,7 @@ const CONVERT_TARGETS = [
   ['To-do list', 'todo', {}],
   ['Toggle', 'toggle', { open: true }],
   ['Quote', 'blockquote', {}],
-  ['Callout', 'callout', { icon: 'info', tone: 'neutral' }],
+  ['Callout', 'callout', { icon: '', tone: 'neutral' }],
   ['Code', 'code', { language: 'text' }],
 ];
 
@@ -83,9 +85,22 @@ export function pickCalloutIconDOM(popover, bEl, anchor, onPatch) {
 
 export function cycleCalloutToneDOM(bEl, mod, onPatch) {
   const tones = 'neutral,info,warning,success,danger,accent'.split(',');
-  const nextTone = tones[(tones.indexOf(mod?.props?.tone || 'neutral') + 1) % tones.length];
+  const prevTone = mod?.props?.tone || 'neutral';
+  const nextTone = tones[(tones.indexOf(prevTone) + 1) % tones.length];
+  const prevIcon = mod?.props?.icon || '';
+  const swapIcon = !prevIcon || prevIcon === TONE_ICONS[prevTone] || (prevTone !== 'info' && prevIcon === 'info');
+  const nextIcon = swapIcon ? TONE_ICONS[nextTone] : prevIcon;
   const aside = $('.doc-callout', bEl);
-  if (aside && mod) { aside.className = `doc-callout tone-${nextTone}`; onPatch(bEl.dataset.blockId, { tone: nextTone }); }
+  if (aside && mod) {
+    aside.className = `doc-callout tone-${nextTone}`;
+    const wrap = $('.callout-icon', aside);
+    if (swapIcon && wrap) {
+      aside.dataset.calloutIcon = nextIcon;
+      clearChildren(wrap);
+      wrap.append(calloutIconSvg(nextIcon));
+    }
+    onPatch(bEl.dataset.blockId, swapIcon ? { tone: nextTone, icon: nextIcon } : { tone: nextTone });
+  }
 }
 
 export function cycleCodeLangDOM(langEl, bEl, mod, onPatch) {
@@ -117,6 +132,47 @@ export function filterSlashItems(pop, query, targetBlockEl) {
   const ed = targetBlockEl ? $('.block-editable', targetBlockEl) : null;
   if (ed) best ? aria(ed, 'activedescendant', best.id) : ed.removeAttribute('aria-activedescendant');
   return bestIdx;
+}
+
+function readLiveSlashMatch(ed) {
+  if (!ed || document.activeElement !== ed) return null;
+  const caret = getCaretOffset(ed).anchor;
+  const before = splitSpansAt(readSpansFromDOM(ed), caret)[0].map((s) => (s.t === 'mention' || s.t === 'math' ? '\uFFFC' : (s.v || ''))).join('');
+  const m = /(?:^|\s)\/([^\s]*)$/.exec(before);
+  if (!m) return null;
+  return { query: m[1], startOff: m.index + (m[0].startsWith('/') ? 0 : 1), endOff: caret };
+}
+
+export function syncOpenSlash(pop, bEl, ed, trigger, onReady) {
+  if (!pop) return -1;
+  if (bEl) {
+    const m = readLiveSlashMatch(ed);
+    if (!m) return -1;
+    pop.hidden = false;
+    aria(trigger, 'expanded', true);
+    const idx = filterSlashItems(pop, m.query, bEl);
+    positionPopover(pop, bEl, false);
+    onReady?.(idx, m.startOff, m.endOff);
+    return idx;
+  }
+  pop.hidden = false;
+  aria(trigger, 'expanded', true);
+  const idx = filterSlashItems(pop, '', null);
+  positionPopover(pop, trigger, true);
+  focusElement($('.slash-item.active', pop));
+  onReady?.(idx, 0, 0);
+  return idx;
+}
+
+export function pendingSlashEnter(pop, bEl, ed, trigger, onRun) {
+  const m = bEl ? readLiveSlashMatch(ed) : null;
+  if (bEl && !m) return false;
+  const idx = syncOpenSlash(pop, bEl, ed, trigger);
+  if (idx < 0) return false;
+  const it = $$('.slash-item', pop).filter((i) => !i.hidden)[idx];
+  if (!it) return false;
+  onRun(it.dataset.insert, m ? m.startOff : 0, m ? m.endOff : 0);
+  return true;
 }
 
 export function stripSlashQueryDOM(tEl, startOff, blockMap, syncEmpty, queueOp, activeEd = null, endOff = null) {
@@ -273,7 +329,7 @@ export async function filterMentionPopover(mentionPopover, blockEl, workspaceId,
   if (mentionCache.has(`u:${ws}:${q}`) || mentionCache.has(`p:${ws}:${q}`)) {
     const [rp, rpg] = await Promise.allSettled([
       initPeople.length < 10 ? Promise.resolve(localPeople) : cacheMentionFetch(`u:${ws}:${q}`, () => get(`/api/v1/search?type=person&limit=10&workspace_id=${enc(workspaceId || '')}&q=${enc(q)}`).then((r) => r?.results || [])),
-      cacheMentionFetch(`p:${ws}:${q}`, () => get(`/api/v1/search?type=page&q=${enc(q)}&limit=8&workspace_id=${enc(workspaceId || '')}`).then((r) => r?.results || [])),
+      cacheMentionFetch(`p:${ws}:${q}`, () => get(`/api/v1/search?title_only=1&q=${enc(q)}&limit=8&workspace_id=${enc(workspaceId || '')}`).then((r) => r?.results || [])),
     ]);
     if (seq !== mentionSeq) return 0;
     renderList(rp.status === 'fulfilled' ? rp.value : localPeople, rpg.status === 'fulfilled' ? rpg.value : localPages);
@@ -284,7 +340,7 @@ export async function filterMentionPopover(mentionPopover, blockEl, workspaceId,
       if (seq !== mentionSeq) return;
       const [rp, rpg] = await Promise.allSettled([
         needRemotePeople ? cacheMentionFetch(`u:${ws}:${q}`, () => get(`/api/v1/search?type=person&limit=10&workspace_id=${enc(workspaceId || '')}&q=${enc(q)}`).then((r) => r?.results || [])) : Promise.resolve(localPeople),
-        needRemotePages ? cacheMentionFetch(`p:${ws}:${q}`, () => get(`/api/v1/search?type=page&q=${enc(q)}&limit=8&workspace_id=${enc(workspaceId || '')}`).then((r) => r?.results || [])) : Promise.resolve(localPages),
+        needRemotePages ? cacheMentionFetch(`p:${ws}:${q}`, () => get(`/api/v1/search?title_only=1&q=${enc(q)}&limit=8&workspace_id=${enc(workspaceId || '')}`).then((r) => r?.results || [])) : Promise.resolve(localPages),
       ]);
       if (seq !== mentionSeq || mentionPopover.hidden) return;
       renderList(rp.status === 'fulfilled' ? rp.value : localPeople, rpg.status === 'fulfilled' ? rpg.value : localPages);
@@ -475,7 +531,43 @@ export async function handleSlashSelect(kind, ctx) {
   else ctx.insertNewBlock(kind, afterId);
 }
 
-export function handleBlockAction(act, targetId, ctx) {
+export async function runSlashSelect(kind, opts) {
+  const { targetId, slashStartOffset, slashEndOffset, slashEd, closeSlashMenu, blockMap, blockElById, queueOp, resolveAfterId, root, pageId, insertNewBlock, removeEmptyTriggerBlock, setPendingMedia } = opts;
+  const tEl = targetId ? blockElById(targetId) : null;
+  const wasEmpty = tEl ? stripSlashQueryDOM(tEl, slashStartOffset, blockMap, kind === 'image' || kind === 'file', queueOp, slashEd, slashEndOffset) : false;
+  closeSlashMenu();
+  const afterId = resolveAfterId(targetId || null);
+  const canReplace = wasEmpty && tEl?.dataset?.blockType === 'paragraph' && Number(tEl.dataset.depth || 0) === 0;
+  await handleSlashSelect(kind, {
+    ...opts, tEl, wasEmpty, afterId, canReplace,
+    syncBlockNow: (elN) => queueOp({ op: 'update_text', block_id: elN.dataset.blockId, text: blockMap.get(elN.dataset.blockId)?.props?.text || [] }),
+    openMediaPicker: (type, aId, rId) => { setPendingMedia({ type, afterId: aId, replaceId: rId }); const inp = $(type === 'image' ? '#editor-image-input' : '#editor-file-input', root); if (inp) { inp.value = ''; inp.click(); } },
+    insertDb: async (cid, vid, elN, aId, canR) => { const dom = insertNewBlock('database', canR ? removeEmptyTriggerBlock(elN) : aId, { collection_id: cid, view_id: vid }); if (dom) await mountInlineDatabase($('.block-content', dom), cid, vid, pageId); return dom; },
+    refreshTOCs: () => refreshTOCs(opts.container),
+  });
+}
+
+export async function loadMorePageBlocks(btnEl, pageId, blockMap, blocksContainer, canEdit, onMountPlugin) {
+  btnEl.disabled = true;
+  try {
+    const snap = await get(`/api/v1/pages/${enc(pageId)}/snapshot?limit=200&offset=${blockMap.size}`);
+    for (const b of snap?.blocks || []) {
+      if (!b?.id || blockMap.has(b.id)) continue;
+      const props = b.props || {};
+      blockMap.set(b.id, { ...b, props });
+      const dom = createBlockDOM(b.id, b.type, props, b.depth || 0, canEdit);
+      mountBlockDOM(blocksContainer, dom, b.parent_id || null, null);
+      if ($('.doc-plugin', ownContent(dom))) onMountPlugin?.(dom, b.type, props);
+    }
+    decorateColumnResizers(blocksContainer, canEdit);
+    refreshTOCs(blocksContainer);
+    if (!snap?.has_more) btnEl.parentElement?.remove();
+    return true;
+  } catch { return false; }
+  finally { btnEl.disabled = false; }
+}
+
+export async function handleBlockAction(act, targetId, ctx) {
   const target = ctx.blockElById(targetId);
   closeBlockMenu(ctx.blockMenu, act === 'copy-link' || act === 'cycle-tone');
   if (!target) return;
@@ -499,7 +591,10 @@ export function handleBlockAction(act, targetId, ctx) {
   } else if (act === 'move-up' || act === 'move-down') ctx.moveBlockSibling(target, act === 'move-up' ? -1 : 1);
   else if (act === 'duplicate') { const mod = ctx.blockMap.get(targetId); if (mod) ctx.insertNewBlock(mod.type, targetId, JSON.parse(JSON.stringify(mod.props || {}))); }
   else if (act === 'copy-link') copyText(`${location.origin}${location.pathname}#b-${targetId}`).then((ok) => ok && ctx.toast('Block link copied'));
-  else if (act === 'delete') { ctx.deleteBlockAndFocus(target); ctx.announce('Block deleted'); }
+  else if (act === 'delete') {
+    if (target.dataset.blockType === 'column') { await deleteColumnWithRebalance(target, ctx); return; }
+    ctx.deleteBlockAndFocus(target); ctx.announce('Block deleted');
+  }
 }
 
 function bumpSubtreeDepth(blk, targetDepth, blockMap) {
@@ -517,6 +612,140 @@ function bumpSubtreeDepth(blk, targetDepth, blockMap) {
   }
 }
 
+function snapshotSubtreeItems(rootEl, ctx, overrideLoc = null) {
+  const out = [];
+  const walk = (elNode, pId, aId) => {
+    const id = elNode.dataset.blockId, mod = ctx.blockMap.get(id);
+    const tp = elNode.dataset.blockType || mod?.type || 'paragraph';
+    const dp = Number(elNode.dataset.depth ?? mod?.depth ?? 0);
+    const props = JSON.parse(JSON.stringify(mod?.props || {}));
+    out.push({ blockId: id, parentId: pId, afterId: aId, prepend: false, type: tp, depth: dp, props });
+    let prevChId = null;
+    for (const ch of $$(':scope > .block-body > .block-children > .block[data-block-id]', elNode)) {
+      walk(ch, id, prevChId);
+      prevChId = ch.dataset.blockId;
+    }
+  };
+  const loc = overrideLoc || ctx.blockLoc(rootEl);
+  walk(rootEl, loc.parentId, loc.afterId);
+  return out;
+}
+
+function recreateSubtreeDOM(items, ctx, skipIds = null) {
+  for (const it of items) {
+    if (skipIds?.has(it.blockId)) continue;
+    const dom = createBlockDOM(it.blockId, it.type, it.props, it.depth, ctx.canEdit);
+    mountBlockDOM(ctx.container, dom, it.parentId, it.afterId || (it.prepend === false ? null : '__start__'));
+    ctx.blockMap.set(it.blockId, { id: it.blockId, type: it.type, depth: it.depth, version: 1, props: it.props });
+  }
+}
+
+async function deleteColumnWithRebalance(target, ctx) {
+  const targetId = target.dataset.blockId;
+  const listEl = target.parentElement?.closest('[data-block-type="column_list"]');
+  if (!listEl) { ctx.deleteBlockAndFocus(target); return; }
+  const cols = $$(':scope > .block-body > .block-children > .block[data-block-type="column"]', listEl);
+  const kids = $$(':scope > .block-body > .block-children > .block[data-block-id]', target);
+  const nonEmpty = kids.filter((k) => k.dataset.blockType !== 'paragraph' || (k.textContent || '').trim() !== '');
+  if (nonEmpty.length > 0 && !(await ask(`Delete column and its ${nonEmpty.length} ${nonEmpty.length === 1 ? 'block' : 'blocks'}?`))) return;
+
+  if (cols.length <= 2) {
+    const survivor = cols.find((c) => c !== target);
+    const listId = listEl.dataset.blockId;
+    const listLoc = ctx.blockLoc(listEl);
+    const listDepth = Number(listEl.dataset.depth || 0);
+    const survivorId = survivor?.dataset?.blockId || '';
+    const survivorKids = survivor ? $$(':scope > .block-body > .block-children > .block[data-block-id]', survivor) : [];
+    const survivorKidIds = new Set(survivorKids.map((k) => k.dataset.blockId));
+    const snapItems = snapshotSubtreeItems(listEl, ctx, listLoc);
+
+    const promote = () => {
+      const lEl = ctx.blockElById(listId);
+      let curAfter = listLoc.afterId;
+      for (const kId of survivorKidIds) {
+        const k = ctx.blockElById(kId);
+        if (!k) continue;
+        if (lEl?.parentElement) lEl.parentElement.insertBefore(k, lEl);
+        bumpSubtreeDepth(k, listDepth, ctx.blockMap);
+        ctx.queueOp({ op: 'move', block_id: kId, parent_id: listLoc.parentId, after_id: curAfter, ...(curAfter ? {} : { prepend: true }) });
+        curAfter = kId;
+      }
+      if (lEl) ctx.removeBlock(lEl, listId);
+      const firstPromoted = survivorKids[0]?.dataset?.blockId && ctx.blockElById(survivorKids[0].dataset.blockId);
+      if (firstPromoted) ctx.focusEditable(firstPromoted);
+      ctx.announce('Column deleted');
+    };
+
+    const demote = () => {
+      recreateSubtreeDOM(snapItems, ctx, survivorKidIds);
+      ctx.queueOp({ op: 'restore', block_id: listId });
+      let prevChId = null;
+      for (const kId of survivorKidIds) {
+        const k = ctx.blockElById(kId);
+        if (!k || !survivorId) continue;
+        mountBlockDOM(ctx.container, k, survivorId, prevChId || '__start__');
+        bumpSubtreeDepth(k, listDepth + 2, ctx.blockMap);
+        ctx.queueOp({ op: 'move', block_id: kId, parent_id: survivorId, after_id: prevChId, ...(prevChId ? {} : { prepend: false }) });
+        prevChId = kId;
+      }
+      decorateColumnResizers(ctx.container, ctx.canEdit);
+    };
+
+    promote();
+    ctx.pushUndo({ kind: 'fn', undo: demote, redo: promote });
+    return;
+  }
+
+  const remCols = cols.filter((c) => c !== target);
+  const getW = (c) => Number(ctx.blockMap.get(c.dataset.blockId)?.props?.width) || Math.round(100 / cols.length);
+  const remSum = remCols.reduce((s, c) => s + getW(c), 0) || (remCols.length * 50);
+  const oldWidths = remCols.map((c) => ({ id: c.dataset.blockId, prev: Number(ctx.blockMap.get(c.dataset.blockId)?.props?.width) || 0 }));
+  let alloc = 0;
+  const newWidths = remCols.map((c, idx) => {
+    const raw = idx === remCols.length - 1 ? 100 - alloc : Math.round((getW(c) / remSum) * 100);
+    const clamped = Math.max(10, Math.min(90, raw));
+    alloc += clamped;
+    return clamped;
+  });
+  let diff = 100 - newWidths.reduce((a, b) => a + b, 0);
+  for (let i = newWidths.length - 1; i >= 0 && diff !== 0; i--) {
+    const nx = Math.max(10, Math.min(90, newWidths[i] + diff));
+    diff -= (nx - newWidths[i]);
+    newWidths[i] = nx;
+  }
+
+  const targetLoc = ctx.blockLoc(target);
+  const snapTarget = snapshotSubtreeItems(target, ctx, targetLoc);
+  const [prevEl, nextEl] = adjacentSurvivingBlocks(ctx.container, target);
+
+  const applyDelete = () => {
+    const tEl = ctx.blockElById(targetId);
+    if (tEl) ctx.removeBlock(tEl, targetId);
+    oldWidths.forEach(({ id }, idx) => {
+      const nw = newWidths[idx], cEl = ctx.blockElById(id);
+      ctx.patchBlock(id, { width: nw });
+      if (cEl) syncBlockVisualAttrs(cEl, { width: nw }, 'column');
+    });
+    decorateColumnResizers(ctx.container, ctx.canEdit);
+    focusAfterBlockDelete(ctx.container, prevEl, nextEl, -1);
+    ctx.announce('Column deleted');
+  };
+
+  const restoreDelete = () => {
+    recreateSubtreeDOM(snapTarget, ctx);
+    ctx.queueOp({ op: 'restore', block_id: targetId });
+    oldWidths.forEach(({ id, prev }) => {
+      const cEl = ctx.blockElById(id);
+      ctx.patchBlock(id, { width: prev });
+      if (cEl) syncBlockVisualAttrs(cEl, { width: prev }, 'column');
+    });
+    decorateColumnResizers(ctx.container, ctx.canEdit);
+  };
+
+  applyDelete();
+  ctx.pushUndo({ kind: 'fn', undo: restoreDelete, redo: applyDelete });
+}
+
 export function insertColumnLayout(n, afterId, replaceEl, ctx) {
   if (!ctx.canEdit) return;
   const w = n === 2 ? 50 : n === 3 ? 33 : 25, baseAfter = replaceEl ? ctx.removeEmptyTriggerBlock(replaceEl) : afterId;
@@ -527,17 +756,21 @@ export function insertColumnLayout(n, afterId, replaceEl, ctx) {
   ctx.registerBlock(listId, 'column_list', {}, 0);
   ctx.queueOp({ op: 'insert', client_block_id: listId, after_id: exactAfter, type: 'column_list', props: {}, ...(exactAfter ? {} : { prepend: isPrep }) });
   const items = [{ blockId: listId, parentId: null, afterId: exactAfter, prepend: isPrep, type: 'column_list', depth: 0, props: {} }];
-  let firstP = null;
+  let firstP = null, prevColId = null;
   for (let i = 0; i < n; i++) {
     const cId = uuidv7(), cDom = createBlockDOM(cId, 'column', { width: w }, 1, ctx.canEdit);
     mountBlockDOM(ctx.container, cDom, listId, null);
     ctx.registerBlock(cId, 'column', { width: w }, 1);
-    ctx.queueOp({ op: 'insert', client_block_id: cId, parent_id: listId, after_id: null, type: 'column', props: { width: w } });
+    ctx.queueOp({ op: 'insert', client_block_id: cId, parent_id: listId, after_id: prevColId, ...(prevColId ? {} : { prepend: false }), type: 'column', props: { width: w } });
     const pId = uuidv7(), pDom = createBlockDOM(pId, 'paragraph', { text: [] }, 2, ctx.canEdit);
     mountBlockDOM(ctx.container, pDom, cId, null);
     ctx.registerBlock(pId, 'paragraph', { text: [] }, 2);
-    ctx.queueOp({ op: 'insert', client_block_id: pId, parent_id: cId, after_id: null, type: 'paragraph', props: { text: [] } });
-    items.push({ blockId: cId, parentId: listId, type: 'column', depth: 1, props: { width: w } }, { blockId: pId, parentId: cId, type: 'paragraph', depth: 2, props: { text: [] } });
+    ctx.queueOp({ op: 'insert', client_block_id: pId, parent_id: cId, after_id: null, prepend: false, type: 'paragraph', props: { text: [] } });
+    items.push(
+      { blockId: cId, parentId: listId, afterId: prevColId, prepend: false, type: 'column', depth: 1, props: { width: w } },
+      { blockId: pId, parentId: cId, afterId: null, prepend: false, type: 'paragraph', depth: 2, props: { text: [] } }
+    );
+    prevColId = cId;
     if (!firstP) firstP = pDom;
   }
   decorateColumnResizers(ctx.container, ctx.canEdit);
@@ -546,22 +779,65 @@ export function insertColumnLayout(n, afterId, replaceEl, ctx) {
 }
 
 export function wrapSideBySide(dragged, target, side, ctx) {
-  const loc = ctx.blockLoc(target), listId = uuidv7(), c1 = uuidv7(), c2 = uuidv7();
-  const isPrep = !loc.afterId, exactAfter = loc.afterId || null;
+  const prevTarget = prevBlockSibling(target);
+  const afterTarget = prevTarget === dragged ? prevBlockSibling(dragged) : prevTarget;
+  const exactAfter = afterTarget?.dataset?.blockId || null;
+  const isPrep = !exactAfter;
+  const b1Before = ctx.blockLoc(dragged), b2Before = ctx.blockLoc(target);
+  const b1Depth = Number(dragged.dataset.depth || 0), b2Depth = Number(target.dataset.depth || 0);
+  const listId = uuidv7(), c1 = uuidv7(), c2 = uuidv7();
   const listDom = createBlockDOM(listId, 'column_list', {}, 0, ctx.canEdit);
   target.parentElement.insertBefore(listDom, target);
   ctx.registerBlock(listId, 'column_list', {}, 0);
   ctx.queueOp({ op: 'insert', client_block_id: listId, after_id: exactAfter, type: 'column_list', props: {}, ...(exactAfter ? {} : { prepend: isPrep }) });
-  for (const [cid, blk] of side === 'left' ? [[c1, dragged], [c2, target]] : [[c1, target], [c2, dragged]]) {
+  const pairs = side === 'left' ? [[c1, dragged], [c2, target]] : [[c1, target], [c2, dragged]];
+  let prevColId = null;
+  for (const [cid, blk] of pairs) {
     const cDom = createBlockDOM(cid, 'column', { width: 50 }, 1, ctx.canEdit);
     mountBlockDOM(ctx.container, cDom, listId, null);
     ctx.registerBlock(cid, 'column', { width: 50 }, 1);
-    ctx.queueOp({ op: 'insert', client_block_id: cid, parent_id: listId, after_id: null, type: 'column', props: { width: 50 } });
+    ctx.queueOp({ op: 'insert', client_block_id: cid, parent_id: listId, after_id: prevColId, ...(prevColId ? {} : { prepend: false }), type: 'column', props: { width: 50 } });
+    prevColId = cid;
     mountBlockDOM(ctx.container, blk, cid, null);
     bumpSubtreeDepth(blk, 2, ctx.blockMap);
     ctx.queueOp({ op: 'move', block_id: blk.dataset.blockId, parent_id: cid, after_id: null });
   }
   decorateColumnResizers(ctx.container, ctx.canEdit);
+
+  const draggedId = dragged.dataset.blockId, targetId = target.dataset.blockId;
+  const undoWrap = () => {
+    const restoreOrder = b1Before.afterId === targetId
+      ? [[targetId, b2Before, b2Depth], [draggedId, b1Before, b1Depth]]
+      : [[draggedId, b1Before, b1Depth], [targetId, b2Before, b2Depth]];
+    for (const [id, loc, dp] of restoreOrder) {
+      const elNode = ctx.blockElById(id);
+      if (!elNode) continue;
+      mountBlockDOM(ctx.container, elNode, loc.parentId, loc.afterId || '__start__');
+      bumpSubtreeDepth(elNode, dp, ctx.blockMap);
+      ctx.queueOp({ op: 'move', block_id: id, parent_id: loc.parentId, after_id: loc.afterId, ...(loc.afterId ? {} : { prepend: true }) });
+    }
+    const lEl = ctx.blockElById(listId);
+    if (lEl) ctx.removeBlock(lEl, listId);
+  };
+  const redoWrap = () => {
+    const listItem = { blockId: listId, parentId: null, afterId: exactAfter, prepend: !isPrep, type: 'column_list', depth: 0, props: {} };
+    const colItems = [
+      listItem,
+      { blockId: c1, parentId: listId, afterId: null, prepend: false, type: 'column', depth: 1, props: { width: 50 } },
+      { blockId: c2, parentId: listId, afterId: c1, prepend: false, type: 'column', depth: 1, props: { width: 50 } },
+    ];
+    recreateSubtreeDOM(colItems, ctx);
+    ctx.queueOp({ op: 'restore', block_id: listId });
+    for (const [cid, bId] of side === 'left' ? [[c1, draggedId], [c2, targetId]] : [[c1, targetId], [c2, draggedId]]) {
+      const blk = ctx.blockElById(bId);
+      if (!blk) continue;
+      mountBlockDOM(ctx.container, blk, cid, null);
+      bumpSubtreeDepth(blk, 2, ctx.blockMap);
+      ctx.queueOp({ op: 'move', block_id: bId, parent_id: cid, after_id: null });
+    }
+    decorateColumnResizers(ctx.container, ctx.canEdit);
+  };
+  ctx.pushUndo({ kind: 'fn', undo: undoWrap, redo: redoWrap });
 }
 
 export function cycleColumnResize(colH, ctx) {
@@ -713,10 +989,10 @@ export async function handleSecondaryClick(e, ctx) {
   }
   const calloutIconEl = hit(e, '.callout-icon');
   if (calloutIconEl && ctx.canEdit) { e.stopPropagation(); pickCalloutIconDOM(ctx.mentionPopover, calloutIconEl.closest('[data-block-id]'), calloutIconEl, ctx.patchBlock); return true; }
-  const tableBtn = hit(e, '[data-table-add-row], [data-table-add-col], [data-table-del-row], [data-table-del-col]');
+  const tableBtn = hit(e, '[data-table-add-row], [data-table-add-col], [data-table-del-row], [data-table-del-col], [data-table-toggle-header]');
   if (tableBtn && ctx.canEdit) {
     const bEl = tableBtn.closest('[data-block-id]'), id = bEl?.dataset?.blockId, mod = id && ctx.blockMap.get(id);
-    const kind = tableBtn.hasAttribute('data-table-add-row') ? 'row' : tableBtn.hasAttribute('data-table-add-col') ? 'col' : tableBtn.hasAttribute('data-table-del-col') ? 'del-col' : 'del-row';
+    const kind = tableBtn.hasAttribute('data-table-add-row') ? 'row' : tableBtn.hasAttribute('data-table-add-col') ? 'col' : tableBtn.hasAttribute('data-table-del-col') ? 'del-col' : tableBtn.hasAttribute('data-table-toggle-header') ? 'toggle-header' : 'del-row';
     if (mod) { mod.props = ctx.mutateTableStructure(bEl, mod, kind, ctx.canEdit); ctx.queueOp({ op: 'update_props', block_id: id, patch: mod.props }); }
     return true;
   }
@@ -741,6 +1017,8 @@ export default {
   cycleCalloutToneDOM,
   cycleCodeLangDOM,
   filterSlashItems,
+  syncOpenSlash,
+  pendingSlashEnter,
   stripSlashQueryDOM,
   stepPopoverKeydown,
   commitMentionDOM,
@@ -753,6 +1031,8 @@ export default {
   closeBlockMenu,
   handleBlockMenuKeydown,
   handleSlashSelect,
+  runSlashSelect,
+  loadMorePageBlocks,
   handleBlockAction,
   insertColumnLayout,
   wrapSideBySide,

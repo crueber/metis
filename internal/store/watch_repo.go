@@ -77,6 +77,32 @@ func (s *Store) ListPageWatchers(ctx context.Context, workspaceID, pageID string
 	return watchers, nil
 }
 
+// ListUserWatchedPageIDs returns all page IDs watched by userID in workspaceID sorted deterministically.
+func (s *Store) ListUserWatchedPageIDs(ctx context.Context, workspaceID, userID string) ([]string, error) {
+	if workspaceID == "" || userID == "" {
+		return nil, nil
+	}
+	q := s.rebind(`SELECT page_id FROM page_watch WHERE workspace_id = ? AND user_id = ? ORDER BY page_id ASC;`)
+	rows, err := s.reader.QueryContext(ctx, q, workspaceID, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	pageIDs := make([]string, 0)
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			return nil, err
+		}
+		pageIDs = append(pageIDs, pid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return pageIDs, nil
+}
+
 // DeleteUserWorkspaceWatches removes all page_watch subscriptions for userID in workspaceID
 // (e.g., when workspace membership is revoked).
 func (s *Store) DeleteUserWorkspaceWatches(ctx context.Context, workspaceID, userID string) error {

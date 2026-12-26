@@ -175,6 +175,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		Tier:          ident.Tier,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrOIDCIdentityConflict) {
+			s.metrics.IncCounterWithLabels("metis_auth_login_total", metrics.Labels{"outcome": "denied"})
+			s.recordAudit(r.Context(), r, "", "anonymous", "oidc_login_denied", "user", "", "deny", "", map[string]any{"reason": "oidc_identity_conflict"})
+			http.Redirect(w, r, "/login?error=oidc_identity_conflict", http.StatusSeeOther)
+			return
+		}
 		s.logger.Error("oidc callback upsert user failed", "request_id", RequestIDFromContext(r.Context()), "error", err)
 		s.writeErrorResponse(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to provision user account.", true)
 		return

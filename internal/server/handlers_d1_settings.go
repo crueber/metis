@@ -78,7 +78,7 @@ func (s *Server) handleSettingsMCPGet(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID:   wctx.ws.ID,
 		WorkspaceName: wctx.ws.Name,
 		AccessSummary: accessSummary,
-		ToolCount:     17,
+		ToolCount:     18,
 	}
 
 	if isLocal {
@@ -173,13 +173,14 @@ func (s *Server) renderSettingsAccount(w http.ResponseWriter, r *http.Request, w
 	now := s.nowFn().UTC()
 	sessionItems := make([]view.SessionItem, 0, len(sessions))
 	for _, sess := range sessions {
-		ua := "Browser session"
-		if sess.UserAgent != nil && strings.TrimSpace(*sess.UserAgent) != "" {
-			ua = *sess.UserAgent
+		rawUA := ""
+		if sess.UserAgent != nil {
+			rawUA = strings.TrimSpace(*sess.UserAgent)
 		}
 		sessionItems = append(sessionItems, view.SessionItem{
 			ID:              sess.ID,
-			DeviceLabel:     ua,
+			DeviceLabel:     formatUserAgent(rawUA),
+			RawUA:           rawUA,
 			MaskedIP:        maskSessionIP(sess.IP),
 			LastActiveLabel: formatRelativeTime(now, sess.LastSeenAt),
 			IsCurrent:       sess.ID == wctx.principal.SessionID,
@@ -905,4 +906,81 @@ func settingsNoticeFromQuery(r *http.Request) string {
 	default:
 		return ""
 	}
+}
+
+func formatUserAgent(raw string) string {
+	ua := strings.TrimSpace(raw)
+	if ua == "" {
+		return "Browser session"
+	}
+
+	var browser string
+	switch {
+	case strings.Contains(ua, "Edg/"):
+		browser = "Edge " + uaMajorAfter(ua, "Edg/")
+	case strings.Contains(ua, "EdgA/"):
+		browser = "Edge " + uaMajorAfter(ua, "EdgA/")
+	case strings.Contains(ua, "EdgiOS/"):
+		browser = "Edge " + uaMajorAfter(ua, "EdgiOS/")
+	case strings.Contains(ua, "OPR/"):
+		browser = "Opera " + uaMajorAfter(ua, "OPR/")
+	case strings.Contains(ua, "HeadlessChrome/"):
+		browser = "Headless Chrome " + uaMajorAfter(ua, "HeadlessChrome/")
+	case strings.Contains(ua, "Chrome/"):
+		browser = "Chrome " + uaMajorAfter(ua, "Chrome/")
+	case strings.Contains(ua, "CriOS/"):
+		browser = "Chrome " + uaMajorAfter(ua, "CriOS/")
+	case strings.Contains(ua, "Firefox/"):
+		browser = "Firefox " + uaMajorAfter(ua, "Firefox/")
+	case strings.Contains(ua, "FxiOS/"):
+		browser = "Firefox " + uaMajorAfter(ua, "FxiOS/")
+	case strings.Contains(ua, "Safari/") && strings.Contains(ua, "Version/"):
+		browser = "Safari " + uaMajorAfter(ua, "Version/")
+	case strings.Contains(ua, "Safari/"):
+		browser = "Safari"
+	}
+	browser = strings.TrimSpace(browser)
+
+	var osName string
+	switch {
+	case strings.Contains(ua, "iPhone") || strings.Contains(ua, "iPad") || strings.Contains(ua, "iPod"):
+		osName = "iOS"
+	case strings.Contains(ua, "Android"):
+		osName = "Android"
+	case strings.Contains(ua, "CrOS"):
+		osName = "ChromeOS"
+	case strings.Contains(ua, "Macintosh") || strings.Contains(ua, "Mac OS X"):
+		osName = "macOS"
+	case strings.Contains(ua, "Windows"):
+		osName = "Windows"
+	case strings.Contains(ua, "Linux") || strings.Contains(ua, "X11"):
+		osName = "Linux"
+	}
+
+	if browser != "" && osName != "" {
+		return browser + " on " + osName
+	}
+	if browser != "" {
+		return browser
+	}
+	if osName != "" {
+		return "Browser on " + osName
+	}
+	if runes := []rune(ua); len(runes) > 48 {
+		return string(runes[:47]) + "…"
+	}
+	return ua
+}
+
+func uaMajorAfter(ua, prefix string) string {
+	idx := strings.Index(ua, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := ua[idx+len(prefix):]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	return rest[:end]
 }

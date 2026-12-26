@@ -51,7 +51,7 @@ func (s *Server) handleAPIPageSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
-		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have access to this page.", false, nil)
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
 
@@ -165,6 +165,11 @@ func (s *Server) handleAPIPageOps(w http.ResponseWriter, r *http.Request) {
 	}
 	if pg.DeletedAt != nil {
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, pg) {
@@ -351,6 +356,11 @@ func (s *Server) handleAPILeaseAcquire(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was moved to trash.", false, nil)
 		return
 	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, pg) {
 		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageEdit)})
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this page.", false, nil)
@@ -415,6 +425,11 @@ func (s *Server) handleAPILeaseRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(CapPageView)})
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
 	if !s.canEditPageACL(r.Context(), w, r, ws, mem, pg) {

@@ -107,11 +107,21 @@ func (s *Store) ContentFingerprint(ctx context.Context) (string, error) {
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
+// BackupOptions configures optional behavior for Store.BackupWithOptions.
+type BackupOptions struct {
+	IncludeBlobs bool
+}
+
 // Backup writes a consistent VACUUM INTO SQLite snapshot, verifies PRAGMA quick_check,
 // fsyncs and hashes it, records the content-addressed blob manifest and content fingerprint,
 // writes both a per-snapshot manifest (<snapshot>.manifest.json) and latest manifest.json,
 // and compacts prior local full .db snapshots into shift-immune reverse deltas (.rdelta.gz).
 func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, error) {
+	return s.BackupWithOptions(ctx, destDir, BackupOptions{})
+}
+
+// BackupWithOptions performs Backup and optionally copies referenced blobs into <destDir>/blobs.
+func (s *Store) BackupWithOptions(ctx context.Context, destDir string, opts BackupOptions) (BackupManifest, error) {
 	if s.isPostgres() {
 		return BackupManifest{}, ErrBackupUnsupportedOnPostgres
 	}
@@ -175,9 +185,36 @@ func (s *Store) Backup(ctx context.Context, destDir string) (BackupManifest, err
 		return BackupManifest{}, err
 	}
 
+	if opts.IncludeBlobs {
+		if err := copyBackupBlobs(filepath.Join(s.dataDir, "blobs"), filepath.Join(destDir, "blobs"), blobs); err != nil {
+			return BackupManifest{}, fmt.Errorf("failed to copy backup blobs: %w", err)
+		}
+	}
+
 	compactPriorSnapshots(destDir, dbFile, sum)
 
 	return manifest, nil
+}
+
+func copyBackupBlobs(srcBlobsDir, dstBlobsDir string, entries []BlobManifestEntry) error {
+	if err := os.MkdirAll(dstBlobsDir, 0700); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		relOS := filepath.FromSlash(strings.TrimSpace(entry.RelPath))
+		if relOS == "" || filepath.IsAbs(relOS) || strings.Contains(relOS, "..") {
+			return fmt.Errorf("unsafe blob rel_path %q", entry.RelPath)
+		}
+		src := filepath.Join(srcBlobsDir, relOS)
+		dst := filepath.Join(dstBlobsDir, relOS)
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+			return err
+		}
+		if err := copyAndSyncFile(src, dst, 0600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func backupSnapshotArtifactExists(destDir, dbFile string) bool {

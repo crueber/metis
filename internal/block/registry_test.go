@@ -402,3 +402,36 @@ func TestConversionsAndExtractors(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateCalloutDefaultIconsAndExplicitPreserved(t *testing.T) {
+	toneCases := []struct {
+		raw  string
+		tone string
+		icon string
+	}{
+		{`{}`, "neutral", "note"},
+		{`{"tone":"neutral"}`, "neutral", "note"},
+		{`{"tone":"info"}`, "info", "info"},
+		{`{"tone":"warning"}`, "warning", "warning"},
+		{`{"tone":"success"}`, "success", "check"},
+		{`{"tone":"danger"}`, "danger", "alert"},
+		{`{"tone":"accent"}`, "accent", "tip"},
+		{`{"icon":"","tone":"danger"}`, "danger", "alert"},
+		{`{"icon":"info","tone":"neutral"}`, "neutral", "info"},
+		{`{"icon":"info","tone":"accent"}`, "accent", "info"},
+		{`{"icon":"alert","tone":"warning"}`, "warning", "alert"},
+	}
+	for _, tc := range toneCases {
+		parsed, err := ParseProps(TypeCallout, json.RawMessage(tc.raw))
+		if err != nil {
+			t.Fatalf("ParseProps(%s) failed: %v", tc.raw, err)
+		}
+		cp, ok := parsed.(CalloutProps)
+		if !ok {
+			t.Fatalf("expected CalloutProps, got %T", parsed)
+		}
+		if cp.Tone != tc.tone || cp.Icon != tc.icon {
+			t.Errorf("ParseProps(%s) = tone:%q icon:%q, want tone:%q icon:%q", tc.raw, cp.Tone, cp.Icon, tc.tone, tc.icon)
+		}
+	}
+}

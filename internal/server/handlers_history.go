@@ -173,21 +173,74 @@ func (s *Server) handleAPIPageHistoryVersionGet(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	compareVer := ver - 1
-	if compareMode == "current" {
-		compareVer = int64(pg.Version)
-	} else if compareVer < 1 {
-		compareVer = 1
-	}
-
-	diffRes, err := s.pageSvc.DiffPageVersions(r.Context(), ws.ID, pg.ID, compareVer, ver)
+	sessions, err := s.pageSvc.ListRevisionSessions(r.Context(), ws.ID, pg.ID, page.DefaultRevisionSessionGap)
 	if err != nil {
 		if errors.Is(err, page.ErrNotFound) {
-			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Version not found.", false, nil)
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 			return
 		}
-		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to compute version diff.", true, nil)
+		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page history.", true, nil)
 		return
+	}
+
+	var matchedSess *page.RevisionSession
+	for i := range sessions {
+		if sessions[i].StartPageVersion <= ver && ver <= sessions[i].EndPageVersion {
+			matchedSess = &sessions[i]
+			break
+		}
+	}
+
+	sessionVer := int(ver)
+	if matchedSess != nil {
+		sessionVer = matchedSess.Version
+	}
+
+	compareVer := ver - 1
+	baselineSessionVer := 0
+	if compareMode == "current" {
+		compareVer = int64(pg.Version)
+		if len(sessions) > 0 {
+			baselineSessionVer = sessions[0].Version
+		}
+	} else {
+		if matchedSess != nil {
+			compareVer = matchedSess.StartPageVersion - 1
+		}
+		if compareVer < 0 {
+			compareVer = 0
+		}
+		if compareVer > 0 {
+			for i := range sessions {
+				if sessions[i].StartPageVersion <= compareVer && compareVer <= sessions[i].EndPageVersion {
+					baselineSessionVer = sessions[i].Version
+					break
+				}
+			}
+			if baselineSessionVer == 0 {
+				for i := range sessions {
+					if sessions[i].EndPageVersion <= compareVer {
+						baselineSessionVer = sessions[i].Version
+						break
+					}
+				}
+			}
+		}
+	}
+
+	var diffRes page.PageVersionDiff
+	if compareVer == 0 {
+		diffRes = buildInitialVersionDiff(meta, blocks, ver)
+	} else {
+		diffRes, err = s.pageSvc.DiffPageVersions(r.Context(), ws.ID, pg.ID, compareVer, ver)
+		if err != nil {
+			if errors.Is(err, page.ErrNotFound) {
+				writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Version not found.", false, nil)
+				return
+			}
+			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to compute version diff.", true, nil)
+			return
+		}
 	}
 
 	wireBlocks := make([]historyPreviewBlockWire, 0, len(blocks))
@@ -201,15 +254,55 @@ func (s *Server) handleAPIPageHistoryVersionGet(w http.ResponseWriter, r *http.R
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"page_id":         pg.ID,
-		"page_version":    ver,
-		"compare_version": compareVer,
-		"compare_mode":    compareMode,
-		"meta":            meta,
-		"meta_diff":       diffRes.MetaDiff,
-		"diff":            diffRes,
-		"blocks":          wireBlocks,
+		"page_id":                  pg.ID,
+		"page_version":             ver,
+		"session_version":          sessionVer,
+		"compare_version":          compareVer,
+		"baseline_version":         compareVer,
+		"baseline_session_version": baselineSessionVer,
+		"compare_mode":             compareMode,
+		"meta":                     meta,
+		"meta_diff":                diffRes.MetaDiff,
+		"diff":                     diffRes,
+		"blocks":                   wireBlocks,
 	})
+}
+
+func buildInitialVersionDiff(meta page.PageMetaSnapshot, blocks []store.Block, targetVer int64) page.PageVersionDiff {
+	metaDiff := []page.MetaFieldDiff{
+		{Field: "title", Before: "", After: meta.Title, Changed: meta.Title != ""},
+		{Field: "icon", Before: "", After: meta.Icon, Changed: meta.Icon != ""},
+		{Field: "cover", Before: "", After: meta.Cover, Changed: meta.Cover != ""},
+	}
+	var summary page.DiffSummary
+	for _, mf := range metaDiff {
+		if mf.Changed {
+			summary.MetaChanged++
+		}
+	}
+	items := make([]page.BlockDiffItem, 0, len(blocks))
+	for _, b := range blocks {
+		var segs []page.WordDiffSegment
+		if b.PlainText != "" {
+			segs = []page.WordDiffSegment{{Kind: "add", Text: b.PlainText}}
+		}
+		items = append(items, page.BlockDiffItem{
+			ID:        b.ID,
+			Type:      b.Type,
+			Kind:      "added",
+			Depth:     b.Depth,
+			AfterText: b.PlainText,
+			Segments:  segs,
+		})
+		summary.Added++
+	}
+	return page.PageVersionDiff{
+		BaseVersion:   0,
+		TargetVersion: targetVer,
+		MetaDiff:      metaDiff,
+		Blocks:        items,
+		Summary:       summary,
+	}
 }
 
 // POST /api/v1/pages/{pageID}/history/{version}/restore

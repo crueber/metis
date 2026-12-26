@@ -34,7 +34,7 @@ type CSVCell struct {
 
 // SanitizeCSVCell defends against spreadsheet formula injection by prefixing an apostrophe
 // to values starting with (or trimming to) '=', '+', '-', '@', '\t', or '\r', except for
-// valid finite numeric strings when isNumeric is true.
+// valid finite numeric strings (including signed percentages and currencies) when isNumeric is true.
 func SanitizeCSVCell(val string, isNumeric bool) string {
 	if val == "" {
 		return ""
@@ -45,15 +45,42 @@ func SanitizeCSVCell(val string, isNumeric bool) string {
 			return val
 		}
 	}
-	if isNumeric {
-		trimmed := strings.TrimSpace(val)
-		if trimmed != "" && !strings.ContainsRune(trimmed, '_') {
-			if f, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
-				return val
+	if isNumeric && isSanitizedCSVNumeric(val) {
+		return val
+	}
+	return "'" + val
+}
+
+func isSanitizedCSVNumeric(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" || strings.ContainsRune(trimmed, '_') {
+		return false
+	}
+	if strings.HasSuffix(trimmed, "%") {
+		numPart := strings.TrimSpace(strings.TrimSuffix(trimmed, "%"))
+		if numPart == "" || strings.ContainsRune(numPart, '_') {
+			return false
+		}
+		f, err := strconv.ParseFloat(numPart, 64)
+		return err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	}
+	if f, err := strconv.ParseFloat(trimmed, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+		return true
+	}
+	if trimmed[0] == '-' || trimmed[0] == '+' {
+		rest := strings.TrimSpace(trimmed[1:])
+		for _, sym := range []string{"CA$", "A$", "CHF", "$", "€", "£", "¥"} {
+			if strings.HasPrefix(rest, sym) {
+				numPart := strings.TrimSpace(rest[len(sym):])
+				if numPart != "" && (numPart[0] == '.' || (numPart[0] >= '0' && numPart[0] <= '9')) {
+					f, err := strconv.ParseFloat(numPart, 64)
+					return err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+				}
+				return false
 			}
 		}
 	}
-	return "'" + val
+	return false
 }
 
 func isFormulaInjectionPrefix(b byte) bool {
@@ -92,10 +119,11 @@ func WriteCSV(w io.Writer, headers []string, rows [][]CSVCell) error {
 
 // CSVColumnSpec describes a parsed CSV column and its inferred Metis property type.
 type CSVColumnSpec struct {
-	Header  string
-	Name    string
-	Type    string
-	Options []string
+	Header       string
+	Name         string
+	Type         string
+	NumberFormat string
+	Options      []string
 }
 
 // ParsedCSV holds parsed CSV column specs and row maps keyed by CSVColumnSpec.Name.
@@ -193,8 +221,9 @@ func ParseAndInferCSV(r io.Reader, maxBytes int64, maxRows int, maxCols int) (Pa
 				}
 			}
 		}
-		typ, opts := inferCSVColumnType(colVals)
+		typ, opts, numFmt := inferCSVColumnTypeWithFormat(colVals)
 		cols[i].Type = typ
+		cols[i].NumberFormat = numFmt
 		cols[i].Options = opts
 	}
 
@@ -254,13 +283,14 @@ func selectTitleColumnIndex(cols []CSVColumnSpec) int {
 	return 0
 }
 
-func inferCSVColumnType(nonEmpty []string) (string, []string) {
+func inferCSVColumnTypeWithFormat(nonEmpty []string) (string, []string, string) {
 	if len(nonEmpty) == 0 {
-		return PropText, nil
+		return PropText, nil, ""
 	}
 
 	allBool := true
 	allNum := true
+	allPercent := true
 	allDate := true
 	allURL := true
 	allEmail := true
@@ -271,8 +301,14 @@ func inferCSVColumnType(nonEmpty []string) (string, []string) {
 		if allBool && !isCSVBool(v) {
 			allBool = false
 		}
-		if allNum && !isCSVNumber(v) {
-			allNum = false
+		if allNum {
+			_, isPct, ok := parseCSVNumber(v)
+			if !ok {
+				allNum = false
+				allPercent = false
+			} else if !isPct {
+				allPercent = false
+			}
 		}
 		if allDate && !isCSVDate(v) {
 			allDate = false
@@ -291,15 +327,18 @@ func inferCSVColumnType(nonEmpty []string) (string, []string) {
 
 	switch {
 	case allBool:
-		return PropCheckbox, nil
+		return PropCheckbox, nil, ""
 	case allNum:
-		return PropNumber, nil
+		if allPercent {
+			return PropNumber, nil, "percent"
+		}
+		return PropNumber, nil, ""
 	case allDate:
-		return PropDate, nil
+		return PropDate, nil, ""
 	case allURL:
-		return "url", nil
+		return "url", nil, ""
 	case allEmail:
-		return "email", nil
+		return "email", nil, ""
 	}
 
 	distinctCount := len(distinctSet)
@@ -309,10 +348,10 @@ func inferCSVColumnType(nonEmpty []string) (string, []string) {
 			opts = append(opts, k)
 		}
 		sort.Strings(opts)
-		return PropSelect, opts
+		return PropSelect, opts, ""
 	}
 
-	return PropText, nil
+	return PropText, nil, ""
 }
 
 func isCSVBool(s string) bool {
@@ -324,25 +363,70 @@ func isCSVBool(s string) bool {
 	}
 }
 
-func isCSVNumber(s string) bool {
-	if strings.ContainsRune(s, '_') {
-		return false
+func parseCSVNumber(s string) (val float64, isPercent bool, ok bool) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.ContainsRune(trimmed, '_') {
+		return 0, false, false
 	}
-	f, err := strconv.ParseFloat(s, 64)
-	return err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
+	if strings.HasSuffix(trimmed, "%") {
+		numPart := strings.TrimSpace(strings.TrimSuffix(trimmed, "%"))
+		if numPart == "" || strings.ContainsRune(numPart, '_') {
+			return 0, false, false
+		}
+		f, err := strconv.ParseFloat(numPart, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, false, false
+		}
+		return f / 100.0, true, true
+	}
+	f, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false, false
+	}
+	return f, false, true
 }
 
-func isCSVDate(s string) bool {
+func parseCSVDateToken(s string) (string, time.Time, bool) {
+	trimmed := strings.TrimSpace(s)
 	for _, layout := range []string{
 		"2006-01-02",
+		"2006-01-02T15:04:05.000Z",
 		time.RFC3339Nano,
 		time.RFC3339,
 		"2006-01-02T15:04:05",
 		"2006-01-02 15:04:05",
 	} {
-		if _, err := time.Parse(layout, s); err == nil {
-			return true
+		if t, err := time.Parse(layout, trimmed); err == nil {
+			if layout == "2006-01-02" {
+				return t.Format("2006-01-02"), t.UTC(), true
+			}
+			return t.UTC().Format("2006-01-02T15:04:05.000Z"), t.UTC(), true
 		}
+	}
+	return "", time.Time{}, false
+}
+
+func splitCSVDateRange(s string) (string, string, bool) {
+	for _, sep := range []string{" → ", "→", " -> ", ".."} {
+		if idx := strings.Index(s, sep); idx > 0 {
+			left := strings.TrimSpace(s[:idx])
+			right := strings.TrimSpace(s[idx+len(sep):])
+			if left != "" && right != "" {
+				return left, right, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func isCSVDate(s string) bool {
+	if _, _, ok := parseCSVDateToken(s); ok {
+		return true
+	}
+	if left, right, ok := splitCSVDateRange(s); ok {
+		_, t1, ok1 := parseCSVDateToken(left)
+		_, t2, ok2 := parseCSVDateToken(right)
+		return ok1 && ok2 && !t2.Before(t1)
 	}
 	return false
 }

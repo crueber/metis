@@ -97,6 +97,7 @@ type BootstrapData struct {
 	CanCreatePages     bool                   `json:"can_create_pages,omitempty"`
 	CanPin             bool                   `json:"can_pin,omitempty"`
 	PinnedPageIDs      []string               `json:"pinned_page_ids,omitempty"`
+	WatchedPageIDs     []string               `json:"watched_page_ids,omitempty"`
 	BlockVersions      map[string]int64       `json:"block_versions,omitempty"`
 	Blocks             []BootstrapBlock       `json:"blocks,omitempty"`
 	Leases             []ActiveLease          `json:"leases,omitempty"`
@@ -507,6 +508,8 @@ type RowPropertyField struct {
 	HasBar             bool
 	BarPercent         int
 	Required           bool
+	NumberFormat       string
+	Currency           string
 }
 
 // RowDetailData is the ViewModel for screens/row_detail.html (S10).
@@ -691,25 +694,29 @@ type ShareLinkItem struct {
 
 // ShareModalData holds state for partials/share_modal.html (S7).
 type ShareModalData struct {
-	PageID          string
-	PageTitle       string
-	WorkspaceID     string
-	WorkspaceSlug   string
-	WorkspaceName   string
-	CanonicalURL    string
-	CSRFToken       string
-	CanShare        bool
-	IsStandalone    bool
-	GeneralRole     string // "" (Only invited) | "view" | "comment" | "edit"
-	Restricted      bool
-	Published       bool
-	AllowIndex      bool
-	IncludeSubpages bool
-	CustomSlug      string
-	AllowDuplicate  bool
-	PublicURL       string
-	Grants          []ShareGrantRow
-	Links           []ShareLinkItem
+	PageID               string
+	PageTitle            string
+	WorkspaceID          string
+	WorkspaceSlug        string
+	WorkspaceName        string
+	CanonicalURL         string
+	CSRFToken            string
+	CanShare             bool
+	IsStandalone         bool
+	GeneralRole          string // "" (Only invited) | "view" | "comment" | "edit"
+	EffectiveGeneralRole string // "" (Only invited) | "view" | "comment" | "edit"
+	GeneralRoleIsDefault bool
+	Restricted           bool
+	InheritedRestricted  bool
+	EditProtected        bool
+	Published            bool
+	AllowIndex           bool
+	IncludeSubpages      bool
+	CustomSlug           string
+	AllowDuplicate       bool
+	PublicURL            string
+	Grants               []ShareGrantRow
+	Links                []ShareLinkItem
 }
 
 // PublicNavItem represents a page link in a published Metis Site subtree navigation tree.
@@ -802,6 +809,7 @@ type AccessDeniedData struct {
 	PageTitle        string
 	CanRequest       bool
 	AlreadyRequested bool
+	IsGuestReadOnly  bool
 	DesiredRole      string
 	Notice           string
 	Error            string
@@ -861,6 +869,7 @@ type TimezoneOption struct {
 type SessionItem struct {
 	ID              string
 	DeviceLabel     string
+	RawUA           string
 	MaskedIP        string
 	LastActiveLabel string
 	IsCurrent       bool
@@ -905,7 +914,7 @@ type MCPInfo struct {
 	LocalCommand          string // standalone only: "metis mcp" or "metis mcp --data-dir \"...\""
 	ClientConfigJSON      string // formatted JSON snippet for MCP clients
 	ConnectedRemotesCount int    // standalone: number of connected hosted servers bridged by metis mcp
-	ToolCount             int    // 17
+	ToolCount             int    // 18
 }
 
 // AuditChainStatus summarizes audit_event hash-chain verification for Settings -> Audit Log.

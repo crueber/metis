@@ -90,7 +90,7 @@ function initDatabaseIsland(section) {
       const next = (titleEl.textContent || '').trim() || 'Untitled Database', prev = titleEl.dataset.initialTitle || '';
       titleEl.textContent = next;
       if (next === prev) return;
-      try { await patch(`/api/v1/pages/${enc(model.page_id)}`, { title: next }); titleEl.dataset.initialTitle = model.title = next; const cap = $('.db-table caption', container); if (cap) cap.textContent = next; showToast('Renamed database'); }
+      try { const res = await patch(`/api/v1/pages/${enc(model.page_id)}`, { title: next }); titleEl.dataset.initialTitle = model.title = next; const cap = $('.db-table caption', container); if (cap) cap.textContent = next; if (res?.page?.version) emit('metis:page-version', { pageId: model.page_id, version: res.page.version }); showToast('Renamed database'); }
       catch (err) { titleEl.textContent = prev; fail(err); }
     });
   }
@@ -118,7 +118,7 @@ function initDatabaseIsland(section) {
     const colsWrap = el('span', 'db-cols-wrap', mkBtn('btn-ghost btn-xs', 'Cols', { title: 'Toggle columns', dataset: { dbCols: '' } }), colsPop);
     const addBtn = $('[data-db-add-row]', tools), ins = (n, ref = addBtn) => tools.insertBefore(n, ref);
     ins(filterColSel, filterBtn || tools.firstChild);
-    ins(el('input', { className: 'input-compact db-search-inp', type: 'search', placeholder: 'Filter…', 'aria-label': 'Filter rows', onInput: (e) => { searchFilter = (e.target.value || '').trim().toLowerCase(); renderView(); syncCalc(180); } }), filterBtn || tools.firstChild);
+    ins(el('input', { className: 'input-compact db-search-inp', type: 'search', placeholder: 'Filter…', 'aria-label': 'Filter rows', onInput: (e) => { searchFilter = (e.target.value || '').trim().toLowerCase(); if (model.has_more || st._srvQ) ensureControls().then((c) => c?.searchServerRows?.(searchFilter)); renderView(); syncCalc(180); } }), filterBtn || tools.firstChild);
     if (canEdit) ins(mkBtn('btn-ghost btn-xs', '+ Rule', { title: 'Filter builder', dataset: { dbFilterRules: '' } }), sortBtn || tools.firstChild);
     ins(groupSel, sortBtn || tools.firstChild);
     if (canEdit) ins(mkBtn('btn-ghost btn-xs', '⇅', { title: 'Multi-sort', 'aria-label': 'Multi-column sort', dataset: { dbMultiSort: '' } }));
@@ -236,6 +236,7 @@ function initDatabaseIsland(section) {
         richBtn('↔', 'btn-ghost btn-xs db-rich-trigger')
       );
     }
+    if (ctrlInst?.mkNumCell && p.type === 'number') return ctrlInst.mkNumCell(r, p, cell, raw, lbl, mkBar);
     const inp = el('input', { className: 'db-cell-input', type: p.type === 'number' ? 'number' : 'text', ...(p.type === 'number' ? { step: 'any' } : {}), value: raw, 'aria-label': lbl, dataset: { rowPropInput: r.page_id, propId: p.id, propType: p.type, prevVal: raw } });
     return p.type === 'number' && (p.number_format === 'bar' || cell?.has_bar) ? mkBar(cell?.bar_percent, inp) : inp;
   }
@@ -259,7 +260,7 @@ function initDatabaseIsland(section) {
 
     clearChildren(container);
     if (!rows.length) {
-      container.append(el('div', 'empty-card', el('span', null, getRows().length ? 'No matching rows' : 'No rows yet.'), !getRows().length && canEdit ? mkBtn('btn-primary btn-xs', '+ New row', { dataset: { dbAddRow: '' } }) : null));
+      container.append(el('div', 'empty-card', el('span', null, (getRows().length || searchFilter) ? 'No matching rows' : 'No rows yet.'), !getRows().length && !searchFilter && canEdit ? mkBtn('btn-primary btn-xs', '+ New row', { dataset: { dbAddRow: '' } }) : null));
       return finishRender();
     }
 
@@ -399,12 +400,9 @@ function initDatabaseIsland(section) {
     }
     if (hit(e, '[data-db-add-row]') && canEdit) {
       try {
-        const res = await post(`/api/v1/collections/${enc(model.collection_id)}/rows`, { title: 'Untitled' });
+        const [res, c] = await Promise.all([post(`/api/v1/collections/${enc(model.collection_id)}/rows`, { title: 'Untitled', use_default_template: true }), ensureControls()]);
         if (res?.row) {
-          const cells = Object.entries(res.row.values || {}).map(([pid, cv]) => ({ property_id: pid, raw_value: cv.value || '', version: cv.version || 1 }));
-          const sp = getStatusProp();
-          model.rows = model.rows || [];
-          model.rows.push({ page_id: res.row.page_id, row_code: res.row.row_code || 'NEW', title: res.row.title || 'Untitled', href: scopeUrl(res.row.href || `/w/${enc(model.workspace_slug || '')}/p/${enc(res.row.page_id)}`), status: sp ? (optLabels(sp)[0] || 'To Do') : '', status_class: 'st-todo', cells, version: 1 });
+          c?.pushServerRow?.(res.row);
           renderView();
           syncCalc();
           const created = $(`[data-row-page-id="${CSS.escape(res.row.page_id)}"] .db-cell-editable`, container);
@@ -433,8 +431,16 @@ function initDatabaseIsland(section) {
     if (inp && canEdit) {
       const prev = inp.dataset.prevVal || '', raw = inp.value, pt = inp.dataset.propType;
       if (raw === prev) return;
+      let val = raw || null;
+      if (pt === 'number') {
+        val = ctrlInst?.parseNum ? ctrlInst.parseNum(inp, raw) : (raw === '' ? null : +raw);
+        if (Number.isNaN(val)) { inp.value = prev; return; }
+      } else if (pt === 'date' && raw) {
+        const curEnd = cellOf(rowById(inp.dataset.rowPropInput), inp.dataset.propId)?.date_end;
+        if (curEnd && curEnd >= raw) val = { start: raw, end: curEnd };
+      }
       inp.dataset.prevVal = raw;
-      patchProp(inp.dataset.rowPropInput, inp.dataset.propId, pt === 'number' ? (raw === '' ? null : +raw) : (raw || null), () => { inp.value = inp.dataset.prevVal = prev; })
+      patchProp(inp.dataset.rowPropInput, inp.dataset.propId, val, () => { inp.value = inp.dataset.prevVal = prev; })
         .then(() => {
           if (syncBack) return renderView();
           if (pt === 'number' || isLinkType(pt)) ensureControls().then((c) => c?.syncInlineCell(inp, raw));
@@ -478,7 +484,7 @@ function initDatabaseIsland(section) {
   section.addEventListener('change', (e) => handleEditChange(e));
 
   renderView();
-  if (st.savedFilters.length > 0 || model.filter_group || model.has_more || st.savedSorts.length > 1) ensureControls();
+  if (st.savedFilters.length > 0 || model.filter_group || model.has_more || st.savedSorts.length > 1 || getProps().some((p) => /percent|currency/.test(p.number_format))) ensureControls();
 }
 
 function initRowPropertiesIsland(sec) {

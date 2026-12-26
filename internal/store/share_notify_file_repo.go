@@ -966,13 +966,28 @@ func (s *Store) CreateAccessRequest(ctx context.Context, workspaceID, pageID, re
 }
 
 func (s *Store) GetAccessRequest(ctx context.Context, workspaceID, requestID string) (AccessRequest, error) {
-	ar, err := scanAccessRequest(s.reader.QueryRowContext(ctx, `
+	ar, err := scanAccessRequest(s.reader.QueryRowContext(ctx, s.rebind(`
 		SELECT id, workspace_id, page_id, requester_id, desired_role, status, decided_by, decided_at, created_at
-		FROM access_request WHERE workspace_id = ? AND id = ?;`, workspaceID, requestID))
+		FROM access_request WHERE workspace_id = ? AND id = ?;`), workspaceID, requestID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccessRequest{}, ErrNotFound
 	}
 	return ar, err
+}
+
+func (s *Store) HasPendingAccessRequest(ctx context.Context, workspaceID, pageID, requesterID string) (bool, error) {
+	var exists int
+	err := s.reader.QueryRowContext(ctx, s.rebind(`
+		SELECT 1 FROM access_request
+		WHERE workspace_id = ? AND page_id = ? AND requester_id = ? AND status = 'pending'
+		LIMIT 1;`), workspaceID, pageID, requesterID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) DecideAccessRequestTx(ctx context.Context, workspaceID, requestID, deciderID string, approve bool, grantedRole string, now time.Time) (AccessRequest, error) {

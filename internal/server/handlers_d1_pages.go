@@ -375,7 +375,7 @@ func (s *Server) handleWorkspaceHomeTodoTogglePost(w http.ResponseWriter, r *htt
 		return
 	}
 	pg, err := s.deps.Store.GetPageByID(ctx, wctx.ws.ID, blk.PageID)
-	if err != nil || pg.DeletedAt != nil || pg.ArchivedAt != nil {
+	if err != nil || pg.DeletedAt != nil || pg.ArchivedAt != nil || !s.canViewPageACL(ctx, w, r, wctx.ws, wctx.mem, pg) {
 		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
 		return
 	}
@@ -562,6 +562,22 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		alreadyReq := r.URL.Query().Get("requested") == "1"
 		if alreadyReq {
 			notice = "Access request sent."
+		} else if !wctx.principal.IsStandalone {
+			if pending, perr := s.deps.Store.HasPendingAccessRequest(ctx, wctx.ws.ID, page.ID, wctx.principal.UserID); perr == nil && pending {
+				alreadyReq = true
+			}
+		}
+		isGuestReadOnly := wctx.mem.Role == "guest"
+		if !isGuestReadOnly && wctx.aclSnap != nil {
+			if wctx.aclSnap.UserOIDCTier == "metis_guest" && !wctx.aclSnap.UserIsInstanceAdmin {
+				isGuestReadOnly = true
+			}
+		} else if !isGuestReadOnly {
+			if u, uerr := s.deps.Store.GetUserByID(ctx, wctx.principal.UserID); uerr == nil {
+				if u.OIDCTier == "metis_guest" && !(u.OIDCIssuer != nil && u.IsInstanceAdmin) {
+					isGuestReadOnly = true
+				}
+			}
 		}
 		s.renderScreenHTML(w, r, http.StatusForbidden, "access_denied", view.AccessDeniedData{
 			Shell:            shell,
@@ -569,6 +585,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 			PageTitle:        "Restricted page",
 			CanRequest:       !wctx.principal.IsStandalone,
 			AlreadyRequested: alreadyReq,
+			IsGuestReadOnly:  isGuestReadOnly,
 			DesiredRole:      "view",
 			Notice:           notice,
 		})
@@ -757,7 +774,7 @@ func (s *Server) handleWorkspacePage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	shareModal := s.buildShareModalFromPreloaded(r, wctx, page, detail.CanShare, renderBundle.PageACLs, renderBundle.ShareLinks)
+	shareModal := s.buildShareModalFromPreloaded(ctx, r, wctx, page, detail.CanShare, renderBundle.PageACLs, renderBundle.ShareLinks)
 	shell := s.buildShellData(ctx, w, r, wctx, "page", detail.Title, page.ID, crumbs, &detail, sidebarPages, favSummaries)
 	shell.IncludeEditorScript = true
 	shell.IncludeDBViewScript = includeDBView
@@ -1404,6 +1421,10 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		checkPg := page
 		checkPg.DeletedAt = nil
 		checkPg.ArchivedAt = nil
+		if !s.canViewPageACL(r.Context(), w, r, ws, mem, checkPg) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+			return
+		}
 		if !s.canEditPageACL(r.Context(), w, r, ws, mem, checkPg) {
 			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this page.", false, nil)
 			return
@@ -1412,9 +1433,13 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if page.ArchivedAt != nil {
+		checkPg := page
+		checkPg.ArchivedAt = nil
+		if !s.canViewPageACL(r.Context(), w, r, ws, mem, checkPg) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+			return
+		}
 		if body.Archived != nil && !*body.Archived {
-			checkPg := page
-			checkPg.ArchivedAt = nil
 			if !s.canEditPageACL(r.Context(), w, r, ws, mem, checkPg) {
 				writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this page.", false, nil)
 				return
@@ -1423,6 +1448,9 @@ func (s *Server) handleAPIPagePatch(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "This page is archived and read-only.", false, nil)
 			return
 		}
+	} else if !s.canViewPageACL(r.Context(), w, r, ws, mem, page) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
 	} else if !s.canEditPageACL(r.Context(), w, r, ws, mem, page) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to edit this page.", false, nil)
 		return
@@ -1844,11 +1872,19 @@ func (s *Server) handleAPIPageDelete(w http.ResponseWriter, r *http.Request) {
 		checkPg := page
 		checkPg.DeletedAt = nil
 		checkPg.ArchivedAt = nil
+		if !s.canViewPageACL(r.Context(), w, r, ws, mem, checkPg) {
+			writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+			return
+		}
 		if !s.canDeletePageACL(r.Context(), w, r, ws, mem, checkPg) {
 			writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to delete this page.", false, nil)
 			return
 		}
 		writeProblem(w, r, http.StatusGone, "page_deleted", "Page Deleted", "This page was already moved to trash.", false, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, page) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
 	if !s.canDeletePageACL(r.Context(), w, r, ws, mem, page) {
@@ -1889,7 +1925,12 @@ func (s *Server) handleAPIPageRestore(w http.ResponseWriter, r *http.Request) {
 	checkPg := page
 	checkPg.DeletedAt = nil
 	checkPg.ArchivedAt = nil
-	if !s.evaluatePageACL(r.Context(), w, r, ws, mem, checkPg, acl.CapDelete).Allowed {
+	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, checkPg, acl.CapDelete)
+	if !dec.Caps.Has(acl.CapView) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
+	if !dec.Allowed {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to restore this page.", false, nil)
 		return
 	}

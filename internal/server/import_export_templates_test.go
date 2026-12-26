@@ -650,3 +650,236 @@ func TestPageTemplatesCRUDInstantiationAndPublicDuplicate(t *testing.T) {
 		t.Fatalf("owner template delete got %d, want 204: %s", recDelOwner.Code, recDelOwner.Body.String())
 	}
 }
+
+func TestImportOrderingDetailsDepthRateLimitAndHTMLExportFidelity(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	base := "https://metis.example.com"
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "impexp-owner@acme.test", "ImpExp Owner", "StrongPassImpExp1!")
+	ws, err := env.store.CreateWorkspace(ctx, "impexp-ws", "Import Export WS", owner.ID)
+	if err != nil {
+		t.Fatalf("CreateWorkspace: %v", err)
+	}
+
+	deepDetails := strings.Repeat("<details><summary>Level</summary>\n", 7) +
+		"Deepest body text\n" +
+		strings.Repeat("</details>\n", 7)
+
+	mdContent := "---\ntitle: Release Notes\n---\n\n" +
+		"# release notes\n\n" +
+		"First paragraph.\n\n" +
+		"Second paragraph.\n\n" +
+		"Third paragraph.\n\n" +
+		"<details>\n<summary>Outer toggle</summary>\n\nOuter body text.\n\n" +
+		"<details>\n<summary>Inner toggle</summary>\n\nInner body text.\n\n</details>\n</details>\n\n" +
+		deepDetails
+
+	mdZip := makeZipBytes(t, map[string][]byte{
+		"Notes.md": []byte(mdContent),
+	})
+
+	// B33: ?dry_run=1 must use PolicySearch (Burst 20), NOT PolicyUploads (Burst 5).
+	// Run 7 consecutive dry-runs: all 7 must succeed (would fail at #6 if using PolicyUploads)
+	// AND must not consume PolicyUploads tokens.
+	var dryResp struct {
+		OK       bool                  `json:"ok"`
+		Warnings []store.ImportWarning `json:"warnings"`
+	}
+	for i := 0; i < 7; i++ {
+		recDry := doMultipartUpload(env, base+"/api/v1/workspaces/"+ws.ID+"/import/markdown?dry_run=1", ownerCookies, ownerCSRF, "file", "notes.zip", "application/zip", mdZip, nil)
+		if recDry.Code != http.StatusOK {
+			t.Fatalf("dry_run #%d got %d, want 200 (PolicySearch): %s", i+1, recDry.Code, recDry.Body.String())
+		}
+		if i == 0 {
+			if err := json.Unmarshal(recDry.Body.Bytes(), &dryResp); err != nil {
+				t.Fatalf("decode dry_run response: %v", err)
+			}
+		}
+	}
+	foundDepthWarn := false
+	for _, w := range dryResp.Warnings {
+		if w.Code == "toggle_depth_exceeded" || strings.Contains(w.Message, "toggle_depth_exceeded") {
+			foundDepthWarn = true
+			break
+		}
+	}
+	if !foundDepthWarn {
+		t.Fatalf("expected toggle_depth_exceeded dry-run warning, got %v", dryResp.Warnings)
+	}
+
+	// B1 + B27: Real import preserves top-to-bottom order, strips frontmatter-matching H1,
+	// and converts <details> into TypeToggle blocks with nested children.
+	recImp := doMultipartUpload(env, base+"/api/v1/workspaces/"+ws.ID+"/import/markdown", ownerCookies, ownerCSRF, "file", "notes.zip", "application/zip", mdZip, nil)
+	if recImp.Code != http.StatusOK {
+		t.Fatalf("actual markdown import got %d, want 200: %s", recImp.Code, recImp.Body.String())
+	}
+	var impOut struct {
+		FirstPageID string `json:"first_page_id"`
+	}
+	if err := json.Unmarshal(recImp.Body.Bytes(), &impOut); err != nil || impOut.FirstPageID == "" {
+		t.Fatalf("unexpected import output: %s err=%v", recImp.Body.String(), err)
+	}
+	blocks, err := env.store.ListLiveBlocksByPage(ctx, impOut.FirstPageID)
+	if err != nil {
+		t.Fatalf("ListLiveBlocksByPage: %v", err)
+	}
+	var topTexts []string
+	var toggleParentIDs = map[string]bool{}
+	var sawNestedToggleChild bool
+	for _, b := range blocks {
+		if b.ParentBlockID == nil {
+			topTexts = append(topTexts, b.PlainText)
+		}
+		if b.Type == block.TypeToggle {
+			toggleParentIDs[b.ID] = true
+		}
+	}
+	for _, b := range blocks {
+		if b.ParentBlockID != nil && toggleParentIDs[*b.ParentBlockID] && strings.Contains(b.PlainText, "Inner") {
+			sawNestedToggleChild = true
+		}
+	}
+	if len(topTexts) < 4 {
+		t.Fatalf("expected at least 4 top-level blocks, got %v", topTexts)
+	}
+	if topTexts[0] != "First paragraph." || topTexts[1] != "Second paragraph." || topTexts[2] != "Third paragraph." {
+		t.Fatalf("expected frontmatter-matching H1 stripped & top-to-bottom order [First, Second, Third], got %v", topTexts)
+	}
+	if !sawNestedToggleChild {
+		t.Fatalf("expected nested toggle child under TypeToggle block, got %+v", blocks)
+	}
+
+	// B7 + Section 5 #3: Single-page standalone HTML export with inline PNG, >2MiB oversized attachment,
+	// diagram preview, pdf plugin card, and span color classes.
+	expPage, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Rich Export Fidelity",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreatePage expPage: %v", err)
+	}
+
+	ingestTestFile := func(name, mime string, data []byte) string {
+		t.Helper()
+		stored, err := env.server.blobSvc.Store().Ingest(bytes.NewReader(data), mime, 0)
+		if err != nil {
+			t.Fatalf("Ingest %s: %v", name, err)
+		}
+		fid := ids.New()
+		if _, err := env.store.CreateFileRecord(ctx, store.FileRecord{
+			ID:          fid,
+			WorkspaceID: ws.ID,
+			PageID:      &expPage.ID,
+			UploaderID:  owner.ID,
+			Name:        name,
+			MIME:        stored.MIME,
+			SizeBytes:   stored.SizeBytes,
+			SHA256:      stored.SHA256,
+			StorageKey:  stored.StorageKey,
+			Width:       stored.Width,
+			Height:      stored.Height,
+			Status:      "ready",
+			CreatedAt:   time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("CreateFileRecord %s: %v", name, err)
+		}
+		return fid
+	}
+
+	smallPNG := makeTestPNGBytes(t)
+	smallFileID := ingestTestFile("small.png", "image/png", smallPNG)
+
+	// Build a genuine >2 MiB PNG after sanitizeImage re-encoding using deterministic pseudo-random RGBA pixels.
+	bigImg := image.NewNRGBA(image.Rect(0, 0, 1200, 1200))
+	var prng uint32 = 0x12345678
+	for i := 0; i < len(bigImg.Pix); i += 4 {
+		prng = prng*1664525 + 1013904223
+		bigImg.Pix[i] = byte(prng)
+		bigImg.Pix[i+1] = byte(prng >> 8)
+		bigImg.Pix[i+2] = byte(prng >> 16)
+		bigImg.Pix[i+3] = 255
+	}
+	var bigBuf bytes.Buffer
+	if err := png.Encode(&bigBuf, bigImg); err != nil {
+		t.Fatalf("encode big PNG: %v", err)
+	}
+	if bigBuf.Len() <= 2<<20 {
+		t.Fatalf("big PNG unexpectedly small: %d", bigBuf.Len())
+	}
+	bigFileID := ingestTestFile("oversized.png", "image/png", bigBuf.Bytes())
+	bigRecCheck, err := env.store.GetFileByID(ctx, ws.ID, bigFileID)
+	if err != nil {
+		t.Fatalf("GetFileByID bigFileID: %v", err)
+	}
+	if bigRecCheck.SizeBytes <= 2<<20 {
+		t.Fatalf("ingested big PNG SizeBytes unexpectedly small: %d", bigRecCheck.SizeBytes)
+	}
+
+	pdfFileID := ingestTestFile("manual.pdf", "application/pdf", []byte("%PDF-1.4\n%test\n"))
+
+	falseVal := false
+	mkProps := func(v any) json.RawMessage {
+		b, _ := json.Marshal(v)
+		return b
+	}
+	if _, err := env.server.pageSvc.ApplyBatch(ctx, page.BatchRequest{
+		WorkspaceID: ws.ID,
+		PageID:      expPage.ID,
+		ActorID:     owner.ID,
+		BaseVersion: int64(expPage.Version),
+		Ops: []page.Op{
+			{
+				OpID: ids.New(), Kind: "insert", ClientBlockID: ids.New(), Prepend: &falseVal,
+				Type:  block.TypeParagraph,
+				Props: mkProps(block.ParagraphProps{Text: []block.Span{{T: block.SpanText, V: "Alert text", Color: "red", BG: "yellow"}}, PropsSchemaVersion: 1}),
+			},
+			{
+				OpID: ids.New(), Kind: "insert", ClientBlockID: ids.New(), Prepend: &falseVal,
+				Type:  block.TypeImage,
+				Props: mkProps(block.ImageProps{FileID: smallFileID, Caption: "Small diagram", PropsSchemaVersion: 1}),
+			},
+			{
+				OpID: ids.New(), Kind: "insert", ClientBlockID: ids.New(), Prepend: &falseVal,
+				Type:  block.TypeImage,
+				Props: mkProps(block.ImageProps{FileID: bigFileID, Caption: "Huge bitmap", PropsSchemaVersion: 1}),
+			},
+			{
+				OpID: ids.New(), Kind: "insert", ClientBlockID: ids.New(), Prepend: &falseVal,
+				Type:  "diagram",
+				Props: mkProps(map[string]any{"kind": "mermaid", "source": "graph LR; A-->B;", "file_id": smallFileID, "caption": "Flow diagram"}),
+			},
+			{
+				OpID: ids.New(), Kind: "insert", ClientBlockID: ids.New(), Prepend: &falseVal,
+				Type:  "pdf",
+				Props: mkProps(map[string]any{"file_id": pdfFileID, "name": "manual.pdf"}),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("ApplyBatch expPage: %v", err)
+	}
+
+	recHTML := doAuthedReq(env, http.MethodGet, base+"/api/v1/pages/"+expPage.ID+"/export?format=html", ownerCookies, "", "")
+	if recHTML.Code != http.StatusOK {
+		t.Fatalf("html export got %d, want 200: %s", recHTML.Code, recHTML.Body.String())
+	}
+	if warnHdr := recHTML.Header().Get("X-Metis-Export-Warning"); warnHdr == "" {
+		t.Fatalf("expected X-Metis-Export-Warning header for oversized/non-inline attachments")
+	}
+	htmlBody := recHTML.Body.String()
+	for _, want := range []string{
+		`data:image/png;base64,`,
+		`class="export-attachment"`,
+		`oversized.png`,
+		`manual.pdf`,
+		`txt-red`,
+		`bg-yellow`,
+		`<figure class="export-figure">`,
+		`Flow diagram`,
+	} {
+		if !strings.Contains(htmlBody, want) {
+			t.Errorf("exported HTML missing %q", want)
+		}
+	}
+}

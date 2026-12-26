@@ -3,6 +3,7 @@ package view
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -211,11 +212,11 @@ func TestNewRendererD1Screens(t *testing.T) {
 				Theme:         "light",
 				Density:       "compact",
 				Sessions: []SessionItem{
-					{ID: "s1", DeviceLabel: "Chrome on macOS", MaskedIP: "127.0.0.x", LastActiveLabel: "Just now", IsCurrent: true},
+					{ID: "s1", DeviceLabel: "Chrome 131 on macOS", RawUA: "Mozilla/5.0 Chrome/131.0.0.0", MaskedIP: "127.0.0.x", LastActiveLabel: "Just now", IsCurrent: true},
 				},
 				MFAEnabledFlag: false,
 			},
-			wantText:  []string{"Profile", "Appearance", "Sessions", "Sign out all devices", "This device"},
+			wantText:  []string{"Profile", "Appearance", "Sessions", "Sign out all devices", "This device", `title="Mozilla/5.0 Chrome/131.0.0.0"`, `data-confirm=`},
 			avoidText: []string{"Change password", "Two-factor authentication"},
 		},
 		{
@@ -280,7 +281,7 @@ func TestNewRendererD1Screens(t *testing.T) {
 					WorkspaceName:         "Acme Metis",
 					AccessSummary:         "Read & write (respects page edit protection)",
 					ClientConfigJSON:      "{\n  \"mcpServers\": {\n    \"metis\": {\n      \"url\": \"https://notes.example.com/mcp\"\n    }\n  }\n}",
-					ToolCount:             17,
+					ToolCount:             18,
 				},
 			},
 			wantText: []string{
@@ -307,7 +308,7 @@ func TestNewRendererD1Screens(t *testing.T) {
 					LocalCommand:          `metis mcp --data-dir "/tmp/metis-desktop"`,
 					ClientConfigJSON:      "{\n  \"mcpServers\": {\n    \"metis\": {\n      \"command\": \"metis\",\n      \"args\": [\n        \"mcp\",\n        \"--data-dir\",\n        \"/tmp/metis-desktop\"\n      ]\n    }\n  }\n}",
 					ConnectedRemotesCount: 1,
-					ToolCount:             17,
+					ToolCount:             18,
 				},
 			},
 			wantText: []string{
@@ -447,11 +448,28 @@ func TestAssetGzipBudgets(t *testing.T) {
 	var jsCombined bytes.Buffer
 	var jsCount int
 	var pluginCount int
+	var cssPluginCount int
 	err = fs.WalkDir(web.FS, "static", func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || !strings.HasSuffix(path, ".js") {
+		if d.IsDir() {
+			return nil
+		}
+		if strings.HasPrefix(path, "static/blocks/") && strings.HasSuffix(path, ".css") {
+			b, readErr := web.FS.ReadFile(path)
+			if readErr != nil {
+				return readErr
+			}
+			cssPluginCount++
+			cGz := gzipSize(t, b)
+			t.Logf("lazy block css %s raw=%d bytes, gzip=%d bytes (limit=8192)", path, len(b), cGz)
+			if cGz > 8192 {
+				t.Errorf("lazy block css %s gzipped size (%d bytes) exceeds 8 KiB (8192 bytes) limit", path, cGz)
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".js") {
 			return nil
 		}
 		b, readErr := web.FS.ReadFile(path)
@@ -473,10 +491,13 @@ func TestAssetGzipBudgets(t *testing.T) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk static JS failed: %v", err)
+		t.Fatalf("walk static assets failed: %v", err)
 	}
 	if jsCount == 0 {
 		t.Fatal("expected embedded JS files under web/static/")
+	}
+	if cssPluginCount == 0 {
+		t.Fatal("expected lazy block CSS files under web/static/blocks/")
 	}
 	jsGz := gzipSize(t, jsCombined.Bytes())
 	t.Logf("total eager core JS (%d files; %d lazy block plugins) raw=%d bytes, gzip=%d bytes", jsCount, pluginCount, jsCombined.Len(), jsGz)
@@ -974,9 +995,30 @@ func TestD5ScreensAndPublicIsolation(t *testing.T) {
 		t.Fatalf("Render inbox failed: %v", err)
 	}
 	assertNoInlineExecutableScriptOrStyle(t, "inbox", inboxRec.Body.String())
-	for _, want := range []string{`data-island="inbox"`, "Sam Patel", "Approve", "Decline", "Load more", "islands/inbox.js", "/w/acme/p/pg_1#b-b1"} {
+	for _, want := range []string{`data-island="inbox"`, "Sam Patel", "Access request", "Can edit", "Approve", "Decline", "Load more", "islands/inbox.js", "/w/acme/p/pg_1#b-b1"} {
 		if !strings.Contains(inboxRec.Body.String(), want) {
 			t.Errorf("inbox missing %q", want)
+		}
+	}
+	approvedInboxRec := httptest.NewRecorder()
+	mentionItem := InboxItemView{
+		ID: "nt_2", Type: "mention", IsMention: true, ActorName: "Maya", ActorInitials: "ML",
+		TimeLabel: "5m", Headline: "Maya mentioned you", PageID: "pg_2", PageTitle: "Plan",
+		Breadcrumb: "Engineering / Plan", BlockPreview: "Quoted line",
+	}
+	approvedItem := selectedItem
+	approvedItem.RequestStatus = "approved"
+	if err := renderer.Render(approvedInboxRec, http.StatusOK, "inbox", InboxData{
+		Shell:    inboxShell,
+		Filter:   "all",
+		Items:    []InboxItemView{approvedItem, mentionItem},
+		Selected: &mentionItem,
+	}); err != nil {
+		t.Fatalf("Render approved/mention inbox failed: %v", err)
+	}
+	for _, want := range []string{"Approved · Can edit", "Quoted block", "preview-quote", "Quoted line"} {
+		if !strings.Contains(approvedInboxRec.Body.String(), want) {
+			t.Errorf("approved/mention inbox missing %q", want)
 		}
 	}
 
@@ -1748,6 +1790,25 @@ func TestShellAndCSSAccessibilityContracts(t *testing.T) {
 			t.Errorf(".pub-url-box.is-suppressed must not apply opacity: 0.45 to text container")
 		}
 	}
+	// Verify callout alert icon and tone-matched default icons in blocks/callout.html.
+	for _, tc := range []struct {
+		props string
+		want  string
+	}{
+		{`{"tone":"danger","text":[{"t":"text","v":"Risk"}]}`, `data-callout-icon="alert"`},
+		{`{"tone":"success","text":[{"t":"text","v":"Done"}]}`, `data-callout-icon="check"`},
+		{`{"icon":"info","tone":"neutral","text":[{"t":"text","v":"Explicit"}]}`, `data-callout-icon="info"`},
+	} {
+		out, rerr := r.RenderBlock(BlockInput{
+			ID: "0193f0c4-7a2e-7c31-9d0a-000000000001", Type: "callout", OrderKey: "V", Version: 1, Props: json.RawMessage(tc.props),
+		}, false, nil)
+		if rerr != nil {
+			t.Fatalf("RenderBlock(%s) failed: %v", tc.props, rerr)
+		}
+		if !strings.Contains(out, tc.want) {
+			t.Errorf("RenderBlock(%s) missing %q in %s", tc.props, tc.want, out)
+		}
+	}
 }
 
 func TestAvatarClassAndPluginPreviewAltHelpers(t *testing.T) {
@@ -1796,5 +1857,33 @@ func TestAvatarClassAndPluginPreviewAltHelpers(t *testing.T) {
 	}
 	if got := buildPluginPreviewAlt(nil, block.PluginEnvelope{Markdown: "```mermaid\ngraph TD\n```"}); got != "" {
 		t.Fatalf("buildPluginPreviewAlt code block = %q, want empty", got)
+	}
+
+	if got := buildPluginFallbackText([]byte(`{"name":"rfc.pdf"}`), block.PluginEnvelope{Markdown: "[ignored](/f/1)"}, true); got != "rfc.pdf" {
+		t.Fatalf("buildPluginFallbackText name = %q", got)
+	}
+	if got := buildPluginFallbackText([]byte(`{"title":"Architecture PDF"}`), block.PluginEnvelope{}, true); got != "Architecture PDF" {
+		t.Fatalf("buildPluginFallbackText title = %q", got)
+	}
+	if got := buildPluginFallbackText(nil, block.PluginEnvelope{Markdown: "[spec.pdf](/f/123)"}, true); got != "spec.pdf" {
+		t.Fatalf("buildPluginFallbackText markdown link = %q", got)
+	}
+	if got := buildPluginFallbackText([]byte(`{"caption":"Appendix PDF"}`), block.PluginEnvelope{}, true); got != "Appendix PDF" {
+		t.Fatalf("buildPluginFallbackText caption = %q", got)
+	}
+	if got := buildPluginFallbackText(nil, block.PluginEnvelope{SearchText: "Indexed plugin text"}, true); got != "Indexed plugin text" {
+		t.Fatalf("buildPluginFallbackText search = %q", got)
+	}
+	if got := buildPluginFallbackText(nil, block.PluginEnvelope{}, true); got != "" {
+		t.Fatalf("buildPluginFallbackText empty = %q", got)
+	}
+	if got := extractMarkdownLinkLabel("plain text"); got != "" {
+		t.Fatalf("extractMarkdownLinkLabel plain = %q", got)
+	}
+	if got := extractMarkdownLinkLabel("[missing"); got != "" {
+		t.Fatalf("extractMarkdownLinkLabel missing close = %q", got)
+	}
+	if got := extractMarkdownLinkLabel("[label](/f/123"); got != "" {
+		t.Fatalf("extractMarkdownLinkLabel missing paren = %q", got)
 	}
 }

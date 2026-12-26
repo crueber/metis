@@ -10,9 +10,12 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"git.packden.us/crueber/metis/internal/auth"
+	"git.packden.us/crueber/metis/internal/block"
 	"git.packden.us/crueber/metis/internal/ids"
+	"git.packden.us/crueber/metis/internal/page"
 	"git.packden.us/crueber/metis/internal/store"
 )
 
@@ -855,5 +858,190 @@ func TestPageETagInvalidatesOnWorkspaceTreeAndShellMutations(t *testing.T) {
 	}
 	if etag7 := rec7.Header().Get("ETag"); etag7 == etag6 || !strings.Contains(rec7.Body.String(), "ETag Second WS") {
 		t.Fatalf("expected ETag change and new workspace in switcher (old=%s new=%s)", etag6, etag7)
+	}
+}
+
+func TestB1TemplateBlockOrderAndPublicDuplicateMediaCloning(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	base := "https://metis.example.com"
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "pubdup-owner@example.com", "Owner", "StrongPass!12345")
+	member, memberCookies, memberCSRF := loginTestUser(t, env, "pubdup-member@example.com", "Member", "StrongPass!12345")
+	guest, guestCookies, _ := loginTestUser(t, env, "pubdup-guest@example.com", "Guest", "StrongPass!12345")
+
+	srcWS, err := env.store.CreateWorkspaceWithKind(ctx, "pubdup-src", "Source WS", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	privWS, err := env.store.CreateWorkspaceWithKind(ctx, "pubdup-priv", "Personal", member.ID, "private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	targetSharedWS, err := env.store.CreateWorkspaceWithKind(ctx, "pubdup-dst", "Team Shared", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addWorkspaceMember(t, env, targetSharedWS.ID, member.ID, "member")
+	addWorkspaceMember(t, env, srcWS.ID, guest.ID, "guest")
+
+	srcPg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: srcWS.ID,
+		Title:       "Media Template",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Upload a cover PNG and a block PNG, plus reference a missing file ID to verify graceful warning.
+	pngBytes := makeValidPNGBytes(t)
+	recUpCover := doMultipartUpload(env, base+"/api/v1/files", ownerCookies, ownerCSRF, "file", "cover.png", "image/png", pngBytes, map[string]string{"page_id": srcPg.ID})
+	if recUpCover.Code != http.StatusCreated {
+		t.Fatalf("upload cover failed: %d %s", recUpCover.Code, recUpCover.Body.String())
+	}
+	var upCover struct {
+		File struct {
+			ID string `json:"id"`
+		} `json:"file"`
+	}
+	_ = json.Unmarshal(recUpCover.Body.Bytes(), &upCover)
+
+	recUpBlock := doMultipartUpload(env, base+"/api/v1/files", ownerCookies, ownerCSRF, "file", "inline.png", "image/png", pngBytes, map[string]string{"page_id": srcPg.ID})
+	if recUpBlock.Code != http.StatusCreated {
+		t.Fatalf("upload block img failed: %d", recUpBlock.Code)
+	}
+	var upBlock struct {
+		File struct {
+			ID string `json:"id"`
+		} `json:"file"`
+	}
+	_ = json.Unmarshal(recUpBlock.Body.Bytes(), &upBlock)
+
+	coverStr, _, err := store.NormalizePageCover(store.PageCover{Kind: "image", FileID: upCover.File.ID, FocalY: 45})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if srcPg, err = env.store.UpdatePageCover(ctx, srcWS.ID, srcPg.ID, &coverStr, owner.ID, env.now); err != nil {
+		t.Fatal(err)
+	}
+
+	missingFileID := ids.New()
+	p1Props, _ := json.Marshal(block.ParagraphProps{Text: []block.Span{{T: block.SpanText, V: "First paragraph"}}, PropsSchemaVersion: 1})
+	imgProps, _ := json.Marshal(block.ImageProps{FileID: upBlock.File.ID, Alt: "diagram", PropsSchemaVersion: 1})
+	missImgProps, _ := json.Marshal(block.ImageProps{FileID: missingFileID, Alt: "missing", PropsSchemaVersion: 1})
+	p2Props, _ := json.Marshal(block.ParagraphProps{Text: []block.Span{{T: block.SpanText, V: "Last paragraph"}}, PropsSchemaVersion: 1})
+
+	b1, b2, b3, b4 := ids.New(), ids.New(), ids.New(), ids.New()
+	prependFalse := false
+	if _, err := env.server.pageSvc.ApplyBatch(ctx, page.BatchRequest{
+		WorkspaceID: srcWS.ID,
+		PageID:      srcPg.ID,
+		ActorID:     owner.ID,
+		BaseVersion: int64(srcPg.Version),
+		Ops: []page.Op{
+			{OpID: ids.New(), Kind: "insert_block", ClientBlockID: b1, Prepend: &prependFalse, Type: block.TypeParagraph, Props: p1Props},
+			{OpID: ids.New(), Kind: "insert_block", ClientBlockID: b2, Prepend: &prependFalse, Type: block.TypeImage, Props: imgProps},
+			{OpID: ids.New(), Kind: "insert_block", ClientBlockID: b3, Prepend: &prependFalse, Type: block.TypeImage, Props: missImgProps},
+			{OpID: ids.New(), Kind: "insert_block", ClientBlockID: b4, Prepend: &prependFalse, Type: block.TypeParagraph, Props: p2Props},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := env.store.CreateShareLink(ctx, store.CreateShareLinkInput{
+		WorkspaceID:    srcWS.ID,
+		PageID:         &srcPg.ID,
+		Kind:           "publish",
+		Slug:           "media-tpl",
+		Role:           "view",
+		AllowDuplicate: true,
+		CreatedBy:      owner.ID,
+		Now:            time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// #2: GET /api/v1/pub/duplicate/targets
+	if recUnauth := env.serve(httptest.NewRequest(http.MethodGet, base+"/api/v1/pub/duplicate/targets", nil)); recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth duplicate targets got %d, want 401", recUnauth.Code)
+	}
+	recGuestTargets := doAuthedJSON(env, http.MethodGet, base+"/api/v1/pub/duplicate/targets", guestCookies, "", nil)
+	if recGuestTargets.Code != http.StatusOK || !strings.Contains(recGuestTargets.Body.String(), `"can_duplicate":false`) {
+		t.Fatalf("guest duplicate targets mismatch: code=%d body=%s", recGuestTargets.Code, recGuestTargets.Body.String())
+	}
+	recTargets := doAuthedJSON(env, http.MethodGet, base+"/api/v1/pub/duplicate/targets", memberCookies, "", nil)
+	if recTargets.Code != http.StatusOK {
+		t.Fatalf("member duplicate targets got %d: %s", recTargets.Code, recTargets.Body.String())
+	}
+	var targetsResp struct {
+		CanDuplicate bool `json:"can_duplicate"`
+		Workspaces   []struct {
+			ID        string `json:"id"`
+			Kind      string `json:"kind"`
+			IsDefault bool   `json:"is_default"`
+		} `json:"workspaces"`
+	}
+	if err := json.Unmarshal(recTargets.Body.Bytes(), &targetsResp); err != nil {
+		t.Fatal(err)
+	}
+	if !targetsResp.CanDuplicate || len(targetsResp.Workspaces) != 2 || targetsResp.Workspaces[0].ID != privWS.ID || !targetsResp.Workspaces[0].IsDefault {
+		t.Fatalf("expected private workspace first & default, got %+v", targetsResp)
+	}
+
+	// Duplicate into targetSharedWS explicitly -> clones cover + inline image, warns on missing file, preserves B1 order!
+	recDup := doAuthedJSON(env, http.MethodPost, base+"/api/v1/pub/duplicate", memberCookies, memberCSRF, map[string]any{
+		"ws":                  srcWS.Slug,
+		"slug":                "media-tpl",
+		"target_workspace_id": targetSharedWS.ID,
+	})
+	if recDup.Code != http.StatusCreated {
+		t.Fatalf("pub duplicate got %d: %s", recDup.Code, recDup.Body.String())
+	}
+	var dupOut struct {
+		WorkspaceID string `json:"workspace_id"`
+		Page        struct {
+			ID string `json:"id"`
+		} `json:"page"`
+		Warnings []store.ImportWarning `json:"warnings"`
+	}
+	if err := json.Unmarshal(recDup.Body.Bytes(), &dupOut); err != nil {
+		t.Fatal(err)
+	}
+	if dupOut.WorkspaceID != targetSharedWS.ID {
+		t.Fatalf("expected target workspace %s, got %s", targetSharedWS.ID, dupOut.WorkspaceID)
+	}
+	if len(dupOut.Warnings) != 1 || dupOut.Warnings[0].FileID != missingFileID {
+		t.Fatalf("expected 1 warning for missing file %s, got %+v", missingFileID, dupOut.Warnings)
+	}
+
+	clonedPg, err := env.store.GetPageByID(ctx, targetSharedWS.ID, dupOut.Page.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clonedPg.Cover == nil {
+		t.Fatalf("expected cloned image cover on duplicated page")
+	}
+	clonedCover, okCov := store.ParsePageCover(*clonedPg.Cover)
+	if !okCov || clonedCover.Kind != "image" || clonedCover.FileID == "" || clonedCover.FileID == upCover.File.ID {
+		t.Fatalf("expected cloned cover file ID != source %s, got %+v", upCover.File.ID, clonedCover)
+	}
+	if recCovFile := doAuthedForm(env, http.MethodGet, base+"/f/"+clonedCover.FileID, memberCookies, nil); recCovFile.Code != http.StatusOK {
+		t.Fatalf("cloned cover /f/%s got %d, want 200", clonedCover.FileID, recCovFile.Code)
+	}
+
+	clonedBlocks, err := env.store.ListLiveBlocksByPage(ctx, clonedPg.ID)
+	if err != nil || len(clonedBlocks) != 4 {
+		t.Fatalf("expected 4 cloned blocks, got %d err=%v", len(clonedBlocks), err)
+	}
+	if clonedBlocks[0].PlainText != "First paragraph" || clonedBlocks[3].PlainText != "Last paragraph" {
+		t.Fatalf("B1 order regression: got [0]=%q [3]=%q", clonedBlocks[0].PlainText, clonedBlocks[3].PlainText)
+	}
+	clonedImgIDs := block.ExtractFileIDs(clonedBlocks[1].Type, json.RawMessage(clonedBlocks[1].Props))
+	if len(clonedImgIDs) != 1 || clonedImgIDs[0] == "" || clonedImgIDs[0] == upBlock.File.ID {
+		t.Fatalf("expected cloned block image ID != source %s, got %v", upBlock.File.ID, clonedImgIDs)
+	}
+	if recBlkFile := doAuthedForm(env, http.MethodGet, base+"/f/"+clonedImgIDs[0], memberCookies, nil); recBlkFile.Code != http.StatusOK {
+		t.Fatalf("cloned block image /f/%s got %d, want 200", clonedImgIDs[0], recBlkFile.Code)
 	}
 }

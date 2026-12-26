@@ -316,8 +316,11 @@ func (s *Server) flushConnFromInitialClaim(ctx context.Context, userID, connID s
 	}
 	target, err := resolveAndValidateRemoteURL(rc.ServerURL, s.deps.Config.FederationAllowPrivateNetwork)
 	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("outbox flush remote URL rejected", "conn_id", connID, "error", err)
+		}
 		if initial != nil {
-			_ = s.deps.Store.MarkOutboxRetry(ctx, initial.DeviceSeq, "remote URL rejected by SSRF policy", s.nowFn().UTC().Add(outboxRetryBackoff(initial.Attempts)), maxOutboxAttempts)
+			_ = s.deps.Store.MarkOutboxRetry(ctx, initial.DeviceSeq, "Invalid or disallowed remote server URL.", s.nowFn().UTC().Add(outboxRetryBackoff(initial.Attempts)), maxOutboxAttempts)
 		}
 		return res, err
 	}
@@ -326,8 +329,11 @@ func (s *Server) flushConnFromInitialClaim(ctx context.Context, userID, connID s
 		if err == nil {
 			err = errors.New("missing remote access token")
 		}
+		if s.logger != nil {
+			s.logger.Warn("outbox flush remote token unavailable", "conn_id", connID, "error", err)
+		}
 		if initial != nil {
-			_ = s.deps.Store.MarkOutboxRetry(ctx, initial.DeviceSeq, err.Error(), s.nowFn().UTC().Add(outboxRetryBackoff(initial.Attempts)), maxOutboxAttempts)
+			_ = s.deps.Store.MarkOutboxRetry(ctx, initial.DeviceSeq, "Authentication expired or missing. Reconnect this server.", s.nowFn().UTC().Add(outboxRetryBackoff(initial.Attempts)), maxOutboxAttempts)
 		}
 		return res, err
 	}
@@ -339,7 +345,10 @@ func (s *Server) flushConnFromInitialClaim(ctx context.Context, userID, connID s
 		targetURL := target.NormURL + item.Path
 		req, rerr := http.NewRequestWithContext(ctx, item.Method, targetURL, strings.NewReader(item.Body))
 		if rerr != nil {
-			_ = s.deps.Store.MarkOutboxRetry(ctx, item.DeviceSeq, rerr.Error(), s.nowFn().UTC().Add(outboxRetryBackoff(item.Attempts)), maxOutboxAttempts)
+			if s.logger != nil {
+				s.logger.Warn("outbox request build failed", "conn_id", connID, "device_seq", item.DeviceSeq, "error", rerr)
+			}
+			_ = s.deps.Store.MarkOutboxRetry(ctx, item.DeviceSeq, "Unable to prepare remote sync request.", s.nowFn().UTC().Add(outboxRetryBackoff(item.Attempts)), maxOutboxAttempts)
 			res.Retried++
 			return
 		}
@@ -350,7 +359,11 @@ func (s *Server) flushConnFromInitialClaim(ctx context.Context, userID, connID s
 
 		resp, derr := client.Do(req)
 		if derr != nil {
-			_ = s.deps.Store.MarkOutboxRetry(ctx, item.DeviceSeq, derr.Error(), s.nowFn().UTC().Add(outboxRetryBackoff(item.Attempts)), maxOutboxAttempts)
+			code, cleanMsg := sanitizeRemoteError(derr, 0)
+			if s.logger != nil {
+				s.logger.Warn("outbox delivery transport failed", "conn_id", connID, "device_seq", item.DeviceSeq, "error_code", code, "error", derr)
+			}
+			_ = s.deps.Store.MarkOutboxRetry(ctx, item.DeviceSeq, cleanMsg, s.nowFn().UTC().Add(outboxRetryBackoff(item.Attempts)), maxOutboxAttempts)
 			res.Retried++
 			return
 		}
@@ -431,20 +444,23 @@ func (s *Server) fetchRemotePageSnapshotBestEffort(ctx context.Context, client *
 }
 
 func extractOutboxErrorMessage(status int, body []byte) string {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return "Authentication expired or denied. Reconnect this server."
+	}
 	var prob struct {
 		Detail string `json:"detail"`
 		Title  string `json:"title"`
 		Code   string `json:"code"`
 	}
 	if len(body) > 0 && json.Unmarshal(body, &prob) == nil {
-		if strings.TrimSpace(prob.Detail) != "" {
-			return prob.Detail
+		if d := strings.TrimSpace(prob.Detail); d != "" {
+			return d
 		}
-		if strings.TrimSpace(prob.Title) != "" {
-			return prob.Title
+		if t := strings.TrimSpace(prob.Title); t != "" {
+			return t
 		}
 	}
-	return fmt.Sprintf("remote returned HTTP %d", status)
+	return fmt.Sprintf("Remote server returned HTTP %d.", status)
 }
 
 func outboxRetryBackoff(attempts int) time.Duration {

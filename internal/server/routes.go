@@ -278,7 +278,13 @@ func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, pat
 		default:
 			reqAction = acl.CapView
 		}
-		if !s.evaluatePageACL(r.Context(), w, r, ws, mem, evalPg, reqAction).Allowed {
+		dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, evalPg, reqAction)
+		if !dec.Caps.Has(acl.CapView) {
+			s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(cap)})
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
+			return r, false
+		}
+		if !dec.Allowed {
 			s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": string(cap)})
 			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to perform this action on this page.", false)
 			return r, false
@@ -290,11 +296,7 @@ func (s *Server) authorizeCapability(w http.ResponseWriter, r *http.Request, pat
 
 func (s *Server) denyUnauthorized(w http.ResponseWriter, r *http.Request) {
 	s.metrics.IncCounterWithLabels("metis_authz_denied_total", metrics.Labels{"capability": "session"})
-	if strings.HasPrefix(r.URL.Path, "/f/") || strings.HasPrefix(r.URL.Path, "/api/v1/files/") {
-		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Authentication required to access file.", false)
-		return
-	}
-	if wantsJSON(r) || strings.HasPrefix(r.URL.Path, "/mcp") {
+	if wantsJSON(r) || strings.HasPrefix(r.URL.Path, "/api/v1/") || strings.HasPrefix(r.URL.Path, "/f/") || strings.HasPrefix(r.URL.Path, "/mcp") {
 		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.effectiveBaseURL(r)+`/.well-known/oauth-protected-resource"`)
 		writeProblem(w, r, http.StatusUnauthorized, "unauthorized", "Unauthorized", "Authentication required.", false, nil)
 		return
@@ -427,6 +429,7 @@ func (s *Server) registerRoutes() error {
 		{"PATCH /api/v1/views/{viewID}", CapPageEdit, s.handleAPIViewPatch},
 		{"DELETE /api/v1/views/{viewID}", CapPageEdit, s.handleAPIViewDelete},
 		{"POST /api/v1/collections/{collectionID}/properties", CapPageEdit, s.handleAPICollectionPropertyCreate},
+		{"GET /api/v1/collections/{collectionID}/properties/{propertyID}/dependencies", CapPageView, s.handleAPIPropertyDependenciesGet},
 		{"PATCH /api/v1/properties/{propertyID}", CapPageEdit, s.handleAPIPropertyPatch},
 		{"DELETE /api/v1/properties/{propertyID}", CapPageEdit, s.handleAPIPropertyDelete},
 		{"GET /api/v1/collections/{collectionID}/templates", CapPageView, s.handleAPICollectionTemplatesList},
@@ -472,6 +475,7 @@ func (s *Server) registerRoutes() error {
 		{"POST /api/v1/workspaces/{workspaceID}/templates", CapMember, s.handleAPITemplateCreate},
 		{"PATCH /api/v1/workspaces/{workspaceID}/templates/{templateID}", CapMember, s.handleAPITemplateUpdate},
 		{"DELETE /api/v1/workspaces/{workspaceID}/templates/{templateID}", CapMember, s.handleAPITemplateDelete},
+		{"GET /api/v1/pub/duplicate/targets", CapSession, s.handleAPIPubDuplicateTargets},
 		{"POST /api/v1/pub/duplicate", CapSession, s.handleAPIPublicPageDuplicate},
 		{"POST /api/v1/transfer", CapSession, s.handleAPIPageTransfer},
 		{"GET /api/v1/exports/{exportID}", CapWorkspaceAdmin, s.handleAPIWorkspaceExportDownload},

@@ -444,6 +444,10 @@ func (s *Server) handleAPIAccessRequestDecide(w http.ResponseWriter, r *http.Req
 	}
 
 	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
+	if !dec.Caps.Has(acl.CapView) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Access request not found.", false, nil)
+		return
+	}
 	if !dec.Allowed {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access holders or workspace admins can decide access requests.", false, nil)
 		return
@@ -571,7 +575,7 @@ func (s *Server) handleAPIFileUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
-	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
+	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil || !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
 		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
@@ -698,7 +702,8 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok || p.Kind != auth.PrincipalUser || p.UserID == "" {
-		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Authentication required to access this file.", false)
+		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+s.effectiveBaseURL(r)+`/.well-known/oauth-protected-resource"`)
+		writeProblem(w, r, http.StatusUnauthorized, "unauthorized", "Unauthorized", "Authentication required to access this file.", false, nil)
 		return
 	}
 
@@ -730,7 +735,7 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 
 	mem, err := s.deps.Store.GetWorkspaceMembership(r.Context(), matchedWS.ID, p.UserID)
 	if err != nil {
-		s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Not a workspace member.", false)
+		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "File not found.", false)
 		return
 	}
 	if rec.PageID != nil && *rec.PageID != "" {
@@ -744,7 +749,7 @@ func (s *Server) handleAPIFileServe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !s.canViewPageACL(r.Context(), w, r, matchedWS, mem, pg) {
-			s.writeErrorResponse(w, r, http.StatusForbidden, "forbidden", "Forbidden", "You do not have permission to view this file.", false)
+			s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "File not found.", false)
 			return
 		}
 	}

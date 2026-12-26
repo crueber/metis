@@ -19,17 +19,20 @@ type RateLimitPolicy struct {
 }
 
 var (
-	PolicyLogin           = RateLimitPolicy{Name: "login", Limit: 10, Window: time.Minute, Burst: 5}
-	PolicySignup          = RateLimitPolicy{Name: "signup", Limit: 10, Window: time.Hour, Burst: 5}
-	PolicyReset           = RateLimitPolicy{Name: "reset", Limit: 3, Window: time.Hour, Burst: 3}
-	PolicyInvite          = RateLimitPolicy{Name: "invite", Limit: 50, Window: 24 * time.Hour, Burst: 10}
-	PolicyUploads         = RateLimitPolicy{Name: "uploads", Limit: 20, Window: time.Minute, Burst: 5}
-	PolicyReads           = RateLimitPolicy{Name: "reads", Limit: 300, Window: time.Minute, Burst: 60}
-	PolicyMutations       = RateLimitPolicy{Name: "mutations", Limit: 120, Window: time.Minute, Burst: 30}
-	PolicySearch          = RateLimitPolicy{Name: "search", Limit: 60, Window: time.Minute, Burst: 20}
-	PolicyComment         = RateLimitPolicy{Name: "comment", Limit: 30, Window: time.Minute, Burst: 10}
-	PolicyPublicPage      = RateLimitPolicy{Name: "public_page", Limit: 120, Window: time.Minute, Burst: 40}
-	PolicyWorkspaceCreate = RateLimitPolicy{Name: "workspace_create", Limit: 10, Window: time.Hour, Burst: 5}
+	PolicyLogin              = RateLimitPolicy{Name: "login", Limit: 10, Window: time.Minute, Burst: 5}
+	PolicySignup             = RateLimitPolicy{Name: "signup", Limit: 10, Window: time.Hour, Burst: 5}
+	PolicyReset              = RateLimitPolicy{Name: "reset", Limit: 3, Window: time.Hour, Burst: 3}
+	PolicyInvite             = RateLimitPolicy{Name: "invite", Limit: 50, Window: 24 * time.Hour, Burst: 10}
+	PolicyUploads            = RateLimitPolicy{Name: "uploads", Limit: 20, Window: time.Minute, Burst: 5}
+	PolicyReads              = RateLimitPolicy{Name: "reads", Limit: 300, Window: time.Minute, Burst: 60}
+	PolicyMutations          = RateLimitPolicy{Name: "mutations", Limit: 120, Window: time.Minute, Burst: 30}
+	PolicySearch             = RateLimitPolicy{Name: "search", Limit: 60, Window: time.Minute, Burst: 20}
+	PolicyComment            = RateLimitPolicy{Name: "comment", Limit: 30, Window: time.Minute, Burst: 10}
+	PolicyPublicPage         = RateLimitPolicy{Name: "public_page", Limit: 120, Window: time.Minute, Burst: 40}
+	PolicyWorkspaceCreate    = RateLimitPolicy{Name: "workspace_create", Limit: 10, Window: time.Hour, Burst: 5}
+	PolicySharePassword      = RateLimitPolicy{Name: "share_password", Limit: 10, Window: time.Minute, Burst: 5}
+	PolicySharePasswordDaily = RateLimitPolicy{Name: "share_password_daily", Limit: 50, Window: 24 * time.Hour, Burst: 50}
+	PolicyOAuthClient        = RateLimitPolicy{Name: "oauth_client", Limit: 10, Window: time.Minute, Burst: 5}
 )
 
 const (

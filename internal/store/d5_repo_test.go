@@ -147,9 +147,17 @@ func TestD5ShareACLInvitesAccessRequestsNotificationsAndFiles(t *testing.T) {
 	}
 
 	// 4. Access request -> owner notification -> once-only approve -> requester notification
+	hasPending, err := st.HasPendingAccessRequest(ctx, ws.ID, page.ID, alice.ID)
+	if err != nil || hasPending {
+		t.Fatalf("expected no pending access request initially, got hasPending=%v err=%v", hasPending, err)
+	}
 	ar, err := st.CreateAccessRequest(ctx, ws.ID, page.ID, alice.ID, "edit", now)
 	if err != nil {
 		t.Fatalf("CreateAccessRequest failed: %v", err)
+	}
+	hasPending, err = st.HasPendingAccessRequest(ctx, ws.ID, page.ID, alice.ID)
+	if err != nil || !hasPending {
+		t.Fatalf("expected pending access request after create, got hasPending=%v err=%v", hasPending, err)
 	}
 	ownerNotifs, err := st.ListNotifications(ctx, ws.ID, owner.ID, "unread", nil, "", 50)
 	if err != nil || ownerNotifs.UnreadCount != 1 || len(ownerNotifs.Items) != 1 {
@@ -158,6 +166,10 @@ func TestD5ShareACLInvitesAccessRequestsNotificationsAndFiles(t *testing.T) {
 	decided, err := st.DecideAccessRequestTx(ctx, ws.ID, ar.ID, owner.ID, true, "edit", now.Add(time.Minute))
 	if err != nil || decided.Status != "approved" {
 		t.Fatalf("DecideAccessRequestTx failed: %+v err=%v", decided, err)
+	}
+	hasPending, err = st.HasPendingAccessRequest(ctx, ws.ID, page.ID, alice.ID)
+	if err != nil || hasPending {
+		t.Fatalf("expected no pending access request after decision, got hasPending=%v err=%v", hasPending, err)
 	}
 	// Second decision must fail with ErrConflict
 	if _, err := st.DecideAccessRequestTx(ctx, ws.ID, ar.ID, owner.ID, false, "", now.Add(2*time.Minute)); !errors.Is(err, ErrConflict) {

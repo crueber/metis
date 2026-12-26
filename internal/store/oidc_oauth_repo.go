@@ -13,6 +13,10 @@ import (
 	"git.packden.us/crueber/metis/internal/ids"
 )
 
+// ErrOIDCIdentityConflict is returned when an OIDC login attempts to claim an email
+// already bound to a different OIDC (issuer, subject) identity.
+var ErrOIDCIdentityConflict = errors.New("email already bound to another OIDC identity")
+
 // UpsertOIDCUserInput captures claims from a verified OIDC login.
 type UpsertOIDCUserInput struct {
 	Issuer        string
@@ -125,7 +129,7 @@ func (s *Store) UpsertOIDCUser(ctx context.Context, in UpsertOIDCUserInput) (Use
 					existingSubject = strings.TrimSpace(*u.OIDCSubject)
 				}
 				if existingIssuer != "" || existingSubject != "" {
-					return fmt.Errorf("%w: email already bound to another OIDC identity", ErrConflict)
+					return fmt.Errorf("%w: %w", ErrOIDCIdentityConflict, ErrConflict)
 				}
 			}
 		}
@@ -194,13 +198,63 @@ func (s *Store) GetUserByOIDC(ctx context.Context, issuer, subject string) (User
 	issuer = strings.TrimRight(strings.TrimSpace(issuer), "/")
 	subject = strings.TrimSpace(subject)
 	u, err := scanUser(s.reader.QueryRowContext(ctx,
-		`SELECT `+userColumns+` FROM app_user WHERE oidc_issuer = ? AND oidc_subject = ?;`,
+		s.rebind(`SELECT `+userColumns+` FROM app_user WHERE oidc_issuer = ? AND oidc_subject = ?;`),
 		issuer, subject,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
 	return u, err
+}
+
+// RebindOIDCIdentity explicitly updates the bound OIDC (issuer, subject) for the user with email.
+// Refuses to bind a (issuer, subject) already attached to another user.
+func (s *Store) RebindOIDCIdentity(ctx context.Context, email, newIssuer, newSubject string) (User, error) {
+	cleanEmail := strings.TrimSpace(email)
+	issuer := strings.TrimRight(strings.TrimSpace(newIssuer), "/")
+	subject := strings.TrimSpace(newSubject)
+	if cleanEmail == "" || issuer == "" || subject == "" {
+		return User{}, errors.New("email, issuer, and subject are required")
+	}
+
+	var out User
+	err := s.WithTx(ctx, func(tx *sql.Tx) error {
+		u, err := scanUser(tx.QueryRowContext(ctx,
+			s.rebind(`SELECT `+userColumns+` FROM app_user WHERE lower(email) = lower(?);`),
+			cleanEmail,
+		))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		var conflictID string
+		qerr := tx.QueryRowContext(ctx,
+			s.rebind(`SELECT id FROM app_user WHERE oidc_issuer = ? AND oidc_subject = ? AND id != ?;`),
+			issuer, subject, u.ID,
+		).Scan(&conflictID)
+		if qerr == nil {
+			return fmt.Errorf("%w: OIDC identity already bound to another user", ErrConflict)
+		}
+		if !errors.Is(qerr, sql.ErrNoRows) {
+			return qerr
+		}
+
+		if _, err := tx.ExecContext(ctx,
+			s.rebind(`UPDATE app_user SET oidc_issuer = ?, oidc_subject = ?, session_version = session_version + 1 WHERE id = ?;`),
+			issuer, subject, u.ID,
+		); err != nil {
+			return err
+		}
+		out, err = scanUser(tx.QueryRowContext(ctx,
+			s.rebind(`SELECT `+userColumns+` FROM app_user WHERE id = ?;`),
+			u.ID,
+		))
+		return err
+	})
+	return out, err
 }
 
 // ListOIDCUserDirectory lists active OIDC-provisioned (and non-deactivated) users

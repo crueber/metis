@@ -146,10 +146,10 @@ type ListBlocksOutput struct {
 type BlockInput struct {
 	WorkspaceID string         `json:"workspace_id" jsonschema:"Workspace ID"`
 	PageID      string         `json:"page_id" jsonschema:"Page ID"`
-	ParentID    string         `json:"parent_id,omitempty" jsonschema:"Optional parent block ID"`
-	Type        string         `json:"type" jsonschema:"Block type (paragraph, heading, bullet_list, numbered_list, todo, code, diagram, whiteboard, file, image, pdf, etc.)"`
+	ParentID    string         `json:"parent_id,omitempty" jsonschema:"Optional parent block ID (for toggle, callout, or column nesting; max depth 4)"`
+	Type        string         `json:"type" jsonschema:"Block type. Core types: paragraph, heading, bullet_list, numbered_list, todo, callout, toggle, blockquote, column_list, column, equation, toc, bookmark, code, divider, image, file, database, table. Built-in plugins: diagram, whiteboard, pdf."`
 	AfterID     string         `json:"after_id,omitempty" jsonschema:"Optional sibling block ID to insert after"`
-	Props       map[string]any `json:"props" jsonschema:"Block properties object"`
+	Props       map[string]any `json:"props" jsonschema:"Block properties JSON matching the block type. Rich-text spans use [{\"t\":\"text\",\"v\":\"...\"}]. Examples: paragraph: {\"text\":[{\"t\":\"text\",\"v\":\"Hello\"}]}; heading: {\"level\":2,\"text\":[{\"t\":\"text\",\"v\":\"Section\"}]}; todo: {\"checked\":false,\"text\":[{\"t\":\"text\",\"v\":\"Task\"}],\"items\":[{\"checked\":false,\"text\":[{\"t\":\"text\",\"v\":\"Task\"}],\"depth\":0}]}; bullet_list: {\"items\":[{\"text\":[{\"t\":\"text\",\"v\":\"Item\"}],\"depth\":0}]}; numbered_list: {\"start\":1,\"items\":[{\"text\":[{\"t\":\"text\",\"v\":\"Step\"}],\"depth\":0}]}; callout: {\"icon\":\"info\",\"tone\":\"info\",\"text\":[{\"t\":\"text\",\"v\":\"Note\"}]}; toggle: {\"open\":false,\"text\":[{\"t\":\"text\",\"v\":\"Details\"}]}; code: {\"language\":\"go\",\"code\":\"fmt.Println(1)\"}; table: {\"header\":true,\"rows\":[[[{\"t\":\"text\",\"v\":\"Col\"}]],[[{\"t\":\"text\",\"v\":\"Val\"}]]]}; bookmark: {\"url\":\"https://example.com\",\"title\":\"Site\"}; equation: {\"expression\":\"E = mc^2\"}; diagram: {\"source\":\"flowchart TD\\nA-->B\",\"caption\":\"Flow\"}; whiteboard: {\"elements\":[],\"caption\":\"Sketch\"}; pdf: {\"file_id\":\"<uuid>\",\"name\":\"doc.pdf\",\"size_bytes\":1024}."`
 }
 
 // BlockUpdateInput defines arguments for updating an existing block.
@@ -157,8 +157,8 @@ type BlockUpdateInput struct {
 	WorkspaceID string         `json:"workspace_id" jsonschema:"Workspace ID"`
 	PageID      string         `json:"page_id" jsonschema:"Page ID"`
 	BlockID     string         `json:"block_id" jsonschema:"Block ID"`
-	Type        string         `json:"type,omitempty" jsonschema:"Optional updated block type"`
-	Props       map[string]any `json:"props" jsonschema:"Updated block properties object"`
+	Type        string         `json:"type,omitempty" jsonschema:"Optional updated block type (paragraph, heading, bullet_list, numbered_list, todo, callout, toggle, blockquote, column_list, column, equation, toc, bookmark, code, divider, image, file, database, table, diagram, whiteboard, pdf)"`
+	Props       map[string]any `json:"props" jsonschema:"Updated block properties object (same schema as metis_create_block props, e.g. {\"text\":[{\"t\":\"text\",\"v\":\"Updated\"}]}, {\"level\":2,\"text\":[{\"t\":\"text\",\"v\":\"Section\"}]}, {\"language\":\"go\",\"code\":\"fmt.Println(1)\"}, {\"source\":\"flowchart TD\\nA-->B\"})"`
 }
 
 // BlockRefInput identifies a single block to remove.
@@ -412,7 +412,7 @@ func (s *Server) registerTools() {
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "metis_create_block",
-		Description: "Create a block on a page (supports text, lists, code, diagram, whiteboard, and attachments).",
+		Description: "Create a block on a page. Supports paragraph, heading, bullet_list, numbered_list, todo, callout, toggle, blockquote, column_list, column, equation, toc, bookmark, code, divider, image, file, database, table, diagram, whiteboard, and pdf. See input schema props examples.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in BlockInput) (*mcp.CallToolResult, BlockOutput, error) {
 		out, err := s.backend.CreateBlock(ctx, in)
 		return nil, out, err
@@ -420,7 +420,7 @@ func (s *Server) registerTools() {
 
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "metis_update_block",
-		Description: "Update an existing block's type or properties.",
+		Description: "Update an existing block's type or properties (same block types and props schemas as metis_create_block).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in BlockUpdateInput) (*mcp.CallToolResult, BlockOutput, error) {
 		out, err := s.backend.UpdateBlock(ctx, in)
 		return nil, out, err

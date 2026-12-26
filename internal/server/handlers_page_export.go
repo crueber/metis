@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +32,11 @@ type pageExportNode struct {
 	page    store.Page
 	relPath string // e.g. "pages/guide.md" or "pages/guide/subpage.md"
 }
+
+const (
+	maxHTMLInlineFileBytes  = 2 << 20  // 2 MiB per inlined image
+	maxHTMLInlineTotalBytes = 10 << 20 // 10 MiB total inline budget per single-page HTML export
+)
 
 var pageExportHTMLTemplate = template.Must(template.New("page_export_html").Parse(`<!doctype html>
 <html lang="en">
@@ -66,9 +72,13 @@ li{margin:0.25em 0;}
 details.toggle{margin:0.8em 0;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--paper);}
 details.toggle summary{cursor:pointer;font-weight:600;}
 figure.img{margin:1.4em 0;}
-figure.img img{max-width:100%;height:auto;border-radius:6px;border:1px solid var(--line);}
-figure.img figcaption{margin-top:6px;font-size:0.88rem;color:var(--muted);}
-.file-card,.bookmark-card{display:block;margin:1em 0;padding:12px 14px;border:1px solid var(--line);border-radius:6px;background:var(--paper);text-decoration:none;color:var(--ink);}
+figure.img img,.export-figure img{max-width:100%;height:auto;border-radius:6px;border:1px solid var(--line);}
+figure.img figcaption,.export-figure figcaption{margin-top:6px;font-size:0.88rem;color:var(--muted);}
+.export-figure{margin:1.4em 0;}
+pre.mermaid{margin:0.6em 0 0;}
+.file-card,.bookmark-card,.export-attachment{display:block;margin:1em 0;padding:12px 14px;border:1px solid var(--line);border-radius:6px;background:var(--paper);text-decoration:none;color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;}
+.export-attachment-name{font-weight:600;font-size:0.95rem;color:var(--ink);}
+.export-attachment-meta{font-size:0.84rem;color:var(--muted);margin-top:3px;}
 .bookmark-title{font-weight:600;color:var(--accent);}
 .bookmark-desc{font-size:0.9rem;color:var(--muted);margin-top:4px;}
 .bookmark-url{font-size:0.8rem;color:var(--muted);margin-top:4px;word-break:break-all;}
@@ -83,8 +93,8 @@ th{background:var(--code-bg);font-weight:600;}
 .toc{margin:1.2em 0;padding:12px 16px;background:var(--paper);border:1px solid var(--line);border-radius:6px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;font-size:0.9rem;}
 .toc ul{margin:6px 0 0;}
 .children{margin-left:18px;border-left:2px solid var(--line);padding-left:14px;}
-.txt-muted{color:#5b6068;} .txt-accent{color:#234e70;} .txt-red{color:#b91c1c;} .txt-green{color:#15803d;} .txt-amber{color:#b45309;}
-.bg-amber{background:#fef3c7;} .bg-blue{background:#dbeafe;} .bg-green{background:#dcfce7;} .bg-red{background:#fee2e2;} .bg-slate{background:#f1f5f9;}
+.txt-muted{color:#5b6068;} .txt-accent{color:#234e70;} .txt-red{color:#b91c1c;} .txt-orange{color:#c2410c;} .txt-yellow{color:#a16207;} .txt-green{color:#15803d;} .txt-blue{color:#1d4ed8;} .txt-purple{color:#6d28d9;} .txt-pink{color:#be185d;} .txt-amber{color:#b45309;}
+.bg-muted{background:#f1f5f9;} .bg-red{background:#fee2e2;} .bg-orange{background:#ffedd5;} .bg-yellow{background:#fef9c3;} .bg-green{background:#dcfce7;} .bg-blue{background:#dbeafe;} .bg-purple{background:#f3e8ff;} .bg-pink{background:#fce7f3;} .bg-amber{background:#fef3c7;} .bg-slate{background:#f1f5f9;}
 </style>
 </head>
 <body>
@@ -128,11 +138,12 @@ func (s *Server) handleAPIPageExport(w http.ResponseWriter, r *http.Request) {
 
 	if !includeSubpages {
 		var payload []byte
+		var warnings []string
 		var rerr error
 		if format == "md" {
 			payload, rerr = s.renderPageMarkdownExport(r.Context(), ws, mem, p.UserID, rootPg, nil, "")
 		} else {
-			payload, rerr = s.renderPageHTMLExport(r.Context(), ws, mem, p.UserID, rootPg, nil, "")
+			payload, warnings, rerr = s.renderPageHTMLExport(r.Context(), ws, mem, p.UserID, rootPg, nil, "")
 		}
 		if rerr != nil {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to render page export.", true, nil)
@@ -144,6 +155,9 @@ func (s *Server) handleAPIPageExport(w http.ResponseWriter, r *http.Request) {
 		} else {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.html"`, safeSlug))
+			if len(warnings) > 0 {
+				w.Header().Set("X-Metis-Export-Warning", strings.Join(warnings, "; "))
+			}
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
@@ -223,7 +237,7 @@ func (s *Server) handleAPIPageExport(w http.ResponseWriter, r *http.Request) {
 		if format == "md" {
 			rendered, rerr = s.renderPageMarkdownExport(r.Context(), ws, mem, p.UserID, nd.page, assets, nd.relPath)
 		} else {
-			rendered, rerr = s.renderPageHTMLExport(r.Context(), ws, mem, p.UserID, nd.page, assets, nd.relPath)
+			rendered, _, rerr = s.renderPageHTMLExport(r.Context(), ws, mem, p.UserID, nd.page, assets, nd.relPath)
 		}
 		if rerr != nil {
 			writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to render exported subpage.", true, nil)
@@ -553,12 +567,24 @@ func (s *Server) renderPageHTMLExport(
 	pg store.Page,
 	assets map[string]pageExportAsset,
 	pageRelPath string,
-) ([]byte, error) {
+) ([]byte, []string, error) {
 	blocks, err := s.deps.Store.ListLiveBlocksByPage(ctx, pg.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	roots := orderPageBlocksTree(blocks)
+
+	isSinglePageHTML := assets == nil && pageRelPath == ""
+	inlineBudget := int64(maxHTMLInlineTotalBytes)
+	var warnings []string
+	seenWarnings := make(map[string]bool)
+	addWarning := func(msg string) {
+		if msg == "" || seenWarnings[msg] {
+			return
+		}
+		seenWarnings[msg] = true
+		warnings = append(warnings, msg)
+	}
 
 	var body strings.Builder
 	var renderNode func(nd *orderedBlockNode)
@@ -592,13 +618,89 @@ func (s *Server) renderPageHTMLExport(
 		body.WriteString("</tbody></table>\n")
 	}
 
-	resolveMediaURL := func(fid string) string {
+	resolveMediaURL := func(fid string) (string, bool) {
 		if len(assets) > 0 && pageRelPath != "" {
 			if a, ok := assets[fid]; ok {
-				return relativeAssetHref(pageRelPath, a.zipPath)
+				return relativeAssetHref(pageRelPath, a.zipPath), true
 			}
 		}
-		return "/f/" + fid
+		return "", false
+	}
+
+	resolveAccessibleFile := func(fid string) (store.FileRecord, bool) {
+		if fid == "" || s.deps.Store == nil {
+			return store.FileRecord{}, false
+		}
+		rec, ferr := s.deps.Store.GetFileByID(ctx, ws.ID, fid)
+		if ferr != nil || rec.DeletedAt != nil || rec.Status != "ready" {
+			return store.FileRecord{}, false
+		}
+		if rec.PageID != nil && *rec.PageID != "" {
+			if fpg, perr := s.deps.Store.GetPageByID(ctx, ws.ID, *rec.PageID); perr != nil || fpg.DeletedAt != nil || !s.canViewPageACL(ctx, nil, nil, ws, mem, fpg) {
+				return store.FileRecord{}, false
+			}
+		}
+		return rec, true
+	}
+
+	resolveInlineImage := func(fid string) (dataURI string, rec store.FileRecord, okFile bool) {
+		var ok bool
+		rec, ok = resolveAccessibleFile(fid)
+		if !ok {
+			return "", store.FileRecord{}, false
+		}
+		mimeType := normalizeExportImageMIME(rec.MIME)
+		if mimeType == "" {
+			return "", rec, true
+		}
+		if rec.SizeBytes > maxHTMLInlineFileBytes || rec.SizeBytes > inlineBudget {
+			addWarning("One or more images exceeded the inline size cap and were rendered as attachment cards")
+			return "", rec, true
+		}
+		if s.blobSvc == nil || s.blobSvc.Store() == nil {
+			return "", rec, true
+		}
+		rc, _, oerr := s.blobSvc.OpenStream(ctx, rec.SHA256)
+		if oerr != nil {
+			return "", rec, true
+		}
+		data, rerr := io.ReadAll(io.LimitReader(rc, maxHTMLInlineFileBytes+1))
+		_ = rc.Close()
+		if rerr != nil {
+			return "", rec, true
+		}
+		if int64(len(data)) > maxHTMLInlineFileBytes || int64(len(data)) > inlineBudget {
+			addWarning("One or more images exceeded the inline size cap and were rendered as attachment cards")
+			return "", rec, true
+		}
+		inlineBudget -= int64(len(data))
+		return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), rec, true
+	}
+
+	writeAttachmentCard := func(name string, sizeBytes int64, mimeType, note string) {
+		cleanName := strings.TrimSpace(name)
+		if cleanName == "" {
+			cleanName = "Attachment"
+		}
+		var metaParts []string
+		if sizeBytes > 0 {
+			metaParts = append(metaParts, formatExportByteSize(sizeBytes))
+		}
+		if strings.TrimSpace(mimeType) != "" {
+			metaParts = append(metaParts, strings.TrimSpace(mimeType))
+		}
+		if strings.TrimSpace(note) != "" {
+			metaParts = append(metaParts, strings.TrimSpace(note))
+		}
+		body.WriteString(`<div class="export-attachment"><div class="export-attachment-name">`)
+		body.WriteString(template.HTMLEscapeString(cleanName))
+		body.WriteString(`</div>`)
+		if len(metaParts) > 0 {
+			body.WriteString(`<div class="export-attachment-meta">`)
+			body.WriteString(template.HTMLEscapeString(strings.Join(metaParts, " · ")))
+			body.WriteString(`</div>`)
+		}
+		body.WriteString("</div>\n")
 	}
 
 	renderNode = func(nd *orderedBlockNode) {
@@ -741,25 +843,66 @@ func (s *Server) renderPageHTMLExport(
 			}
 		case block.ImageProps:
 			if p.FileID != "" {
-				src := resolveMediaURL(p.FileID)
 				alt := p.Alt
 				if alt == "" {
 					alt = p.Caption
 				}
-				body.WriteString(`<figure class="img"><img src="` + template.HTMLEscapeString(src) + `" alt="` + template.HTMLEscapeString(alt) + `">`)
-				if p.Caption != "" {
-					body.WriteString(`<figcaption>` + template.HTMLEscapeString(p.Caption) + `</figcaption>`)
+				if !isSinglePageHTML {
+					if src, okSrc := resolveMediaURL(p.FileID); okSrc {
+						body.WriteString(`<figure class="img"><img src="` + template.HTMLEscapeString(src) + `" alt="` + template.HTMLEscapeString(alt) + `">`)
+						if p.Caption != "" {
+							body.WriteString(`<figcaption>` + template.HTMLEscapeString(p.Caption) + `</figcaption>`)
+						}
+						body.WriteString("</figure>\n")
+					} else {
+						writeAttachmentCard(alt, 0, "", "Image unavailable")
+					}
+				} else {
+					dataURI, rec, okFile := resolveInlineImage(p.FileID)
+					if dataURI != "" {
+						body.WriteString(`<figure class="img"><img src="` + template.HTMLEscapeString(dataURI) + `" alt="` + template.HTMLEscapeString(alt) + `">`)
+						if p.Caption != "" {
+							body.WriteString(`<figcaption>` + template.HTMLEscapeString(p.Caption) + `</figcaption>`)
+						}
+						body.WriteString("</figure>\n")
+					} else if okFile {
+						name := rec.Name
+						if name == "" {
+							name = alt
+						}
+						note := "Image not embedded (exceeded inline size cap)"
+						if normalizeExportImageMIME(rec.MIME) == "" {
+							note = "Image attachment"
+						}
+						writeAttachmentCard(name, rec.SizeBytes, rec.MIME, note)
+					} else {
+						writeAttachmentCard(alt, 0, "", "Image unavailable")
+					}
 				}
-				body.WriteString("</figure>\n")
 			}
 		case block.FileProps:
 			if p.FileID != "" {
-				href := resolveMediaURL(p.FileID)
 				name := p.Name
 				if name == "" {
 					name = "Attachment"
 				}
-				body.WriteString(`<a class="file-card" href="` + template.HTMLEscapeString(href) + `">` + template.HTMLEscapeString(name) + `</a>` + "\n")
+				if !isSinglePageHTML {
+					if href, okHref := resolveMediaURL(p.FileID); okHref {
+						body.WriteString(`<a class="file-card" href="` + template.HTMLEscapeString(href) + `" download>` + template.HTMLEscapeString(name) + `</a>` + "\n")
+					} else {
+						writeAttachmentCard(name, p.SizeBytes, p.Mime, "Attachment unavailable")
+					}
+				} else {
+					rec, okFile := resolveAccessibleFile(p.FileID)
+					if okFile {
+						if rec.Name != "" {
+							name = rec.Name
+						}
+						writeAttachmentCard(name, rec.SizeBytes, rec.MIME, "File attachment (not embedded in standalone HTML)")
+					} else {
+						writeAttachmentCard(name, p.SizeBytes, p.Mime, "Attachment unavailable")
+					}
+				}
 			}
 		case block.DatabaseProps:
 			if p.CollectionID != "" {
@@ -797,14 +940,108 @@ func (s *Server) renderPageHTMLExport(
 				body.WriteString("</table>\n")
 			}
 		case block.UnknownProps:
-			if p.Envelope.Markdown != "" {
-				body.WriteString("<pre><code>")
-				body.WriteString(template.HTMLEscapeString(p.Envelope.Markdown))
-				body.WriteString("</code></pre>\n")
-			} else if p.Envelope.SearchText != "" {
-				body.WriteString("<p>")
-				body.WriteString(template.HTMLEscapeString(p.Envelope.SearchText))
-				body.WriteString("</p>\n")
+			var rawMeta struct {
+				Source    string `json:"source"`
+				Caption   string `json:"caption"`
+				Name      string `json:"name"`
+				Title     string `json:"title"`
+				FileID    string `json:"file_id"`
+				SizeBytes int64  `json:"size_bytes"`
+			}
+			if len(p.Raw) > 0 {
+				_ = json.Unmarshal(p.Raw, &rawMeta)
+			}
+			switch b.Type {
+			case "diagram", "whiteboard":
+				capText := strings.TrimSpace(rawMeta.Caption)
+				altText := capText
+				if altText == "" {
+					if b.Type == "diagram" {
+						altText = "Diagram"
+					} else {
+						altText = "Whiteboard"
+					}
+				}
+				renderedPreview := false
+				if p.Envelope.PreviewFileID != "" {
+					if !isSinglePageHTML {
+						if src, okSrc := resolveMediaURL(p.Envelope.PreviewFileID); okSrc {
+							body.WriteString(`<figure class="export-figure"><img src="` + template.HTMLEscapeString(src) + `" alt="` + template.HTMLEscapeString(altText) + `">`)
+							if capText != "" {
+								body.WriteString(`<figcaption>` + template.HTMLEscapeString(capText) + `</figcaption>`)
+							}
+							body.WriteString("</figure>\n")
+							renderedPreview = true
+						}
+					} else if dataURI, _, okFile := resolveInlineImage(p.Envelope.PreviewFileID); okFile && dataURI != "" {
+						body.WriteString(`<figure class="export-figure"><img src="` + template.HTMLEscapeString(dataURI) + `" alt="` + template.HTMLEscapeString(altText) + `">`)
+						if capText != "" {
+							body.WriteString(`<figcaption>` + template.HTMLEscapeString(capText) + `</figcaption>`)
+						}
+						body.WriteString("</figure>\n")
+						renderedPreview = true
+					}
+				}
+				if !renderedPreview {
+					if b.Type == "diagram" {
+						mermaidSrc := extractExportMermaidSource(rawMeta.Source, p.Envelope.Markdown)
+						if mermaidSrc != "" {
+							figCap := "Diagram (Mermaid source)"
+							if capText != "" {
+								figCap += " — " + capText
+							}
+							body.WriteString(`<figure class="export-figure"><figcaption>` + template.HTMLEscapeString(figCap) + `</figcaption><pre class="mermaid"><code>`)
+							body.WriteString(template.HTMLEscapeString(mermaidSrc))
+							body.WriteString("</code></pre></figure>\n")
+						} else if p.Envelope.SearchText != "" {
+							body.WriteString("<p>")
+							body.WriteString(template.HTMLEscapeString(p.Envelope.SearchText))
+							body.WriteString("</p>\n")
+						}
+					} else {
+						writeAttachmentCard(altText, 0, "", "Whiteboard preview unavailable")
+					}
+				}
+			case "pdf":
+				fid := strings.TrimSpace(rawMeta.FileID)
+				if fid == "" && len(p.Envelope.FileIDs) > 0 {
+					fid = p.Envelope.FileIDs[0]
+				}
+				pdfName := firstNonEmptyTrimmed(rawMeta.Name, rawMeta.Title, extractExportMarkdownLinkLabel(p.Envelope.Markdown), rawMeta.Caption, "document.pdf")
+				if !isSinglePageHTML && fid != "" {
+					if href, okHref := resolveMediaURL(fid); okHref {
+						body.WriteString(`<a class="file-card export-attachment" href="` + template.HTMLEscapeString(href) + `" download><div class="export-attachment-name">` + template.HTMLEscapeString(pdfName) + `</div>`)
+						if rawMeta.SizeBytes > 0 {
+							body.WriteString(`<div class="export-attachment-meta">` + template.HTMLEscapeString(formatExportByteSize(rawMeta.SizeBytes)+" · application/pdf") + `</div>`)
+						}
+						body.WriteString("</a>\n")
+					} else {
+						writeAttachmentCard(pdfName, rawMeta.SizeBytes, "application/pdf", "PDF attachment unavailable")
+					}
+				} else {
+					var sz int64 = rawMeta.SizeBytes
+					if fid != "" {
+						if rec, okFile := resolveAccessibleFile(fid); okFile {
+							if rec.Name != "" && rawMeta.Name == "" {
+								pdfName = rec.Name
+							}
+							if rec.SizeBytes > 0 {
+								sz = rec.SizeBytes
+							}
+						}
+					}
+					writeAttachmentCard(pdfName, sz, "application/pdf", "PDF attachment (not embedded in standalone HTML)")
+				}
+			default:
+				if p.Envelope.Markdown != "" {
+					body.WriteString("<pre><code>")
+					body.WriteString(template.HTMLEscapeString(p.Envelope.Markdown))
+					body.WriteString("</code></pre>\n")
+				} else if p.Envelope.SearchText != "" {
+					body.WriteString("<p>")
+					body.WriteString(template.HTMLEscapeString(p.Envelope.SearchText))
+					body.WriteString("</p>\n")
+				}
 			}
 		}
 
@@ -847,9 +1084,82 @@ func (s *Server) renderPageHTMLExport(
 		Icon:  ptrString(pg.Icon),
 		Body:  template.HTML(body.String()),
 	}); err != nil {
-		return nil, err
+		return nil, warnings, err
 	}
-	return out.Bytes(), nil
+	return out.Bytes(), warnings, nil
+}
+
+func normalizeExportImageMIME(raw string) string {
+	mt := strings.ToLower(strings.TrimSpace(raw))
+	if semi := strings.IndexByte(mt, ';'); semi >= 0 {
+		mt = strings.TrimSpace(mt[:semi])
+	}
+	switch mt {
+	case "image/png", "image/jpeg", "image/webp", "image/gif", "image/svg+xml":
+		return mt
+	case "image/jpg":
+		return "image/jpeg"
+	default:
+		return ""
+	}
+}
+
+func formatExportByteSize(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024.0)
+	case n < 1024*1024*1024:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024.0*1024.0))
+	default:
+		return fmt.Sprintf("%.1f GB", float64(n)/(1024.0*1024.0*1024.0))
+	}
+}
+
+func extractExportMermaidSource(rawSource, md string) string {
+	if s := strings.TrimSpace(rawSource); s != "" {
+		return s
+	}
+	s := strings.TrimSpace(md)
+	if !strings.HasPrefix(s, "```") {
+		return ""
+	}
+	nl := strings.IndexByte(s, '\n')
+	if nl < 0 {
+		return ""
+	}
+	body := s[nl+1:]
+	if end := strings.Index(body, "\n```"); end >= 0 {
+		body = body[:end]
+	} else {
+		body = strings.TrimSuffix(body, "```")
+	}
+	return strings.TrimSpace(body)
+}
+
+func extractExportMarkdownLinkLabel(md string) string {
+	s := strings.TrimSpace(md)
+	if !strings.HasPrefix(s, "[") {
+		return ""
+	}
+	endLabel := strings.Index(s, "](")
+	if endLabel <= 1 {
+		return ""
+	}
+	if strings.IndexByte(s[endLabel+2:], ')') < 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[1:endLabel])
+}
+
+func firstNonEmptyTrimmed(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 func sanitizePageExportFilename(slug, title, fallbackID string) string {

@@ -4,7 +4,7 @@ import { del, errMsg, get, post, uuidv7 } from '../js/api.js';
 import { getBlock, getManifest, isPluginElement, registerManifests, resolveBlockDefault } from '../js/block-registry.js';
 import { highlightCodeEl, isListType, ownContent, readListPropsFromDOM, registerCoreBlocks, syncBlockVisualAttrs } from '../js/core-blocks.js';
 import { $, $$, aria, clearChildren, emit, enc, focusElement, hit, readBootstrap } from '../js/dom.js';
-import { adjacentSurvivingBlocks, applyEditableControlsDOM, applyInlineMarkdownOnType, buildConvertedProps, commitMarkdownRule, createBlockDOM, createRemoteLeaseManager, decorateColumnResizers, flushPagehideKeepalive, focusAfterBlockDelete, handleCodeTab, handleListKeydown, handleTableCellKeydown, insertBlocksBatchDOM, insertFileOrPlugin, loadMorePageBlocks, mergeBlocksDOM, mountBlockDOM, mountEditorPlugin, mountInlineDatabase, moveBlockSiblingDOM, mutateTableStructure, nextBlockSibling, observePluginTheme, openSelectionComment, prevBlockSibling, prunePendingForDelete, reconcileSnapshotBlocks, refreshTOCs, renderBlockPresence, runEditorUndo, shiftDepthDOM, shouldCrossBlockArrow, showDraftBanner, startImageResize, stepBlockFocus, syncBlockDOM, syncCodeCaptionDOM, syncImageMetaDOM, syncTableBlockDOM, unmountSubtree, updateFloatingToolbar, uploadMediaProps, uploadPluginBlob } from '../js/editor-blocks.js';
+import { adjacentSurvivingBlocks, applyEditableControlsDOM, applyInlineMarkdownOnType, buildConvertedProps, commitMarkdownRule, createBlockDOM, createRemoteLeaseManager, decorateColumnResizers, flushPagehideKeepalive, focusAfterBlockDelete, handleCodeTab, handleListKeydown, handleTableCellKeydown, insertBlocksBatchDOM, insertFileOrPlugin, mergeBlocksDOM, mountBlockDOM, mountEditorPlugin, mountInlineDatabase, moveBlockSiblingDOM, mutateTableStructure, nextBlockSibling, observePluginTheme, openSelectionComment, prevBlockSibling, prunePendingForDelete, reconcileSnapshotBlocks, refreshTOCs, renderBlockPresence, runEditorUndo, shiftDepthDOM, shouldCrossBlockArrow, showDraftBanner, startImageResize, stepBlockFocus, syncBlockDOM, syncCodeCaptionDOM, syncImageMetaDOM, syncTableBlockDOM, unmountSubtree, updateFloatingToolbar, uploadMediaProps, uploadPluginBlob } from '../js/editor-blocks.js';
 import { getTabConnId, loadRetryOps, onRealtimeStatus, savePageDraft, saveRetryOps, setPresenceBlock, subscribeRealtime } from '../js/realtime.js';
 import { applyColorToRange, applyFormatToCurrentSelection, applyLinkToRange, blockModelFor, getCaretOffset, readSpansFromDOM, renderSpansToElement, setCaretOffset, snapGraphemeOffset, spansLength, splitSpansAt } from '../js/spans.js';
 import { showToast } from '../js/toast.js';
@@ -36,7 +36,7 @@ export function mountEditor() {
 
   const pendingOps = [], undoStack = [], redoStack = [], selectedBlocks = new Set();
   let conflictBatch = [], revokedReadOnly = false, lastUndoTs = 0, lastUndoBlockId = null, offlineSince = 0;
-  let flushTimer = null, ceilingTimer = null, flushing = false, flushPromise = null, toolbarTimer = null;
+  let flushTimer = null, ceilingTimer = null, flushing = false, flushPromise = null, toolbarTimer = null, pendingResync = false, lastToolbarEd = null;
   let slashTargetBlockId = null, slashStartOffset = 0, slashEndOffset = 0, slashEd = null, slashActiveIdx = 0;
   let pendingMedia = null, pendingLink = null, mentionTargetBlockId = null, mentionStartOffset = 0, mentionActiveIdx = 0, menuTargetBlockId = null;
   let leasedBlockId = null, leasedLeaseId = '', acquiringBlockId = null, acquirePromise = null, leaseHeartbeat = null, leaseIdleTimer = null, leaseRetryCount = 0, dragBlockId = null, titleSavePromise = null;
@@ -68,6 +68,7 @@ export function mountEditor() {
   const showDraftReload = (msg, batch) => { savePageDraft(pageId, batch); showDraftBanner(statusBanner, msg, batch, 'Reload', reload); };
   const hideStatusBanner = () => statusBanner?.classList.add('hidden');
   const hideConflictCard = () => { conflictBatch = []; if (conflictCard) { clearChildren(conflictCard); conflictCard.classList.add('hidden'); } };
+  const pendingIds = () => (pendingOps.length ? new Set(pendingOps.flatMap((o) => [o.block_id, o.client_block_id, o.into_id].filter(Boolean))) : null);
 
   const applySelSet = (ids) => {
     for (const id of selectedBlocks) if (!ids.has(id)) { const n = blockElById(id); n?.classList.remove('is-selected'); n?.removeAttribute('data-selected'); }
@@ -189,14 +190,14 @@ export function mountEditor() {
     redoStack.length = 0; lastUndoTs = now; lastUndoBlockId = entry.blockId || null;
   }
 
-  async function applySnapshot(snap, preserveCaret = true) {
+  async function applySnapshot(snap, preserveCaret = true, skipIds = null) {
     if (!snap) return;
     const act = preserveCaret ? document.activeElement?.closest?.('.block-editable') : null;
     const savedId = act && blocksContainer.contains(act) ? (bid(act.closest('[data-block-id]')) || '') : '';
-    const savedCaret = savedId ? getCaretOffset(act) : null;
+    const savedCaret = savedId && !skipIds?.has(savedId) ? getCaretOffset(act) : null;
     if (typeof snap.page_version === 'number') pageVersion = snap.page_version;
     if (snap.page) emit('metis:page-meta', snap.page);
-    reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit, bootstrap.user_id, renderRemoteLease, mountPluginEl);
+    reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit, bootstrap.user_id, renderRemoteLease, mountPluginEl, skipIds);
     applyEditableControls(isEditableNow());
     setVersionPill(pendingOps.length ? 'saving' : (navigator.onLine ? 'synced' : 'offline'));
     if (savedId && savedCaret) {
@@ -321,6 +322,7 @@ export function mountEditor() {
           if (abid && (abid !== leasedBlockId || !leasedLeaseId) && blockMap.has(abid) && !hasPendingLife(abid)) acquireLease(abid);
           else if (!abid && leasedBlockId) releaseLease();
         }
+        if (pendingResync && !conflictBatch.length && navigator.onLine && !flushing) { pendingResync = false; get(snapUrl(pageVersion)).then((s) => applySnapshot(s, true, pendingIds())).catch(() => {}); }
       }
     })();
     return (flushPromise = run);
@@ -423,12 +425,12 @@ export function mountEditor() {
   }
 
   const mCtx = {
-    root, container: blocksContainer, blockMap, canEdit, mentionPopover, blockElById, blockLoc, registerBlock,
-    queueOp, pushUndo, patchBlock, removeEmptyTriggerBlock, resolveAfterId, focusEditable,
+    root, container: blocksContainer, blockMap, canEdit, blockMenu, mentionPopover, blockElById, blockLoc, registerBlock,
+    queueOp, pushUndo, patchBlock, removeBlock, removeEmptyTriggerBlock, resolveAfterId, focusEditable,
     syncBlockTextModel, syncListBlock, allBlocks: allBlocksInOrder, clrDrop: () => clrDrop(),
-    setToggleOpen, emitMove: (bEl, before) => emitMove(bEl, before),
-    patchImgW: (id, p) => patchImgW(id, p), mutateTableStructure, loadMath, toast: showToast,
-    hasPendingLink: () => !!pendingLink, commitLink: (u) => commitLink(u),
+    setToggleOpen, emitMove: (bEl, before) => emitMove(bEl, before), moveBlockSibling: (b, d) => moveBlockSibling(b, d), insertNewBlock, insertChildParagraph,
+    convertBlock, deleteBlockAndFocus, patchImgW: (id, p) => patchImgW(id, p), mutateTableStructure, loadMath, toast: showToast,
+    announce, hasPendingLink: () => !!pendingLink, commitLink: (u) => commitLink(u),
   };
   const insertColumnLayout = (n, afterId, replaceEl = null) => loadMenus().then((m) => m.insertColumnLayout(n, afterId, replaceEl, mCtx));
   const openEquation = (bEl) => loadMenus().then((m) => m.handleOpenEquation(bEl, loadMath, mCtx));
@@ -457,16 +459,11 @@ export function mountEditor() {
   const openSlashMenu = (blockId = null, startOffset = 0) => {
     if (!slashPopover) return;
     slashTargetBlockId = blockId; slashStartOffset = startOffset;
-    const show = (m) => {
-      slashPopover.hidden = false; aria(slashTrigger, 'expanded', true);
-      slashActiveIdx = m.filterSlashItems(slashPopover, '', blockId ? blockElById(blockId) : null);
-      m.positionPopover(slashPopover, blockId ? blockElById(blockId) : slashTrigger, !blockId);
-      if (!blockId) focusElement($('.slash-item.active', slashPopover));
-    };
+    const show = (m) => { if (!blockId || slashTargetBlockId === blockId) m.syncOpenSlash(slashPopover, blockId ? blockElById(blockId) : null, slashEd, slashTrigger, (i, s, e) => { slashActiveIdx = i; slashStartOffset = s; slashEndOffset = e; }); };
     menusMod ? show(menusMod) : loadMenus().then(show);
   };
   function closeSlashMenu(restore = false) {
-    if (!slashPopover || slashPopover.hidden) return;
+    if (!slashPopover || (slashPopover.hidden && !slashTargetBlockId)) return;
     const wasTrig = !slashTargetBlockId && slashPopover.contains(document.activeElement);
     slashPopover.hidden = true; aria(slashTrigger, 'expanded', false);
     (slashEd || (slashTargetBlockId && editableEl(blockElById(slashTargetBlockId))))?.removeAttribute('aria-activedescendant');
@@ -474,21 +471,11 @@ export function mountEditor() {
     if (restore && wasTrig) focusElement(slashTrigger);
   }
   function removeEmptyTriggerBlock(tEl) { const prevId = bid(prevBlockSibling(tEl)) || '__start__'; removeBlock(tEl, bid(tEl)); return prevId; }
-  async function selectSlashOption(kind) {
-    const m = await loadMenus(), targetId = slashTargetBlockId, tEl = targetId ? blockElById(targetId) : null;
-    const wasEmpty = tEl ? m.stripSlashQueryDOM(tEl, slashStartOffset, blockMap, kind === 'image' || kind === 'file', queueOp, slashEd, slashEndOffset) : false;
-    closeSlashMenu();
-    const afterId = resolveAfterId(targetId || null);
-    const canReplace = wasEmpty && btype(tEl) === 'paragraph' && Number(tEl.dataset.depth || 0) === 0;
-    await m.handleSlashSelect(kind, {
-      tEl, targetId, wasEmpty, afterId, canReplace, mentionPopover, slashTrigger, pageId, workspaceId: bootstrap.workspace_id, workspaceSlug: bootstrap.workspace_slug,
-      removeEmptyTriggerBlock, syncBlockNow: (elN) => queueOp({ op: 'update_text', block_id: bid(elN), text: blockMap.get(bid(elN))?.props?.text || [] }),
-      flushBeforeNav: () => flushOps().then(() => releaseLease(true)), fail, toast: showToast,
-      openMediaPicker: (type, aId, rId) => { pendingMedia = { type, afterId: aId, replaceId: rId }; const inp = $(type === 'image' ? '#editor-image-input' : '#editor-file-input', root); if (inp) { inp.value = ''; inp.click(); } },
-      insertDb: async (cid, vid, elN, aId, canR) => { const dom = insertNewBlock('database', canR ? removeEmptyTriggerBlock(elN) : aId, { collection_id: cid, view_id: vid }); if (dom) await mountInlineDatabase($('.block-content', dom), cid, vid, pageId); return dom; },
-      insertColumnLayout, openEquation, refreshTOCs: () => refreshTOCs(blocksContainer), insertNewBlock, convertBlock,
-    });
-  }
+  const selectSlashOption = (kind) => loadMenus().then((m) => m.runSlashSelect(kind, {
+    ...mCtx, slashTrigger, slashEd, targetId: slashTargetBlockId, slashStartOffset, slashEndOffset, closeSlashMenu, pageId,
+    workspaceId: bootstrap.workspace_id, workspaceSlug: bootstrap.workspace_slug, setPendingMedia: (v) => { pendingMedia = v; },
+    flushBeforeNav: () => flushOps().then(() => releaseLease(true)), fail, insertColumnLayout, openEquation,
+  }));
 
   const updateToolbar = () => updateFloatingToolbar(toolbar, root, canEdit, canComment);
   function closeLinkPopover(restore = false) {
@@ -496,9 +483,10 @@ export function mountEditor() {
     linkPopover.hidden = true; const saved = pendingLink; pendingLink = null;
     if (restore && saved?.ed) { focusElement(saved.ed); setCaretOffset(saved.ed, saved.start, saved.end); }
   }
-  const applyToolbarFormat = (fmt) => applyFormatToCurrentSelection(fmt, (bEl) => syncBlockTextModel(bEl, true), (info) => {
+  const syncEdited = (bEl, ed) => (ed?.classList?.contains('table-cell-editable') ? syncTableBlock(bEl, Number(ed.dataset.cellRow ?? -1)) : syncBlockTextModel(bEl, true));
+  const applyToolbarFormat = (fmt) => applyFormatToCurrentSelection(fmt, syncEdited, (info) => {
     if (toolbar) toolbar.hidden = true;
-    if (info.kind === 'color') loadMenus().then((m) => m.openColorPicker(mentionPopover, info.rect, (val) => applyColorToRange(info.ed, info.start, info.end, val, (bEl) => syncBlockTextModel(bEl, true))));
+    if (info.kind === 'color') loadMenus().then((m) => m.openColorPicker(mentionPopover, info.rect, (val) => applyColorToRange(info.ed, info.start, info.end, val, syncEdited)));
     else { pendingLink = info; loadMenus().then((m) => m.openLinkPopover(linkPopover, info)); }
   });
   const closeMentionMenu = () => { menusMod?.cancelMentionSearch(); if (mentionPopover && !mentionPopover.hidden) { mentionPopover.hidden = true; mentionPopover.setAttribute('role', 'listbox'); mentionTargetBlockId = null; mentionStartOffset = 0; } };
@@ -540,7 +528,7 @@ export function mountEditor() {
   }
   const syncTableBlock = (bEl, bumpRowIdx = -1) => syncTableBlockDOM(bEl, blockMap.get(bid(bEl)), bumpRowIdx, patchBlock);
   const syncImageMeta = (bEl) => syncImageMetaDOM(bEl, blockMap.get(bid(bEl)), patchBlock);
-  const commitLink = (url) => { const { ed, start, end } = pendingLink; if (applyLinkToRange(ed, start, end, url, (bEl) => syncBlockTextModel(bEl, true))) closeLinkPopover(false); };
+  const commitLink = (url) => { const { ed, start, end } = pendingLink; if (applyLinkToRange(ed, start, end, url, syncEdited)) closeLinkPopover(false); };
   const emitMove = (bEl, before) => { const after = blockLoc(bEl), id = bid(bEl); pushUndo({ kind: 'move', blockId: id, before, after }); queueOp({ op: 'move', block_id: id, parent_id: after.parentId, after_id: after.afterId }); };
   const moveBlockSibling = (bEl, dir) => moveBlockSiblingDOM(bEl, dir, blockLoc, emitMove);
 
@@ -667,13 +655,17 @@ export function mountEditor() {
   });
 
   onRoot('keydown', (e) => {
-    if (!canEdit || e.isComposing || e.keyCode === 229) return;
-    const mod = e.metaKey || e.ctrlKey, ed = hit(e, '.block-editable'), bEl = hit(e, '[data-block-id]');
+    if ((!canEdit && !canComment) || e.isComposing || e.keyCode === 229) return;
+    const mod = e.metaKey || e.ctrlKey, key = e.key.toLowerCase(), ed = hit(e, '.block-editable'), bEl = hit(e, '[data-block-id]');
+    if (mod && e.shiftKey && key === 'm') { e.preventDefault(); emit('metis:open-comments', bEl ? { blockId: bid(bEl) } : undefined); return; }
+    if (e.altKey && e.key === 'F10' && toolbar && !toolbar.hidden) { e.preventDefault(); lastToolbarEd = ed || hit(e, '.table-cell-editable'); focusElement($('button:not(.hidden)', toolbar)); return; }
+    if (e.key === 'Escape' && toolbar && !toolbar.hidden) { toolbar.hidden = true; if (toolbar.contains(e.target) && lastToolbarEd) focusElement(lastToolbarEd); lastToolbarEd = null; return; }
+    if (!canEdit) return;
     if (linkPopover && !linkPopover.hidden && linkPopover.contains(e.target)) { if (e.key === 'Escape') { e.preventDefault(); closeLinkPopover(true); } return; }
-    if (e.key === 'Escape' && toolbar && !toolbar.hidden) { toolbar.hidden = true; return; }
     if (menusMod?.handleBlockMenuKeydown(e, blockMenu)) return;
     if (selectedBlocks.size) return;
-    if (isPluginElement(e.target)) { if (mod && e.key.toLowerCase() === 'z' && !hit(e, 'input, textarea, select')) { e.preventDefault(); runUndo(e.shiftKey); } return; }
+    if (isPluginElement(e.target)) { if (mod && key === 'z' && !hit(e, 'input, textarea, select')) { e.preventDefault(); runUndo(e.shiftKey); } return; }
+    if (!menusMod && slashTargetBlockId && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); const tId = slashTargetBlockId, tEd = slashEd; loadMenus().then((m) => m.pendingSlashEnter(slashPopover, blockElById(tId), tEd, slashTrigger, (k, s, end) => { slashTargetBlockId = tId; slashEd = tEd; slashStartOffset = s; slashEndOffset = end; selectSlashOption(k); })); return; }
     if (menusMod?.stepPopoverKeydown(e, slashPopover, slashActiveIdx, (n) => { slashActiveIdx = n; }, (it) => selectSlashOption(it.dataset.insert), closeSlashMenu, ed)) return;
     if (menusMod?.stepPopoverKeydown(e, mentionPopover, mentionActiveIdx, (n) => { mentionActiveIdx = n; }, commitMention, closeMentionMenu, ed)) return;
 
@@ -697,12 +689,9 @@ export function mountEditor() {
       if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); deleteBlockAndFocus(bEl); return; }
       if (stepArrow(bEl)) return;
     }
-    const key = e.key.toLowerCase();
-    if (mod && e.shiftKey && key === 'm') { e.preventDefault(); emit('metis:open-comments'); return; }
     if (mod && key === 'z' && (ed || ((blocksContainer.contains(e.target) || e.target === slashTrigger) && !hit(e, 'input, textarea, select')))) { e.preventDefault(); runUndo(e.shiftKey); return; }
     if (mod && !e.shiftKey && (key === 'b' || key === 'i' || key === 'u' || key === 'e')) { e.preventDefault(); applyToolbarFormat(key === 'e' ? 'code' : key); return; }
-    if (mod && !e.shiftKey && key === 'k' && ed && !window.getSelection()?.isCollapsed) { e.preventDefault(); e.stopPropagation(); applyToolbarFormat('link'); return; }
-    if (e.altKey && e.key === 'F10' && toolbar && !toolbar.hidden) { e.preventDefault(); focusElement($('button', toolbar)); return; }
+    if (mod && !e.shiftKey && key === 'k' && (ed || hit(e, '.table-cell-editable')) && !window.getSelection()?.isCollapsed) { e.preventDefault(); e.stopPropagation(); applyToolbarFormat('link'); return; }
     if (!bEl || !ed) return;
     const id = bid(bEl), bt = btype(bEl);
     if (mod && e.altKey && '0123'.includes(e.key)) { e.preventDefault(); convertBlock(bEl, e.key === '0' ? 'paragraph' : 'heading', e.key === '0' ? {} : { level: Number(e.key) }); return; }
@@ -727,7 +716,7 @@ export function mountEditor() {
       const [left, right] = splitSpansAt(spans, snapped); renderSpansToElement(ed, left);
       const modObj = blockMap.get(id); if (modObj) modObj.props = { ...modObj.props, text: left };
       const depth = Number(bEl.dataset.depth || 0), nextType = (bt === 'callout' || bt === 'blockquote') ? bt : 'paragraph';
-      const nextProps = nextType === 'callout' ? { icon: modObj?.props?.icon || 'info', tone: modObj?.props?.tone || 'neutral', text: right } : nextType === 'blockquote' ? { ...(modObj?.props?.color ? { color: modObj.props.color } : {}), ...(modObj?.props?.bg ? { bg: modObj.props.bg } : {}), text: right } : { text: right };
+      const nextProps = nextType === 'callout' ? { icon: modObj?.props?.icon || '', tone: modObj?.props?.tone || 'neutral', text: right } : nextType === 'blockquote' ? { ...(modObj?.props?.color ? { color: modObj.props.color } : {}), ...(modObj?.props?.bg ? { bg: modObj.props.bg } : {}), text: right } : { text: right };
       const newId = uuidv7(); insertSplit(bEl, newId, nextType, nextProps, depth);
       pushUndo({ kind: 'split', blockId: id, intoId: newId, before: spans, left, nextType, nextProps, depth, offset: snapped });
       queueOp({ op: 'split', block_id: id, offset: snapped, into_id: newId });
@@ -780,7 +769,7 @@ export function mountEditor() {
       return;
     }
     const loadMoreBtn = hit(e, '#load-more-blocks');
-    if (loadMoreBtn) { if (!(await loadMorePageBlocks(loadMoreBtn, pageId, blockMap, blocksContainer, canEdit, mountPluginEl))) showToast('Unable to load more blocks'); return; }
+    if (loadMoreBtn) { if (!(await (await loadMenus()).loadMorePageBlocks(loadMoreBtn, pageId, blockMap, blocksContainer, canEdit, mountPluginEl))) showToast('Unable to load more blocks'); return; }
     const menuTrigger = hit(e, '[data-block-menu-trigger]');
     if (menuTrigger && blockMenu) {
       menuTargetBlockId = menuTrigger.dataset.blockMenuTrigger;
@@ -790,12 +779,11 @@ export function mountEditor() {
     }
     const baction = hit(e, '#block-menu [data-baction]');
     if (baction && menuTargetBlockId) {
-      const m = await loadMenus();
-      m.handleBlockAction(baction.dataset.baction, menuTargetBlockId, { blockMenu, mentionPopover, blockMap, blockElById, patchBlock, pushUndo, moveBlockSibling, insertNewBlock, insertChildParagraph, convertBlock, deleteBlockAndFocus, toast: showToast, announce });
+      (await loadMenus()).handleBlockAction(baction.dataset.baction, menuTargetBlockId, mCtx);
       return;
     }
     if (hit(e, '.math-inline') && canEdit && hit(e, '.block-editable')) { e.preventDefault(); e.stopPropagation(); }
-    if (hit(e, '[data-col-resize],[data-image-width],.callout-icon,[data-table-add-row],[data-table-add-col],[data-table-del-row],[data-table-del-col],.math-inline,.doc-equation,[data-action="copy-code"],.code-lang,[data-link-page-href]')) {
+    if (hit(e, '[data-col-resize],[data-image-width],.callout-icon,.table-actions button,.math-inline,.doc-equation,[data-action="copy-code"],.code-lang,[data-link-page-href]')) {
       (await loadMenus()).handleSecondaryClick(e, mCtx);
     }
   });
@@ -857,11 +845,12 @@ export function mountEditor() {
       if (!sameOrigin && !sameUserGranted) renderRemoteLease(frame.block_id, frame.holder, frame.state === 'granted', frame.expires_at || '');
       return;
     }
+    if (!frame) { savePageDraft(pageId, pendingOps); return showReloadBanner(); }
     if (frame.type !== 'inv' && frame.type !== 'resync') return;
     if (frame.type === 'inv' && (frame.origin_conn === connId || (frame.version && frame.version <= pageVersion))) return;
-    const stale = () => flushing || pendingOps.length, draftReload = () => { savePageDraft(pageId, pendingOps); showReloadBanner(); };
-    if (stale() || $('[data-composing="true"]', root) || (frame.type === 'inv' && (frame.version || 0) - pageVersion > 50)) return draftReload();
-    try { const snap = await get(snapUrl(frame.type === 'resync' ? 0 : pageVersion)); if (stale()) return draftReload(); await applySnapshot(snap, true); } catch { showReloadBanner(); }
+    if (frame.type === 'inv' && (frame.version || 0) - pageVersion > 50) { savePageDraft(pageId, pendingOps); return showReloadBanner(); }
+    if (flushing) { pendingResync = true; return; }
+    try { const snap = await get(snapUrl(frame.type === 'resync' ? 0 : pageVersion)); if (flushing) { pendingResync = true; return; } await applySnapshot(snap, true, pendingIds()); } catch { showReloadBanner(); }
   });
   const unsubSt = onRealtimeStatus((st) => { if (st === 'offline' && !navigator.onLine) setOfflineReadOnly(); });
   $$('.code-block pre code', blocksContainer).forEach(highlightCodeEl);

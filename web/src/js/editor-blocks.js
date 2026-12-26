@@ -195,6 +195,8 @@ export function mutateTableStructure(blockEl, mod, kind, canEdit) {
     if (nextProps.rows.length > (nextProps.header ? 2 : 1)) { nextProps.rows.pop(); nextProps.row_versions.pop(); }
   } else if (kind === 'del-col' && cols > 1) {
     nextProps.rows.forEach((r) => { if (r.length > 1) r.pop(); });
+  } else if (kind === 'toggle-header') {
+    nextProps.header = !nextProps.header;
   }
   const content = ownContent(blockEl);
   if (content) { clearChildren(content); for (const part of buildStaticTableWrap(nextProps, canEdit)) content.append(part); }
@@ -432,7 +434,7 @@ export function updateFloatingToolbar(toolbar, root, canEdit, canComment = false
   if (!toolbar || (!canEdit && !canComment)) return;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) { toolbar.hidden = true; return; }
-  const r = sel.getRangeAt(0), a = r.commonAncestorContainer, ed = (a.nodeType === 1 ? a : a.parentElement)?.closest('.block-editable');
+  const r = sel.getRangeAt(0), a = r.commonAncestorContainer, ed = (a.nodeType === 1 ? a : a.parentElement)?.closest('.block-editable,.table-cell-editable');
   const rect = ed && root.contains(ed) && ed.dataset.field !== 'code' ? r.getBoundingClientRect() : null;
   if (!rect || (!rect.width && !rect.height)) { toolbar.hidden = true; return; }
   const { anchor, focus } = getCaretOffset(ed), s = Math.min(anchor, focus), e = Math.max(anchor, focus);
@@ -542,20 +544,28 @@ export function syncBlockDOM(blockEl, ctx, recordUndo = true, nextProps = null, 
 }
 
 export function shiftDepthDOM(blockEl, ed, delta, recordUndo, ctx) {
+  const bt = blockEl.dataset.blockType;
+  if (bt === 'column' || bt === 'column_list') return false;
   const depth = Number(blockEl.dataset.depth || 0), next = depth + delta;
   if (delta > 0) {
-    if (depth >= 4) { ctx.toast('Maximum nesting depth is 5 levels'); return false; }
-    const pid = prevBlockSibling(blockEl)?.dataset?.blockId;
-    if (!pid) return false;
+    const prevSib = prevBlockSibling(blockEl), pid = prevSib?.dataset?.blockId;
+    if (!pid || prevSib.dataset.blockType === 'column_list') return false;
+    let maxRel = 0;
+    for (const ch of $$('.block[data-block-id]', blockEl)) maxRel = Math.max(maxRel, Number(ch.dataset.depth || 0) - depth);
+    if (next + maxRel > 4) { ctx.toast('Maximum nesting depth is 5 levels'); return false; }
     mountBlockDOM(ctx.container, blockEl, pid, null);
   } else {
     const parentBlock = depth > 0 ? blockEl.parentElement?.closest('[data-block-id]') : null;
-    if (!parentBlock?.parentElement) return false;
+    if (!parentBlock?.parentElement || parentBlock.dataset.blockType === 'column') return false;
     parentBlock.parentElement.insertBefore(blockEl, parentBlock.nextSibling);
   }
-  blockEl.dataset.depth = next;
-  const id = blockEl.dataset.blockId, mod = ctx.blockMap.get(id);
-  if (mod) mod.depth = next;
+  for (const n of [blockEl, ...$$('.block[data-block-id]', blockEl)]) {
+    const d = Number(n.dataset.depth || 0) + delta;
+    n.dataset.depth = d;
+    const m = ctx.blockMap.get(n.dataset.blockId);
+    if (m) m.depth = d;
+  }
+  const id = blockEl.dataset.blockId;
   if (recordUndo) ctx.pushUndo({ kind: 'indent', blockId: id, delta });
   ctx.queueOp({ op: delta > 0 ? 'indent' : 'outdent', block_id: id });
   if (ed) focusElement(ed);
@@ -630,16 +640,18 @@ const appendSnapBlock = (b, blockMap, blocksContainer, canEdit, onMountPlugin) =
   if ($('.doc-plugin', ownContent(dom))) onMountPlugin?.(dom, b.type, props);
 };
 
-export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit, userId, renderLease, onMountPlugin) {
+export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit, userId, renderLease, onMountPlugin, skipIds = null) {
   const byId = (id) => $(`[data-block-id="${CSS.escape(id)}"]`, blocksContainer);
   for (const id of snap.deleted_block_ids || []) {
-    blockMap.delete(id);
     const old = byId(id);
+    if (skipIds?.has(id) || old?.querySelector('[data-composing="true"]')) continue;
+    blockMap.delete(id);
     if (old) { unmountSubtree(old, blockMap); old.remove(); }
   }
   for (const b of snap.blocks || []) {
     if (!b?.id) continue;
     const props = b.props || {}, ex = byId(b.id);
+    if (skipIds?.has(b.id) || ex?.querySelector('[data-composing="true"]')) continue;
     if (ex) {
       blockMap.set(b.id, { ...b, props });
       ex.dataset.blockVersion = b.version || 1;
@@ -667,19 +679,6 @@ export function reconcileSnapshotBlocks(blocksContainer, blockMap, snap, canEdit
     const l = leaseMap.get(bEl.dataset.blockId);
     renderLease(bEl.dataset.blockId, l ? { id: l.holder_id, name: l.holder_name } : null, !!l, l?.expires_at || '');
   }
-}
-
-export async function loadMorePageBlocks(btn, pageId, blockMap, blocksContainer, canEdit, onMountPlugin) {
-  btn.disabled = true;
-  try {
-    const snap = await get(`/api/v1/pages/${enc(pageId)}/snapshot?limit=200&offset=${blockMap.size}`);
-    for (const b of snap?.blocks || []) if (b?.id && !blockMap.has(b.id)) appendSnapBlock(b, blockMap, blocksContainer, canEdit, onMountPlugin);
-    decorateColumnResizers(blocksContainer, canEdit);
-    refreshTOCs(blocksContainer);
-    if (!snap?.has_more) btn.parentElement?.remove();
-    return true;
-  } catch { return false; }
-  finally { btn.disabled = false; }
 }
 
 export function renderRemoteLeaseDOM(bEl, holder, leased, editableNow) {
@@ -893,6 +892,8 @@ export function runEditorUndo(isRedo, ctx) {
     }
     const lastDom = restoreBlockItemsDOM(isRedo ? item.inserted : item.deleted, ctx.editCtx);
     if (lastDom) focusElement($('.block-editable', ownContent(lastDom)));
+  } else if (item.kind === 'fn') {
+    (isRedo ? item.redo : item.undo)?.();
   } else if (['batch-delete', 'batch-insert', 'insert', 'delete'].includes(item.kind)) {
     const list = item.items || [item], isIns = item.kind === 'insert' || item.kind === 'batch-insert';
     if (isIns ? !isRedo : isRedo) ctx.removeAll(list, true);

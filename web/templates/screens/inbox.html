@@ -47,7 +47,7 @@
           <button class="btn btn-accent btn-xs" type="button" data-req-action="approve" data-req-id="{{.AccessRequestID}}" data-notif-id="{{.ID}}">Approve</button>
           <button class="btn btn-xs" type="button" data-req-action="decline" data-req-id="{{.AccessRequestID}}" data-notif-id="{{.ID}}">Decline</button>
           {{else if eq .RequestStatus "approved"}}
-          <span class="status-pill st-done">Approved · {{.DesiredRole}}</span>
+          <span class="status-pill st-done">Approved · {{if eq .DesiredRole "edit"}}Can edit{{else if eq .DesiredRole "comment"}}Can comment{{else if eq .DesiredRole "view"}}Can view{{else if .DesiredRole}}{{.DesiredRole}}{{else}}Can edit{{end}}</span>
           {{else}}
           <span class="status-pill st-todo">Declined</span>
           {{end}}
@@ -81,6 +81,23 @@
       </div>
     </div>
 
+    {{if eq .Selected.Type "access_request"}}
+    <div class="preview-card">
+      <div class="section-kicker">Access request</div>
+      <h2 class="doc-h2">{{.Selected.PageTitle}}</h2>
+      <p class="comment-text">{{.Selected.ActorName}} requested <strong>{{if eq .Selected.DesiredRole "edit"}}Can edit{{else if eq .Selected.DesiredRole "comment"}}Can comment{{else if eq .Selected.DesiredRole "view"}}Can view{{else if .Selected.DesiredRole}}{{.Selected.DesiredRole}}{{else}}Can view{{end}}</strong> access.</p>
+      <div class="notif-actions">
+        {{if eq .Selected.RequestStatus "pending"}}
+        <button class="btn btn-accent btn-xs" type="button" data-req-action="approve" data-req-id="{{.Selected.AccessRequestID}}" data-notif-id="{{.Selected.ID}}">Approve</button>
+        <button class="btn btn-xs" type="button" data-req-action="decline" data-req-id="{{.Selected.AccessRequestID}}" data-notif-id="{{.Selected.ID}}">Decline</button>
+        {{else if eq .Selected.RequestStatus "approved"}}
+        <span class="status-pill st-done">Approved · {{if eq .Selected.DesiredRole "edit"}}Can edit{{else if eq .Selected.DesiredRole "comment"}}Can comment{{else if eq .Selected.DesiredRole "view"}}Can view{{else if .Selected.DesiredRole}}{{.Selected.DesiredRole}}{{else}}Can edit{{end}}</span>
+        {{else}}
+        <span class="status-pill st-todo">Declined</span>
+        {{end}}
+      </div>
+    </div>
+    {{else}}
     <div class="preview-card">
       <div class="section-kicker">Quoted block</div>
       <h2 class="doc-h2">{{.Selected.PageTitle}}</h2>
@@ -102,6 +119,7 @@
         <div class="comment-text">{{.Selected.Snippet}}</div>
       </div>
     </div>
+    {{end}}
     {{else}}
     <div class="empty-card">Select a notification</div>
     {{end}}

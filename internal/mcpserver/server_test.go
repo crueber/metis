@@ -354,3 +354,61 @@ func TestStreamableHTTPHandlerUnauthorizedNilServer(t *testing.T) {
 		t.Fatalf("expected 400 Bad Request when callback is nil, got %d", rec2.Code)
 	}
 }
+
+func TestMCPBlockToolSchemasIncludeTypesAndPropsExamples(t *testing.T) {
+	srv, err := New(&fakeBackend{}, Config{Version: "0.1.0-test"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	go func() {
+		_ = srv.MCPServer().Run(ctx, st)
+	}()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "schema-client", Version: "1.0"}, nil)
+	session, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	defer session.Close()
+
+	toolsResp, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+
+	byName := make(map[string]*mcp.Tool, len(toolsResp.Tools))
+	for _, tool := range toolsResp.Tools {
+		byName[tool.Name] = tool
+	}
+
+	wantBlockTypes := []string{
+		"paragraph", "heading", "bullet_list", "numbered_list", "todo", "callout",
+		"toggle", "blockquote", "column_list", "column", "equation", "toc",
+		"bookmark", "code", "divider", "image", "file", "database", "table",
+		"diagram", "whiteboard", "pdf",
+	}
+
+	for _, toolName := range []string{"metis_create_block", "metis_update_block"} {
+		tool, ok := byName[toolName]
+		if !ok {
+			t.Fatalf("missing tool %q", toolName)
+		}
+		schemaBytes, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("marshal %s InputSchema: %v", toolName, err)
+		}
+		combined := tool.Description + "\n" + string(schemaBytes)
+		for _, bt := range wantBlockTypes {
+			if !strings.Contains(combined, bt) {
+				t.Errorf("%s schema/description missing block type %q", toolName, bt)
+			}
+		}
+		for _, ex := range []string{`\"level\":2`, `\"language\":\"go\"`} {
+			if !strings.Contains(string(schemaBytes), ex) {
+				t.Errorf("%s InputSchema missing concrete props example %s; schema=%s", toolName, ex, string(schemaBytes))
+			}
+		}
+	}
+}

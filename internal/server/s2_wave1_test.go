@@ -257,10 +257,10 @@ func TestS2Wave1TrashRestoreFTSAndCollectionMove(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Before move, editor cannot view the private row.
+	// Before move, editor cannot view the private row (404 per B6).
 	rec = doAuthedForm(env, http.MethodGet, "https://metis.example.com/api/v1/pages/"+rowResp.Row.PageID+"/snapshot", editorCookies, nil)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("editor should get 403 on private row before move, got %d", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("editor should get 404 on private row before move, got %d", rec.Code)
 	}
 
 	// Owner moves collection under shared parent page.

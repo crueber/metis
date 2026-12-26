@@ -176,3 +176,47 @@ func TestParseAndInferCSVLimitsAndErrors(t *testing.T) {
 		t.Fatalf("expected ErrCSVInvalid on invalid UTF-8, got %v", err)
 	}
 }
+
+func TestSanitizeCSVCellPercentAndCurrency(t *testing.T) {
+	cases := []struct {
+		val       string
+		isNumeric bool
+		want      string
+	}{
+		{"-42%", true, "-42%"},
+		{"+12.5%", true, "+12.5%"},
+		{"-$10.50", true, "-$10.50"},
+		{"+€99.9", true, "+€99.9"},
+		{"-CA$25", true, "-CA$25"},
+		{"-1_000%", true, "'-1_000%"},
+		{"-CMD()", true, "'-CMD()"},
+		{"-42%", false, "'-42%"},
+	}
+	for _, tc := range cases {
+		if got := SanitizeCSVCell(tc.val, tc.isNumeric); got != tc.want {
+			t.Errorf("SanitizeCSVCell(%q, %v) = %q, want %q", tc.val, tc.isNumeric, got, tc.want)
+		}
+	}
+}
+
+func TestParseAndInferCSVPercentAndDateRange(t *testing.T) {
+	csvBody := strings.Join([]string{
+		"Name,Completion,Window,Ratio",
+		"Alpha,42%,2026-01-01 → 2026-01-05,0.42",
+		"Beta,-12.5%,2026-02-01..2026-02-03,1.5",
+		"Gamma,75 %,2026-03-01 -> 2026-03-10,0",
+	}, "\n")
+	parsed, err := ParseAndInferCSV(strings.NewReader(csvBody), MaxCSVImportBytes, MaxCSVImportRows, MaxCSVImportCols)
+	if err != nil {
+		t.Fatalf("ParseAndInferCSV: %v", err)
+	}
+	if parsed.Columns[1].Type != PropNumber || parsed.Columns[1].NumberFormat != "percent" {
+		t.Fatalf("Completion col = %+v, want number+percent", parsed.Columns[1])
+	}
+	if parsed.Columns[2].Type != PropDate {
+		t.Fatalf("Window col = %+v, want date", parsed.Columns[2])
+	}
+	if parsed.Columns[3].Type != PropNumber || parsed.Columns[3].NumberFormat != "" {
+		t.Fatalf("Ratio col = %+v, want plain number", parsed.Columns[3])
+	}
+}

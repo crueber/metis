@@ -96,17 +96,17 @@ func TestSecurityF1DuplicateRestrictedPage(t *testing.T) {
 		t.Fatalf("grant dave full: %v", err)
 	}
 
-	// Sanity: Carol cannot view the original restricted page.
-	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/snapshot", carolCookies, "", nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("expected Carol 403 on original restricted page, got %d", rec.Code)
+	// Sanity: Carol cannot view the original restricted page (404 per B6).
+	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+pg.ID+"/snapshot", carolCookies, "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected Carol 404 on original restricted page, got %d", rec.Code)
 	}
 
-	// F1a: Bob (view-only grantee) MUST be denied duplicating the restricted page.
+	// F1a: Bob (view-only grantee) MUST be denied duplicating the restricted page (403).
 	if rec := doJSONReq(t, env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/duplicate", bobCookies, bobCSRF, map[string]any{}); rec.Code != http.StatusForbidden {
 		t.Fatalf("expected Bob view-only duplicate 403, got %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// F1b: Dave (full-access grantee) CAN duplicate, and the copy MUST preserve restriction + ACLs (Carol STILL 403).
+	// F1b: Dave (full-access grantee) CAN duplicate, and the copy MUST preserve restriction + ACLs (Carol STILL 404).
 	recDup := doJSONReq(t, env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/duplicate", daveCookies, daveCSRF, map[string]any{})
 	if recDup.Code != http.StatusCreated {
 		t.Fatalf("expected Dave duplicate 201, got %d body=%s", recDup.Code, recDup.Body.String())
@@ -126,8 +126,8 @@ func TestSecurityF1DuplicateRestrictedPage(t *testing.T) {
 	if !copyPg.Restricted {
 		t.Fatalf("expected duplicated copy of restricted page to have restricted=true")
 	}
-	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+copyPg.ID+"/snapshot", carolCookies, "", nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("expected Carol 403 on duplicated restricted copy, got %d body=%s", rec.Code, rec.Body.String())
+	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+copyPg.ID+"/snapshot", carolCookies, "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected Carol 404 on duplicated restricted copy, got %d body=%s", rec.Code, rec.Body.String())
 	}
 	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+copyPg.ID+"/snapshot", daveCookies, "", nil); rec.Code != http.StatusOK {
 		t.Fatalf("expected Dave 200 on duplicated restricted copy, got %d body=%s", rec.Code, rec.Body.String())
@@ -185,8 +185,8 @@ func TestSecurityF2RestoreUnderTrashedRestrictedParent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePage child: %v", err)
 	}
-	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+child.ID+"/snapshot", carolCookies, "", nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("expected Carol 403 on child before trash, got %d", rec.Code)
+	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+child.ID+"/snapshot", carolCookies, "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected Carol 404 on child before trash, got %d", rec.Code)
 	}
 
 	// Trash parent (cascades soft delete to child).
@@ -218,8 +218,8 @@ func TestSecurityF2RestoreUnderTrashedRestrictedParent(t *testing.T) {
 	if !restoredChild.Restricted {
 		t.Fatalf("expected restored child to preserve restricted=true when detached from trashed restricted parent")
 	}
-	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+child.ID+"/snapshot", carolCookies, "", nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("expected Carol STILL 403 after child restore under trashed restricted parent, got %d body=%s", rec.Code, rec.Body.String())
+	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+child.ID+"/snapshot", carolCookies, "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected Carol STILL 404 after child restore under trashed restricted parent, got %d body=%s", rec.Code, rec.Body.String())
 	}
 	if rec := doJSONReq(t, env, http.MethodGet, base+"/api/v1/pages/"+child.ID+"/snapshot", aliceCookies, "", nil); rec.Code != http.StatusOK {
 		t.Fatalf("expected Alice 200 on restored child, got %d", rec.Code)

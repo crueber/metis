@@ -114,11 +114,16 @@ func (s *Server) handleAPIWorkspaceImportExternal(w http.ResponseWriter, r *http
 		return
 	}
 
+	dryRunQuery := parseBoolParam(r.URL.Query().Get("dry_run"), false)
+	ratePolicy := auth.PolicyUploads
+	if dryRunQuery {
+		ratePolicy = auth.PolicySearch
+	}
 	rateKey := p.SessionID
 	if rateKey == "" {
 		rateKey = p.UserID
 	}
-	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyUploads, rateKey); !allowed {
+	if allowed, retryAfter := s.deps.Auth.Limiter().Allow(ratePolicy, rateKey); !allowed {
 		s.writeRateLimited(w, r, retryAfter, "error", nil)
 		return
 	}
@@ -138,7 +143,7 @@ func (s *Server) handleAPIWorkspaceImportExternal(w http.ResponseWriter, r *http
 		defer func() { _ = r.MultipartForm.RemoveAll() }()
 	}
 
-	dryRun := parseBoolParam(r.URL.Query().Get("dry_run"), false) || parseBoolParam(r.FormValue("dry_run"), false)
+	dryRun := dryRunQuery || parseBoolParam(r.FormValue("dry_run"), false)
 
 	fh, _, err := r.FormFile("file")
 	if err != nil {
@@ -922,50 +927,89 @@ func (s *Server) handleAPIWorkspaceImportExternal(w http.ResponseWriter, r *http
 
 		resolvedBlocks := block.ResolveMarkdownBlocks(n.doc, resolveLink, resolveMedia)
 		if dryRun {
+			if maxImportedBlockDepth(resolvedBlocks, 0) > page.MaxBlockDepth {
+				warnings = append(warnings, store.ImportWarning{
+					Code:    "toggle_depth_exceeded",
+					Message: fmt.Sprintf("Page %q has nested toggles exceeding maximum depth (%d levels); deeper blocks will be flattened.", n.cleanTitle, page.MaxBlockDepth+1),
+				})
+			}
 			pDir := parentDirOfNote(n)
 			previewPages = append(previewPages, extImportPreviewPage{
 				Title:      n.cleanTitle,
 				Path:       n.relPath,
 				ParentPath: pDir,
 				Depth:      n.depth,
-				Blocks:     len(resolvedBlocks),
+				Blocks:     countImportedBlocks(resolvedBlocks),
 			})
 			continue
 		}
 
 		if len(resolvedBlocks) > 0 && s.pageSvc != nil {
-			ops := make([]page.Op, 0, len(resolvedBlocks))
+			ops := make([]page.Op, 0, countImportedBlocks(resolvedBlocks))
 			blockFiles := make([]struct {
 				blockID string
 				fileID  string
 			}, 0)
+			truncatedWarned := false
+			depthWarned := false
+			prependFalse := false
 
-			for _, ib := range resolvedBlocks {
-				if len(ops) >= page.MaxLiveBlocksPerPage {
-					warnings = append(warnings, store.ImportWarning{
-						Code:    "page_blocks_truncated",
-						Message: fmt.Sprintf("Truncated page %q at %d blocks limit.", n.cleanTitle, page.MaxLiveBlocksPerPage),
-						PageID:  n.pageID,
+			var appendImportedOps func(blocks []block.ImportedBlock, parentChain [page.MaxBlockDepth + 1]*string, depth int)
+			appendImportedOps = func(blocks []block.ImportedBlock, parentChain [page.MaxBlockDepth + 1]*string, depth int) {
+				for _, ib := range blocks {
+					if len(ops) >= page.MaxLiveBlocksPerPage {
+						if !truncatedWarned {
+							truncatedWarned = true
+							warnings = append(warnings, store.ImportWarning{
+								Code:    "page_blocks_truncated",
+								Message: fmt.Sprintf("Truncated page %q at %d blocks limit.", n.cleanTitle, page.MaxLiveBlocksPerPage),
+								PageID:  n.pageID,
+							})
+						}
+						return
+					}
+					effDepth := depth
+					if effDepth > page.MaxBlockDepth {
+						effDepth = page.MaxBlockDepth
+						if !depthWarned {
+							depthWarned = true
+							warnings = append(warnings, store.ImportWarning{
+								Code:    "toggle_depth_exceeded",
+								Message: fmt.Sprintf("Page %q has nested toggles exceeding maximum depth (%d levels); deeper blocks were flattened.", n.cleanTitle, page.MaxBlockDepth+1),
+								PageID:  n.pageID,
+							})
+						}
+					}
+					var parentID *string
+					if effDepth > 0 {
+						parentID = parentChain[effDepth-1]
+					}
+					bid := ids.New()
+					ops = append(ops, page.Op{
+						OpID:          ids.New(),
+						Kind:          "insert_block",
+						ClientBlockID: bid,
+						ParentID:      parentID,
+						Prepend:       &prependFalse,
+						Type:          ib.Type,
+						Props:         ib.Props,
 					})
-					break
-				}
-				bid := ids.New()
-				ops = append(ops, page.Op{
-					OpID:          ids.New(),
-					Kind:          "insert_block",
-					ClientBlockID: bid,
-					Type:          ib.Type,
-					Props:         ib.Props,
-				})
-				for _, fid := range block.ExtractFileIDs(ib.Type, ib.Props) {
-					if _, exists := pendingByFileID[fid]; exists {
-						blockFiles = append(blockFiles, struct {
-							blockID string
-							fileID  string
-						}{blockID: bid, fileID: fid})
+					for _, fid := range block.ExtractFileIDs(ib.Type, ib.Props) {
+						if _, exists := pendingByFileID[fid]; exists {
+							blockFiles = append(blockFiles, struct {
+								blockID string
+								fileID  string
+							}{blockID: bid, fileID: fid})
+						}
+					}
+					if len(ib.Children) > 0 {
+						nextChain := parentChain
+						nextChain[effDepth] = &bid
+						appendImportedOps(ib.Children, nextChain, depth+1)
 					}
 				}
 			}
+			appendImportedOps(resolvedBlocks, [page.MaxBlockDepth + 1]*string{}, 0)
 
 			if _, berr := applyImportBlocksBatched(r.Context(), s.pageSvc, ws.ID, n.pageID, p.UserID, n.pageVer, ops); berr != nil {
 				warnings = append(warnings, store.ImportWarning{
@@ -1082,6 +1126,30 @@ func (s *Server) handleAPIWorkspaceImportExternal(w http.ResponseWriter, r *http
 		"workspace_slug":     ws.Slug,
 		"warnings":           warnings,
 	})
+}
+
+func countImportedBlocks(blocks []block.ImportedBlock) int {
+	total := 0
+	for _, b := range blocks {
+		total++
+		total += countImportedBlocks(b.Children)
+	}
+	return total
+}
+
+func maxImportedBlockDepth(blocks []block.ImportedBlock, curDepth int) int {
+	maxD := -1
+	for _, b := range blocks {
+		if curDepth > maxD {
+			maxD = curDepth
+		}
+		if len(b.Children) > 0 {
+			if childMax := maxImportedBlockDepth(b.Children, curDepth+1); childMax > maxD {
+				maxD = childMax
+			}
+		}
+	}
+	return maxD
 }
 
 func normalizeExternalZipPath(raw string) (cleaned string, ok bool, skip bool) {

@@ -164,10 +164,10 @@ func TestS1ShareAndPublicPageMediaAccess(t *testing.T) {
 	}
 
 	// Negative checks:
-	// 1. Anonymous GET /f/{id} WITHOUT ?st= MUST be 403
+	// 1. Anonymous GET /f/{id} WITHOUT ?st= MUST be 401
 	recNoTok := env.serve(httptest.NewRequest(http.MethodGet, base+"/f/"+imgFileID, nil))
-	if recNoTok.Code != http.StatusForbidden {
-		t.Fatalf("anonymous /f/{id} without token expected 403, got %d", recNoTok.Code)
+	if recNoTok.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous /f/{id} without token expected 401, got %d", recNoTok.Code)
 	}
 	// 2. Anonymous GET /api/v1/files/{id} MUST be 401/403
 	recAPINoSess := env.serve(httptest.NewRequest(http.MethodGet, base+"/api/v1/files/"+imgFileID, nil))

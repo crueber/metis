@@ -56,6 +56,18 @@ func mapShareLinkRoleToACL(role string) acl.Role {
 	return acl.RoleShareLinkView
 }
 
+func (s *Server) computeShareGeneralRoleState(ctx context.Context, ws store.Workspace, pg store.Page) (effRole string, isDefault bool, inheritedRestricted bool) {
+	inheritedRestricted = s.hasRestrictedAncestor(ctx, ws, pg)
+	isPrivate := pg.OwnerMemberID != nil && *pg.OwnerMemberID != ""
+	if pg.Restricted || inheritedRestricted || (isPrivate && (pg.GeneralRole == nil || *pg.GeneralRole == "")) {
+		return "", false, inheritedRestricted
+	}
+	if pg.GeneralRole != nil && *pg.GeneralRole != "" {
+		return *pg.GeneralRole, false, inheritedRestricted
+	}
+	return "edit", true, inheritedRestricted
+}
+
 func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx workspaceContext, pg store.Page, canShare bool) view.ShareModalData {
 	grantsRaw, err := s.deps.Store.ListPageACL(ctx, wctx.ws.ID, pg.ID)
 	if err != nil {
@@ -65,10 +77,10 @@ func (s *Server) buildShareModalData(ctx context.Context, r *http.Request, wctx 
 	if err != nil {
 		linksRaw = nil
 	}
-	return s.buildShareModalFromPreloaded(r, wctx, pg, canShare, grantsRaw, linksRaw)
+	return s.buildShareModalFromPreloaded(ctx, r, wctx, pg, canShare, grantsRaw, linksRaw)
 }
 
-func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceContext, pg store.Page, canShare bool, grantsRaw []store.PageACL, linksRaw []store.ShareLink) view.ShareModalData {
+func (s *Server) buildShareModalFromPreloaded(ctx context.Context, r *http.Request, wctx workspaceContext, pg store.Page, canShare bool, grantsRaw []store.PageACL, linksRaw []store.ShareLink) view.ShareModalData {
 	var grants []view.ShareGrantRow
 	if canShare {
 		grants = make([]view.ShareGrantRow, 0, len(grantsRaw))
@@ -135,26 +147,32 @@ func (s *Server) buildShareModalFromPreloaded(r *http.Request, wctx workspaceCon
 		csrfTok = readCookieAny(r, auth.CSRFCookieName, "metis_csrf")
 	}
 
+	effGeneralRole, generalRoleIsDefault, inheritedRestricted := s.computeShareGeneralRoleState(ctx, wctx.ws, pg)
+
 	return view.ShareModalData{
-		PageID:          pg.ID,
-		PageTitle:       fallbackTitle(pg.Title),
-		WorkspaceID:     wctx.ws.ID,
-		WorkspaceSlug:   wctx.ws.Slug,
-		WorkspaceName:   wctx.ws.Name,
-		CanonicalURL:    fmt.Sprintf("%s/w/%s/p/%s", base, wctx.ws.Slug, pg.ID),
-		CSRFToken:       csrfTok,
-		CanShare:        canShare,
-		IsStandalone:    wctx.principal.IsStandalone,
-		GeneralRole:     ptrString(pg.GeneralRole),
-		Restricted:      pg.Restricted,
-		Published:       published,
-		AllowIndex:      allowIndex,
-		IncludeSubpages: includeSubpages,
-		CustomSlug:      customSlug,
-		AllowDuplicate:  allowDuplicate,
-		PublicURL:       publicURL,
-		Grants:          grants,
-		Links:           shareLinks,
+		PageID:               pg.ID,
+		PageTitle:            fallbackTitle(pg.Title),
+		WorkspaceID:          wctx.ws.ID,
+		WorkspaceSlug:        wctx.ws.Slug,
+		WorkspaceName:        wctx.ws.Name,
+		CanonicalURL:         fmt.Sprintf("%s/w/%s/p/%s", base, wctx.ws.Slug, pg.ID),
+		CSRFToken:            csrfTok,
+		CanShare:             canShare,
+		IsStandalone:         wctx.principal.IsStandalone,
+		GeneralRole:          ptrString(pg.GeneralRole),
+		EffectiveGeneralRole: effGeneralRole,
+		GeneralRoleIsDefault: generalRoleIsDefault,
+		Restricted:           pg.Restricted,
+		InheritedRestricted:  inheritedRestricted,
+		EditProtected:        pg.EditProtected,
+		Published:            published,
+		AllowIndex:           allowIndex,
+		IncludeSubpages:      includeSubpages,
+		CustomSlug:           customSlug,
+		AllowDuplicate:       allowDuplicate,
+		PublicURL:            publicURL,
+		Grants:               grants,
+		Links:                shareLinks,
 	}
 }
 
@@ -202,6 +220,10 @@ func (s *Server) handleAPIPageShareGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
+	if !dec.Caps.Has(acl.CapView) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
 	if !dec.Allowed {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Full access permission is required to view share settings.", false, nil)
 		return
@@ -210,18 +232,22 @@ func (s *Server) handleAPIPageShareGet(w http.ResponseWriter, r *http.Request) {
 	wctx := workspaceContext{ws: ws, mem: mem, principal: p}
 	modal := s.buildShareModalData(r.Context(), r, wctx, pg, dec.Caps.Has(acl.CapShare))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"page_id":          pg.ID,
-		"can_share":        modal.CanShare,
-		"general_role":     modal.GeneralRole,
-		"restricted":       modal.Restricted,
-		"published":        modal.Published,
-		"allow_index":      modal.AllowIndex,
-		"include_subpages": modal.IncludeSubpages,
-		"custom_slug":      modal.CustomSlug,
-		"allow_duplicate":  modal.AllowDuplicate,
-		"public_url":       modal.PublicURL,
-		"grants":           modal.Grants,
-		"links":            modal.Links,
+		"page_id":                 pg.ID,
+		"can_share":               modal.CanShare,
+		"general_role":            modal.GeneralRole,
+		"effective_general_role":  modal.EffectiveGeneralRole,
+		"general_role_is_default": modal.GeneralRoleIsDefault,
+		"restricted":              modal.Restricted,
+		"inherited_restricted":    modal.InheritedRestricted,
+		"edit_protected":          modal.EditProtected,
+		"published":               modal.Published,
+		"allow_index":             modal.AllowIndex,
+		"include_subpages":        modal.IncludeSubpages,
+		"custom_slug":             modal.CustomSlug,
+		"allow_duplicate":         modal.AllowDuplicate,
+		"public_url":              modal.PublicURL,
+		"grants":                  modal.Grants,
+		"links":                   modal.Links,
 	})
 }
 
@@ -239,6 +265,10 @@ func (s *Server) handleAPIPageShareLinkCreate(w http.ResponseWriter, r *http.Req
 	}
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
 	if !s.canSharePageACL(r.Context(), w, r, ws, mem, pg) {
@@ -365,6 +395,10 @@ func (s *Server) handleAPIShareLinkDelete(w http.ResponseWriter, r *http.Request
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to resolve share link.", true, nil)
 		return
 	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Share link not found.", false, nil)
+		return
+	}
 	if !s.canSharePageACL(r.Context(), w, r, ws, mem, pg) {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access users or workspace admins can revoke share links.", false, nil)
 		return
@@ -423,6 +457,10 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 	}
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to load page.", true, nil)
+		return
+	}
+	if !s.canViewPageACL(r.Context(), w, r, ws, mem, pg) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
 		return
 	}
 	if !s.canSharePageACL(r.Context(), w, r, ws, mem, pg) {
@@ -493,12 +531,16 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 	}
 
 	restrictedPtr := body.Restricted
-	if restrictedPtr == nil && hasGeneralRole && (pg.OwnerMemberID == nil || *pg.OwnerMemberID == "") {
-		if clearGeneralRole {
+	if restrictedPtr != nil && *restrictedPtr && generalRole != nil {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Cannot set general_role while page is restricted.", false, []FieldError{{Field: "general_role", Code: "conflict"}})
+		return
+	}
+	if hasGeneralRole && (pg.OwnerMemberID == nil || *pg.OwnerMemberID == "") {
+		if clearGeneralRole && (restrictedPtr == nil || *restrictedPtr) {
 			t := true
 			restrictedPtr = &t
 			_, _ = s.deps.Store.UpsertPageACL(r.Context(), ws.ID, pg.ID, p.UserID, "full", p.UserID, now)
-		} else if generalRole != nil {
+		} else if restrictedPtr == nil && generalRole != nil {
 			f := false
 			restrictedPtr = &f
 		}
@@ -678,13 +720,27 @@ func (s *Server) handleAPIPageSharePatch(w http.ResponseWriter, r *http.Request)
 	s.recordAudit(r.Context(), r, p.UserID, "user", "page_share_update", "page", pg.ID, "allow", ws.ID, map[string]any{"published": isPublished, "restricted": updatedPg.Restricted})
 	s.publishPageACLChanged(r.Context(), ws.ID, pg.ID)
 
+	effGeneralRole, generalRoleIsDefault, inheritedRestricted := s.computeShareGeneralRoleState(r.Context(), ws, updatedPg)
+	wctxShare := workspaceContext{ws: ws, mem: mem, principal: p}
+	modalShare := s.buildShareModalData(r.Context(), r, wctxShare, updatedPg, true)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"page": map[string]any{
-			"id":           updatedPg.ID,
-			"acl_epoch":    updatedPg.ACLEpoch,
-			"general_role": ptrString(updatedPg.GeneralRole),
-			"restricted":   updatedPg.Restricted,
+			"id":                      updatedPg.ID,
+			"acl_epoch":               updatedPg.ACLEpoch,
+			"general_role":            ptrString(updatedPg.GeneralRole),
+			"effective_general_role":  effGeneralRole,
+			"general_role_is_default": generalRoleIsDefault,
+			"restricted":              updatedPg.Restricted,
+			"inherited_restricted":    inheritedRestricted,
+			"edit_protected":          updatedPg.EditProtected,
 		},
+		"effective_general_role":  effGeneralRole,
+		"general_role":            ptrString(updatedPg.GeneralRole),
+		"general_role_is_default": generalRoleIsDefault,
+		"inherited_restricted":    inheritedRestricted,
+		"edit_protected":          updatedPg.EditProtected,
+		"grants":                  modalShare.Grants,
 		"publish": map[string]any{
 			"published":        isPublished,
 			"slug":             pubSlug,
@@ -715,6 +771,10 @@ func (s *Server) handleAPIPageInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
+	if !dec.Caps.Has(acl.CapView) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
 	if !dec.Allowed {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access users or workspace admins can invite people.", false, nil)
 		return
@@ -839,6 +899,10 @@ func (s *Server) handleAPIPageShareGrantPatch(w http.ResponseWriter, r *http.Req
 	}
 
 	dec := s.evaluatePageACL(r.Context(), w, r, ws, mem, pg, acl.CapShare)
+	if !dec.Caps.Has(acl.CapView) {
+		writeProblem(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false, nil)
+		return
+	}
 	if !dec.Allowed {
 		writeProblem(w, r, http.StatusForbidden, "forbidden", "Forbidden", "Only full-access users or workspace admins can modify grants.", false, nil)
 		return
@@ -927,7 +991,7 @@ func (s *Server) handleAPIAccessRequestCreate(w http.ResponseWriter, r *http.Req
 	}
 	p, _ := auth.PrincipalFromContext(r.Context())
 	pageID := strings.TrimSpace(r.PathValue("pageID"))
-	ws, _, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
+	ws, mem, pg, err := s.resolveAccessiblePage(r.Context(), p.UserID, pageID)
 	if errors.Is(err, store.ErrNotFound) || pg.DeletedAt != nil {
 		s.writeErrorResponse(w, r, http.StatusNotFound, "not_found", "Not Found", "Page not found.", false)
 		return
@@ -951,6 +1015,19 @@ func (s *Server) handleAPIAccessRequestCreate(w http.ResponseWriter, r *http.Req
 		}
 	} else if dr := strings.TrimSpace(r.FormValue("desired_role")); dr != "" {
 		desiredRole = dr
+	}
+
+	isGuestOnly := mem.Role == "guest"
+	if !isGuestOnly {
+		if u, uerr := s.deps.Store.GetUserByID(r.Context(), p.UserID); uerr == nil {
+			if u.OIDCTier == "metis_guest" && !(u.OIDCIssuer != nil && u.IsInstanceAdmin) {
+				isGuestOnly = true
+			}
+		}
+	}
+	if isGuestOnly && desiredRole != "view" {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "validation_failed", "Validation Failed", "Guest accounts may only request view access.", false, []FieldError{{Field: "desired_role", Code: "invalid"}})
+		return
 	}
 
 	reqRow, err := s.notifySvc.RequestAccess(r.Context(), ws.ID, pg.ID, p.UserID, desiredRole)
@@ -2347,17 +2424,59 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 		if s.verifyShareUnlock(r.FormValue("unlock_token"), sl.ID, *sl.PasswordHash, now) {
 			unlockTok = s.signShareUnlock(sl.ID, *sl.PasswordHash, now)
 		} else {
-			if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharepw:"+s.clientIP(r)); !allowed {
-				s.writeRateLimited(w, r, retryAfter, "error", nil)
+			clientIP := s.clientIP(r)
+			pwLockKey := "sharepw:" + sl.ID + ":" + clientIP
+			pwRateKey := sl.ID + ":" + clientIP
+			renderSharePW429 := func(retryAfter time.Duration, lockoutMsg bool) {
+				secs := int((retryAfter + time.Second - 1) / time.Second)
+				if secs < 1 {
+					secs = 1
+				}
+				w.Header().Set("Retry-After", fmt.Sprintf("%d", secs))
+				msg := fmt.Sprintf("Please wait %d seconds before trying again.", secs)
+				if secs == 1 {
+					msg = "Please wait 1 second before trying again."
+				}
+				if lockoutMsg {
+					mins := (secs + 59) / 60
+					if mins < 1 {
+						mins = 1
+					}
+					if mins == 1 {
+						msg = "Too many incorrect attempts. Try again in 1 minute."
+					} else {
+						msg = fmt.Sprintf("Too many incorrect attempts. Try again in %d minutes.", mins)
+					}
+				}
+				_ = s.deps.View.Render(w, http.StatusTooManyRequests, "public_page", view.PublicPageData{
+					Title:            fallbackTitle(pg.Title),
+					Kind:             "share",
+					PasswordRequired: true,
+					ActionURL:        actionURL,
+					CSRFToken:        shareCSRF,
+					Error:            msg,
+				})
+			}
+
+			if locked, lockRem := s.deps.Auth.Limiter().IsAccountLocked(pwLockKey); locked {
+				renderSharePW429(lockRem, true)
 				return
 			}
-			if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharepw-link:"+sl.ID); !allowed {
-				s.writeRateLimited(w, r, retryAfter, "error", nil)
+			if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicySharePassword, pwRateKey); !allowed {
+				renderSharePW429(retryAfter, false)
+				return
+			}
+			if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicySharePasswordDaily, pwRateKey); !allowed {
+				renderSharePW429(retryAfter, true)
 				return
 			}
 			pw := r.FormValue("password")
 			matched, _, verr := auth.VerifyPassword(r.Context(), pw, *sl.PasswordHash)
 			if verr != nil || !matched {
+				if locked, lockRem := s.deps.Auth.Limiter().RecordLoginFailure(pwLockKey); locked {
+					renderSharePW429(lockRem, true)
+					return
+				}
 				_ = s.deps.View.Render(w, http.StatusForbidden, "public_page", view.PublicPageData{
 					Title:            fallbackTitle(pg.Title),
 					Kind:             "share",
@@ -2368,40 +2487,54 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 				})
 				return
 			}
+			s.deps.Auth.Limiter().ResetAccountFailures(pwLockKey)
 			unlockTok = s.signShareUnlock(sl.ID, *sl.PasswordHash, now)
 		}
 	}
 
+	renderStatus := http.StatusOK
 	allowComment := dec.Caps.Has(acl.CapComment)
 	if isPost && strings.TrimSpace(r.FormValue("body")) != "" {
 		if !allowComment {
 			s.renderErrorPage(w, http.StatusForbidden, "Forbidden", "Commenting is disabled on this share link.")
 			return
 		}
-		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyLogin, "sharecomment:"+sl.ID+":"+s.clientIP(r)); !allowed {
-			s.writeRateLimited(w, r, retryAfter, "error", nil)
-			return
-		}
-		visitorUser, verr := s.deps.Store.EnsureShareVisitorUser(r.Context())
-		if verr != nil {
-			s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to post share comment.")
-			return
-		}
-		if _, cerr := s.commentSvc.CreateThread(r.Context(), comment.CreateThreadInput{
-			WorkspaceID: sl.WorkspaceID,
-			PageID:      pg.ID,
-			RawText:     r.FormValue("body"),
-			AuthorID:    visitorUser.ID,
-		}); cerr != nil {
-			errMsg = cerr.Error()
+		if allowed, retryAfter := s.deps.Auth.Limiter().Allow(auth.PolicyComment, "sharecomment:"+sl.ID+":"+s.clientIP(r)); !allowed {
+			secs := int((retryAfter + time.Second - 1) / time.Second)
+			if secs < 1 {
+				secs = 1
+			}
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", secs))
+			renderStatus = http.StatusTooManyRequests
+			if secs == 1 {
+				errMsg = "Please wait 1 second before trying again."
+			} else {
+				errMsg = fmt.Sprintf("Please wait %d seconds before trying again.", secs)
+			}
 		} else {
-			notice = "Comment posted."
+			visitorUser, verr := s.deps.Store.EnsureShareVisitorUser(r.Context())
+			if verr != nil {
+				s.renderErrorPage(w, http.StatusInternalServerError, "Internal Server Error", "Unable to post share comment.")
+				return
+			}
+			if _, cerr := s.commentSvc.CreateThread(r.Context(), comment.CreateThreadInput{
+				WorkspaceID: sl.WorkspaceID,
+				PageID:      pg.ID,
+				RawText:     r.FormValue("body"),
+				AuthorID:    visitorUser.ID,
+			}); cerr != nil {
+				errMsg = cerr.Error()
+			} else {
+				notice = "Comment posted."
+			}
 		}
 	}
 
-	if err := s.deps.Store.IncrementShareLinkUse(r.Context(), sl.ID, now); err != nil && errors.Is(err, store.ErrTokenExpired) {
-		s.renderErrorPage(w, http.StatusGone, "Link Expired", "This share link has expired.")
-		return
+	if renderStatus == http.StatusOK {
+		if err := s.deps.Store.IncrementShareLinkUse(r.Context(), sl.ID, now); err != nil && errors.Is(err, store.ErrTokenExpired) {
+			s.renderErrorPage(w, http.StatusGone, "Link Expired", "This share link has expired.")
+			return
+		}
 	}
 
 	tree, err := s.buildReadOnlyPublicBlockTree(r.Context(), sl, sl.WorkspaceID, pg.ID, sl.ID, qView, baseShareURL)
@@ -2442,7 +2575,7 @@ func (s *Server) serveShareLink(w http.ResponseWriter, r *http.Request, isPost b
 		}
 	}
 
-	if err := s.deps.View.Render(w, http.StatusOK, "public_page", view.PublicPageData{
+	if err := s.deps.View.Render(w, renderStatus, "public_page", view.PublicPageData{
 		Title:            fallbackTitle(pg.Title),
 		Icon:             ptrString(pg.Icon),
 		Cover:            s.buildPageCoverView(pg.Cover, sl.WorkspaceID, pg.ID, sl.ID),

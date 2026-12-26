@@ -1333,8 +1333,12 @@ main#main-content:focus {
 .crumb-link {
   color: var(--ink-secondary);
   min-height: var(--hit-min);
-  display: inline-flex;
-  align-items: center;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: var(--hit-min);
 }
 
 .crumb-link:hover {
@@ -1432,6 +1436,8 @@ main#main-content:focus {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
   padding: 2px 8px;
   border-radius: var(--r-pill);
   font-size: 0.6875rem;
@@ -1751,6 +1757,7 @@ main#main-content:focus {
 .callout-icon {
   color: var(--accent-ink);
   margin-top: 2px;
+  cursor: pointer;
 }
 
 .empty-state,
@@ -2457,13 +2464,8 @@ body.drawer-open .toast {
 
 
 @media (max-width: 1080px) {
-  .right-drawer {
-    position: absolute;
-    right: 0;
-    top: 0;
-    bottom: 0;
-    z-index: 25;
-    box-shadow: var(--shadow-popover);
+  body.drawer-open .toast {
+    right: 16px;
   }
   .recent-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2604,6 +2606,7 @@ body.drawer-open .toast {
 }
 
 .block-body {
+  position: relative;
   flex: 1;
   min-width: 0;
 }
@@ -2898,6 +2901,7 @@ body.drawer-open .toast {
   font-size: 0.75rem;
   font-weight: 500;
   color: var(--ink-secondary);
+  text-decoration: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2938,8 +2942,7 @@ body.drawer-open .toast {
 .task-id a,
 .task-title-cell a,
 .board-card-title,
-.doc-file-link,
-.view-tab {
+.doc-file-link {
   text-decoration: none;
 }
 
@@ -3176,15 +3179,6 @@ body.drawer-open .toast {
 .db-cell-input:focus {
   border-color: var(--ink-secondary);
   background-color: var(--bg-canvas);
-}
-
-.db-cell-check {
-  width: var(--hit-min);
-  height: var(--hit-min);
-  min-width: var(--hit-min);
-  min-height: var(--hit-min);
-  accent-color: var(--accent);
-  cursor: pointer;
 }
 
 .slash-header {
@@ -4175,10 +4169,6 @@ dialog.modal-picker .form-field:last-child {
   margin-bottom: 10px;
 }
 
-.share-links-bar {
-  margin-bottom: 8px;
-}
-
 .modal-footer {
   padding: 9px 14px;
   border-top: 1px solid var(--border);
@@ -4318,7 +4308,10 @@ dialog.modal-picker .form-field:last-child {
 }
 
 .inbox-tab {
+  display: inline-flex;
+  align-items: center;
   padding-bottom: 8px;
+  min-width: var(--hit-min);
   min-height: var(--hit-min);
   font-size: 0.75rem;
   font-weight: 500;
@@ -4613,6 +4606,9 @@ dialog.modal-picker .form-field:last-child {
   .inbox-back-btn {
     display: inline-flex;
   }
+  .notif-item:not(.selected) {
+    border-bottom-color: var(--border);
+  }
 }
 
 
@@ -4747,10 +4743,6 @@ dialog.modal-picker .form-field:last-child {
   }
 }
 
-.block-body {
-  position: relative;
-}
-
 .block-body > .lease-pill {
   position: absolute;
   top: -18px;
@@ -4862,7 +4854,7 @@ dialog.modal-picker .form-field:last-child {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-top: 8px;
+  margin: 8px 0;
 }
 
 .share-links-bar .input-compact {
@@ -5026,10 +5018,6 @@ button.code-lang:hover {
   color: var(--ink-primary);
 }
 
-.doc-callout.tone-info {
-  border-left-color: #3b6ea5;
-}
-
 .doc-callout.tone-accent {
   border-left-color: var(--accent);
 }
@@ -5059,6 +5047,10 @@ button.code-lang:hover {
 }
 
 .db-th-btn {
+  display: inline-flex;
+  align-items: center;
+  min-width: var(--hit-min);
+  min-height: var(--hit-min);
   background: none;
   border: none;
   padding: 0;
@@ -5246,7 +5238,6 @@ button.code-lang:hover {
   border-radius: var(--r-sm);
   outline: 1px solid var(--accent);
 }
-.callout-icon { cursor: pointer; }
 .code-header-left {
   display: flex;
   align-items: center;
@@ -5437,6 +5428,33 @@ dialog.shortcuts-modal {
 @media (max-width: 640px) {
   .shortcuts-grid {
     grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 520px) {
+  .todo-item {
+    display: grid;
+    grid-template-columns: var(--hit-min) minmax(0, 1fr);
+    align-items: start;
+    gap: 2px 6px;
+    padding: 4px 4px 4px 0;
+  }
+  .home-todo-src {
+    grid-column: 2;
+    margin-left: 0;
+    justify-self: start;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .home-pin-form .fp-search-wrap {
+    height: auto;
+    min-height: 2.25rem;
+  }
+  #home-pin-search {
+    font-size: 1rem;
+    min-height: 2.25rem;
   }
 }
 @media (max-height: 640px) {

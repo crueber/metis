@@ -84,6 +84,62 @@ Body text.`
 	if len(doc3.Blocks) != 4 || doc3.Blocks[0].Type != TypeDivider || doc3.Blocks[2].Type != TypeDivider {
 		t.Fatalf("expected dividers preserved, got %+v", doc3.Blocks)
 	}
+
+	// B27: Matching H1 (case-insensitive, normalized whitespace) stripped when frontmatter provides title.
+	obsidianFM := "---\ntitle: \"Architecture:   Deep Dive\"\n---\n\n# architecture: deep dive\n\nBody paragraph.\n"
+	doc4 := ParseMarkdownDocument(obsidianFM)
+	if doc4.Title != "Architecture:   Deep Dive" || doc4.PromotedH1 {
+		t.Fatalf("unexpected Title/PromotedH1: %q / %v", doc4.Title, doc4.PromotedH1)
+	}
+	if len(doc4.Blocks) != 1 || doc4.Blocks[0].Type != TypeParagraph {
+		t.Fatalf("expected matching H1 stripped when frontmatter sets title, got %+v", doc4.Blocks)
+	}
+}
+
+func TestParseDetailsToggleNestedChildren(t *testing.T) {
+	md := `<details open>
+<summary>Outer **Toggle**</summary>
+
+First paragraph inside toggle.
+
+- Bullet A
+- Bullet B
+
+` + "```html\n</details>\n```" + `
+
+<details>
+<summary>Inner Toggle</summary>
+Inner paragraph.
+</details>
+
+</details>
+
+<details><summary>Single Line</summary>Inline body</details>
+`
+	doc := ParseMarkdownDocument(md)
+	if len(doc.Blocks) != 2 {
+		t.Fatalf("expected 2 top-level toggle blocks, got %d: %+v", len(doc.Blocks), doc.Blocks)
+	}
+	outer := doc.Blocks[0]
+	if outer.Type != TypeToggle || !outer.Open || len(outer.Children) != 4 {
+		t.Fatalf("unexpected outer toggle: %+v", outer)
+	}
+	if outer.Children[0].Type != TypeParagraph || outer.Children[1].Type != TypeBulletList || outer.Children[2].Type != TypeCode || outer.Children[3].Type != TypeToggle {
+		t.Fatalf("unexpected outer toggle children: %+v", outer.Children)
+	}
+	if len(outer.Children[3].Children) != 1 || outer.Children[3].Children[0].Type != TypeParagraph {
+		t.Fatalf("unexpected inner toggle children: %+v", outer.Children[3].Children)
+	}
+	single := doc.Blocks[1]
+	if single.Type != TypeToggle || single.Open || len(single.Children) != 1 || single.Children[0].Type != TypeParagraph {
+		t.Fatalf("unexpected single-line toggle with body: %+v", single)
+	}
+
+	resolved := ResolveMarkdownBlocks(doc, nil, nil)
+	assertAllBlocksValid(t, resolved)
+	if len(resolved) != 2 || len(resolved[0].Children) != 4 || len(resolved[0].Children[3].Children) != 1 || len(resolved[1].Children) != 1 {
+		t.Fatalf("unexpected resolved toggle tree: %+v", resolved)
+	}
 }
 
 func TestParseAndResolveNotionExport(t *testing.T) {

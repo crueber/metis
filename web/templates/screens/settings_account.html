@@ -189,7 +189,7 @@
             <tbody>
               {{range .Sessions}}
               <tr>
-                <td>{{.DeviceLabel}}</td>
+                <td{{if .RawUA}} title="{{.RawUA}}"{{end}}>{{.DeviceLabel}}</td>
                 <td class="task-id">{{.MaskedIP}}</td>
                 <td>{{.LastActiveLabel}}</td>
                 <td>{{if .IsCurrent}}<span class="badge-verified">This device</span>{{else}}<span class="badge-neutral">Active</span>{{end}}</td>
@@ -203,7 +203,7 @@
           </table>
         </div>
         <div class="settings-actions">
-          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/account">
+          <form method="POST" action="/w/{{.Shell.Workspace.Slug}}/settings/account" data-confirm="Sign out all active devices? You will need to sign in again.">
             <input type="hidden" name="csrf_token" value="{{.Shell.CSRFToken}}">
             <input type="hidden" name="action" value="signout_all">
             <button class="btn btn-danger" type="submit">Sign out all devices</button>

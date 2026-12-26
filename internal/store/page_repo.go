@@ -3833,18 +3833,27 @@ func (s *Store) GetCollectionETagState(ctx context.Context, workspaceID, collect
 		return "", err
 	}
 
+	var tplCount int
+	var tplMaxUpd, tplMaxDel SQLNullTime
+	if err := s.writer.QueryRowContext(ctx, `SELECT COUNT(*), MAX(updated_at), MAX(deleted_at)
+		FROM collection_template WHERE workspace_id = ? AND collection_id = ?;`,
+		workspaceID, collectionID).Scan(&tplCount, &tplMaxUpd, &tplMaxDel); err != nil {
+		return "", err
+	}
+
 	ns := func(t SQLNullTime) int64 {
 		if !t.Valid {
 			return 0
 		}
 		return t.Time.UTC().UnixNano()
 	}
-	return fmt.Sprintf("c=%d:%d:%d:%d|p=%d:%d:%d|v=%d:%d:%d:%d|r=%d:%d:%d:%d:%d|rv=%d:%d:%d",
+	return fmt.Sprintf("c=%d:%d:%d:%d|p=%d:%d:%d|v=%d:%d:%d:%d|r=%d:%d:%d:%d:%d|rv=%d:%d:%d|t=%d:%d:%d",
 		schemaVer, rowSeq, collUpdated.Time().UTC().UnixNano(), ns(collDeleted),
 		propCount, ns(propMaxUpd), ns(propMaxDel),
 		viewCount, viewCfgVerSum, ns(viewMaxUpd), ns(vcMaxUpd),
 		rowCount, rowVerSum, rowEpochSum, ns(rowMaxUpd), ns(rowMaxDel),
 		cellCount, cellVerSum, ns(cellMaxUpd),
+		tplCount, ns(tplMaxUpd), ns(tplMaxDel),
 	), nil
 }
 

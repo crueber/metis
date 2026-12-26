@@ -980,3 +980,161 @@ func TestHostedCommentCountsAndLiveNotifications(t *testing.T) {
 		t.Fatalf("expected open_comment_count=2 after delete, got %d (%s)", listRec.Code, listRec.Body.String())
 	}
 }
+
+func TestFederationSanitizedErrorsWatchBootstrapAndOIDCConflict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. B29: Sanitized remote probe errors and outbox last_error never expose raw dial tcp / host:port.
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := deadLn.Addr().String()
+	_ = deadLn.Close()
+
+	env := newTestEnv(t, true, false)
+	env.server.deps.Config.FederationAllowPrivateNetwork = true
+	srv := httptest.NewServer(env.server.Handler())
+	t.Cleanup(srv.Close)
+	env.server.deps.Config.BaseURL = srv.URL
+
+	cookies, csrf := createSessionAndCSRF(t, env, srv.URL, "b29-user@example.org", "B29 User", []string{"metis_user"})
+	connBody, _ := json.Marshal(map[string]any{
+		"name":         "Dead Peer",
+		"server_url":   "http://" + deadAddr,
+		"access_token": "mts_at_dummy",
+	})
+	connRec := doAuthedJSONWithHeaders(env, http.MethodPost, srv.URL+"/api/v1/remotes", cookies, csrf, map[string]string{"Origin": srv.URL}, connBody)
+	if connRec.Code != http.StatusCreated {
+		t.Fatalf("create dead remote failed: %d (%s)", connRec.Code, connRec.Body.String())
+	}
+	var connOut struct {
+		Remote struct {
+			ID string `json:"id"`
+		} `json:"remote"`
+	}
+	_ = json.Unmarshal(connRec.Body.Bytes(), &connOut)
+	if connOut.Remote.ID == "" {
+		t.Fatalf("missing remote id in %s", connRec.Body.String())
+	}
+
+	probeRec := doAuthedJSONWithHeaders(env, http.MethodGet, srv.URL+"/api/v1/remotes?probe=1", cookies, "", map[string]string{"Origin": srv.URL}, nil)
+	if probeRec.Code != http.StatusOK {
+		t.Fatalf("probe failed: %d (%s)", probeRec.Code, probeRec.Body.String())
+	}
+	var probeOut struct {
+		Remotes []struct {
+			ID        string `json:"id"`
+			ErrorCode string `json:"error_code"`
+			Error     string `json:"error"`
+		} `json:"remotes"`
+	}
+	if err := json.Unmarshal(probeRec.Body.Bytes(), &probeOut); err != nil || len(probeOut.Remotes) != 1 {
+		t.Fatalf("decode probe response: %v (%s)", err, probeRec.Body.String())
+	}
+	if probeOut.Remotes[0].ErrorCode != "unreachable" || probeOut.Remotes[0].Error == "" || strings.Contains(probeOut.Remotes[0].Error, "dial tcp") || strings.Contains(probeOut.Remotes[0].Error, deadAddr) {
+		t.Fatalf("expected sanitized probe error without raw dial/host details, got %+v", probeOut.Remotes[0])
+	}
+
+	// Enqueue an edit while peer is unreachable -> outbox item stores/returns sanitized last_error.
+	opsBody, _ := json.Marshal(map[string]any{
+		"base_version": 1,
+		"client_id":    "b29-client",
+		"ops":          []map[string]any{{"op_id": ids.New(), "op": "insert", "client_block_id": ids.New(), "type": "paragraph", "props": map[string]any{"text": []map[string]any{{"t": "text", "v": "queued"}}}}},
+	})
+	qRec := doAuthedJSONWithHeaders(env, http.MethodPost, srv.URL+"/r/"+connOut.Remote.ID+"/api/v1/pages/"+ids.New()+"/ops", cookies, csrf, map[string]string{"Origin": srv.URL}, opsBody)
+	if qRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 queued outbox item on unreachable peer, got %d (%s)", qRec.Code, qRec.Body.String())
+	}
+	obRec := doAuthedJSONWithHeaders(env, http.MethodGet, srv.URL+"/api/v1/remotes/"+connOut.Remote.ID+"/outbox", cookies, "", map[string]string{"Origin": srv.URL}, nil)
+	if obRec.Code != http.StatusOK {
+		t.Fatalf("outbox list failed: %d (%s)", obRec.Code, obRec.Body.String())
+	}
+	var obOut struct {
+		Items []struct {
+			LastError string `json:"last_error"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(obRec.Body.Bytes(), &obOut); err != nil {
+		t.Fatalf("decode outbox response: %v (%s)", err, obRec.Body.String())
+	}
+	for _, it := range obOut.Items {
+		if strings.Contains(it.LastError, "dial tcp") || strings.Contains(it.LastError, deadAddr) {
+			t.Fatalf("outbox item leaked raw transport error: %q", it.LastError)
+		}
+	}
+
+	// 2. B35: BootstrapData.WatchedPageIDs populated when user watches a page.
+	u, err := env.store.GetUserByEmail(ctx, "b29-user@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsList, err := env.store.ListUserWorkspaces(ctx, u.ID)
+	if err != nil || len(wsList) == 0 {
+		t.Fatalf("ListUserWorkspaces: %+v err=%v", wsList, err)
+	}
+	pgRec := doAuthedJSONWithHeaders(env, http.MethodPost, srv.URL+"/api/v1/pages", cookies, csrf, map[string]string{"Origin": srv.URL}, []byte(`{"workspace_id":"`+wsList[0].ID+`","title":"Watchable Page"}`))
+	if pgRec.Code != http.StatusCreated {
+		t.Fatalf("create page failed: %d (%s)", pgRec.Code, pgRec.Body.String())
+	}
+	var pgOut struct {
+		Page struct {
+			ID string `json:"id"`
+		} `json:"page"`
+	}
+	_ = json.Unmarshal(pgRec.Body.Bytes(), &pgOut)
+
+	watchRec := doAuthedJSONWithHeaders(env, http.MethodPut, srv.URL+"/api/v1/pages/"+pgOut.Page.ID+"/watch", cookies, csrf, map[string]string{"Origin": srv.URL}, []byte(`{}`))
+	if watchRec.Code != http.StatusOK {
+		t.Fatalf("watch page failed: %d (%s)", watchRec.Code, watchRec.Body.String())
+	}
+	ssrReq := httptest.NewRequest(http.MethodGet, srv.URL+"/w/"+wsList[0].Slug+"/p/"+pgOut.Page.ID, nil)
+	addCookies(ssrReq, cookies)
+	ssrRec := env.serve(ssrReq)
+	if ssrRec.Code != http.StatusOK {
+		t.Fatalf("SSR page GET failed: %d", ssrRec.Code)
+	}
+	reBoot := regexp.MustCompile(`<script type="application/json" id="page-bootstrap">(.*?)</script>`)
+	m := reBoot.FindStringSubmatch(ssrRec.Body.String())
+	if len(m) != 2 {
+		t.Fatalf("missing page-bootstrap script tag")
+	}
+	var boot struct {
+		WatchedPageIDs []string `json:"watched_page_ids"`
+	}
+	if err := json.Unmarshal([]byte(html.UnescapeString(m[1])), &boot); err != nil {
+		t.Fatalf("parse metis-bootstrap JSON: %v", err)
+	}
+	foundWatch := false
+	for _, wid := range boot.WatchedPageIDs {
+		if wid == pgOut.Page.ID {
+			foundWatch = true
+			break
+		}
+	}
+	if !foundWatch {
+		t.Fatalf("expected watched_page_ids to include %s, got %v", pgOut.Page.ID, boot.WatchedPageIDs)
+	}
+
+	// 3. B28: OIDC login refuses silent email rebind when (issuer, sub) differs -> /login?error=oidc_identity_conflict.
+	oidcEnv := newTestEnv(t, false, false)
+	oidcBase := "https://metis.example.com"
+	idp := newMockPassageDynamic(t)
+	idp.configureEnv(t, oidcEnv, oidcBase)
+
+	idp.sub, idp.email, idp.name, idp.groups = "sub-orig", "collision@example.org", "Original User", []string{"metis_user"}
+	if rec1 := oidcRoundTrip(t, oidcEnv, idp, oidcBase, ""); rec1.Code != http.StatusSeeOther || rec1.Header().Get("Location") != "/" {
+		t.Fatalf("first OIDC login expected 303 /, got %d loc=%q", rec1.Code, rec1.Header().Get("Location"))
+	}
+
+	idp.sub, idp.email, idp.name, idp.groups = "sub-other", "collision@example.org", "Other Sub", []string{"metis_user"}
+	recConflict := oidcRoundTrip(t, oidcEnv, idp, oidcBase, "")
+	if recConflict.Code != http.StatusSeeOther || !strings.Contains(recConflict.Header().Get("Location"), "error=oidc_identity_conflict") {
+		t.Fatalf("expected oidc_identity_conflict redirect, got %d loc=%q", recConflict.Code, recConflict.Header().Get("Location"))
+	}
+	loginRec := env.serve(httptest.NewRequest(http.MethodGet, oidcBase+"/login?error=oidc_identity_conflict", nil))
+	if loginRec.Code != http.StatusOK || !strings.Contains(loginRec.Body.String(), "workspace administrator") {
+		t.Fatalf("expected administrator rebind message on /login?error=oidc_identity_conflict, got %d (%s)", loginRec.Code, loginRec.Body.String())
+	}
+}

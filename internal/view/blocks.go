@@ -288,11 +288,7 @@ func BuildBlockView(in BlockInput, canEdit bool, lease *ActiveLease) (BlockView,
 		if bv.PreviewFileID == "" && len(p.Envelope.FileIDs) > 0 {
 			bv.FileID = p.Envelope.FileIDs[0]
 		}
-		if p.Envelope.Markdown != "" {
-			bv.FallbackText = p.Envelope.Markdown
-		} else if p.Envelope.SearchText != "" {
-			bv.FallbackText = p.Envelope.SearchText
-		}
+		bv.FallbackText = buildPluginFallbackText(p.Raw, p.Envelope, bv.PreviewFileID == "" && bv.FileID != "")
 		if bv.PreviewFileID != "" || bv.FileID != "" || bv.FallbackText != "" {
 			bv.TemplateName = "blocks/plugin.html"
 			bv.IsPlugin = true
@@ -515,6 +511,53 @@ func formatByteSize(n int64) string {
 	default:
 		return fmt.Sprintf("%.1f GB", float64(n)/(1024.0*1024.0*1024.0))
 	}
+}
+
+func buildPluginFallbackText(raw json.RawMessage, env block.PluginEnvelope, isFileBacked bool) string {
+	if isFileBacked {
+		var meta struct {
+			Name    string `json:"name"`
+			Title   string `json:"title"`
+			Caption string `json:"caption"`
+		}
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &meta)
+		}
+		if name := strings.TrimSpace(meta.Name); name != "" {
+			return name
+		}
+		if title := strings.TrimSpace(meta.Title); title != "" {
+			return title
+		}
+		if label := extractMarkdownLinkLabel(env.Markdown); label != "" {
+			return label
+		}
+		if caption := strings.TrimSpace(meta.Caption); caption != "" {
+			return caption
+		}
+	}
+	if env.Markdown != "" {
+		return env.Markdown
+	}
+	if env.SearchText != "" {
+		return env.SearchText
+	}
+	return ""
+}
+
+func extractMarkdownLinkLabel(md string) string {
+	s := strings.TrimSpace(md)
+	if !strings.HasPrefix(s, "[") {
+		return ""
+	}
+	endLabel := strings.Index(s, "](")
+	if endLabel <= 1 {
+		return ""
+	}
+	if endParen := strings.IndexByte(s[endLabel+2:], ')'); endParen < 0 {
+		return ""
+	}
+	return strings.TrimSpace(s[1:endLabel])
 }
 
 func buildPluginPreviewAlt(raw json.RawMessage, env block.PluginEnvelope) string {

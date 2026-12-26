@@ -926,22 +926,27 @@ func validateTodo(raw json.RawMessage) (json.RawMessage, string, error) {
 	return norm, PlainText(spans), err
 }
 
+func defaultCalloutIconForTone(tone string) string {
+	switch tone {
+	case "neutral":
+		return "note"
+	case "warning":
+		return "warning"
+	case "success":
+		return "check"
+	case "danger":
+		return "alert"
+	case "accent":
+		return "tip"
+	default:
+		return "info"
+	}
+}
+
 func validateCallout(raw json.RawMessage) (json.RawMessage, string, error) {
 	obj, _, err := decodeStrictObject(raw, "icon", "tone", "text", "color", "bg")
 	if err != nil {
 		return nil, "", err
-	}
-	icon := "info"
-	if rawIcon, ok := obj["icon"]; ok {
-		if err := json.Unmarshal(rawIcon, &icon); err != nil {
-			return nil, "", fmt.Errorf("%w: invalid icon", ErrInvalidProps)
-		}
-		if err := validateTextValue(icon); err != nil || utf8.RuneCountInString(icon) > maxIconRunes {
-			return nil, "", fmt.Errorf("%w: invalid callout icon", ErrInvalidProps)
-		}
-		if icon == "" {
-			icon = "info"
-		}
 	}
 	tone := "neutral"
 	if rawTone, ok := obj["tone"]; ok {
@@ -954,6 +959,18 @@ func validateCallout(raw json.RawMessage) (json.RawMessage, string, error) {
 		if !allowedCalloutTones[tone] {
 			return nil, "", fmt.Errorf("%w: unsupported callout tone %q", ErrInvalidProps, tone)
 		}
+	}
+	icon := ""
+	if rawIcon, ok := obj["icon"]; ok {
+		if err := json.Unmarshal(rawIcon, &icon); err != nil {
+			return nil, "", fmt.Errorf("%w: invalid icon", ErrInvalidProps)
+		}
+		if err := validateTextValue(icon); err != nil || utf8.RuneCountInString(icon) > maxIconRunes {
+			return nil, "", fmt.Errorf("%w: invalid callout icon", ErrInvalidProps)
+		}
+	}
+	if icon == "" {
+		icon = defaultCalloutIconForTone(tone)
 	}
 	spans, err := decodeSpansField(obj, "text")
 	if err != nil {
@@ -1748,7 +1765,7 @@ func ConvertProps(fromType, toType string, rawProps json.RawMessage) (json.RawMe
 	case TypeTodo:
 		target = TodoProps{Checked: false, Text: spans, Items: []ListItem{{Checked: false, Text: spans}}, PropsSchemaVersion: CurrentPropsSchemaVersion}
 	case TypeCallout:
-		target = CalloutProps{Icon: "info", Tone: "neutral", Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
+		target = CalloutProps{Icon: defaultCalloutIconForTone("neutral"), Tone: "neutral", Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
 	case TypeToggle:
 		target = ToggleProps{Text: spans, PropsSchemaVersion: CurrentPropsSchemaVersion}
 	case TypeBlockquote:

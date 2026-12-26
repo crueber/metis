@@ -72,12 +72,12 @@ func TestWatchAPIACLCSRFAndCRUD(t *testing.T) {
 		t.Fatalf("outsider PUT watch: got %d, want 404", rec.Code)
 	}
 
-	// 3. Unauthorized workspace member on private page -> 403.
-	if rec := doAuthedJSON(env, http.MethodGet, base+"/api/v1/pages/"+privatePg.ID+"/watch", memberCookies, "", nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("member GET private watch: got %d, want 403", rec.Code)
+	// 3. Unauthorized workspace member on private page -> 404 (B6 non-existence boundary).
+	if rec := doAuthedJSON(env, http.MethodGet, base+"/api/v1/pages/"+privatePg.ID+"/watch", memberCookies, "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("member GET private watch: got %d, want 404", rec.Code)
 	}
-	if rec := doAuthedJSON(env, http.MethodPut, base+"/api/v1/pages/"+privatePg.ID+"/watch", memberCookies, memberCSRF, nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("member PUT private watch: got %d, want 403", rec.Code)
+	if rec := doAuthedJSON(env, http.MethodPut, base+"/api/v1/pages/"+privatePg.ID+"/watch", memberCookies, memberCSRF, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("member PUT private watch: got %d, want 404", rec.Code)
 	}
 
 	// 4. Missing/bad CSRF on PUT and DELETE -> 403.
