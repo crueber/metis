@@ -7,6 +7,10 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-26
+### Changed
+- fix: v0.4.1 polish, CI race/security fixes, and CLI backup/restore flags
+
 ## [0.4.0] - 2026-12-26
 
 ### Added
