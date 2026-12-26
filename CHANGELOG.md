@@ -7,6 +7,8 @@ and this project adheres to Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
 ### Added
 - **Rich Static Tables & Balanced Columns (`web/src/js/{core-blocks,spans,editor-blocks}.js`, `web/src/islands/editor.js`, `web/src/blocks/editor/{menus,style}.css`, `web/templates/blocks/table.html`)**: Enabled rich inline text formatting (`Mod+B/I/U/E/K`, colors, links) inside static table cells alongside a persisted `Header row` toggle (`aria-pressed`), and added proportional column width rebalancing (or child unwrap for 2-column layouts) with confirmation on column deletion.
 - **Public Site Duplicate Media Cloning & Workspace Picker (`internal/server/handlers_templates.go`, `internal/server/routes.go`, `web/src/blocks/public/{theme.js,style.css}`)**: Added `GET /api/v1/pub/duplicate/targets`, lazy multi-workspace picker `#public-dup-modal`, and cover/block blob cloning into the target workspace with non-fatal `warnings`.
