@@ -179,8 +179,9 @@ func newBackupFlagSet(out io.Writer) *flag.FlagSet {
 	fs := configFlagSet("backup", out, config.ModeStandalone)
 	fs.String("dest", "", "destination directory (default <data-dir>/backups/<UTC timestamp>)")
 	fs.Bool("encrypt", false, "encrypt the snapshot after writing it")
+	fs.Bool("json", false, "output backup manifest as JSON")
 	fs.Usage = func() {
-		printCommandUsage(fs.Output(), fs, "metis backup [--dest <dir>] [--encrypt] [flags]",
+		printCommandUsage(fs.Output(), fs, "metis backup [--dest <dir>] [--encrypt] [--json] [flags]",
 			"Back up the database with VACUUM INTO and write a blob manifest.\nWithout --dest, the snapshot is written to <data-dir>/backups/<UTC timestamp>.")
 	}
 	return fs

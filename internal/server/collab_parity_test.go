@@ -756,7 +756,7 @@ func TestCollabRemoteOutboxQueueFlushConflictAndDiscard(t *testing.T) {
 	listReq.Header.Set("Accept", "application/json")
 	listRec := httptest.NewRecorder()
 	env.server.Handler().ServeHTTP(listRec, listReq)
-	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), idemKey) {
+	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), idemKey) || !strings.Contains(listRec.Body.String(), `"conn_label"`) {
 		t.Fatalf("GET outbox got %d: %s", listRec.Code, listRec.Body.String())
 	}
 

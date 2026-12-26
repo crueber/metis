@@ -63,11 +63,13 @@ export function syncCodeCaptionDOM(bEl, mod, onPatch) {
   if (id && mod && inp && (mod.props?.caption || '') !== (inp.value || '')) onPatch(id, { caption: inp.value || '' });
 }
 
-export function syncTableBlockDOM(bEl, mod, bumpRowIdx, onPatch) {
+export function syncTableBlockDOM(bEl, mod, bumpRowIdx, onPatch, pushUndo) {
   const id = bEl?.dataset?.blockId;
   if (!id || !mod) return;
-  const nextProps = readTablePropsFromDOM(bEl, mod.props, bumpRowIdx);
-  if (JSON.stringify(mod.props?.rows) !== JSON.stringify(nextProps.rows)) onPatch(id, nextProps);
+  const before = JSON.parse(JSON.stringify(mod.props || {})), nextProps = readTablePropsFromDOM(bEl, mod.props, bumpRowIdx);
+  if (JSON.stringify(before.rows) === JSON.stringify(nextProps.rows)) return;
+  pushUndo?.({ kind: 'table-props', blockId: id, before, after: JSON.parse(JSON.stringify(nextProps)), coalesce: true });
+  onPatch(id, nextProps);
 }
 
 export async function uploadMediaProps(file, forcedType, pageId) {
@@ -430,14 +432,22 @@ export function handleListKeydown(e, blockEl, ed, ctx) {
   return false;
 }
 
+const COMMENT_TARGET_SEL = '.block-editable,.table-cell-editable,[data-field="text"],.doc-static-table td,.doc-static-table th';
+function findSelectionTarget(node, canEdit) {
+  const elNode = node?.nodeType === 1 ? node : node?.parentElement;
+  if (!elNode || (!canEdit && elNode.closest('.code-block,.code-pre'))) return null;
+  const ed = elNode.closest(canEdit ? '.block-editable,.table-cell-editable' : COMMENT_TARGET_SEL);
+  return ed && ed.dataset?.field !== 'code' ? ed : null;
+}
+
 export function updateFloatingToolbar(toolbar, root, canEdit, canComment = false) {
   if (!toolbar || (!canEdit && !canComment)) return;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) { toolbar.hidden = true; return; }
-  const r = sel.getRangeAt(0), a = r.commonAncestorContainer, ed = (a.nodeType === 1 ? a : a.parentElement)?.closest('.block-editable,.table-cell-editable');
-  const rect = ed && root.contains(ed) && ed.dataset.field !== 'code' ? r.getBoundingClientRect() : null;
+  const r = sel.getRangeAt(0), ed = findSelectionTarget(r.commonAncestorContainer, canEdit);
+  const rect = ed && root.contains(ed) ? r.getBoundingClientRect() : null;
   if (!rect || (!rect.width && !rect.height)) { toolbar.hidden = true; return; }
-  const { anchor, focus } = getCaretOffset(ed), s = Math.min(anchor, focus), e = Math.max(anchor, focus);
+  const { anchor, focus } = canEdit ? getCaretOffset(ed) : { anchor: 0, focus: 0 }, s = Math.min(anchor, focus), e = Math.max(anchor, focus);
   const [, mid] = canEdit ? sliceSpans(readSpansFromDOM(ed), s, e) : [null, []];
   for (const b of $$('[data-fmt]', toolbar)) {
     const f = b.dataset.fmt;
@@ -474,8 +484,7 @@ export function renderBlockPresence(root, peers, myUserId) {
 export function openSelectionComment(root) {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-  const r = sel.getRangeAt(0), anc = r.commonAncestorContainer;
-  const ed = (anc.nodeType === 1 ? anc : anc.parentElement)?.closest?.('.block-editable');
+  const r = sel.getRangeAt(0), ed = findSelectionTarget(r.commonAncestorContainer, false);
   const bEl = ed?.closest?.('[data-block-id]');
   if (!ed || !bEl || (root && !root.contains(bEl))) return;
   const rawSel = sel.toString(), quote = [...rawSel.trim()].slice(0, 240).join('');
@@ -862,9 +871,15 @@ export function runEditorUndo(isRedo, ctx) {
     if ('expression' in target) getBlock('equation')?.reconcile(bEl, mod.props, { readOnly: !ctx.isEditableNow() });
     syncBlockVisualAttrs(bEl, mod.props, bEl.dataset.blockType);
     ctx.queueOp({ op: 'update_props', block_id: item.blockId, patch: target });
-  } else if ((item.kind === 'plugin-props' || item.kind === 'list-items') && bEl && mod && target) {
+  } else if ((item.kind === 'plugin-props' || item.kind === 'list-items' || item.kind === 'table-props') && bEl && mod && target) {
+    const actCell = item.kind === 'table-props' && bEl.contains(document.activeElement) ? document.activeElement.closest('.table-cell-editable') : null;
+    const ar = actCell?.dataset.cellRow, ac = actCell?.dataset.cellCol;
     mod.props = JSON.parse(JSON.stringify(target || {}));
     updateBlockInstance(bEl, mod.props, { readOnly: !ctx.isEditableNow() });
+    if (actCell) {
+      const tc = $(`[data-cell-row="${ar}"][data-cell-col="${ac}"]`, bEl) || $('.table-cell-editable', bEl);
+      if (tc) focusElement(tc);
+    }
     ctx.queueOp({ op: 'update_props', block_id: item.blockId, patch: mod.props });
   } else if (item.kind === 'convert' && bEl && target) ctx.convertBlock(bEl, target.type, target.props, false);
   else if (item.kind === 'indent' && bEl) shiftDepthDOM(bEl, ed, isRedo ? item.delta : -item.delta, false, ctx.editCtx);

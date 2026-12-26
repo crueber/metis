@@ -354,3 +354,96 @@ func TestCLIBackupOnlineLockHeldIncludeBlobsAndOIDCRebind(t *testing.T) {
 		t.Fatalf("expected 1 user_rebind_oidc audit_event, got count=%d err=%v", actionCount, err)
 	}
 }
+
+func TestCLIBackupJSONAndRestoreFromDir(t *testing.T) {
+	tmp := t.TempDir()
+	srcData := filepath.Join(tmp, "src")
+	noEnv := func(string) string { return "" }
+	var out, errBuf bytes.Buffer
+
+	if code := run([]string{"migrate", "--data-dir", srcData}, &out, &errBuf, noEnv); code != 0 {
+		t.Fatalf("migrate failed (%d): %s", code, errBuf.String())
+	}
+	if err := os.MkdirAll(filepath.Join(srcData, "blobs", "ef"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcData, "blobs", "ef", "doc.txt"), []byte("from-dir-blob\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. backup --json --include-blobs succeeds and emits valid BackupManifest JSON.
+	bkDir := filepath.Join(tmp, "bk-json")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"backup", "--data-dir", srcData, "--dest", bkDir, "--include-blobs", "--json"}, &out, &errBuf, noEnv); code != 0 {
+		t.Fatalf("backup --json failed (%d): %s", code, errBuf.String())
+	}
+	var manifest store.BackupManifest
+	if err := json.Unmarshal(out.Bytes(), &manifest); err != nil {
+		t.Fatalf("parse backup --json stdout: %v (%q)", err, out.String())
+	}
+	if manifest.DBFile == "" {
+		t.Fatalf("expected non-empty DBFile in manifest: %+v", manifest)
+	}
+
+	// 2. restore --from-dir restores snapshot + auto-detected blobs dir.
+	restoredPlain := filepath.Join(tmp, "restored-from-dir")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"restore", "--from-dir", bkDir, "--target", restoredPlain}, &out, &errBuf, noEnv); code != 0 {
+		t.Fatalf("restore --from-dir failed (%d): %s", code, errBuf.String())
+	}
+	if got, err := os.ReadFile(filepath.Join(restoredPlain, "blobs", "ef", "doc.txt")); err != nil || string(got) != "from-dir-blob\n" {
+		t.Fatalf("restored blob mismatch: %q err=%v", string(got), err)
+	}
+
+	// 3. Reject specifying both --from-dir and --db (exit 2).
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"restore", "--from-dir", bkDir, "--db", filepath.Join(bkDir, manifest.DBFile), "--target", filepath.Join(tmp, "restored-both")}, &out, &errBuf, noEnv); code != 2 {
+		t.Fatalf("expected exit 2 when both --from-dir and --db passed, got %d (err=%q)", code, errBuf.String())
+	}
+
+	// 4. Reject path traversal in manifest.json snapshot filename.
+	travDir := filepath.Join(tmp, "bk-traversal")
+	if err := os.MkdirAll(travDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	badMan, _ := json.Marshal(store.BackupManifest{DBFile: "../escape.db"})
+	if err := os.WriteFile(filepath.Join(travDir, "manifest.json"), badMan, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"restore", "--from-dir", travDir, "--target", filepath.Join(tmp, "restored-trav")}, &out, &errBuf, noEnv); code == 0 {
+		t.Fatalf("expected path traversal manifest to fail, got exit 0")
+	}
+	if !strings.Contains(errBuf.String(), "invalid snapshot filename") {
+		t.Fatalf("expected invalid snapshot filename error, got %q", errBuf.String())
+	}
+
+	// 5. Encrypted backup + restore --from-dir auto-detects manifest.Encrypted.
+	const encKey = "metis-fromdir-encryption-key-32-bytes!!!"
+	encEnv := func(k string) string {
+		if k == "METIS_BACKUP_ENCRYPTION_KEY" {
+			return encKey
+		}
+		return ""
+	}
+	bkEncDir := filepath.Join(tmp, "bk-enc-fromdir")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"backup", "--data-dir", srcData, "--dest", bkEncDir, "--encrypt", "--json"}, &out, &errBuf, encEnv); code != 0 {
+		t.Fatalf("encrypted backup --json failed (%d): %s", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"restore", "--from-dir", bkEncDir, "--target", filepath.Join(tmp, "restored-enc-fail")}, &out, &errBuf, noEnv); code != 2 {
+		t.Fatalf("expected encrypted --from-dir without key to exit 2, got %d (err=%q)", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"restore", "--from-dir", bkEncDir, "--target", filepath.Join(tmp, "restored-enc-ok")}, &out, &errBuf, encEnv); code != 0 {
+		t.Fatalf("encrypted restore --from-dir failed (%d): %s", code, errBuf.String())
+	}
+}

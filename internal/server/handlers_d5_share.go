@@ -2165,10 +2165,11 @@ func (s *Server) handlePublicSiteSubpageGet(w http.ResponseWriter, r *http.Reque
 
 // GET /robots.txt
 func (s *Server) handleRobotsTxt(w http.ResponseWriter, r *http.Request) {
-	origin := strings.TrimRight(s.effectiveBaseURL(r), "/")
+	origin := strings.NewReplacer("\r", "", "\n", "").Replace(strings.TrimRight(s.effectiveBaseURL(r), "/"))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.WriteHeader(http.StatusOK)
+	// #nosec G705 -- Content-Type is text/plain with nosniff; origin is sanitized against CR/LF
 	_, _ = fmt.Fprintf(w, "User-agent: *\nAllow: /pub/\nDisallow: /api/\nDisallow: /w/\nDisallow: /r/\nDisallow: /s/\nDisallow: /auth/\nDisallow: /oauth/\nSitemap: %s/sitemap.xml\n", origin)
 }
 

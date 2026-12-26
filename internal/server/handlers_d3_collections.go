@@ -2388,6 +2388,7 @@ func (s *Server) handleAPICollectionExportCSV(w http.ResponseWriter, r *http.Req
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
+	// #nosec G705 -- RFC 4180 CSV attachment with text/csv, Content-Disposition attachment, nosniff, and formula-injection sanitization
 	_, _ = w.Write(data)
 }
 

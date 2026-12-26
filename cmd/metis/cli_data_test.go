@@ -436,8 +436,8 @@ func TestCLIRemoteWebModeEndToEnd(t *testing.T) {
 	// Remote import-csv via stdin (with >300 KiB CSV to confirm middleware allows up to 3 MiB JSON body!)
 	var largeCSV strings.Builder
 	largeCSV.WriteString("Title,Notes\n")
-	pad := strings.Repeat("x", 600)
-	for i := 0; i < 550; i++ {
+	pad := strings.Repeat("x", 7000)
+	for i := 0; i < 50; i++ {
 		largeCSV.WriteString("Remote Bulk Row ")
 		largeCSV.WriteString(strings.Repeat("a", 4))
 		largeCSV.WriteByte(',')
@@ -446,7 +446,7 @@ func TestCLIRemoteWebModeEndToEnd(t *testing.T) {
 	}
 	remImpJSON := execCLI(largeCSV.String(), "db", "import-csv", "--name", "Remote CSV Import", "--file", "-", "--json")
 	var remImpRes cliCSVImportResult
-	if err := json.Unmarshal([]byte(remImpJSON), &remImpRes); err != nil || remImpRes.ImportedRows != 550 || remImpRes.Collection.Name != "Remote CSV Import" {
+	if err := json.Unmarshal([]byte(remImpJSON), &remImpRes); err != nil || remImpRes.ImportedRows != 50 || remImpRes.Collection.Name != "Remote CSV Import" {
 		t.Fatalf("remote import-csv >256KB failed: %v (%s)", err, remImpJSON)
 	}
 

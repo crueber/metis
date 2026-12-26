@@ -201,6 +201,7 @@ func BuildBlockView(in BlockInput, canEdit bool, lease *ActiveLease) (BlockView,
 		bv.AriaLabel = "Equation"
 		bv.MathExpr = p.Expression
 		if p.Expression != "" {
+			// #nosec G203 -- RenderMathHTML emits only allowlisted semantic math spans with html.EscapeString
 			bv.MathHTML = template.HTML(block.RenderMathHTML(p.Expression, true))
 		}
 	case block.TOCProps:

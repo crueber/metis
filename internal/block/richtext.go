@@ -377,6 +377,110 @@ func PlainText(spans []Span) string {
 	return sb.String()
 }
 
+// SpansToMarkdown renders inline rich-text spans to CommonMark Markdown,
+// preserving marks, inline code, inline math, links, and mentions.
+func SpansToMarkdown(spans []Span) string {
+	if len(spans) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, s := range spans {
+		if s.V == "" {
+			continue
+		}
+		switch s.T {
+		case SpanText:
+			writeMarkdownMarkedText(&sb, s.V, s.M)
+		case SpanCode:
+			writeMarkdownCodeSpan(&sb, s.V)
+		case SpanMath:
+			sb.WriteByte('$')
+			sb.WriteString(s.V)
+			sb.WriteByte('$')
+		case SpanLink:
+			if ValidateLinkHref(s.Href) != nil {
+				writeMarkdownMarkedText(&sb, s.V, s.M)
+				continue
+			}
+			sb.WriteByte('[')
+			writeMarkdownMarkedText(&sb, s.V, s.M)
+			sb.WriteString("](")
+			sb.WriteString(s.Href)
+			sb.WriteByte(')')
+		case SpanMention:
+			if s.Kind == "page" && s.Href != "" && ValidateLinkHref(s.Href) == nil {
+				sb.WriteByte('[')
+				sb.WriteString(s.V)
+				sb.WriteString("](")
+				sb.WriteString(s.Href)
+				sb.WriteByte(')')
+			} else {
+				sb.WriteString(s.V)
+			}
+		default:
+			sb.WriteString(s.V)
+		}
+	}
+	return sb.String()
+}
+
+func writeMarkdownMarkedText(sb *strings.Builder, text string, marks []string) {
+	norm, err := canonicalizeMarks(marks)
+	if err != nil {
+		norm = nil
+	}
+	for _, m := range norm {
+		switch m {
+		case "b":
+			sb.WriteString("**")
+		case "i":
+			sb.WriteByte('*')
+		case "s":
+			sb.WriteString("~~")
+		case "u":
+			sb.WriteString("<u>")
+		}
+	}
+	sb.WriteString(text)
+	for i := len(norm) - 1; i >= 0; i-- {
+		switch norm[i] {
+		case "b":
+			sb.WriteString("**")
+		case "i":
+			sb.WriteByte('*')
+		case "s":
+			sb.WriteString("~~")
+		case "u":
+			sb.WriteString("</u>")
+		}
+	}
+}
+
+func writeMarkdownCodeSpan(sb *strings.Builder, code string) {
+	maxRun := 0
+	curRun := 0
+	for i := 0; i < len(code); i++ {
+		if code[i] == '`' {
+			curRun++
+			if curRun > maxRun {
+				maxRun = curRun
+			}
+		} else {
+			curRun = 0
+		}
+	}
+	fence := strings.Repeat("`", maxRun+1)
+	sb.WriteString(fence)
+	if maxRun > 0 && (strings.HasPrefix(code, "`") || strings.HasSuffix(code, "`")) {
+		sb.WriteByte(' ')
+		sb.WriteString(code)
+		sb.WriteByte(' ')
+	} else {
+		sb.WriteString(code)
+	}
+	sb.WriteString(fence)
+}
+
 func endsWithSpace(s string) bool {
 	r, _ := utf8.DecodeLastRuneInString(s)
 	return r == ' ' || r == '\n' || r == '\t'

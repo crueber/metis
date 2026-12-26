@@ -1646,14 +1646,15 @@ function hydrateSettingsOutboxSection({ pending = 0, conflict = 0, dead = 0, ite
       listEl.append(el('p', 'settings-section-desc', 'No queued remote edits.'));
     } else {
       ensureDrawerStyle();
-      for (const { cid, item } of items) {
+      for (const { cid, connLabel, item } of items) {
         const cleanErr = sanitizeOutboxError(item.last_error);
         const stateText = item.state || 'pending';
+        const pageLbl = item.page_title || `${connLabel ? `${connLabel} · ` : ''}Page ${String(item.page_id || '').slice(0, 8)}…`;
         const label = cleanErr
-          ? `${item.page_title || item.page_id || 'Page'} (${stateText}): ${cleanErr}`
-          : `${item.page_title || item.page_id || 'Page'} (${stateText})`;
+          ? `${pageLbl} (${stateText}): ${cleanErr}`
+          : `${pageLbl} (${stateText})`;
         listEl.append(el('div', 'remote-sync-conflict-row',
-          el('span', null, label),
+          el('span', { title: item.page_id || '' }, label),
           renderOutboxIssueActions(cid, item)
         ));
       }
@@ -1704,6 +1705,7 @@ async function refreshOutboxBanner() {
   for (const entry of results) {
     if (!entry?.res) continue;
     const { cid, res } = entry;
+    const connLabel = res?.conn_label || '';
     const c = res.counts || res;
     const p = Number(c.pending || 0) + Number(c.sending || 0);
     const cf = Number(c.conflict || 0);
@@ -1713,8 +1715,8 @@ async function refreshOutboxBanner() {
     dead += d;
     if (p > 0) syncConns.add(cid);
     for (const it of res.items || []) {
-      if (it.state !== 'acked') allItems.push({ cid, item: it });
-      if (it.state === 'conflict' || it.state === 'dead') issues.push({ cid, item: it });
+      if (it.state !== 'acked') allItems.push({ cid, connLabel, item: it });
+      if (it.state === 'conflict' || it.state === 'dead') issues.push({ cid, connLabel, item: it });
     }
   }
 
@@ -1756,11 +1758,12 @@ async function refreshOutboxBanner() {
 
   if (!hasSettingsQueue && issues.length) {
     const list = el('div', 'remote-sync-conflicts');
-    for (const { cid, item } of issues) {
+    for (const { cid, connLabel, item } of issues) {
       const cleanErr = sanitizeOutboxError(item.last_error);
-      const label = `${item.page_title || item.page_id || 'Page'}: ${cleanErr || item.state}`;
+      const pageLbl = item.page_title || `${connLabel ? `${connLabel} · ` : ''}Page ${String(item.page_id || '').slice(0, 8)}…`;
+      const label = `${pageLbl}: ${cleanErr || item.state}`;
       const row = el('div', 'remote-sync-conflict-row',
-        el('span', null, label),
+        el('span', { title: item.page_id || '' }, label),
         renderOutboxIssueActions(cid, item)
       );
       list.append(row);

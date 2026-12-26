@@ -120,7 +120,14 @@ export function filterSlashItems(pop, query, targetBlockEl) {
     const show = !q || `${label} ${group} ${aliases} ${(it.textContent || '').toLowerCase()}`.includes(q);
     it.hidden = !show; it.classList.remove('active'); aria(it, 'selected', false);
     if (!show) continue;
-    const rank = !q ? 0 : label.startsWith(q) ? 0 : label.includes(q) ? 1 : aliases.split(/\s+/).some((t) => t.startsWith(q)) ? 2 : group.startsWith(q) ? 3 : 4;
+    const aliasList = aliases.split(/\s+/);
+    const rank = !q ? 0
+      : label === q ? 0
+      : (label.startsWith(q) || aliasList.includes(q)) ? 1
+      : label.includes(q) ? 2
+      : aliasList.some((t) => t.startsWith(q)) ? 3
+      : group.startsWith(q) ? 4
+      : 5;
     if (rank < bestRank) { bestRank = rank; bestIdx = visible.length; }
     visible.push(it);
     if (it.dataset.group) groups.add(it.dataset.group);
@@ -993,7 +1000,14 @@ export async function handleSecondaryClick(e, ctx) {
   if (tableBtn && ctx.canEdit) {
     const bEl = tableBtn.closest('[data-block-id]'), id = bEl?.dataset?.blockId, mod = id && ctx.blockMap.get(id);
     const kind = tableBtn.hasAttribute('data-table-add-row') ? 'row' : tableBtn.hasAttribute('data-table-add-col') ? 'col' : tableBtn.hasAttribute('data-table-del-col') ? 'del-col' : tableBtn.hasAttribute('data-table-toggle-header') ? 'toggle-header' : 'del-row';
-    if (mod) { mod.props = ctx.mutateTableStructure(bEl, mod, kind, ctx.canEdit); ctx.queueOp({ op: 'update_props', block_id: id, patch: mod.props }); }
+    if (mod) {
+      const before = JSON.parse(JSON.stringify(mod.props || {})), next = ctx.mutateTableStructure(bEl, mod, kind, ctx.canEdit);
+      if (before.header !== next.header || JSON.stringify(before.rows) !== JSON.stringify(next.rows)) {
+        mod.props = next;
+        ctx.pushUndo?.({ kind: 'table-props', blockId: id, before, after: JSON.parse(JSON.stringify(next)) });
+        ctx.queueOp({ op: 'update_props', block_id: id, patch: next });
+      }
+    }
     return true;
   }
   const mathEl = hit(e, '.math-inline');

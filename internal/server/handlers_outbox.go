@@ -105,10 +105,15 @@ func (s *Server) handleAPIRemoteOutboxList(w http.ResponseWriter, r *http.Reques
 		writeProblem(w, r, http.StatusInternalServerError, "internal", "Internal Server Error", "Unable to count outbox states.", true, nil)
 		return
 	}
+	label := strings.TrimSpace(rc.Name)
+	if label == "" {
+		label = rc.ServerURL
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"conn_id": rc.ID,
-		"items":   items,
-		"counts":  counts,
+		"conn_id":    rc.ID,
+		"conn_label": label,
+		"items":      items,
+		"counts":     counts,
 	})
 }
 

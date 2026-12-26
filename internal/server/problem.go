@@ -28,15 +28,21 @@ type Problem struct {
 }
 
 func wantsJSON(r *http.Request) bool {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "application/json") || strings.HasPrefix(ct, "application/problem+json") {
 		return true
 	}
 	accept := strings.ToLower(r.Header.Get("Accept"))
 	if strings.Contains(accept, "application/json") || strings.Contains(accept, "application/problem+json") {
 		return !strings.Contains(accept, "text/html")
 	}
-	ct := strings.ToLower(r.Header.Get("Content-Type"))
-	return strings.HasPrefix(ct, "application/json")
+	if strings.HasPrefix(ct, "application/x-www-form-urlencoded") || strings.HasPrefix(ct, "multipart/form-data") {
+		return false
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		return true
+	}
+	return false
 }
 
 func writeProblem(w http.ResponseWriter, r *http.Request, status int, code, title, detail string, retryable bool, fieldErrs []FieldError) {

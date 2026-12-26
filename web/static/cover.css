@@ -55,7 +55,7 @@
   align-items: center;
   gap: 4px;
   opacity: 0;
-  transition: opacity var(--t-fast);
+  transition: opacity 0.12s ease;
 }
 
 .page-header:hover .masthead-actions,
@@ -68,6 +68,11 @@
 }
 
 .masthead-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--hit-min);
+  white-space: nowrap;
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--ink-secondary);

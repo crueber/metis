@@ -205,7 +205,9 @@
   text-decoration: underline;
   text-underline-offset: 2px;
   word-break: break-word;
-  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .db-bar-wrap {
@@ -411,10 +413,29 @@ progress.db-progress::-moz-progress-bar {
   background: var(--bg-elevated);
 }
 
+dialog.modal-sm:has(.db-modal-form) {
+  width: min(560px, calc(100vw - 24px));
+  margin: auto;
+}
+
+dialog.modal-sm .db-modal-form .input-compact,
+dialog.modal-sm .db-modal-form .select-compact {
+  width: auto;
+  flex: 1 1 120px;
+  min-width: 0;
+}
+
+dialog.modal-sm .db-modal-form .db-tpl-icon-inp {
+  width: 56px;
+  flex: 0 0 56px;
+}
+
 .db-modal-form {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .db-modal-form textarea {
@@ -428,6 +449,7 @@ progress.db-progress::-moz-progress-bar {
 
 .db-tpl-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -435,6 +457,12 @@ progress.db-progress::-moz-progress-bar {
   border: 1px solid var(--border);
   border-radius: var(--r-sm);
   background: var(--bg-surface);
+}
+
+.db-tpl-row > span:first-child {
+  min-width: 0;
+  flex: 1 1 140px;
+  overflow-wrap: anywhere;
 }
 
 /* Shared extra view toolbar */
@@ -984,7 +1012,16 @@ progress.db-progress::-moz-progress-bar {
   border: 1px solid var(--border-strong);
   border-radius: var(--r-md);
   background: var(--bg-surface);
+  min-width: 0;
+  max-width: 100%;
 }
+
+.board-col { min-width: 0; }
+.board-card { min-width: 0; overflow: hidden; }
+.board-card-title { overflow-wrap: anywhere; }
+.board-card-foot { flex-wrap: wrap; gap: 6px; min-width: 0; }
+.board-card-meta { flex-wrap: wrap; max-width: 100%; min-width: 0; }
+.db-meta-pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
 .db-tpl-icon-inp {
   width: 56px;

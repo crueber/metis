@@ -55,13 +55,13 @@ export function renderPreview(previewEl, it, onClear) {
       ...(isReq
         ? [el('p', 'comment-text', `${it.actor_name || 'Member'} requested `, el('strong', null, roleLbl(it.desired_role || 'view')), ' access.'), reqActs(it)]
         : [el('blockquote', 'doc-callout preview-quote', el('div', null, it.block_preview || 'Original block is no longer available.'))])),
-    isReq ? null : el('div', 'preview-thread-card',
+    ...(isReq ? [] : [el('div', 'preview-thread-card',
       el('div', 'section-kicker', 'Activity detail'),
       el('div', 'comment-card',
         el('div', 'comment-meta',
           el('span', 'comment-author', el('span', { className: `owner-mini ${avatarClass(it.actor_color)}`, 'aria-hidden': 'true', textContent: it.actor_initials || 'U' }), el('span', null, it.actor_name || 'Member')),
           el('span', 'comment-time', it.time_label || '')),
-        el('div', 'comment-text', it.snippet || '')))
+        el('div', 'comment-text', it.snippet || '')))]),
   );
 }
 

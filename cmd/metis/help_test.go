@@ -150,8 +150,8 @@ func TestCLIHelpListsCommandFlags(t *testing.T) {
 		want []string
 	}{
 		{args: []string{"serve", "--help"}, want: []string{"-no-migrate", "-data-dir", "-addr"}},
-		{args: []string{"backup", "--help"}, want: []string{"-dest", "-encrypt", "-data-dir"}},
-		{args: []string{"restore", "--help"}, want: []string{"-db", "-target", "-age-identity"}},
+		{args: []string{"backup", "--help"}, want: []string{"-dest", "-encrypt", "-json", "-data-dir"}},
+		{args: []string{"restore", "--help"}, want: []string{"-db", "-from-dir", "-target", "-age-identity"}},
 		{args: []string{"user", "create", "--help"}, want: []string{"-email", "-admin", "-workspace", "-password"}},
 		{args: []string{"pages", "create", "--help"}, want: []string{"-title", "-body-stdin", "-template"}},
 		{args: []string{"db", "rows", "--help"}, want: []string{"-limit", "default 100", "-filter"}},

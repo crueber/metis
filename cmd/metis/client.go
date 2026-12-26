@@ -1119,7 +1119,7 @@ func newRemoteBackend(prof cliProfile) *remoteBackend {
 	return &remoteBackend{
 		prof: prof,
 		client: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout: 120 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

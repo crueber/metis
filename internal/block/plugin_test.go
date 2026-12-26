@@ -121,6 +121,7 @@ func TestExportMarkdownAllBlockTypes(t *testing.T) {
 		{"divider", TypeDivider, `{}`, "", 0, "---\n\n"},
 		{"callout", TypeCallout, `{"text":[{"t":"text","v":"Note"}]}`, "", 0, "> Note\n\n"},
 		{"table", TypeTable, `{"header":true,"rows":[[[{"t":"text","v":"A|B"}]],[[{"t":"text","v":"1\n2"}]]]}`, "", 0, "| A\\|B |\n| --- |\n| 1 2 |\n\n"},
+		{"table_rich_spans", TypeTable, `{"header":true,"rows":[[[{"t":"text","v":"Bold","m":["b"]}],[{"t":"text","v":"Ital","m":["i"]}]],[[{"t":"code","v":"a` + "`" + `b"}],[{"t":"math","v":"x^2"},{"t":"text","v":" "},{"t":"link","v":"Docs","m":["b"],"href":"https://example.com"}]]]}`, "", 0, "| **Bold** | *Ital* |\n| --- | --- |\n| ``a`b`` | $x^2$ [**Docs**](https://example.com) |\n\n"},
 		{"table_empty", TypeTable, `{"rows":[]}`, "", 0, ""},
 		{"image", TypeImage, `{"file_id":"` + fid + `","caption":"Cap"}`, "", 0, "![Cap](/f/" + fid + ")\n\n"},
 		{"file", TypeFile, `{"file_id":"` + fid + `","name":"spec.pdf"}`, "", 0, "[spec.pdf](/f/" + fid + ")\n\n"},
@@ -138,6 +139,45 @@ func TestExportMarkdownAllBlockTypes(t *testing.T) {
 				t.Fatalf("ExportMarkdown(%s) = %q, want %q", tc.name, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSpansToMarkdown(t *testing.T) {
+	pid := ids.New()
+	uid := ids.New()
+	spans := []Span{
+		{T: SpanText, V: "b", M: []string{"b"}},
+		{T: SpanText, V: " "},
+		{T: SpanText, V: "i", M: []string{"i"}},
+		{T: SpanText, V: " "},
+		{T: SpanText, V: "s", M: []string{"s"}},
+		{T: SpanText, V: " "},
+		{T: SpanText, V: "u", M: []string{"u"}},
+		{T: SpanText, V: " "},
+		{T: SpanCode, V: "plain"},
+		{T: SpanText, V: " "},
+		{T: SpanCode, V: "`wrap`"},
+		{T: SpanText, V: " "},
+		{T: SpanMath, V: "a+b"},
+		{T: SpanText, V: " "},
+		{T: SpanLink, V: "Link", M: []string{"i"}, Href: "https://example.com"},
+		{T: SpanText, V: " "},
+		{T: SpanLink, V: "Bad", Href: "javascript:alert(1)"},
+		{T: SpanText, V: " "},
+		{T: SpanMention, Kind: "page", ID: pid, V: "PageLink", Href: "/w/ws/p/" + pid},
+		{T: SpanText, V: " "},
+		{T: SpanMention, Kind: "page", ID: pid, V: "PageNoHref"},
+		{T: SpanText, V: " "},
+		{T: SpanMention, Kind: "user", ID: uid, V: "@Alice"},
+		{T: SpanText, V: " "},
+		{T: SpanMention, Kind: "date", V: "2026-12-26"},
+	}
+	want := "**b** *i* ~~s~~ <u>u</u> `plain` `` `wrap` `` $a+b$ [*Link*](https://example.com) Bad [PageLink](/w/ws/p/" + pid + ") PageNoHref @Alice 2026-12-26"
+	if got := SpansToMarkdown(spans); got != want {
+		t.Fatalf("SpansToMarkdown() = %q, want %q", got, want)
+	}
+	if got := SpansToMarkdown(nil); got != "" {
+		t.Fatalf("SpansToMarkdown(nil) = %q, want empty", got)
 	}
 }
 

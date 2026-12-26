@@ -261,7 +261,7 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 		return 2
 	}
 
-	// Extract --dest, --encrypt, --include-blobs, --key-file, and --key-env before passing remaining args to config.Load.
+	// Extract --dest, --encrypt, --include-blobs, --json, --key-file, and --key-env before passing remaining args to config.Load.
 	var destVal, keyFileVal, keyEnvVal string
 	var encryptFlag, includeBlobs bool
 	var cfgArgs []string
@@ -291,6 +291,8 @@ func runBackup(args []string, stdout, stderr io.Writer, getenv func(string) stri
 			includeBlobs = true
 		case a == "--include-blobs=false":
 			includeBlobs = false
+		case a == "--json" || a == "-json" || strings.HasPrefix(a, "--json=") || strings.HasPrefix(a, "-json="):
+			// --json is accepted explicitly; backup always outputs the manifest JSON on stdout.
 		default:
 			cfgArgs = append(cfgArgs, a)
 		}
@@ -420,6 +422,7 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dbFile := fs.String("db", "", "path to backup database file (.db, .db.enc, or .db.age)")
+	fromDir := fs.String("from-dir", "", "path to backup directory containing manifest.json")
 	blobsDir := fs.String("blobs", "", "optional path to backup blobs directory")
 	targetDir := fs.String("target", "", "target data directory")
 	decrypt := fs.Bool("decrypt", false, "decrypt an encrypted (.db.enc or .db.age) backup before restoring")
@@ -428,7 +431,7 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 	keyEnv := fs.String("key-env", "", "name of environment variable containing decryption key for encrypted backups")
 	ageIdentity := fs.String("age-identity", "", "path to age identity file for .db.age backups")
 	fs.Usage = func() {
-		printCommandUsage(fs.Output(), fs, "metis restore --db <file> [--blobs <dir>] --target <dir> [flags]",
+		printCommandUsage(fs.Output(), fs, "metis restore (--db <file> | --from-dir <dir>) [--blobs <dir>] --target <dir> [flags]",
 			"Restore a database snapshot (optionally encrypted) and blobs, then verify the restored database.")
 	}
 
@@ -438,8 +441,14 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 	if err := fs.Parse(args); err != nil {
 		return parseExit(err)
 	}
-	if *dbFile == "" || *targetDir == "" {
-		fmt.Fprintln(stderr, "usage: metis restore --db <file> [--blobs <dir>] --target <dir> [--decrypt] [--key <key>|--key-file <path>|--key-env <var>] [--age-identity <path>]")
+	hasDB := strings.TrimSpace(*dbFile) != ""
+	hasFromDir := strings.TrimSpace(*fromDir) != ""
+	if hasDB && hasFromDir {
+		fmt.Fprintln(stderr, "restore error: specify either --db or --from-dir, not both")
+		return 2
+	}
+	if (!hasDB && !hasFromDir) || strings.TrimSpace(*targetDir) == "" {
+		fmt.Fprintln(stderr, "usage: metis restore (--db <file> | --from-dir <dir>) [--blobs <dir>] --target <dir> [--decrypt] [--key <key>|--key-file <path>|--key-env <var>] [--age-identity <path>]")
 		return 2
 	}
 	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(*targetDir)), "postgres://") ||
@@ -447,6 +456,42 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 		(getenv != nil && store.DetectDialect(getenv("METIS_DB_URL")) == store.DialectPostgres) {
 		fmt.Fprintln(stderr, "restore error: metis restore is for SQLite snapshots; PostgreSQL deployments must restore with pg_restore or WAL recovery")
 		return 2
+	}
+
+	var manifestEncrypted bool
+	if hasFromDir {
+		dir := strings.TrimSpace(*fromDir)
+		manifestPath := filepath.Join(dir, "manifest.json")
+		// #nosec G304 -- operator-supplied backup directory manifest path
+		mb, err := os.ReadFile(manifestPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "restore error: read %s: %v\n", manifestPath, err)
+			return 1
+		}
+		var manifest store.BackupManifest
+		if err := json.Unmarshal(mb, &manifest); err != nil {
+			fmt.Fprintf(stderr, "restore error: parse %s: %v\n", manifestPath, err)
+			return 1
+		}
+		snap := manifest.EncryptedFile
+		if snap == "" {
+			snap = manifest.DBFile
+		}
+		if snap == "" {
+			snap = manifest.DeltaFile
+		}
+		if filepath.Base(snap) != snap || snap == "" || snap == "." || snap == ".." {
+			fmt.Fprintf(stderr, "restore error: invalid snapshot filename %q in manifest.json\n", snap)
+			return 1
+		}
+		*dbFile = filepath.Join(dir, snap)
+		if strings.TrimSpace(*blobsDir) == "" {
+			candBlobs := filepath.Join(dir, "blobs")
+			if info, serr := os.Stat(candBlobs); serr == nil && info.IsDir() {
+				*blobsDir = candBlobs
+			}
+		}
+		manifestEncrypted = manifest.Encrypted
 	}
 
 	key := strings.TrimSpace(*keyVal)
@@ -474,7 +519,7 @@ func runRestore(args []string, stdout, stderr io.Writer, getenv func(string) str
 			key = envKey
 		}
 	}
-	needsDecrypt := *decrypt || strings.HasSuffix(*dbFile, ".enc") || strings.HasSuffix(*dbFile, ".age")
+	needsDecrypt := *decrypt || manifestEncrypted || strings.HasSuffix(*dbFile, ".enc") || strings.HasSuffix(*dbFile, ".age")
 	if needsDecrypt && strings.HasSuffix(*dbFile, ".age") && strings.TrimSpace(*ageIdentity) == "" {
 		fmt.Fprintln(stderr, "restore error: --age-identity is required to decrypt .age backups")
 		return 2

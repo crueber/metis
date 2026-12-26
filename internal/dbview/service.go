@@ -4036,12 +4036,12 @@ func csvValueToJSON(prop store.Property, val string) (json.RawMessage, error) {
 		case "false", "no", "0":
 			return json.RawMessage("false"), nil
 		default:
-			return nil, ErrInvalidCellValue
+			return nil, fmt.Errorf("%w: invalid boolean (expected true/false)", ErrInvalidCellValue)
 		}
 	case PropNumber:
 		f, _, ok := parseCSVNumber(val)
 		if !ok {
-			return nil, ErrInvalidCellValue
+			return nil, fmt.Errorf("%w: invalid number", ErrInvalidCellValue)
 		}
 		b, _ := json.Marshal(f)
 		return b, nil
@@ -4058,7 +4058,7 @@ func csvValueToJSON(prop store.Property, val string) (json.RawMessage, error) {
 				return b, nil
 			}
 		}
-		return nil, ErrInvalidCellValue
+		return nil, fmt.Errorf("%w: invalid date (expected YYYY-MM-DD)", ErrInvalidCellValue)
 	case PropMultiSelect:
 		parts := strings.Split(val, ",")
 		clean := make([]string, 0, len(parts))

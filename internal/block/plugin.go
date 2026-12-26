@@ -374,7 +374,7 @@ func ExportMarkdown(blockType string, rawProps json.RawMessage, plainText string
 		for ri, row := range p.Rows {
 			sb.WriteString("|")
 			for _, cell := range row {
-				cellTxt := strings.ReplaceAll(strings.ReplaceAll(PlainText(cell), "|", "\\|"), "\n", " ")
+				cellTxt := strings.ReplaceAll(strings.ReplaceAll(SpansToMarkdown(cell), "|", "\\|"), "\n", " ")
 				sb.WriteString(" ")
 				sb.WriteString(cellTxt)
 				sb.WriteString(" |")

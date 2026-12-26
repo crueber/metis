@@ -291,6 +291,13 @@ func (s *Server) handleAPINotificationsList(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func requestOriginConn(r *http.Request) string {
+	if c := strings.TrimSpace(r.Header.Get("X-Metis-Conn-Id")); c != "" {
+		return c
+	}
+	return strings.TrimSpace(r.URL.Query().Get("conn_id"))
+}
+
 // A23: PATCH /api/v1/notifications/{notificationID}
 func (s *Server) handleAPINotificationPatch(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCSRF(w, r) {
@@ -327,7 +334,7 @@ func (s *Server) handleAPINotificationPatch(w http.ResponseWriter, r *http.Reque
 	}
 	unread, _ := s.notifySvc.UnreadCount(r.Context(), ws.ID, p.UserID)
 	if s.hub != nil {
-		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, "")
+		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, requestOriginConn(r))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"notification": updated,
@@ -385,7 +392,7 @@ func (s *Server) handleAPINotificationsReadAll(w http.ResponseWriter, r *http.Re
 	}
 	unread, _ := s.notifySvc.UnreadCount(r.Context(), ws.ID, p.UserID)
 	if s.hub != nil {
-		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, "")
+		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, requestOriginConn(r))
 	}
 	if !isJSON && !wantsJSON(r) {
 		// #nosec G710 -- target is a same-origin /w/{slug}/inbox path; filter is validated before redirect
@@ -519,7 +526,7 @@ func (s *Server) handleAPIAccessRequestDecide(w http.ResponseWriter, r *http.Req
 	}
 	unread, _ := s.notifySvc.UnreadCount(r.Context(), ws.ID, p.UserID)
 	if s.hub != nil {
-		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, "")
+		s.hub.PublishInv(ws.ID, "inbox:"+p.UserID, int64(unread), []string{"inbox"}, requestOriginConn(r))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"access_request": decided,

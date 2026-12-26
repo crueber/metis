@@ -1,14 +1,17 @@
 // D5 Inbox Two-Pane Island (eager bootstrap + lazy renderer, zero innerHTML).
 import { errMsg, get, patch, post, scopeUrl } from '../js/api.js';
 import { $, $$, btn, clearChildren, el, enc, hit, readBootstrap, setTabActive, skeletons } from '../js/dom.js';
-import { subscribeRealtime } from '../js/realtime.js';
+import { getTabConnId, subscribeRealtime } from '../js/realtime.js';
 import { showToast } from '../js/toast.js';
 
 export function mountInbox() {
   const nav = (window.__metisNav ??= {}), root = $('[data-island="inbox"]'), badge = $('#sidebar-inbox-badge'), bootstrap = readBootstrap(), fail = (e) => showToast(errMsg(e, 'Request failed'));
   if (!root || nav.inbox?.el === root) return;
   nav.inbox?.destroy();
-  let alive = true, uiPromise = null;
+  let alive = true, uiPromise = null, reloadSeq = 0;
+  const connId = getTabConnId();
+  const withConn = (u) => `${u}${u.includes('?') ? '&' : '?'}conn_id=${enc(connId)}`;
+  const connHdr = { headers: { 'X-Metis-Conn-Id': connId } };
   const ui = () => (uiPromise ??= import('/static/blocks/inbox/render.js'));
   ui().catch(() => {});
   const setUnread = (r, fb) => {
@@ -21,6 +24,7 @@ export function mountInbox() {
   const withWs = (u) => (wsQ ? `${u}${u.includes('?') ? '&' : '?'}${wsQ}` : u);
   const fetchNotifs = (q) => get(withWs(`/api/v1/notifications?${q}`));
   const unsubRT = bootstrap.user_id ? subscribeRealtime([`inbox:${bootstrap.user_id}`], async (f) => {
+    if (f.origin_conn && f.origin_conn === connId) return;
     if (alive && f.topic === `inbox:${bootstrap.user_id}` && (f.type === 'inv' || f.type === 'page_edited')) await reloadFilter(activeFilter, true);
   }) : null;
 
@@ -57,16 +61,18 @@ export function mountInbox() {
   }
 
   async function reloadFilter(filter, keepSel = false) {
-    const prevSel = keepSel ? selectedId : '';
+    const seq = ++reloadSeq, prevSel = keepSel ? selectedId : '';
     activeFilter = root.dataset.filter = filter;
     const hf = $('#mark-all-read-filter', root); if (hf) hf.value = filter;
     setTabActive($$('.inbox-tab', root), $(`.inbox-tab[data-inbox-filter="${filter}"]`, root));
     const m = await ui();
+    if (!alive || seq !== reloadSeq) return;
     if (!prevSel) { m.clearPreview(root, listEl, previewEl, setSel); history.replaceState(null, '', inboxUrl(`filter=${enc(filter)}`)); }
     clearChildren(listEl);
     listEl?.append(skeletons(4));
     try {
       const res = await fetchNotifs(`filter=${enc(filter)}&limit=50`);
+      if (!alive || seq !== reloadSeq) return;
       if (typeof res?.unread === 'number') setUnread(res);
       clearChildren(listEl);
       const items = res?.items || [];
@@ -74,11 +80,14 @@ export function mountInbox() {
         m.clearPreview(root, listEl, previewEl, setSel);
         listEl.append(filter === 'unread' ? m.caughtUp(() => reloadFilter('all')) : el('div', 'empty-state', 'No notifications in this view.'));
       } else {
-        setSel(prevSel);
+        const keep = keepSel && prevSel && selectedId === prevSel && items.some((x) => x.id === prevSel);
+        if (keep) setSel(prevSel);
+        else if (selectedId === prevSel) setSel('');
         for (const it of items) { itemCache.set(it.id, it); listEl.append(m.renderRow(it, selectedId, rowHref)); }
       }
       if (res?.next_cursor) listEl.append(el('div', 'inbox-load-more-wrap', btn('btn-secondary btn-xs', 'Load more', { id: 'inbox-load-more', dataset: { nextCursor: res.next_cursor } })));
     } catch (err) {
+      if (!alive || seq !== reloadSeq) return;
       clearChildren(listEl);
       listEl?.append(el('div', 'empty-state', el('span', null, `${errMsg(err, 'Unable to load notifications')} `), btn('btn-xs', 'Retry', { onClick: () => reloadFilter(filter, keepSel) })));
       if (!keepSel) fail(err);
@@ -96,7 +105,7 @@ export function mountInbox() {
       if (!reqId) return;
       $$('button', box).forEach((b) => { b.disabled = true; });
       try {
-        const res = await post(`/api/v1/access-requests/${enc(reqId)}/decide`, { decision: action });
+        const res = await post(withConn(`/api/v1/access-requests/${enc(reqId)}/decide`), { decision: action }, connHdr);
         const role = res?.grant?.role || itemCache.get(notifId)?.desired_role;
         const row = notifId ? $(`.notif-item[data-notif-id="${CSS.escape(notifId)}"]`, listEl) : reqBtn.closest('.notif-item');
         for (const bx of [box, row && $('.notif-actions', row), selectedId === notifId && $('.notif-actions', previewEl)]) {
@@ -116,7 +125,7 @@ export function mountInbox() {
     if (readBtn) {
       const id = readBtn.dataset.notifId, nextRead = readBtn.dataset.unread === 'true', m = await ui();
       try {
-        const res = await patch(withWs(`/api/v1/notifications/${enc(id)}`), { read: nextRead });
+        const res = await patch(withConn(withWs(`/api/v1/notifications/${enc(id)}`)), { read: nextRead }, connHdr);
         const row = $(`.notif-item[data-notif-id="${CSS.escape(id)}"]`, listEl);
         if (itemCache.has(id)) itemCache.get(id).unread = !nextRead;
         m.syncRowUnread(row, nextRead);
@@ -126,7 +135,7 @@ export function mountInbox() {
         if (activeFilter === 'unread' && nextRead && row) await advanceAfterRemove(row);
         if (nextRead) m.undoToast('Marked as read', async () => {
           try {
-            const ur = await patch(withWs(`/api/v1/notifications/${enc(id)}`), { read: false });
+            const ur = await patch(withConn(withWs(`/api/v1/notifications/${enc(id)}`)), { read: false }, connHdr);
             if (itemCache.has(id)) itemCache.get(id).unread = true;
             setUnread(ur, Number(badge?.textContent || 0) + 1);
             if (activeFilter === 'unread') await reloadFilter('unread', true);
@@ -159,7 +168,7 @@ export function mountInbox() {
   $('#mark-all-read-form', root)?.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      const m = await ui(), res = await post(withWs('/api/v1/notifications/read-all'), { filter: activeFilter });
+      const m = await ui(), res = await post(withConn(withWs('/api/v1/notifications/read-all')), { filter: activeFilter }, connHdr);
       $$('.notif-item', listEl).forEach((n) => m.syncRowUnread(n, true));
       const tog = $('#preview-toggle-read', previewEl);
       if (tog) { tog.dataset.unread = 'false'; tog.textContent = 'Mark unread'; }

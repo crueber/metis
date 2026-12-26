@@ -970,3 +970,57 @@ func TestB2B6B33ShareGeneralRoleAccessRequestAndRateLimits(t *testing.T) {
 		t.Fatalf("expected 429 after exceeding share password rate limit")
 	}
 }
+
+func TestAccessRequestFormPOSTRedirectVsJSON(t *testing.T) {
+	env := newTestEnv(t, false, false)
+	ctx := context.Background()
+	base := "https://metis.example.com"
+
+	owner, ownerCookies, ownerCSRF := loginTestUser(t, env, "ar-owner@example.com", "Owner", "StrongPass!12345")
+	member, memberCookies, memberCSRF := loginTestUser(t, env, "ar-member@example.com", "Member", "StrongPass!12345")
+	member2, member2Cookies, member2CSRF := loginTestUser(t, env, "ar-member2@example.com", "Member2", "StrongPass!12345")
+
+	ws, err := env.store.CreateWorkspaceWithKind(ctx, "ar-ws", "AR Workspace", owner.ID, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addWorkspaceMember(t, env, ws.ID, member.ID, "member")
+	addWorkspaceMember(t, env, ws.ID, member2.ID, "member")
+
+	pg, err := env.store.CreatePage(ctx, store.CreatePageInput{
+		WorkspaceID: ws.ID,
+		Title:       "Restricted Page",
+		CreatedBy:   owner.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recRest := doAuthedJSONWithHeaders(env, http.MethodPatch, base+"/api/v1/pages/"+pg.ID+"/share", ownerCookies, ownerCSRF, nil, []byte(`{"general_role":null}`)); recRest.Code != http.StatusOK {
+		t.Fatalf("restrict page failed: code=%d body=%s", recRest.Code, recRest.Body.String())
+	}
+
+	wantLoc := "/w/" + ws.Slug + "/p/" + pg.ID + "?requested=1"
+
+	// 1. HTML form POST -> 303 See Other (new request).
+	form := url.Values{"desired_role": {"edit"}, "csrf_token": {memberCSRF}}
+	recFormNew := doAuthedForm(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/access-requests", memberCookies, form)
+	if recFormNew.Code != http.StatusSeeOther || recFormNew.Header().Get("Location") != wantLoc {
+		t.Fatalf("form POST new access request: code=%d loc=%q body=%s", recFormNew.Code, recFormNew.Header().Get("Location"), recFormNew.Body.String())
+	}
+
+	// 2. HTML form POST duplicate (ErrConflict) -> 303 See Other instead of 409 JSON.
+	recFormDup := doAuthedForm(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/access-requests", memberCookies, form)
+	if recFormDup.Code != http.StatusSeeOther || recFormDup.Header().Get("Location") != wantLoc {
+		t.Fatalf("form POST duplicate access request: code=%d loc=%q body=%s", recFormDup.Code, recFormDup.Header().Get("Location"), recFormDup.Body.String())
+	}
+
+	// 3. JSON POST -> 201 Created, duplicate JSON POST -> 409 Conflict.
+	recJSONNew := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/access-requests", member2Cookies, member2CSRF, nil, []byte(`{"desired_role":"edit"}`))
+	if recJSONNew.Code != http.StatusCreated {
+		t.Fatalf("JSON POST new access request: code=%d body=%s", recJSONNew.Code, recJSONNew.Body.String())
+	}
+	recJSONDup := doAuthedJSONWithHeaders(env, http.MethodPost, base+"/api/v1/pages/"+pg.ID+"/access-requests", member2Cookies, member2CSRF, nil, []byte(`{"desired_role":"edit"}`))
+	if recJSONDup.Code != http.StatusConflict {
+		t.Fatalf("JSON POST duplicate access request: code=%d body=%s", recJSONDup.Code, recJSONDup.Body.String())
+	}
+}

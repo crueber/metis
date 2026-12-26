@@ -526,7 +526,7 @@ export function mountEditor() {
     if (mod) pushUndo({ kind: 'delete', blockId: id, parentId: loc.parentId, afterId: loc.afterId, type: mod.type, depth: mod.depth || 0, props: cloneProps(mod.props) });
     removeBlock(bEl, id); focusAfterBlockDelete(blocksContainer, prevEl, nextEl, preferDir);
   }
-  const syncTableBlock = (bEl, bumpRowIdx = -1) => syncTableBlockDOM(bEl, blockMap.get(bid(bEl)), bumpRowIdx, patchBlock);
+  const syncTableBlock = (bEl, bumpRowIdx = -1) => syncTableBlockDOM(bEl, blockMap.get(bid(bEl)), bumpRowIdx, patchBlock, pushUndo);
   const syncImageMeta = (bEl) => syncImageMetaDOM(bEl, blockMap.get(bid(bEl)), patchBlock);
   const commitLink = (url) => { const { ed, start, end } = pendingLink; if (applyLinkToRange(ed, start, end, url, syncEdited)) closeLinkPopover(false); };
   const emitMove = (bEl, before) => { const after = blockLoc(bEl), id = bid(bEl); pushUndo({ kind: 'move', blockId: id, before, after }); queueOp({ op: 'move', block_id: id, parent_id: after.parentId, after_id: after.afterId }); };
@@ -572,7 +572,7 @@ export function mountEditor() {
   onRoot('beforeinput', (e) => {
     if (isPluginElement(e.target)) return;
     if (!canEdit) { e.preventDefault(); return; }
-    const ed = hit(e, '.block-editable'); if (!ed || e.isComposing || ed.dataset.composing === 'true') return;
+    const ed = hit(e, '.block-editable,.table-cell-editable'); if (!ed || e.isComposing || ed.dataset.composing === 'true') return;
     const bid2 = !isStand && bid(hit(e, '[data-block-id]'));
     if (bid2 && (leasedBlockId !== bid2 || !leasedLeaseId) && !hasPendingLife(bid2) && !pendingOps.some((o) => o.block_id === leasedBlockId || o.into_id === leasedBlockId)) acquireLease(bid2);
     const fmts = { formatBold: 'b', formatItalic: 'i', formatUnderline: 'u' };
@@ -632,6 +632,10 @@ export function mountEditor() {
   onDoc('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     const mod = e.metaKey || e.ctrlKey, key = e.key.toLowerCase();
+    if ((canEdit || canComment) && toolbar && !toolbar.hidden && !e.target?.closest?.(OUTER_SEL) && (root.contains(e.target) || e.target === document.body)) {
+      if (e.altKey && e.key === 'F10') { e.preventDefault(); lastToolbarEd = hit(e, '.block-editable,.table-cell-editable') || (e.target !== document.body ? e.target : null); focusElement($('button:not(.hidden)', toolbar)); return; }
+      if (e.key === 'Escape') { toolbar.hidden = true; if (toolbar.contains(e.target) && lastToolbarEd) focusElement(lastToolbarEd); lastToolbarEd = null; return; }
+    }
     if (mod && !e.shiftKey && !e.altKey && key === 'f' && (root.contains(e.target) || e.target === document.body)) { e.preventDefault(); openFind(); return; }
     if (isOuterBlocked(e.target)) return;
     const ed = hit(e, '.block-editable');
@@ -658,8 +662,6 @@ export function mountEditor() {
     if ((!canEdit && !canComment) || e.isComposing || e.keyCode === 229) return;
     const mod = e.metaKey || e.ctrlKey, key = e.key.toLowerCase(), ed = hit(e, '.block-editable'), bEl = hit(e, '[data-block-id]');
     if (mod && e.shiftKey && key === 'm') { e.preventDefault(); emit('metis:open-comments', bEl ? { blockId: bid(bEl) } : undefined); return; }
-    if (e.altKey && e.key === 'F10' && toolbar && !toolbar.hidden) { e.preventDefault(); lastToolbarEd = ed || hit(e, '.table-cell-editable'); focusElement($('button:not(.hidden)', toolbar)); return; }
-    if (e.key === 'Escape' && toolbar && !toolbar.hidden) { toolbar.hidden = true; if (toolbar.contains(e.target) && lastToolbarEd) focusElement(lastToolbarEd); lastToolbarEd = null; return; }
     if (!canEdit) return;
     if (linkPopover && !linkPopover.hidden && linkPopover.contains(e.target)) { if (e.key === 'Escape') { e.preventDefault(); closeLinkPopover(true); } return; }
     if (menusMod?.handleBlockMenuKeydown(e, blockMenu)) return;
@@ -674,7 +676,9 @@ export function mountEditor() {
         onExitBelow: () => { syncTableBlock(bEl); ensureEditableBelow(bEl, true); },
         onAddRow: (colIdx = 0) => {
           const tMod = blockMap.get(bid(bEl)); if (!tMod) return;
+          const before = cloneProps(tMod.props);
           tMod.props = mutateTableStructure(bEl, tMod, 'row', canEdit);
+          pushUndo({ kind: 'table-props', blockId: bid(bEl), before, after: cloneProps(tMod.props) });
           queueOp({ op: 'update_props', block_id: bid(bEl), patch: tMod.props });
           const lastTr = $$('tr', bEl).pop(), tc = lastTr && ($(`[data-cell-col="${colIdx}"]`, lastTr) || $('.table-cell-editable', lastTr));
           if (tc) focusElement(tc);

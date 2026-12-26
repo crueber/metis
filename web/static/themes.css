@@ -367,16 +367,18 @@
 /* Sidebar Split Theme Control & Popover Menu */
 .preview-controls {
   position: relative;
+  flex-wrap: wrap;
 }
 
 .theme-split {
   display: inline-flex;
   align-items: stretch;
-  flex: 0 1 auto;
+  flex: 1 1 130px;
   min-width: 0;
 }
 
 .theme-split > #toggle-theme {
+  flex: 1 1 auto;
   min-width: 0;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
@@ -384,10 +386,19 @@
 
 #theme-label {
   display: block;
-  max-width: 112px;
+  max-width: none;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.preview-controls > .micro-toggle:not(.micro-toggle-icon) {
+  flex: 1 1 auto;
+}
+
+.home-pin-form .fp-input {
+  height: 100%;
+  min-height: var(--hit-min);
 }
 
 .theme-split-caret {

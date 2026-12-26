@@ -1085,6 +1085,57 @@ func TestCSVImportPercentDateRangeAutoSelectAndRowErrors(t *testing.T) {
 	if proj.Rows[0].Cells[pctProp.ID].Display != "42%" || proj.Rows[1].Cells[pctProp.ID].Display != "42%" {
 		t.Fatalf("unexpected percent displays: %q vs %q", proj.Rows[0].Cells[pctProp.ID].Display, proj.Rows[1].Cells[pctProp.ID].Display)
 	}
+
+	// Verify specific csvValueToJSON row_errors reasons and ErrInvalidCellValue wrapping.
+	errColl, _, err := env.svc.CreateCollection(ctx, store.CreateCollectionInput{
+		WorkspaceID: env.wsID, Name: "Typed Errors", RowIDPrefix: "ERR", CreatedBy: env.userID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	boolProp, err := env.svc.CreateProperty(ctx, env.wsID, errColl.ID, "Checked", PropCheckbox, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	numProp, err := env.svc.CreateProperty(ctx, env.wsID, errColl.ID, "Amount", PropNumber, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dateProp, err := env.svc.CreateProperty(ctx, env.wsID, errColl.ID, "Deadline", PropDate, `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		prop store.Property
+		val  string
+		want string
+	}{
+		{boolProp, "maybe", "invalid boolean (expected true/false)"},
+		{numProp, "abc", "invalid number"},
+		{dateProp, "not-a-date", "invalid date (expected YYYY-MM-DD)"},
+	} {
+		_, cerr := csvValueToJSON(tc.prop, tc.val)
+		if !errors.Is(cerr, ErrInvalidCellValue) || !strings.Contains(cerr.Error(), tc.want) {
+			t.Fatalf("csvValueToJSON(%s, %q) = %v, want ErrInvalidCellValue containing %q", tc.prop.Type, tc.val, cerr, tc.want)
+		}
+	}
+	resErrs, err := env.svc.ImportCollectionCSV(ctx, ImportCSVInput{
+		WorkspaceID:  env.wsID,
+		CollectionID: errColl.ID,
+		ActorID:      env.userID,
+		CSVData:      []byte("Title,Checked,Amount,Deadline\nR1,maybe,1,2026-01-01\nR2,true,abc,2026-01-01\nR3,true,1,not-a-date\n"),
+	})
+	if err != nil {
+		t.Fatalf("ImportCollectionCSV typed errors: %v", err)
+	}
+	if resErrs.ImportedRows != 0 || resErrs.SkippedRows != 3 || len(resErrs.RowErrors) != 3 {
+		t.Fatalf("expected 3 row errors, got %+v", resErrs)
+	}
+	if !strings.Contains(resErrs.RowErrors[0].Reason, "invalid boolean (expected true/false)") ||
+		!strings.Contains(resErrs.RowErrors[1].Reason, "invalid number") ||
+		!strings.Contains(resErrs.RowErrors[2].Reason, "invalid date (expected YYYY-MM-DD)") {
+		t.Fatalf("unexpected row error reasons: %+v", resErrs.RowErrors)
+	}
 }
 
 func TestPropertyRenameFormulaRewriteDependenciesAndDeletePruning(t *testing.T) {
